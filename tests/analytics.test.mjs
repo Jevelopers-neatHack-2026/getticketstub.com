@@ -357,19 +357,6 @@ describe("runtime: unconfigured, failures", () => {
     assert.doesNotThrow(() => runtime.recordPageView("/cart"));
   });
 
-  test("a transport whose load throws synchronously leaves analytics off", async () => {
-    runtime.resetAnalyticsForTests();
-    const sent = [];
-    runtime.configureAnalytics({
-      config: CONFIG, origin: ORIGIN, referrer: "",
-      transport: () => ({ load() { throw new Error("csp"); }, send: (n) => sent.push(n), pause() {}, resume() {} }),
-    });
-    assert.doesNotThrow(() => runtime.updateConsent("granted"));
-    track("tear_start");
-    await flush();
-    assert.deepEqual(sent, []);
-  });
-
   test("track() is safe during SSR (no window)", () => {
     assert.equal(typeof globalThis.window, "undefined");
     setup();
@@ -462,50 +449,35 @@ describe("runtime: consent", () => {
     assert.deepEqual(views().map((v) => v.route_template), ["/wall", "/cart"]);
   });
 
-  test("a blocked tag drops the buffer and everything after it, even a fresh grant", async () => {
-    runtime.recordPageView("/wall");
-    runtime.updateConsent("granted");
-    track("wall_banner_dismiss");
-    t.fail(new Error("blocked"));
-    await flush();
-    track("tear_start");
-    runtime.recordPageView("/cart");
-    runtime.updateConsent("denied");
-    runtime.updateConsent("granted");
-    await flush();
-    assert.deepEqual(t.sent, []);
-    assert.equal(t.loads, 1);
-  });
+  for (const failure of ["synchronous throw", "asynchronous rejection"]) {
+    test(`a load failure (${failure}) disables the tag and drops events across a fresh grant`, async () => {
+      if (failure === "synchronous throw") {
+        t.load = () => {
+          t.loads++;
+          throw new Error("provider unavailable");
+        };
+      }
 
-  test("a failed load shuts the transport down; withdrawal after it pauses again; a regrant does not revive it", async () => {
-    runtime.recordPageView("/wall");
-    runtime.updateConsent("granted");
-    t.fail(new Error("timeout"));
-    await flush();
-    assert.equal(t.pauses, 1, "fail closed on load failure");
-    runtime.updateConsent("denied");
-    assert.equal(t.pauses, 2, "withdrawal in the failed phase still pauses");
-    runtime.updateConsent("granted");
-    track("tear_start");
-    await flush();
-    assert.equal(t.resumes, 0);
-    assert.equal(t.loads, 1);
-    assert.deepEqual(t.sent, []);
-  });
+      runtime.recordPageView("/wall");
+      runtime.updateConsent("granted");
+      track("wall_banner_dismiss");
+      t.fail?.(new Error("provider unavailable"));
+      await flush();
+      assert.equal(t.pauses, 1, "fail closed on load failure");
 
-  test("a load that throws synchronously also shuts the transport down", () => {
-    runtime.resetAnalyticsForTests();
-    let pauses = 0;
-    runtime.configureAnalytics({
-      config: CONFIG, origin: ORIGIN, referrer: "",
-      transport: () => ({ load() { throw new Error("csp"); }, send() {}, pause() { pauses++; }, resume() {} }),
+      track("tear_start");
+      runtime.recordPageView("/cart");
+      runtime.updateConsent("denied");
+      assert.equal(t.pauses, 2, "withdrawal still disables a failed tag");
+      runtime.updateConsent("granted");
+      track("tear_start");
+      await flush();
+
+      assert.equal(t.resumes, 0);
+      assert.equal(t.loads, 1);
+      assert.deepEqual(t.sent, []);
     });
-    runtime.recordPageView("/wall");
-    runtime.updateConsent("granted");
-    assert.equal(pauses, 1);
-    runtime.updateConsent("denied");
-    assert.equal(pauses, 2);
-  });
+  }
 
   test("a remembered grant before the first page waits: the tag is configured only with a sanitized page", async () => {
     // Analytics.tsx's runtime effect runs before the page-view observer: consent arrives first.
