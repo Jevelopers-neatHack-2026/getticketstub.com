@@ -61,6 +61,8 @@ try {
     const page = await browser.newPage({ width, height: 844, mobile: width < 700 });
     try {
       await page.send("Network.setBlockedURLs", { urls: ["http://*", "https://*"] });
+      // Commit a data: document so Chrome has a SiteInstance site URL before creating sandboxed srcdoc iframes (avoids Chrome 159 has_site_ crash on about:blank) while making zero HTTP requests.
+      await page.goto("data:text/html,<!doctype html><body></body>", { settle: 0 });
       await page.send("Page.bringToFront");
       await page.eval(`(() => {
         window.__frameWitness = {};
