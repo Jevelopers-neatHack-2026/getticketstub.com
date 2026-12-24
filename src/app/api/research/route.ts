@@ -9,11 +9,13 @@ import { lookupTicketmaster, parseTicketmasterUrl, type TicketmasterUrl, type Tm
 import { buildEventIntelligencePackage } from "@/customer/studio/research/ticketmasterPackage";
 import { BlockedDestinationError, fetchPublic, INTAKE_LIMITS, parseIntakeUrl, readCapped, UNSUPPORTED_FIELDS, type IntakeRejection } from "@/server/intake-url";
 import { annotate, fetchFailure, observeRoute, providerObserver, recordParse, sourceTimer, type SourceName, type SourceOutcome } from "@/server/observability/measure";
-import { AccessRestrictedError, isAccessChallenge, isRestrictedEvent, manualFallback, providerForUrl, providerLabel } from "@/customer/studio/research/access";
+import { AccessRestrictedError, isAccessChallenge, isRestrictedEvent, manualFallback, providerLabel, restrictedNonEventRefusal } from "@/customer/studio/research/access";
 import { eventFromManual, readManualDetails } from "@/customer/studio/research/manual";
 import { supportsEnrichedFact } from "@/customer/studio/research/factEvidence";
-import { decodeHtmlEntities, findJsonLdEvents } from "@/customer/studio/research/jsonLd";
-import { parseTicketinoUrl, ticketinoEvent, type TicketinoEventLink } from "@/customer/studio/research/ticketino";
+import { analyzeJsonLdEvents, decodeHtmlEntities } from "@/customer/studio/research/jsonLd";
+import { matchResearchAdapter, type MatchedEventAdapter } from "@/customer/studio/research/adapters/index";
+import { guessDateRangeFromText, localCalendarDate } from "@/customer/studio/research/dates";
+import { cleanEventName, cleanTitleFallback } from "@/customer/studio/research/names";
 
 // Research an event from a link. Real page fetch + schema.org parse + Open-Meteo weather.
 // Every fact carries source + provenance: "live" only for values fetched in this request,
@@ -73,7 +75,7 @@ function searchFixtures(query: string): EventData[] {
 
 // ---------- Page fetch + parse ----------
 
-async function fetchPage(url: string, ticketino?: TicketinoEventLink): Promise<string> {
+async function fetchPage(url: string, destinationAllowed?: (url: URL) => boolean): Promise<string> {
   // Event sites sometimes reset a connection or return a transient 5xx. Retry once so a brief
   // upstream wobble does not turn into an unreadable-link response; timeouts and 4xx stay final.
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -85,10 +87,7 @@ async function fetchPage(url: string, ticketino?: TicketinoEventLink): Promise<s
         headers: { "user-agent": UA, accept: "text/html,application/xhtml+xml" },
         signal: AbortSignal.timeout(8000),
         cache: "no-store",
-      }, ticketino ? (destination) => {
-        const next = parseTicketinoUrl(destination);
-        return next?.kind === "event" && next.id === ticketino.id;
-      } : undefined);
+      }, destinationAllowed);
     } catch (error) {
       const outcome = fetchFailure(error);
       done(outcome);
@@ -176,10 +175,6 @@ function typesOf(node: Json): string[] {
   return (Array.isArray(t) ? t : [t]).filter((x): x is string => typeof x === "string");
 }
 
-function findJsonLdEvent(html: string): Json | undefined {
-  return findJsonLdEvents(html)[0];
-}
-
 const str = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? decodeEntities(v) : undefined);
 const first = (v: unknown): unknown => (Array.isArray(v) ? v[0] : v);
 
@@ -209,57 +204,49 @@ function shortDate(iso: string): string {
   return new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
 }
 
-function guessDateFromText(text: string): string | undefined {
-  const iso = text.match(/\b(20\d{2})-(\d{2})-(\d{2})\b/);
-  if (iso) return iso[0];
-  const m = text.match(/\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?,?\s+(20\d{2})\b/i) ?? null;
-  const m2 = m ? null : text.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(20\d{2})\b/i);
-  const parts = m ? { d: m[1], mo: m[2], y: m[3] } : m2 ? { d: m2[2], mo: m2[1], y: m2[3] } : undefined;
-  if (!parts) return undefined;
-  const months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
-  const mi = months.indexOf(parts.mo.slice(0, 3).toLowerCase());
-  if (mi < 0) return undefined;
-  return `${parts.y}-${String(mi + 1).padStart(2, "0")}-${String(Number(parts.d)).padStart(2, "0")}`;
-}
+type ExtractResult =
+  | { kind: "ok"; parser: "schema_org" | "title"; event: EventData; text: string; dateConfidence: number }
+  | { kind: "multi_event" }
+  | undefined;
 
-interface Extracted {
-  parser: "schema_org" | "title";
-  event: EventData;
-  text: string;
-  dateConfidence: number;
-}
-
-function extract(html: string, url: string, ticketino?: TicketinoEventLink): Extracted | undefined {
+function extract(html: string, url: string, adapter?: MatchedEventAdapter): ExtractResult {
   const text = pageText(html);
-  if (ticketino) {
-    const event = ticketinoEvent(findJsonLdEvents(html), ticketino);
-    return event ? { parser: "schema_org", event, text, dateConfidence: 0.9 } : undefined;
+  if (adapter) {
+    const event = adapter.extract(html, url);
+    return event ? { kind: "ok", parser: "schema_org", event, text, dateConfidence: 0.9 } : undefined;
   }
-  const node = findJsonLdEvent(html);
+  const analysis = analyzeJsonLdEvents(html, url);
+  if (analysis.kind === "multi_event") return { kind: "multi_event" };
+  const node = analysis.kind === "event" ? analysis.node : undefined;
   const facts: Fact[] = [];
 
   if (node) {
     const src = "event page (schema.org)";
-    const name = str(node.name);
+    const rawName = str(node.name);
+    const name = rawName ? cleanEventName(rawName) : undefined;
     const loc = first(node.location) as Json | string | undefined;
     const locObj = typeof loc === "object" && loc ? loc : undefined;
     const venue = typeof loc === "string" ? str(loc) : str(locObj?.name);
     const addr = locObj?.address;
     const city = typeof addr === "string" ? str(addr.split(",").slice(-2, -1)[0] ?? addr) : str((addr as Json | undefined)?.addressLocality);
-    const start = str(node.startDate);
-    const dateISO = start && /^\d{4}-\d{2}-\d{2}/.test(start) ? start.slice(0, 10) : undefined;
+    const dateISO = localCalendarDate(node.startDate);
+    const endISO = localCalendarDate(node.endDate);
     const performers = names(node.performer);
     const schemaTypes = typesOf(node);
     const type = inferType(schemaTypes, `${name ?? ""} ${str(node.description) ?? ""} ${(Array.isArray(node.keywords) ? node.keywords.join(" ") : str(node.keywords)) ?? ""}`);
     if (!name) return undefined;
 
     if (dateISO) facts.push({ id: "date", label: shortDate(dateISO), value: dateISO, source: src, sourceUrl: url, confidence: 0.9, provenance: "live", kept: true });
+    if (dateISO && endISO && endISO > dateISO) {
+      facts.push({ id: "date_range", label: `${shortDate(dateISO)} – ${shortDate(endISO)}`, value: `${dateISO} – ${endISO}`, source: src, sourceUrl: url, confidence: 0.9, provenance: "live" });
+    }
     if (venue) facts.push({ id: "venue", label: venue, value: venue, source: src, sourceUrl: url, confidence: 0.9, provenance: "live" });
     if (performers.length && !(performers.length === 1 && performers[0] === name)) {
       facts.push({ id: "lineup", label: performers.slice(0, 3).join(" · "), value: performers.join(", "), source: src, sourceUrl: url, confidence: 0.9, provenance: "live" });
     }
     const superEvent = str((first(node.superEvent) as Json | undefined)?.name);
     return {
+      kind: "ok",
       parser: "schema_org",
       event: { type, title: performers[0] && type === "concert" ? performers[0] : name, subtitle: superEvent ?? (performers[0] && type === "concert" && performers[0] !== name ? name : undefined), venue, city, dateISO, sourceUrl: url, facts },
       text,
@@ -272,12 +259,17 @@ function extract(html: string, url: string, ticketino?: TicketinoEventLink): Ext
   if (!title) return undefined;
   const desc = metaContent(html, "og:description") ?? metaContent(html, "description") ?? "";
   const src = "event page (title)";
-  const cleanTitle = title.split(/\s[|–—-]\s/)[0].trim() || title;
-  const dateISO = guessDateFromText(`${title} ${desc}`) ?? guessDateFromText(text.slice(0, 3000));
+  const cleanTitle = cleanTitleFallback(title);
+  const range = guessDateRangeFromText(`${title} ${desc}`) ?? guessDateRangeFromText(text.slice(0, 3000));
+  const dateISO = range?.startISO;
   if (dateISO) {
     facts.push({ id: "date", label: shortDate(dateISO), value: dateISO, source: src, sourceUrl: url, confidence: 0.5, alternatives: [dateISO, shiftDay(dateISO, -1), shiftDay(dateISO, 1)], provenance: "live" });
+    if (range?.endISO && range.endISO > dateISO) {
+      facts.push({ id: "date_range", label: `${shortDate(dateISO)} – ${shortDate(range.endISO)}`, value: `${dateISO} – ${range.endISO}`, source: src, sourceUrl: url, confidence: 0.5, provenance: "live" });
+    }
   }
   return {
+    kind: "ok",
     parser: "title",
     event: { type: inferType([], `${title} ${desc}`), title: cleanTitle, subtitle: undefined, sourceUrl: url, dateISO, facts },
     text,
@@ -557,10 +549,12 @@ export const POST = route(observeRoute("research", async (req: Request) => {
   await recordEvent(req, "intake_submitted", { source: "link" });
   const live = process.env.TICKETSTUB_RUNTIME_MODE === "live";
   if (url && live && isRestrictedEvent(url)) return restricted(req, url);
-  if (url && live && providerForUrl(url)?.id === "ra") return intakeRefusal(req, 422, "unsupported_url", "Use a Resident Advisor event link, not a listing or profile page.");
-  const ticketino = url && live ? parseTicketinoUrl(url) : undefined;
-  if (ticketino?.kind === "not_event") return intakeRefusal(req, 422, "unsupported_url", "Open a single TICKETINO event and copy its link. Event groups and categories cannot make a dated stub.");
-  if (ticketino?.kind === "event") url = new URL(ticketino.url);
+  const restrictedRefusal = url && live ? restrictedNonEventRefusal(url) : undefined;
+  if (restrictedRefusal) return intakeRefusal(req, 422, "unsupported_url", restrictedRefusal);
+  const matched = url && live ? matchResearchAdapter(url) : undefined;
+  if (matched?.kind === "not_event") return intakeRefusal(req, 422, "unsupported_url", matched.message);
+  const adapter = matched?.kind === "event" ? matched.adapter : undefined;
+  if (adapter) url = new URL(adapter.url);
   const tmLink = url && live ? parseTicketmasterUrl(url) : undefined;
   let tmMeta: TicketmasterMeta | undefined;
   if (tmLink) {
@@ -626,8 +620,12 @@ export const POST = route(observeRoute("research", async (req: Request) => {
 
   await recordEvent(req, "research_started", { source: tmLink ? "ticketmaster" : "link" });
   try {
-    const html = await fetchPage(url.toString(), ticketino?.kind === "event" ? ticketino : undefined);
-    const ex = extract(html, url.toString(), ticketino?.kind === "event" ? ticketino : undefined);
+    const html = await fetchPage(url.toString(), adapter?.destinationAllowed);
+    const ex = extract(html, url.toString(), adapter);
+    if (ex?.kind === "multi_event") {
+      recordParse({ parser: "none", facts: 0, date: false });
+      return intakeRefusal(req, 422, "unsupported_url", "This page lists several events. Open one and copy its link.");
+    }
     recordParse({ parser: ex?.parser ?? "none", facts: ex?.event.facts.length ?? 0, date: !!ex?.event.dateISO });
     if (!ex) return tmFallback();
     const { event } = ex;

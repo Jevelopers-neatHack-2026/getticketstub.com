@@ -1,18 +1,37 @@
+import type { ProviderId, RestrictedProviderId } from "./providerIds";
+
 // Shared provider labels and fallback contract. No provider URLs are fetched here.
-export const PROVIDERS = [
+export interface RestrictedProviderSpec {
+  id: RestrictedProviderId;
+  label: string;
+  hosts: readonly string[];
+  subdomains: boolean;
+  /** When set, matching paths short-circuit before fetching and non-matching paths are refused. */
+  eventPath?: RegExp;
+  nonEventMessage?: string;
+}
+
+export const PROVIDERS: readonly RestrictedProviderSpec[] = [
   { id: "axs", label: "AXS", hosts: ["axs.com"], subdomains: true },
   { id: "seatgeek", label: "SeatGeek", hosts: ["seatgeek.com", "seatgeek.ca"], subdomains: true },
   { id: "stubhub", label: "StubHub", hosts: ["stubhub.com", "stubhub.ca", "stubhub.co.uk", "stubhub.ie", "viagogo.com"], subdomains: true },
-  { id: "ra", label: "Resident Advisor", hosts: ["ra.co", "www.ra.co", "residentadvisor.net", "www.residentadvisor.net", "de.ra.co", "ja.ra.co"], subdomains: false },
+  {
+    id: "ra",
+    label: "Resident Advisor",
+    hosts: ["ra.co", "www.ra.co", "residentadvisor.net", "www.residentadvisor.net", "de.ra.co", "ja.ra.co"],
+    subdomains: false,
+    eventPath: /^\/events\/\d+\/?$/,
+    nonEventMessage: "Use a Resident Advisor event link, not a listing or profile page.",
+  },
   { id: "eventim", label: "EVENTIM", hosts: ["eventim.com", "eventim.us", "eventim.de", "eventim.co.uk"], subdomains: true },
   { id: "see_tickets", label: "See Tickets", hosts: ["seetickets.com", "seetickets.us"], subdomains: true },
   { id: "shotgun", label: "Shotgun", hosts: ["shotgun.live"], subdomains: true },
   { id: "etix", label: "Etix", hosts: ["etix.com"], subdomains: true },
   { id: "tixr", label: "Tixr", hosts: ["tixr.com"], subdomains: true },
   { id: "skiddle", label: "Skiddle", hosts: ["skiddle.com"], subdomains: true },
-] as const;
+];
 
-export type ProviderId = (typeof PROVIDERS)[number]["id"] | "unknown";
+export type { ProviderId };
 export interface ManualFallback {
   kind: "manual_event";
   provider: ProviderId;
@@ -29,9 +48,17 @@ export function providerLabel(id: ProviderId): string {
   return PROVIDERS.find((p) => p.id === id)?.label ?? "This site";
 }
 
-/** Only the verified RA event URL shape is short-circuited. Listings and lookalikes are not events. */
+/** Pre-fetch short-circuit for verified restricted event URL shapes. Listings and lookalikes are not events. */
 export function isRestrictedEvent(url: URL): boolean {
-  return providerForUrl(url)?.id === "ra" && /^\/events\/\d+\/?$/.test(url.pathname);
+  const provider = providerForUrl(url);
+  return Boolean(provider?.eventPath?.test(url.pathname));
+}
+
+/** Return a non-event refusal message when a restricted provider defines strict event paths and the URL does not match. */
+export function restrictedNonEventRefusal(url: URL): string | undefined {
+  const provider = providerForUrl(url);
+  if (!provider?.eventPath || provider.eventPath.test(url.pathname)) return undefined;
+  return provider.nonEventMessage ?? `Use a ${provider.label} event link, not a listing or profile page.`;
 }
 
 export function manualFallback(url: URL): ManualFallback {
@@ -67,7 +94,8 @@ export class AccessRestrictedError extends Error {
 export function isAccessChallenge(status: number, headers: Headers, text = ""): boolean {
   if (headers.get("cf-mitigated") === "challenge" || headers.has("x-datadome") || /challenge|captcha/i.test(headers.get("x-amzn-waf-action") ?? "")) return true;
   const page = text.slice(0, 100_000);
-  return /<title[^>]*>\s*(?:Vercel Security Checkpoint|Just a moment\.\.\.|Access Denied|Verification Required)\s*<\/title>/i.test(page)
-    || /(?:captcha-delivery\.com|geo\.captcha-delivery\.com|challenges\.cloudflare\.com|awswaf\.com\/)/i.test(page)
+  return /<title[^>]*>\s*(?:Vercel Security Checkpoint|Just a moment\.\.\.|Attention Required!(?:\s*\|\s*Cloudflare)?|Access Denied|Verification Required|Human [Vv]erification)\s*<\/title>/i.test(page)
+    || /(?:captcha-delivery\.com|geo\.captcha-delivery\.com|challenges\.cloudflare\.com|awswaf\.com\/|static\.arkoselabs\.com)/i.test(page)
+    || /(?:Checking your browser before accessing|Enable JavaScript and cookies to continue|id=["'](?:challenge-form|cf-challenge-running)["']|class=["'][^"']*cf-browser-verification|_cf_chl_opt)/i.test(page)
     || ((status === 403 || status === 429) && /(?:unusual traffic|sorry, you have been blocked|akamai.*(?:access denied|reference #))/i.test(page));
 }

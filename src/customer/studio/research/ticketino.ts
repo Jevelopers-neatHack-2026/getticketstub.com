@@ -1,4 +1,5 @@
 import type { EventData, EventType, Fact } from "../types";
+import { localCalendarDate } from "./dates";
 import { decodeHtmlEntities } from "./jsonLd";
 
 type Language = "de" | "en" | "fr" | "it";
@@ -24,12 +25,7 @@ export function parseTicketinoUrl(input: string | URL): TicketinoEventLink | { k
 
 type Json = Record<string, unknown>;
 const str = (value: unknown) => typeof value === "string" && value.trim() ? decodeHtmlEntities(value) : undefined;
-function localDate(value: unknown): string | undefined {
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}(?:T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)?)?$/.test(value)) return undefined;
-  const date = value.slice(0, 10);
-  const parsed = new Date(`${date}T12:00:00Z`);
-  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date ? date : undefined;
-}
+const localDate = (value: unknown) => localCalendarDate(value);
 const shortDate = (date: string) => new Date(`${date}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 
 /** A dated, single schema event is required: catalogues and shells never use title fallback. */
