@@ -38,7 +38,7 @@ const { parseTicketinoUrl, ticketinoEvent } = await import('../src/customer/stud
 const { findJsonLdEvents } = await import('../src/customer/studio/research/jsonLd.ts');
 const { POST } = await import('../src/app/api/research/route.ts');
 const { setTransport, INTAKE_LIMITS } = await import('../src/server/intake-url.ts');
-const fixture = (name) => readFileSync(new URL(`../fixtures/research/ticketino/${name}.synthetic.html`, import.meta.url), 'utf8');
+const fixture = (name, variant = 'synthetic') => readFileSync(new URL(`../fixtures/research/ticketino/${name}.${variant === 'live' ? 'html' : 'synthetic.html'}`, import.meta.url), 'utf8');
 const oldFetch = globalThis.fetch;
 const request = (url) => new Request('http://localhost/api/research', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url }) });
 let pageCalls;
@@ -168,4 +168,34 @@ test('full schema.org event IRIs map through the same typed adapter', () => {
     const nodes = findJsonLdEvents(`<script type="application/ld&#43;json">${JSON.stringify({ ...base, '@type': `${prefix}MusicEvent` })}</script>`);
     assert.equal(nodes.length, 1); assert.equal(ticketinoEvent(nodes, link).type, 'concert');
   }
+});
+
+for (const [name, url, title, date, range, venue, city, country] of [
+  ['ch-live', 'https://www.ticketino.com/de/Event/Icerock-2027/206239', 'Icerock 2027', '2027-01-07', '2027-01-07 – 2027-01-09', 'Icerock', 'Wasen im  Emmental', 'CH'],
+  ['at-live', 'https://www.ticketino.com/de/Event/Comic-Con-Dornbirn-2027/214753', 'Comic Con Dornbirn 2027', '2027-03-13', '2027-03-13 – 2027-03-14', 'Messe Dornbirn', 'Dornbirn', 'AT'],
+]) test(`sanitized live ${country} capture maps local dates, venue and country through the route`, async () => {
+  setTransport(async (requested) => { pageCalls.push(requested.href); return new Response(fixture(name, 'live')); });
+  const response = await POST(request(url));
+  assert.equal(response.status, 200);
+  const event = await response.json();
+  assert.equal(event.title, title);
+  assert.equal(event.dateISO, date);
+  assert.equal(event.venue, venue);
+  assert.equal(event.city, city);
+  assert.equal(event.facts.find((f) => f.id === 'date_range')?.value, range);
+  assert.equal(event.facts.find((f) => f.id === 'country')?.value, country);
+  assert.ok(event.facts.filter((f) => f.id !== 'weather').every((f) => f.source === 'TICKETINO' && f.provenance === 'live'));
+  assert.deepEqual(pageCalls, [url]);
+});
+
+for (const [name, path] of [
+  ['event-group-live', '/de/EventGroup/Schneewittchen/6153'],
+  ['genre-live', '/de/Genre/Musik/900'],
+]) test(`sanitized live ${name} capture is refused before fetching and has no Event JSON-LD`, async () => {
+  assert.deepEqual(findJsonLdEvents(fixture(name, 'live')), []);
+  setTransport(async (requested) => { pageCalls.push(requested.href); return new Response(fixture(name, 'live')); });
+  const response = await POST(request(`https://www.ticketino.com${path}`));
+  assert.equal(response.status, 422);
+  assert.equal((await response.json()).error.code, 'unsupported_url');
+  assert.equal(pageCalls.length, 0);
 });
