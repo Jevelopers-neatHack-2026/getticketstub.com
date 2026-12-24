@@ -68,9 +68,11 @@ export function locate(path: string, stubs: StubRow[], shareStubId?: string): st
       return ["make", "search"];
     case "new":
       return ["make", "new"];
+    case "wallet":
+      if (seg[1] === "h") return ["wall", "wallet"];
+      return id ? ["wall", `stub:${id}`, `${seg[0]}:${id}`] : ["wall"];
     case "studio":
     case "checkout":
-    case "wallet":
     case "friends":
     case "gift":
       return id ? ["wall", `stub:${id}`, `${seg[0]}:${id}`] : ["wall"];

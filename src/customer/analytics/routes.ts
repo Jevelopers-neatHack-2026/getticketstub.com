@@ -31,6 +31,7 @@ export const ROUTES: readonly Route[] = [
   route("/claim/:set", "Claim"),
   route("/friends/:id", "Friends"),
   route("/gift/:id", "Gift"),
+  route("/wallet/h/:token", "Wallet handoff"),
   route("/wallet/:id", "Wallet"),
   route("/studio/:id", "Studio"),
   route("/s/:token", "Share page"),

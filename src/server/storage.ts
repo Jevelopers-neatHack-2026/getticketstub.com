@@ -170,6 +170,43 @@ export interface OrderAuthSnapshot {
 
 export type OrderClaimOutcome = { ok: true; claim: OrderClaimRow; replayed: boolean } | { ok: false; reason: string; fields?: string[] };
 
+export type WalletProvider = "apple" | "google";
+
+export interface WalletPassRow {
+  id: string;
+  tenant: string;
+  stubId: string;
+  provider: WalletProvider;
+  passTypeId: string;
+  serialNumber: string;
+  revisionId: string;
+  bindingHash: string;
+  approvalId: string;
+  shareToken: string | null;
+  status: "active" | "revoked";
+  reissueCount: number;
+  createdAt: number;
+  updatedAt: number;
+  revokedAt: number | null;
+}
+
+export interface UpsertWalletPassInput {
+  id: string;
+  tenant: string;
+  stubId: string;
+  provider: WalletProvider;
+  passTypeId: string;
+  serialNumber: string;
+  revisionId: string;
+  bindingHash: string;
+  approvalId: string;
+  shareToken: string | null;
+}
+
+export type WalletHandoffResult =
+  | { status: "active"; tenant: string; stubId: string; provider: WalletProvider | "any"; kind: "phone" | "download"; expiresAt: number; stub: Stub; passes: WalletPassRow[] }
+  | { status: "expired" | "revoked" | "missing" };
+
 export interface Storage {
   // accounts
   findOrCreateAccount(email: string, now: number): Promise<Account>;
@@ -326,4 +363,17 @@ export interface Storage {
   getClaim(tokenHash: string): Promise<ClaimView | null>;
   /** Adds the guest's stub to the account's wall. Idempotent for the same account. */
   claim(tokenHash: string, accountId: string, guestStub: (view: ClaimView) => Stub, now: number): Promise<ClaimResult>;
+
+  // wallet passes & short-lived opaque handoffs (#128)
+  upsertWalletPass(input: UpsertWalletPassInput, now: number): Promise<{ row: WalletPassRow; action: "created" | "reused" | "reissued" }>;
+  listWalletPasses(tenant: string, stubId: string): Promise<WalletPassRow[]>;
+  revokeWalletPass(tenant: string, stubId: string, provider: WalletProvider, now: number): Promise<"revoked" | "already" | "missing">;
+  createWalletHandoff(
+    tokenHash: string,
+    handoff: { tenant: string; stubId: string; provider: WalletProvider | "any"; kind: "phone" | "download" },
+    now: number,
+    expiresAt: number,
+  ): Promise<void>;
+  getWalletHandoff(tokenHash: string, now: number): Promise<WalletHandoffResult>;
+  revokeWalletHandoffs(tenant: string, stubId: string, now: number): Promise<number>;
 }

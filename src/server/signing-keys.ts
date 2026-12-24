@@ -1,10 +1,11 @@
 import "server-only";
-import { randomBytes } from "node:crypto";
+import { X509Certificate, createPrivateKey, randomBytes } from "node:crypto";
 import { APPROVAL_TTL_MS } from "./approval-token";
 import { ORDER_AUTH_TTL_MS } from "./order-auth-token";
 import { isLiveRuntime } from "./context";
 import { HttpError } from "./http";
 import { loadKeyring, type Keyring, type KeysetProblem } from "./keyring";
+import type { ApplePassCredentials, GoogleWalletCredentials } from "./wallet-pass";
 
 // The environment bindings for the versioned token key sets (integration-evals decision 0003, row K4). Each token class
 // has its own key set, so one leaked secret can mint only one class:
@@ -90,4 +91,122 @@ export function requireOrderAuthKeyring(): Keyring {
   const k = orderAuthKeyring();
   if (!k) throw new HttpError(503, "signing_unavailable", "Order authorization isn't set up on this server yet.");
   return k;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Wallet pass signing credentials (server-only; never log values or return them to clients)
+// ---------------------------------------------------------------------------------------------
+
+export type WalletCapability = "live" | "demo" | "demo_restricted" | "unconfigured";
+
+export interface WalletProviderStatus {
+  capability: WalletCapability;
+  reason: "ok" | "missing_credentials" | "invalid_credentials" | "public_disabled" | "demo_restricted";
+}
+
+const normalizePem = (raw: string | undefined): string => {
+  const t = raw?.trim() ?? "";
+  if (!t) return "";
+  if (t.includes("-----BEGIN ")) return t.replace(/\\n/g, "\n");
+  try {
+    const decoded = Buffer.from(t, "base64").toString("utf8");
+    return decoded.includes("-----BEGIN ") ? decoded : "";
+  } catch {
+    return "";
+  }
+};
+
+export const isWalletPublicEnabled = (): boolean =>
+  isLiveRuntime() && process.env.TICKETSTUB_WALLET_PUBLIC?.trim() === "1";
+
+function loadAppleCredentials(): { ok: true; creds: ApplePassCredentials } | { ok: false; reason: "missing_credentials" | "invalid_credentials" } {
+  const passTypeId = process.env.APPLE_PASS_TYPE_ID?.trim() ?? "";
+  const teamId = process.env.APPLE_TEAM_ID?.trim() ?? "";
+  const passCertPem = normalizePem(process.env.APPLE_PASS_CERT_PEM);
+  const passKeyPem = normalizePem(process.env.APPLE_PASS_KEY_PEM);
+  const wwdrCertPem = normalizePem(process.env.APPLE_WWDR_CERT_PEM);
+  const passKeyPassphrase = process.env.APPLE_PASS_KEY_PASSPHRASE?.trim() || undefined;
+  if (!passTypeId || !teamId || !passCertPem || !passKeyPem || !wwdrCertPem) {
+    return { ok: false, reason: "missing_credentials" };
+  }
+  if (!/^[A-Za-z0-9.]{3,128}$/.test(passTypeId) || !/^[A-Z0-9]{10}$/.test(teamId)) {
+    return { ok: false, reason: "invalid_credentials" };
+  }
+  try {
+    new X509Certificate(passCertPem);
+    new X509Certificate(wwdrCertPem);
+    createPrivateKey({ key: passKeyPem, ...(passKeyPassphrase ? { passphrase: passKeyPassphrase } : {}) });
+  } catch {
+    return { ok: false, reason: "invalid_credentials" };
+  }
+  return { ok: true, creds: { passTypeId, teamId, passCertPem, passKeyPem, passKeyPassphrase, wwdrCertPem } };
+}
+
+export function appleWalletStatus(): WalletProviderStatus {
+  const loaded = loadAppleCredentials();
+  if (!loaded.ok) return { capability: "unconfigured", reason: loaded.reason };
+  if (!isWalletPublicEnabled()) return { capability: "unconfigured", reason: "public_disabled" };
+  return { capability: "live", reason: "ok" };
+}
+
+export function requireAppleWalletConfig(): ApplePassCredentials {
+  const loaded = loadAppleCredentials();
+  if (!loaded.ok || !isWalletPublicEnabled()) {
+    throw new HttpError(503, "wallet_unconfigured", "Apple Wallet passes aren't set up on this server yet.");
+  }
+  return loaded.creds;
+}
+
+function loadGoogleCredentials(): { ok: true; creds: GoogleWalletCredentials } | { ok: false; reason: "missing_credentials" | "invalid_credentials" } {
+  const issuerId = process.env.GOOGLE_WALLET_ISSUER_ID?.trim() ?? "";
+  const serviceAccountEmail = process.env.GOOGLE_WALLET_SERVICE_ACCOUNT_EMAIL?.trim() ?? "";
+  const privateKeyPem = normalizePem(process.env.GOOGLE_WALLET_PRIVATE_KEY);
+  const classSuffix = process.env.GOOGLE_WALLET_CLASS_SUFFIX?.trim() || "ticketstub_keepsake_v1";
+  if (!issuerId || !serviceAccountEmail || !privateKeyPem) {
+    return { ok: false, reason: "missing_credentials" };
+  }
+  if (!/^[A-Za-z0-9._-]{1,64}$/.test(issuerId) || !/^\S+@\S+\.\S+$/.test(serviceAccountEmail) || !/^[A-Za-z0-9._-]{1,64}$/.test(classSuffix)) {
+    return { ok: false, reason: "invalid_credentials" };
+  }
+  try {
+    const key = createPrivateKey(privateKeyPem);
+    if (key.asymmetricKeyType !== "rsa") return { ok: false, reason: "invalid_credentials" };
+  } catch {
+    return { ok: false, reason: "invalid_credentials" };
+  }
+  return { ok: true, creds: { issuerId, serviceAccountEmail, privateKeyPem, classSuffix } };
+}
+
+function isGoogleDemoTester(email: string | null | undefined): boolean {
+  if (!email) return false;
+  const target = email.trim().toLowerCase();
+  return (process.env.GOOGLE_WALLET_DEMO_EMAILS ?? "")
+    .split(",")
+    .some((e) => e.trim() !== "" && e.trim().toLowerCase() === target);
+}
+
+export function googleWalletStatus(actorEmail?: string | null): WalletProviderStatus {
+  const loaded = loadGoogleCredentials();
+  if (!loaded.ok) return { capability: "unconfigured", reason: loaded.reason };
+  if (isWalletPublicEnabled()) return { capability: "live", reason: "ok" };
+  const demoMode = process.env.GOOGLE_WALLET_MODE?.trim().toLowerCase() === "demo";
+  if (!demoMode) return { capability: "unconfigured", reason: "public_disabled" };
+  if (isGoogleDemoTester(actorEmail)) return { capability: "demo", reason: "ok" };
+  return { capability: "demo_restricted", reason: "demo_restricted" };
+}
+
+export function requireGoogleWalletConfig(actorEmail?: string | null): { creds: GoogleWalletCredentials; mode: "live" | "demo" } {
+  const loaded = loadGoogleCredentials();
+  if (!loaded.ok) {
+    throw new HttpError(503, "wallet_unconfigured", "Google Wallet passes aren't set up on this server yet.");
+  }
+  if (isWalletPublicEnabled()) return { creds: loaded.creds, mode: "live" };
+  const demoMode = process.env.GOOGLE_WALLET_MODE?.trim().toLowerCase() === "demo";
+  if (!demoMode) {
+    throw new HttpError(503, "wallet_unconfigured", "Google Wallet passes aren't set up on this server yet.");
+  }
+  if (!isGoogleDemoTester(actorEmail)) {
+    throw new HttpError(403, "wallet_demo_restricted", "Google Wallet testing is limited to invited accounts right now.");
+  }
+  return { creds: loaded.creds, mode: "demo" };
 }

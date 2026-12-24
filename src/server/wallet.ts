@@ -1,0 +1,278 @@
+import "server-only";
+import { randomBytes } from "node:crypto";
+import type { Stub } from "@/customer/studio/types";
+import { listApprovals, type ApprovalView } from "./approval";
+import { type RequestContext, requireCapability } from "./context";
+import { hashToken, newToken } from "./crypto";
+import { HttpError, appOrigin, notFound } from "./http";
+import { getStorage, requireStorage, storageAvailable } from "./index";
+import { publicStub } from "./project";
+import {
+  approvalKeyring,
+  appleWalletStatus,
+  googleWalletStatus,
+  requireAppleWalletConfig,
+  requireGoogleWalletConfig,
+  type WalletProviderStatus,
+} from "./signing-keys";
+import type { WalletPassRow, WalletProvider } from "./storage";
+import { parseToken } from "./validate";
+import {
+  buildApplePkpass,
+  buildGoogleWalletSaveUrl,
+  buildKeepsakePassModel,
+  passBindingHash,
+} from "./wallet-pass";
+
+export const HANDOFF_TTL_MS = 15 * 60_000;
+
+export interface WalletPassSummary {
+  id: string;
+  provider: WalletProvider;
+  passTypeId: string;
+  serialNumber: string;
+  revisionId: string;
+  status: "active" | "revoked";
+  reissueCount: number;
+  needsReissue: boolean;
+  hasMemoryQr: boolean;
+  createdAt: string;
+  updatedAt: string;
+  revokedAt: string | null;
+}
+
+export interface WalletOverview {
+  capabilities: {
+    apple: WalletProviderStatus;
+    google: WalletProviderStatus;
+  };
+  signedIn: boolean;
+  approved: boolean;
+  approvalId: string | null;
+  passes: WalletPassSummary[];
+}
+
+function summarizePass(row: WalletPassRow, currentVersionId: string): WalletPassSummary {
+  return {
+    id: row.id,
+    provider: row.provider,
+    passTypeId: row.passTypeId,
+    serialNumber: row.serialNumber,
+    revisionId: row.revisionId,
+    status: row.status,
+    reissueCount: row.reissueCount,
+    needsReissue: row.status === "active" && row.revisionId !== currentVersionId,
+    hasMemoryQr: row.shareToken !== null,
+    createdAt: new Date(row.createdAt).toISOString(),
+    updatedAt: new Date(row.updatedAt).toISOString(),
+    revokedAt: row.revokedAt === null ? null : new Date(row.revokedAt).toISOString(),
+  };
+}
+
+async function activeApprovalFor(tenant: string, stub: Stub): Promise<ApprovalView | null> {
+  if (!approvalKeyring()) return null;
+  const approvals = await listApprovals(tenant, stub.id);
+  return (
+    approvals.find(
+      (a) =>
+        a.status === "active" &&
+        a.approval.binding.versionId === stub.currentVersionId &&
+        (a.approval.purpose === "print.compose" || a.approval.purpose === "artifact.download"),
+    ) ?? null
+  );
+}
+
+async function actorEmailFor(ctx: RequestContext): Promise<string | null> {
+  if (ctx.actor.kind !== "account" || !storageAvailable()) return null;
+  const acct = await getStorage().getAccount(ctx.actor.id);
+  return acct?.email ?? null;
+}
+
+export async function getWalletOverview(ctx: RequestContext, stubId?: string): Promise<WalletOverview> {
+  const email = await actorEmailFor(ctx);
+  const capabilities = {
+    apple: appleWalletStatus(),
+    google: googleWalletStatus(email),
+  };
+  if (ctx.actor.kind !== "account" || !storageAvailable() || !stubId || ctx.role !== "owner") {
+    return { capabilities, signedIn: ctx.actor.kind === "account", approved: false, approvalId: null, passes: [] };
+  }
+  const storage = getStorage();
+  const stub = await storage.getWallStub(ctx.tenant.id, stubId);
+  if (!stub) {
+    return { capabilities, signedIn: true, approved: false, approvalId: null, passes: [] };
+  }
+  const [passes, approval] = await Promise.all([
+    storage.listWalletPasses(ctx.tenant.id, stubId),
+    activeApprovalFor(ctx.tenant.id, stub),
+  ]);
+  return {
+    capabilities,
+    signedIn: true,
+    approved: approval !== null,
+    approvalId: approval?.approval.id ?? null,
+    passes: passes.map((p) => summarizePass(p, stub.currentVersionId)),
+  };
+}
+
+export type IssuedWalletResult =
+  | { kind: "apple"; buffer: Buffer; filename: string; pass: WalletPassSummary; action: "created" | "reused" | "reissued" }
+  | { kind: "google"; mode: "live" | "demo"; saveUrl: string; classId: string; objectId: string; pass: WalletPassSummary; action: "created" | "reused" | "reissued" };
+
+export async function issueWalletPass(
+  ctx: RequestContext,
+  req: Request,
+  input: { stubId: string; provider: WalletProvider; includeMemoryQr?: boolean },
+): Promise<IssuedWalletResult> {
+  requireStorage();
+  if (ctx.actor.kind !== "account") {
+    throw new HttpError(401, "unauthorized", "Sign in with an emailed link to do that.");
+  }
+  requireCapability(ctx, "stub.read");
+  requireCapability(ctx, "stub.approve");
+
+  const email = await actorEmailFor(ctx);
+  // Fail closed on unconfigured / demo-restricted providers before touching DB records.
+  const appleCreds = input.provider === "apple" ? requireAppleWalletConfig() : null;
+  const googleCfg = input.provider === "google" ? requireGoogleWalletConfig(email) : null;
+
+  const storage = getStorage();
+  const stub = await storage.getWallStub(ctx.tenant.id, input.stubId);
+  if (!stub) throw notFound();
+
+  const approval = await activeApprovalFor(ctx.tenant.id, stub);
+  if (!approval) {
+    throw new HttpError(409, "approval_required", "Approve this version in the studio before making a wallet pass.");
+  }
+
+  const now = Date.now();
+  let shareToken: string | null = null;
+  let memoryUrl: string | undefined;
+  if (input.includeMemoryQr) {
+    requireCapability(ctx, "share.create");
+    shareToken = await storage.upsertShare(ctx.tenant.id, publicStub(stub), newToken(9), now);
+    memoryUrl = `${appOrigin(req)}/s/${shareToken}`;
+  }
+
+  const model = buildKeepsakePassModel(stub, { memoryUrl });
+  const bindingHash = passBindingHash(model);
+  const existing = (await storage.listWalletPasses(ctx.tenant.id, stub.id)).find((p) => p.provider === input.provider);
+
+  if (input.provider === "apple" && appleCreds) {
+    const serialNumber = existing?.serialNumber ?? `ts_${randomBytes(10).toString("hex")}`;
+    const { row, action } = await storage.upsertWalletPass(
+      {
+        id: existing?.id ?? `wp_${randomBytes(12).toString("base64url")}`,
+        tenant: ctx.tenant.id,
+        stubId: stub.id,
+        provider: "apple",
+        passTypeId: appleCreds.passTypeId,
+        serialNumber,
+        revisionId: stub.currentVersionId,
+        bindingHash,
+        approvalId: approval.approval.id,
+        shareToken,
+      },
+      now,
+    );
+    const buffer = buildApplePkpass(model, appleCreds, { serialNumber: row.serialNumber, now: new Date(now) });
+    return {
+      kind: "apple",
+      buffer,
+      filename: `ticketstub-${row.serialNumber.slice(0, 16)}.pkpass`,
+      pass: summarizePass(row, stub.currentVersionId),
+      action,
+    };
+  }
+
+  if (input.provider === "google" && googleCfg) {
+    const { creds, mode } = googleCfg;
+    const classSuffix = creds.classSuffix || "ticketstub_keepsake_v1";
+    const safeStub = stub.id.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 32);
+    const serialNumber = existing?.serialNumber ?? `ts_${safeStub}_${randomBytes(6).toString("hex")}`;
+    const { row, action } = await storage.upsertWalletPass(
+      {
+        id: existing?.id ?? `wp_${randomBytes(12).toString("base64url")}`,
+        tenant: ctx.tenant.id,
+        stubId: stub.id,
+        provider: "google",
+        passTypeId: `${creds.issuerId}.${classSuffix}`,
+        serialNumber,
+        revisionId: stub.currentVersionId,
+        bindingHash,
+        approvalId: approval.approval.id,
+        shareToken,
+      },
+      now,
+    );
+    const built = buildGoogleWalletSaveUrl(model, creds, {
+      objectSuffix: row.serialNumber,
+      origin: appOrigin(req),
+      nowMs: now,
+    });
+    return {
+      kind: "google",
+      mode,
+      saveUrl: built.saveUrl,
+      classId: built.classId,
+      objectId: built.objectId,
+      pass: summarizePass(row, stub.currentVersionId),
+      action,
+    };
+  }
+
+  throw new HttpError(503, "wallet_unconfigured", "Wallet passes aren't set up on this server yet.");
+}
+
+export async function revokeWalletPass(ctx: RequestContext, stubId: string, provider: WalletProvider): Promise<"revoked" | "already" | "missing"> {
+  requireStorage();
+  if (ctx.actor.kind !== "account") throw new HttpError(401, "unauthorized", "Sign in with an emailed link to do that.");
+  requireCapability(ctx, "stub.read");
+  return getStorage().revokeWalletPass(ctx.tenant.id, stubId, provider, Date.now());
+}
+
+export async function createPhoneHandoff(
+  ctx: RequestContext,
+  stubId: string,
+  provider: WalletProvider | "any" = "any",
+): Promise<{ token: string; path: string; expiresAt: string }> {
+  requireStorage();
+  if (ctx.actor.kind !== "account") throw new HttpError(401, "unauthorized", "Sign in with an emailed link to do that.");
+  requireCapability(ctx, "stub.read");
+  const storage = getStorage();
+  const stub = await storage.getWallStub(ctx.tenant.id, stubId);
+  if (!stub) throw notFound();
+  const token = newToken(18);
+  const now = Date.now();
+  const expiresAt = now + HANDOFF_TTL_MS;
+  await storage.createWalletHandoff(hashToken(token), { tenant: ctx.tenant.id, stubId, provider, kind: "phone" }, now, expiresAt);
+  return { token, path: `/wallet/h/${token}`, expiresAt: new Date(expiresAt).toISOString() };
+}
+
+export async function resolvePhoneHandoff(rawToken: string): Promise<{
+  stub: Stub;
+  provider: WalletProvider | "any";
+  expiresAt: string;
+  capabilities: { apple: WalletProviderStatus; google: WalletProviderStatus };
+  passes: WalletPassSummary[];
+}> {
+  requireStorage();
+  const token = parseToken(rawToken);
+  const storage = getStorage();
+  const res = await storage.getWalletHandoff(hashToken(token), Date.now());
+  if (res.status === "expired") {
+    throw new HttpError(410, "expired", "This link has expired. Ask whoever sent it for a new one.");
+  }
+  if (res.status !== "active") throw notFound();
+  const acct = await storage.getAccount(res.tenant);
+  return {
+    stub: publicStub(res.stub),
+    provider: res.provider,
+    expiresAt: new Date(res.expiresAt).toISOString(),
+    capabilities: {
+      apple: appleWalletStatus(),
+      google: googleWalletStatus(acct?.email ?? null),
+    },
+    passes: res.passes.map((p) => summarizePass(p, res.stub.currentVersionId)),
+  };
+}
