@@ -3,6 +3,7 @@
 // generates nothing, and the next edit branches from the restored version because new versions take the selected one as parent.
 import type { ArtLayer, DesignVersion, Stub, VersionContext } from "../types";
 import { artUnavailable } from "./retention";
+import { sameStubSize, stubSizeLabel } from "../stub/sizes";
 
 /** A short, stable id for a version: a hash of what makes it what it is. Inline image data is hashed by its length and ends. */
 export function versionHash(v: DesignVersion): string {
@@ -21,7 +22,14 @@ export function contextOf(stub: Stub): VersionContext {
     material: stub.material,
     finish: stub.finish,
     keptFacts: stub.event.facts.filter((f) => f.kept).map((f) => f.label),
-    personal: { titleFont: p.titleFont, titleColor: p.titleColor, foilTitle: p.foilTitle, hiddenFields: [...p.hiddenFields], ...(p.note ? { note: p.note } : {}) },
+    personal: {
+      titleFont: p.titleFont,
+      titleColor: p.titleColor,
+      foilTitle: p.foilTitle,
+      hiddenFields: [...p.hiddenFields],
+      ...(p.note ? { note: p.note } : {}),
+      ...(p.stubSize ? { stubSize: p.stubSize } : {}),
+    },
   };
 }
 
@@ -87,6 +95,9 @@ function personalLines(a: VersionContext["personal"], b: VersionContext["persona
   const hideShown = a.hiddenFields.filter((h) => !b.hiddenFields.includes(h));
   if (hideAdded.length) out.push(`hidden: ${hideAdded.join(", ")}`);
   if (hideShown.length) out.push(`shown again: ${hideShown.join(", ")}`);
+  if (!sameStubSize(a.stubSize, b.stubSize)) {
+    out.push(`size ${a.stubSize ? stubSizeLabel(a.stubSize) : "edition default"} to ${b.stubSize ? stubSizeLabel(b.stubSize) : "edition default"}`);
+  }
   return out;
 }
 

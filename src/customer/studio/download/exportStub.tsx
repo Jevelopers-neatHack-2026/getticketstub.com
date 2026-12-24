@@ -16,6 +16,7 @@ import { domToBlob } from "modern-screenshot";
 import { currentVersion, type Stub } from "../types";
 import { StubView } from "../stub/StubView";
 import { EDITION_META } from "../stub/editions";
+import { CUSTOM_SIZE_POLICY, DIGITAL_EXPORT_DPI } from "../stub/sizes";
 import { planArtFetch } from "./artSource";
 import { checkFactFit } from "../facts/fitProof";
 
@@ -24,6 +25,29 @@ export type StubSide = "front" | "back";
 /** The `lg` stub's CSS width (StubView WIDTHS) times EXPORT_SCALE is the PNG's width. The stub is laid out at the on-screen size (its hairlines and stripe pitch are screen pixels) and drawn 3x. */
 const CSS_WIDTH = { portrait: 360, landscape: 560 } as const;
 export const EXPORT_SCALE = 3;
+
+/** Intended PNG export pixel dimensions and effective DPI for a stub's current size specification. */
+export function exportDimensionsForStub(stub: Stub): {
+  cssWidth: number;
+  scale: number;
+  widthPx: number | null;
+  heightPx: number | null;
+  dpi: number | null;
+} {
+  const meta = EDITION_META[currentVersion(stub)?.edition ?? "researched"];
+  const spec = stub.personal.stubSize;
+  const orientation = spec?.orientation ?? meta.orientation;
+  const cssWidth = CSS_WIDTH[orientation];
+  if (!spec) {
+    return { cssWidth, scale: EXPORT_SCALE, widthPx: null, heightPx: null, dpi: null };
+  }
+  const baseDpi = spec.widthIn < 3.6 ? 540 : DIGITAL_EXPORT_DPI;
+  const targetWidthPx = Math.min(CUSTOM_SIZE_POLICY.maxExportDimensionPx, Math.round(spec.widthIn * baseDpi));
+  const scale = targetWidthPx / cssWidth;
+  const widthPx = Math.round(cssWidth * scale);
+  const heightPx = Math.round((cssWidth * (spec.heightIn / spec.widthIn)) * scale);
+  return { cssWidth, scale, widthPx, heightPx, dpi: Math.round(widthPx / spec.widthIn) };
+}
 
 /** A failure with a catalog code (feedback-messages), so the screen can say it in words and a flow event can name it. */
 function coded(code: string, cause?: unknown): Error {
@@ -66,7 +90,6 @@ export async function renderStubPng(stub: Stub, side: StubSide = "front"): Promi
   if ((await checkFactFit(stub)).some((f) => f.state === "blocked")) throw coded("fact_layout_overflow");
   if (typeof document === "undefined") throw coded("unknown");
   const drawn = await inlineArt(stub);
-  const meta = EDITION_META[currentVersion(drawn)?.edition ?? "researched"];
 
   const host = document.createElement("div");
   host.setAttribute("aria-hidden", "true");
@@ -87,7 +110,8 @@ export async function renderStubPng(stub: Stub, side: StubSide = "front"): Promi
     await nextFrame();
     const rect = node.getBoundingClientRect();
     if (!rect.width || !rect.height) throw coded("unknown");
-    const options = { scale: EXPORT_SCALE, backgroundColor: null, type: "image/png", timeout: 15_000, style: { margin: "0" } } as const;
+    const exportSpec = exportDimensionsForStub(drawn);
+    const options = { scale: exportSpec.scale, backgroundColor: null, type: "image/png", timeout: 15_000, style: { margin: "0" } } as const;
     // The first pass after load can rasterise before the cloned art inside the SVG has been decoded (a cold Linux Chrome
     // produced a PNG with an empty art well), and WebKit paints foreignObject images and fonts on the second pass only.
     // So every browser takes a warm-up pass first: full size on WebKit, a cheap 1x one elsewhere. Its output is discarded.
@@ -96,7 +120,7 @@ export async function renderStubPng(stub: Stub, side: StubSide = "front"): Promi
     const blob = await domToBlob(node, options).catch((e) => {
       throw coded("unknown", e);
     });
-    if (!blob || blob.size < 1000 || Math.abs(rect.width - CSS_WIDTH[meta.orientation]) > 1) throw coded("unknown");
+    if (!blob || blob.size < 1000 || Math.abs(rect.width - exportSpec.cssWidth) > 1) throw coded("unknown");
     return blob;
   } finally {
     root.unmount();

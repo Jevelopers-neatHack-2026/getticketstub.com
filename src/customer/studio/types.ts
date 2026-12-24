@@ -101,12 +101,29 @@ export interface ArtLayer {
   unavailable?: boolean;
 }
 
+export type StubSizePresetId = "classic_5_5x2" | "expanded_5_5x2_75" | "long_8_5x2_75" | "stamp_2x3";
+export type StubOrientation = "landscape" | "portrait";
+export type StubPerforation = "none" | "stub-right" | "stub-bottom";
+
+/** Canonical physical/digital geometry selected for a stub, stored in personalization so DesignVersion stays art-only. */
+export interface StubSizeSpec {
+  kind: "preset" | "custom";
+  presetId?: StubSizePresetId;
+  /** Canonical finished trim width and height in inches (exact mm conversion: 25.4 mm/in). */
+  widthIn: number;
+  heightIn: number;
+  orientation: StubOrientation;
+  templateId: string;
+  templateRevision: string;
+  perforation?: StubPerforation;
+}
+
 /** The stub's settings when a version was made: lets two versions be compared in words (GT-06A). Absent on older versions. */
 export interface VersionContext {
   material: Material;
   finish: Finish;
   keptFacts: string[]; // labels of the facts kept on the stub
-  personal: { titleFont: number; titleColor: string; foilTitle: boolean; hiddenFields: string[]; note?: string };
+  personal: { titleFont: number; titleColor: string; foilTitle: boolean; hiddenFields: string[]; note?: string; stubSize?: StubSizeSpec };
 }
 
 /** DesignVersion: art changes only. Type, chips and material are personalization on the same version. */
@@ -128,6 +145,8 @@ export interface Personalization {
   friends: { name: string; seat?: string; claimed: boolean }[];
   /** Whose stub this is, when it was issued to a named guest (organizer runs, claimed stubs). Printed "Admit · name" on the front and back. A fan's own stub has none. */
   guestName?: string;
+  /** Selected size preset or bounded custom dimensions. Absent on legacy stubs until explicitly selected. */
+  stubSize?: StubSizeSpec;
 }
 
 export interface Stub {

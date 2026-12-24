@@ -1,7 +1,7 @@
 // Pure stub edits used by the studio editor. Every function returns a new Stub; callers persist with upsertStub.
 import { factKey, resolveFact } from "../facts/identity";
 import { EDITIONS, currentVersion } from "../types";
-import type { ArtLayer, DesignVersion, Edition, Finish, Material, Stub } from "../types";
+import type { ArtLayer, DesignVersion, Edition, Finish, Material, Stub, StubSizeSpec } from "../types";
 import { applyCorrection } from "../facts/corrections";
 import { isCoreFact, isFactIncluded } from "../facts/inclusion";
 import { contextOf, sameArt } from "../versions/versions";
@@ -116,6 +116,11 @@ export function swatchLabel(value: string): string {
 
 export function toggleFoil(stub: Stub): Stub {
   return { ...stub, personal: { ...stub.personal, foilTitle: !stub.personal.foilTitle } };
+}
+
+/** Set or clear the stub's selected physical/digital size specification without altering DesignVersion art history. */
+export function setStubSize(stub: Stub, stubSize: StubSizeSpec | undefined): Stub {
+  return { ...stub, personal: { ...stub.personal, stubSize } };
 }
 
 /** Holo is a screen effect on every stock now (see capabilities.ts); it is never printed, so no stock rules it out. */

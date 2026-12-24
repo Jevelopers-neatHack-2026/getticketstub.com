@@ -632,9 +632,12 @@ export function StubView({ stub, flipped = false, still, tilt = false, size = "m
 
   const Front = FRONTS[edition];
   const titleFont = meta.fontPairs[stub.personal.titleFont] ?? meta.fontPairs[0];
+  const stubSize = stub.personal.stubSize;
+  const orientation = stubSize?.orientation ?? meta.orientation;
+  const aspect = stubSize ? `${stubSize.widthIn} / ${stubSize.heightIn}` : ASPECT[edition];
   const vars = {
-    "--w": `${WIDTHS[meta.orientation][size]}px`,
-    "--aspect": ASPECT[edition],
+    "--w": `${WIDTHS[orientation][size]}px`,
+    "--aspect": aspect,
     "--paper": meta.paper,
     "--ink": meta.ink,
     "--accent": meta.accent,
@@ -663,12 +666,15 @@ export function StubView({ stub, flipped = false, still, tilt = false, size = "m
 
   return (
     <figure
-      className={cx(s.stub, s[edition], s[meta.orientation], flipped && !still && s.flipped, still && s.still, still === "back" && s.stillBack, className)}
+      className={cx(s.stub, s[edition], s[orientation], flipped && !still && s.flipped, still && s.still, still === "back" && s.stillBack, className)}
       style={vars}
       aria-label={label}
       aria-describedby={descId}
       data-edition={edition}
       data-size={size}
+      data-orientation={orientation}
+      data-template={stubSize?.templateId}
+      data-perforation={stubSize?.perforation && stubSize.perforation !== "none" ? stubSize.perforation : undefined}
       data-guest={stub.personal.guestName ? "" : undefined}
       onClick={onClick}
     >

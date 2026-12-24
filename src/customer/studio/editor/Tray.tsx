@@ -1,11 +1,14 @@
 "use client";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import type { Stub } from "../types";
 import { LeavesMark } from "@/customer/pages/ui";
-import { SandboxStrip, Stamp, Tag, Tags } from "@/customer/desk/Desk";
+import { PaperButton, SandboxStrip, Stamp, Tag, Tags } from "@/customer/desk/Desk";
 import { openCount } from "../facts/FactsReview";
 import { selectedSummary } from "../versions/versions";
+import { inspectStubSize } from "../stub/sizes";
 import { MaterialPicker, ctaVerb, totalLabel } from "./MaterialPicker";
+import { SizePicker } from "./SizePicker";
 import { TearStrip } from "./TearStrip";
 import { DownloadStub } from "../download/DownloadStub";
 import { flow } from "@/customer/flows/events";
@@ -24,15 +27,25 @@ interface Props {
 /** The paper tray under the stub, in order: stock, finish, the stamped main action, then the tear. */
 export function Tray({ stub, onChange, onTear, compact, onOpen }: Props) {
   const router = useRouter();
+  const [sizeOpen, setSizeOpen] = useState(false);
   const selected = selectedSummary(stub);
   const open = openCount(stub);
   const kept = stub.versions.filter((v) => !v.id.startsWith("preview-")).length;
+  const sizeInfo = inspectStubSize(stub);
   return (
     <section className={styles.tray} aria-label="Print your stub">
       <div className={styles.sandbox}>
         <SandboxStrip />
       </div>
-      {!compact && <MaterialPicker stub={stub} onChange={onChange} />}
+      {!compact && (
+        <>
+          <PaperButton type="button" block aria-expanded={sizeOpen} onClick={() => setSizeOpen((v) => !v)}>
+            {sizeInfo.spec ? `Size · ${sizeInfo.spec.widthIn} × ${sizeInfo.spec.heightIn} in` : "Size · Edition default"}
+          </PaperButton>
+          {sizeOpen ? <SizePicker stub={stub} onChange={onChange} /> : null}
+          <MaterialPicker stub={stub} onChange={onChange} />
+        </>
+      )}
       {onOpen && (
         <Tags label="Review your stub">
           <Tag count={open || undefined} countNote="to check" onClick={() => onOpen("facts")}>
