@@ -65,7 +65,7 @@ jobs:
           path: ${{ runner.temp }}/out
           retention-days: 90
       - name: Write agent instructions
-        run: entire graph init-agents --repo .
+        run: entire graph setup --repo .
       - name: Push init-agents output for review
         if: github.event_name == 'workflow_dispatch' && inputs.push_branch
         run: |
