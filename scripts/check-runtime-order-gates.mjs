@@ -196,7 +196,7 @@ try {
         const stale = material === "stale-digital", actualMaterial = stale ? "digital" : material;
         const item = { id: `cart-${material}`, stubId: ID, title: "Synthetic runtime gate", material: actualMaterial, finish: "matte",
           size: actualMaterial === "digital" ? "file" : actualMaterial === "framed" ? "framed" : "stamp", unitMinor: 900,
-          capabilityVersion: stale ? "synthetic-stale-version" : capability, seats: [], addedAt: "2026-10-12T00:00:00.000Z" };
+          capabilityVersion: stale ? "synthetic-stale-version" : capability, seats: [{ name: "You", claimed: true }], addedAt: "2026-10-12T00:00:00.000Z" };
         await page.eval(`localStorage.setItem('ticketstub.cart.v1', ${JSON.stringify(JSON.stringify([item]))});`);
         await page.goto(`${base}/cart`);
         const state = await controls(page, false);
