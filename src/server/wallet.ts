@@ -228,7 +228,19 @@ export async function revokeWalletPass(ctx: RequestContext, stubId: string, prov
   requireStorage();
   if (ctx.actor.kind !== "account") throw new HttpError(401, "unauthorized", "Sign in with an emailed link to do that.");
   requireCapability(ctx, "stub.read");
-  return getStorage().revokeWalletPass(ctx.tenant.id, stubId, provider, Date.now());
+  const storage = getStorage();
+  const now = Date.now();
+  const result = await storage.revokeWalletPass(ctx.tenant.id, stubId, provider, now);
+  if (result !== "missing") {
+    await storage.revokeWalletHandoffs(ctx.tenant.id, stubId, now, provider);
+  }
+  return result;
+}
+
+function targetPassRevoked(passes: { provider: WalletProvider; status: string }[], provider: WalletProvider | "any"): boolean {
+  return provider === "any"
+    ? passes.some((p) => p.status === "revoked")
+    : passes.some((p) => p.provider === provider && p.status === "revoked");
 }
 
 export async function createPhoneHandoff(
@@ -242,6 +254,10 @@ export async function createPhoneHandoff(
   const storage = getStorage();
   const stub = await storage.getWallStub(ctx.tenant.id, stubId);
   if (!stub) throw notFound();
+  const passes = await storage.listWalletPasses(ctx.tenant.id, stubId);
+  if (targetPassRevoked(passes, provider)) {
+    throw new HttpError(409, "wallet_revoked", "This pass record was revoked. Reissue the pass before sending it to a phone.");
+  }
   const token = newToken(18);
   const now = Date.now();
   const expiresAt = now + HANDOFF_TTL_MS;
@@ -264,6 +280,7 @@ export async function resolvePhoneHandoff(rawToken: string): Promise<{
     throw new HttpError(410, "expired", "This link has expired. Ask whoever sent it for a new one.");
   }
   if (res.status !== "active") throw notFound();
+  if (targetPassRevoked(res.passes, res.provider)) throw notFound();
   const acct = await storage.getAccount(res.tenant);
   return {
     stub: publicStub(res.stub),

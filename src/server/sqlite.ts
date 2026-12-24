@@ -833,7 +833,15 @@ export class SqliteStorage implements Storage {
     });
   }
 
-  async revokeWalletHandoffs(tenant: string, stubId: string, now: number): Promise<number> {
+  async revokeWalletHandoffs(tenant: string, stubId: string, now: number, provider?: WalletProvider): Promise<number> {
+    if (provider) {
+      return Number(
+        this.run(
+          "UPDATE wallet_handoffs SET revoked_at = ? WHERE tenant = ? AND stub_id = ? AND (provider = ? OR provider = 'any') AND revoked_at IS NULL",
+          now, tenant, stubId, provider,
+        ).changes,
+      );
+    }
     return Number(
       this.run(
         "UPDATE wallet_handoffs SET revoked_at = ? WHERE tenant = ? AND stub_id = ? AND revoked_at IS NULL",

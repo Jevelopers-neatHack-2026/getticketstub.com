@@ -93,8 +93,10 @@ export default function WalletClient({ id }: { id: string }) {
     }
   }, []);
 
+  const selectedPassRevoked = overview?.passes.some((p) => p.provider === provider && p.status === "revoked") ?? false;
+
   useEffect(() => {
-    if (!mounted || !stub || !overview?.signedIn) return;
+    if (!mounted || !stub || !overview?.signedIn || selectedPassRevoked) return;
     let alive = true;
     api
       .createWalletHandoff(stub.id, provider)
@@ -112,7 +114,7 @@ export default function WalletClient({ id }: { id: string }) {
     return () => {
       alive = false;
     };
-  }, [mounted, stub, overview?.signedIn, provider]);
+  }, [mounted, stub, overview?.signedIn, provider, selectedPassRevoked]);
 
   if (!mounted || stub === undefined) return <PageShell back={{ href: "/wall", label: "Wall" }}>{null}</PageShell>;
   if (stub === null) {
@@ -204,6 +206,8 @@ export default function WalletClient({ id }: { id: string }) {
     setRevokeNote(null);
     try {
       await api.revokeWalletPass(stub.id, provider);
+      setHandoff(null);
+      setHandoffError(null);
       setRevokeNote("Server pass record marked revoked. Copies already saved in Wallet stay on your device until you remove them there.");
       await refreshOverview(stub.id);
     } catch (err) {
@@ -408,7 +412,11 @@ export default function WalletClient({ id }: { id: string }) {
           <h2 id="phone-h" className={s.phoneTitle}>
             Send to your phone
           </h2>
-          {handoff ? (
+          {selectedPassRevoked ? (
+            <p className={ui.muted}>
+              Phone handoffs are blocked because this {providerLabel} pass record was revoked. Issue a new pass to enable phone handoffs again.
+            </p>
+          ) : handoff ? (
             <>
               <QrPlaceholder value={absoluteUrl(handoff.path)} caption="Opaque scoped phone handoff QR" />
               <p className={ui.muted}>

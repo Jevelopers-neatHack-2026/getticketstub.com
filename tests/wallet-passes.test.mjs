@@ -13,6 +13,7 @@ const signingKeys = await loadServerModule("src/server/signing-keys.ts");
 const sqliteMod = await loadServerModule("src/server/sqlite.ts");
 const approvalMod = await loadServerModule("src/server/approval.ts");
 const walletSvc = await loadServerModule("src/server/wallet.ts");
+const cryptoMod = await loadServerModule("src/server/crypto.ts");
 const { sanitizePath } = await loadServerModule("src/customer/analytics/routes.ts");
 
 function parseZipEntries(zipBuf) {
@@ -447,26 +448,61 @@ describe("wallet persistence, approval binding, reissue, revocation & phone hand
           assert.equal(third.pass.revisionId, "v2");
           assert.notEqual(apr1.approval.id, "");
 
-          // Revocation
+          // Opaque phone handoff while Google pass is active
+          const googleHandoff = await walletSvc.createPhoneHandoff(ownerCtx, stub.id, "google");
+          const anyHandoff = await walletSvc.createPhoneHandoff(ownerCtx, stub.id, "any");
+          const appleHandoff = await walletSvc.createPhoneHandoff(ownerCtx, stub.id, "apple");
+          assert.ok(googleHandoff.path.startsWith("/wallet/h/"));
+          assert.ok(!googleHandoff.path.includes(stub.id), "handoff URL must be opaque and not contain stubId");
+          assert.equal(sanitizePath(googleHandoff.path).template, "/wallet/h/:token");
+
+          const resolved = await walletSvc.resolvePhoneHandoff(googleHandoff.token);
+          assert.equal(resolved.stub.id, stub.id);
+          assert.equal(resolved.provider, "google");
+
+          // Revocation invalidates active target/'any' handoffs, blocks future handoffs for revoked provider,
+          // and keeps other non-revoked provider handoffs working.
           assert.equal(await walletSvc.revokeWalletPass(ownerCtx, stub.id, "google"), "revoked");
           assert.equal(await walletSvc.revokeWalletPass(ownerCtx, stub.id, "google"), "already");
           const overview = await walletSvc.getWalletOverview(ownerCtx, stub.id);
           assert.equal(overview.passes[0].status, "revoked");
 
-          // Opaque phone handoff without localStorage
-          const handoff = await walletSvc.createPhoneHandoff(ownerCtx, stub.id, "google");
-          assert.ok(handoff.path.startsWith("/wallet/h/"));
-          assert.ok(!handoff.path.includes(stub.id), "handoff URL must be opaque and not contain stubId");
-          assert.equal(sanitizePath(handoff.path).template, "/wallet/h/:token");
+          await assert.rejects(
+            () => walletSvc.resolvePhoneHandoff(googleHandoff.token),
+            (e) => e.status === 404 && e.code === "not_found",
+          );
+          await assert.rejects(
+            () => walletSvc.resolvePhoneHandoff(anyHandoff.token),
+            (e) => e.status === 404 && e.code === "not_found",
+          );
+          await assert.rejects(
+            () => walletSvc.createPhoneHandoff(ownerCtx, stub.id, "google"),
+            (e) => e.status === 409 && e.code === "wallet_revoked",
+          );
+          await assert.rejects(
+            () => walletSvc.createPhoneHandoff(ownerCtx, stub.id, "any"),
+            (e) => e.status === 409 && e.code === "wallet_revoked",
+          );
+          assert.equal((await walletSvc.resolvePhoneHandoff(appleHandoff.token)).provider, "apple");
 
-          const resolved = await walletSvc.resolvePhoneHandoff(handoff.token);
-          assert.equal(resolved.stub.id, stub.id);
-          assert.equal(resolved.provider, "google");
+          // Even an unrevoked handoff row in DB fails closed in resolvePhoneHandoff when the target pass is revoked.
+          db.prepare("INSERT INTO wallet_handoffs (token_hash, tenant, stub_id, provider, kind, created_at, expires_at, revoked_at) VALUES (?, ?, ?, 'google', 'phone', 1, ?, NULL)")
+            .run(cryptoMod.hashToken("strayGoogleTok123"), owner.id, stub.id, Date.now() + 60_000);
+          await assert.rejects(
+            () => walletSvc.resolvePhoneHandoff("strayGoogleTok123"),
+            (e) => e.status === 404 && e.code === "not_found",
+          );
 
-          // Expired & revoked handoff tokens fail cleanly
+          // Reissuing Google pass after revocation restores active handoffs for Google
+          const fourth = await walletSvc.issueWalletPass(ownerCtx, req, { stubId: stub.id, provider: "google" });
+          assert.equal(fourth.pass.status, "active");
+          const reissuedHandoff = await walletSvc.createPhoneHandoff(ownerCtx, stub.id, "google");
+          assert.equal((await walletSvc.resolvePhoneHandoff(reissuedHandoff.token)).provider, "google");
+
+          // Expired & malformed handoff tokens fail cleanly
           db.prepare("UPDATE wallet_handoffs SET expires_at = ?").run(Date.now() - 1000);
           await assert.rejects(
-            () => walletSvc.resolvePhoneHandoff(handoff.token),
+            () => walletSvc.resolvePhoneHandoff(appleHandoff.token),
             (e) => e.status === 410 && e.code === "expired",
           );
           await assert.rejects(

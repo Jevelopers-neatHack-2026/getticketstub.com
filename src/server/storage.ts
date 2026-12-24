@@ -375,5 +375,5 @@ export interface Storage {
     expiresAt: number,
   ): Promise<void>;
   getWalletHandoff(tokenHash: string, now: number): Promise<WalletHandoffResult>;
-  revokeWalletHandoffs(tenant: string, stubId: string, now: number): Promise<number>;
+  revokeWalletHandoffs(tenant: string, stubId: string, now: number, provider?: WalletProvider): Promise<number>;
 }
