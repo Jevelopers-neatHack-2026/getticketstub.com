@@ -1,18 +1,25 @@
-import { readStoredFile } from "@/server/files";
+import { FILE_NAME, readStoredFile } from "@/server/files";
 import { getRequestContext, requireCapability } from "@/server/context";
+import { getStorage, requireStorage } from "@/server/index";
 import { notFound, route } from "@/server/http";
 
-// Art files by content hash. The name is checked against a strict pattern before it touches the disk,
-// so there is no path to traverse. The bytes under a hash never change, hence the immutable cache.
+// Art files by content hash. Only strict content-hash filenames are served, and only to an owning
+// account/guest device or while referenced by an active share, public wall, or organizer claim.
 export const GET = route(async (req: Request, ctx: { params: Promise<{ name: string }> }) => {
-  requireCapability(await getRequestContext(req), "file.read");
-  const file = readStoredFile((await ctx.params).name);
+  requireStorage();
+  const rc = await getRequestContext(req);
+  requireCapability(rc, "file.read");
+  const name = (await ctx.params).name;
+  if (!FILE_NAME.test(name)) throw notFound();
+  const actorTenant = rc.actor.kind === "anonymous" ? null : rc.tenant.id;
+  if (!(await getStorage().canReadFile(name, actorTenant))) throw notFound();
+  const file = readStoredFile(name);
   if (!file) throw notFound();
   return new Response(new Uint8Array(file.bytes), {
     headers: {
       "content-type": file.type,
       "content-length": String(file.bytes.length),
-      "cache-control": "public, max-age=31536000, immutable",
+      "cache-control": "private, no-store",
       "x-content-type-options": "nosniff",
       "content-security-policy": "default-src 'none'; sandbox",
     },

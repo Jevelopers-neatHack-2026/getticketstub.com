@@ -26,7 +26,7 @@ signature HMAC-SHA256(key, base64url(header) + "." + base64url(payload))
 | `membershipRevision` | the account's counter. It rises when the email changes, on sign-out everywhere, and when staff status changes. |
 | `revoked` | true if the session behind it was revoked when issued |
 | `environment`, `mode` | `development`/`preview`/`live`, and `fixture`/`sandbox`/`live` |
-| `issuedAt`, `expiresAt` | ISO. The lifetime is 5 minutes. |
+| `issuedAt`, `expiresAt` | ISO. The lifetime is at most 5 minutes (`expiresAt > issuedAt` and `expiresAt - issuedAt <= 5m`); future `issuedAt` is refused. |
 
 `sid` is a non-secret reference to the session the context came from (null for guests). The issuer uses it to tell whether the session is still live.
 
@@ -38,7 +38,7 @@ signature HMAC-SHA256(key, base64url(header) + "." + base64url(payload))
 | Account, any role | the row above and `account.read` `account.email.change` `account.delete` `session.revoke` `wall.sync` `wall.publish` `order.read` `event.create` `claim.redeem` |
 | `owner` of a stub | `stub.read` `stub.write` `share.revoke` `gift.create`, and `stub.approve` and `order.authorize` for a signed-in account only (a guest device that owns a stub is refused) |
 | `captain` of an event | `event.read` `event.publish` `claims.read` |
-| `member`, `viewer` | `stub.read` on a stub, `event.read` on an event (modelled, never issued yet) |
+| `member`, `viewer` | none by default (unimplemented roles hold no grants until live membership verification exists) |
 | `staff` (account on `ADMIN_EMAILS`) | `admin.view`, and no project access |
 | `none` on a project | nothing beyond the first row |
 
@@ -92,7 +92,7 @@ What changes in `ctx`:
 | `issuer`, `audience` | `getticketstub.com`, and the host the token is for |
 | `capabilities` | the `/1` capabilities plus explicit `finance.*` grants. The role is informational. |
 
-Finance grants: `finance.read`, `finance.export`, `finance.command.budget_change`, `finance.command.expense_adjust`, `finance.command.reservation`, `finance.command.reconcile`, `finance.command.recovery`. An event captain holds read and export on that event. An event member (never issued yet) holds read. A stub owner, a guest and an ordinary account hold none. Staff hold every grant in the platform scope (a context with no project) and nothing on a project they do not hold.
+Finance grants: `finance.read`, `finance.export`, `finance.command.budget_change`, `finance.command.expense_adjust`, `finance.command.reservation`, `finance.command.reconcile`, `finance.command.recovery`. An event captain holds read and export on that event. Unimplemented `member`/`viewer` roles hold none. A stub owner, a guest and an ordinary account hold none. Staff hold read and export in the platform scope (a context with no project), require verified step-up (`staffStepUp: true`, fresh session within 15 minutes) for `finance.command.*`, and hold nothing on a project they do not own.
 
 | File in `v2/` | Expect |
 | --- | --- |

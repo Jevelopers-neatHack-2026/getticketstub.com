@@ -77,6 +77,7 @@ export interface TokenState {
 }
 
 export const TOKEN_TTL_MS = 5 * 60_000;
+export const STAFF_STEP_UP_TTL_MS = 15 * 60_000;
 const MAX_TOKEN_CHARS = 8192;
 const HEADER = { alg: "HS256", typ: "ticketstub.context" } as const;
 
@@ -113,7 +114,10 @@ function shapedCommon(v: Record<string, unknown>): boolean {
   if (!isObj(v.tenant) || !nonEmpty(v.tenant.id) || !oneOf(ROLES, v.role)) return false;
   if (!Array.isArray(v.capabilities) || !v.capabilities.every((c) => typeof c === "string")) return false;
   if (!Number.isInteger(v.membershipRevision) || typeof v.revoked !== "boolean") return false;
-  return typeof v.issuedAt === "string" && typeof v.expiresAt === "string" && !Number.isNaN(Date.parse(v.issuedAt)) && !Number.isNaN(Date.parse(v.expiresAt));
+  if (typeof v.issuedAt !== "string" || typeof v.expiresAt !== "string") return false;
+  const issued = Date.parse(v.issuedAt);
+  const expires = Date.parse(v.expiresAt);
+  return Number.isFinite(issued) && Number.isFinite(expires) && expires > issued && expires - issued <= TOKEN_TTL_MS;
 }
 
 function shapedV1(v: unknown): v is RequestContext {
@@ -162,6 +166,7 @@ export function tokenSessionRef(token: string): string | null {
  * revision (stale). The last two run only when `state` is given.
  */
 export function verifyWithKey(token: string, key: string | Buffer, now = Date.now(), state?: TokenState, opts?: VerifyOptions): VerifyResult {
+  if (typeof now !== "number" || !Number.isFinite(now)) return { ok: false, reason: "unknown" };
   if (typeof token !== "string" || token.length > MAX_TOKEN_CHARS) return { ok: false, reason: "unknown" };
   const parts = token.split(".");
   if (parts.length !== 3 || parts.some((p) => !/^[A-Za-z0-9_-]+$/.test(p))) return { ok: false, reason: "unknown" };
@@ -183,6 +188,7 @@ export function verifyWithKey(token: string, key: string | Buffer, now = Date.no
   if (raw.schema === CONTEXT_SCHEMA ? !shapedV1(raw) : !shapedV2(raw)) return { ok: false, reason: "unknown" };
   const ctx = raw as unknown as AnyContext;
   const v2 = ctx.schema === CONTEXT_SCHEMA_V2;
+  if (Date.parse(ctx.issuedAt) > now) return { ok: false, reason: "unknown" };
   if (Date.parse(ctx.expiresAt) <= now) return { ok: false, reason: "expired" };
   if (v2 && (typeof opts?.audience !== "string" || opts.audience === "" || ctx.audience !== opts.audience)) return { ok: false, reason: "wrong_audience" };
   if (ctx.revoked || state?.sessionLive === false || (v2 && state?.projectMember === false)) return { ok: false, reason: "revoked" };
@@ -202,10 +208,10 @@ const ACCOUNT_CAPS = [
   "account.read", "account.email.change", "account.delete", "session.revoke",
   "wall.sync", "wall.publish", "order.read", "event.create", "claim.redeem",
 ];
-/** Per project role. The same user holds different roles on different projects. */
+/** Per project role. Unimplemented member/viewer roles hold no grants until live membership verification exists. */
 const PROJECT_CAPS: Record<"stub" | "event", Partial<Record<Role, string[]>>> = {
-  stub: { owner: ["stub.read", "stub.write", "stub.approve", "order.authorize", "share.revoke", "gift.create"], member: ["stub.read"], viewer: ["stub.read"] },
-  event: { captain: ["event.read", "event.publish", "claims.read"], member: ["event.read"], viewer: ["event.read"] },
+  stub: { owner: ["stub.read", "stub.write", "stub.approve", "order.authorize", "share.revoke", "gift.create"] },
+  event: { captain: ["event.read", "event.publish", "claims.read"] },
 };
 /** Project capabilities only a signed-in account can hold: a guest device that owns a stub still can't approve it. */
 const ACCOUNT_ONLY_PROJECT_CAPS: readonly string[] = ["stub.approve", "order.authorize"];
@@ -234,22 +240,39 @@ const FINANCE_COMMANDS = FINANCE_CAPS.filter((c) => c.startsWith("finance.comman
 
 const FINANCE_PROJECT_CAPS: Record<"stub" | "event", Partial<Record<Role, string[]>>> = {
   stub: {}, // a personal stub has no finance surface
-  event: { captain: ["finance.read", "finance.export"], member: ["finance.read"], viewer: ["finance.read"] },
+  event: { captain: ["finance.read", "finance.export"] },
 };
-/** Platform scope (no project): staff read, export and command. The only holders of finance.command.* today. */
-const FINANCE_STAFF_CAPS: string[] = ["finance.read", "finance.export", ...FINANCE_COMMANDS];
+/** Platform scope (no project): staff read and export by default; finance.command.* requires explicit step-up verification. */
+const FINANCE_STAFF_CAPS: string[] = ["finance.read", "finance.export"];
+const FINANCE_STAFF_STEP_UP_CAPS: string[] = [...FINANCE_STAFF_CAPS, ...FINANCE_COMMANDS];
 
-export const CAPABILITY_MATRIX = { public: PUBLIC_CAPS, account: ACCOUNT_CAPS, project: PROJECT_CAPS, staff: STAFF_CAPS, finance: { project: FINANCE_PROJECT_CAPS, staff: FINANCE_STAFF_CAPS } } as const;
+export const CAPABILITY_MATRIX = {
+  public: PUBLIC_CAPS,
+  account: ACCOUNT_CAPS,
+  project: PROJECT_CAPS,
+  staff: STAFF_CAPS,
+  finance: { project: FINANCE_PROJECT_CAPS, staff: FINANCE_STAFF_CAPS, staffStepUp: FINANCE_STAFF_STEP_UP_CAPS },
+} as const;
 
 /** Finance grants for an actor holding `role` on the optional project, or `staff` on the platform scope. */
-export function financeCapsFor(actor: RequestContext["actor"]["kind"], role: Role, project: { kind: "stub" | "event" } | undefined, staff: boolean): string[] {
+export function financeCapsFor(
+  actor: RequestContext["actor"]["kind"],
+  role: Role,
+  project: { kind: "stub" | "event" } | undefined,
+  staff: boolean,
+  opts?: { staffStepUp?: boolean },
+): string[] {
   if (actor !== "account") return [];
   if (project) return [...(FINANCE_PROJECT_CAPS[project.kind][role] ?? [])];
-  return staff ? [...FINANCE_STAFF_CAPS] : [];
+  if (!staff) return [];
+  return opts?.staffStepUp === true ? [...FINANCE_STAFF_STEP_UP_CAPS] : [...FINANCE_STAFF_CAPS];
 }
 
-/** The /2 form of a /1 context: injective ids, three mode axes, finance grants. `staff` is the issuer's own staff decision. */
-export function toContextV2(ctx: RequestContext, extra: { staff: boolean; environment: Environment; economicMode: EconomicMode; evidenceMode: EvidenceMode; audience: string }): ContextV2 {
+/** The /2 form of a /1 context: injective ids, three mode axes, finance grants. `staff` and `staffStepUp` are the issuer's own decisions. */
+export function toContextV2(
+  ctx: RequestContext,
+  extra: { staff: boolean; staffStepUp?: boolean; environment: Environment; economicMode: EconomicMode; evidenceMode: EvidenceMode; audience: string },
+): ContextV2 {
   const id = ctx.actor.kind === "anonymous" ? "anonymous:0" : `${ctx.actor.kind}:${ctx.actor.id}`;
   return {
     schema: CONTEXT_SCHEMA_V2,
@@ -259,7 +282,7 @@ export function toContextV2(ctx: RequestContext, extra: { staff: boolean; enviro
     tenant: { id },
     ...(ctx.project ? { project: { id: ctx.project.id, kind: ctx.project.kind, ref: `${ctx.project.kind}:${ctx.project.id}` } } : {}),
     role: ctx.role,
-    capabilities: [...new Set([...ctx.capabilities, ...financeCapsFor(ctx.actor.kind, ctx.role, ctx.project, extra.staff)])].sort(),
+    capabilities: [...new Set([...ctx.capabilities, ...financeCapsFor(ctx.actor.kind, ctx.role, ctx.project, extra.staff, { staffStepUp: extra.staffStepUp })])].sort(),
     membershipRevision: ctx.membershipRevision,
     revoked: ctx.revoked,
     environment: extra.environment,

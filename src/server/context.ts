@@ -6,6 +6,7 @@ import {
   DEFAULT_AUDIENCE,
   CAPABILITY_MATRIX,
   capabilitiesFor,
+  STAFF_STEP_UP_TTL_MS,
   TOKEN_TTL_MS,
   signContext,
   toContextV2,
@@ -79,8 +80,10 @@ export const guestTenant = (device: string) => `guest:${hashToken(device).slice(
 const sessionRefs = new WeakMap<RequestContext, string>();
 /** The issuer's own staff decision for a context, for the /2 finance grants. Never serialized. */
 const staffFlags = new WeakMap<RequestContext, boolean>();
+/** Whether the staff session authenticated recently enough for finance.command.* step-up grants. */
+const stepUpFlags = new WeakMap<RequestContext, boolean>();
 
-type SessionState = { account: AccountState; sessionRef: string } | null;
+type SessionState = { account: AccountState; sessionRef: string; createdAt?: number } | null;
 function identityFor(cookieHeader: string | null, sess: SessionState): { actor: RequestContext["actor"]; tenant: string; staff: boolean } {
   if (sess) return { actor: { kind: "account", id: sess.account.id }, tenant: sess.account.id, staff: isStaffEmail(sess.account.email) };
   const device = readCookie(cookieHeader, DEVICE_COOKIE);
@@ -104,6 +107,8 @@ function contextFromState({ identity, sess, sessionCookie, project, validProject
   };
   if (sess) sessionRefs.set(ctx, sess.sessionRef);
   staffFlags.set(ctx, staff);
+  const stepUp = Boolean(sess && staff && typeof sess.createdAt === "number" && now >= sess.createdAt && now - sess.createdAt <= STAFF_STEP_UP_TTL_MS);
+  stepUpFlags.set(ctx, stepUp);
   return ctx;
 }
 
@@ -270,7 +275,12 @@ export function issueContextV2(ctx: RequestContext): { context: ContextV2; token
     if (e instanceof ModeMappingError) throw new HttpError(503, "context_unavailable", "Context tokens aren't set up on this server yet.");
     throw e;
   }
-  const context = toContextV2(ctx, { staff: staffFlags.get(ctx) ?? false, audience: contextAudience(), ...modes });
+  const context = toContextV2(ctx, {
+    staff: staffFlags.get(ctx) ?? false,
+    staffStepUp: stepUpFlags.get(ctx) ?? false,
+    audience: contextAudience(),
+    ...modes,
+  });
   return { context, token: signContext(context, key, sessionRefs.get(ctx) ?? null) };
 }
 
@@ -309,7 +319,17 @@ export async function verifyContextTokenLive(token: string, now = Date.now(), op
     }
     if (modes.environment !== v2.environment || modes.economicMode !== v2.economicMode || modes.evidenceMode !== v2.evidenceMode) return { ok: false, reason: "stale" };
   }
-  if (first.ctx.actor.kind !== "account") return first;
+  if (first.ctx.actor.kind !== "account") {
+    if (v2?.project) {
+      if (!storageAvailable()) return { ok: false, reason: "revoked" };
+      const holdsStub =
+        v2.project.kind === "stub" &&
+        first.ctx.actor.kind === "guest" &&
+        (await getStorage().ownsStub(first.ctx.tenant.id, v2.project.id));
+      return verifyContextToken(token, now, { projectMember: holdsStub && v2.role === "owner" }, opts);
+    }
+    return first;
+  }
   if (!storageAvailable()) return { ok: false, reason: "revoked" }; // no records to check against, so nothing account-bound can be honoured
   const storage = getStorage();
   const sid = tokenSessionRef(token);
@@ -319,9 +339,22 @@ export async function verifyContextTokenLive(token: string, now = Date.now(), op
     membershipRevision: acct ? (isStaffEmail(acct.email) === acct.isStaff ? acct.membershipRevision : await storage.syncStaff(acct.id, !acct.isStaff)) : -1,
     sessionLive: sid && acct ? await storage.isSessionLive(sid, now) : false,
   };
-  // Current membership of the selected project: a stub that is gone, an event with another captain, is a lost membership.
+  // Current membership of the selected project: only stub owners and event captains exist in storage today;
+  // unimplemented roles (member/viewer) and role/project mismatches never validate as live project members.
   if (v2?.project && acct) {
-    state.projectMember = v2.project.kind === "stub" ? await storage.ownsStub(acct.id, v2.project.id) : (await storage.getEventCaptain(v2.project.id)) === acct.id;
+    const expectedRole = v2.project.kind === "stub" ? "owner" : "captain";
+    const holdsProject =
+      v2.project.kind === "stub"
+        ? await storage.ownsStub(acct.id, v2.project.id)
+        : (await storage.getEventCaptain(v2.project.id)) === acct.id;
+    state.projectMember = v2.role === expectedRole && holdsProject;
+  }
+  if (v2 && v2.capabilities.some((c) => c.startsWith("finance.command."))) {
+    const createdAt = sid && acct && storage.getSessionCreatedAt ? await storage.getSessionCreatedAt(sid, now) : null;
+    const currentStaff = acct ? isStaffEmail(acct.email) : false;
+    if (!currentStaff || v2.project !== undefined || createdAt === null || now < createdAt || now - createdAt > STAFF_STEP_UP_TTL_MS) {
+      return { ok: false, reason: "revoked" };
+    }
   }
   return verifyContextToken(token, now, state, opts);
 }

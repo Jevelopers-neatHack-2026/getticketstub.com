@@ -232,13 +232,15 @@ export interface Storage {
   createSession(tokenHash: string, accountId: string, now: number, expiresAt: number): Promise<void>;
   getSessionAccount(tokenHash: string, now: number): Promise<Account | null>;
   deleteSession(tokenHash: string): Promise<void>;
-  /** The account behind a live session, with its membership revision and a non-secret reference to the session. Null when unknown, expired or signed out. */
-  getSessionState(tokenHash: string, now: number): Promise<{ account: AccountState; sessionRef: string } | null>;
+  /** The account behind a live session, with its membership revision, creation time and a non-secret reference to the session. Null when unknown, expired or signed out. */
+  getSessionState(tokenHash: string, now: number): Promise<{ account: AccountState; sessionRef: string; createdAt?: number } | null>;
   /** One current owner snapshot for the final synchronous creative send fence.
    * No cached context, Promise or borrowed transaction may stand in for this read. */
-  readCreativeDispatchState?(tokenHash: string, stubId: string, now: number): { account: AccountState; sessionRef: string; ownsStub: boolean } | null;
+  readCreativeDispatchState?(tokenHash: string, stubId: string, now: number): { account: AccountState; sessionRef: string; createdAt?: number; ownsStub: boolean } | null;
   /** True while the session behind a sessionRef still exists and has not expired. */
   isSessionLive(sessionRef: string, now: number): Promise<boolean>;
+  /** Creation time (epoch ms) of the live session behind a sessionRef, or null. */
+  getSessionCreatedAt?(sessionRef: string, now: number): Promise<number | null>;
   /** The current state of an account, or null once it is deleted. */
   getAccountState(accountId: string): Promise<AccountState | null>;
   /** Records whether the account is on the staff list now. A change bumps membershipRevision. Returns the current revision. */
@@ -274,6 +276,10 @@ export interface Storage {
   getShare(token: string): Promise<Stub | null>;
   /** Deletes the share of one stub, so its token stops resolving. The next share mints a new token. True when one existed. */
   revokeShare(ownerKey: string, stubId: string): Promise<boolean>;
+  /** Revokes the share and returns any stored art file names that are no longer referenced anywhere. */
+  revokeShareWithOrphans?(ownerKey: string, stubId: string): Promise<{ revoked: boolean; orphanFiles: string[] }>;
+  /** True when the caller owns a record referencing `/api/files/<name>` or an active share/public-wall/claim exposes it. */
+  canReadFile(name: string, actorTenantId: string | null): Promise<boolean>;
   // gifts: only the token hash is stored. The message is never part of a share.
   /** Stores a gift for a stub this owner has shared. Returns the share token, or null when that share does not exist. */
   createGift(ownerKey: string, stubId: string, tokenHash: string, to: string, message: string, now: number): Promise<string | null>;

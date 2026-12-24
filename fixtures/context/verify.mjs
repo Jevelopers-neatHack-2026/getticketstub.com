@@ -16,6 +16,7 @@ import { isDeepStrictEqual } from "node:util";
 
 const SCHEMA_V1 = "ticketstub.context/1";
 const SCHEMA_V2 = "ticketstub.context/2";
+const TOKEN_TTL_MS = 5 * 60_000;
 const ROLES = ["owner", "captain", "member", "viewer", "staff", "none"];
 const ENVIRONMENTS = ["development", "preview", "live"];
 const MODES_V1 = ["fixture", "sandbox", "live"];
@@ -43,7 +44,10 @@ function shapedCommon(c) {
   if (!isObj(c.tenant) || !nonEmpty(c.tenant.id) || !oneOf(ROLES, c.role)) return false;
   if (!Array.isArray(c.capabilities) || !c.capabilities.every((x) => typeof x === "string")) return false;
   if (!Number.isInteger(c.membershipRevision) || typeof c.revoked !== "boolean") return false;
-  return typeof c.issuedAt === "string" && typeof c.expiresAt === "string" && !Number.isNaN(Date.parse(c.issuedAt)) && !Number.isNaN(Date.parse(c.expiresAt));
+  if (typeof c.issuedAt !== "string" || typeof c.expiresAt !== "string") return false;
+  const issued = Date.parse(c.issuedAt);
+  const expires = Date.parse(c.expiresAt);
+  return Number.isFinite(issued) && Number.isFinite(expires) && expires > issued && expires - issued <= TOKEN_TTL_MS;
 }
 
 function shapedV1(c) {
@@ -71,6 +75,7 @@ function shapedV2(c) {
 }
 
 export function verifyContext(token, key, { now = Date.now(), state, audience } = {}) {
+  if (typeof now !== "number" || !Number.isFinite(now)) return { ok: false, reason: "unknown" };
   if (typeof token !== "string" || token.length > 8192) return { ok: false, reason: "unknown" };
   const parts = token.split(".");
   if (parts.length !== 3 || parts.some((p) => !/^[A-Za-z0-9_-]+$/.test(p))) return { ok: false, reason: "unknown" };
@@ -90,6 +95,7 @@ export function verifyContext(token, key, { now = Date.now(), state, audience } 
   if (c.schema !== SCHEMA_V1 && c.schema !== SCHEMA_V2) return { ok: false, reason: "unsupported_version" };
   if (c.schema === SCHEMA_V1 ? !shapedV1(c) : !shapedV2(c)) return { ok: false, reason: "unknown" };
   const v2 = c.schema === SCHEMA_V2;
+  if (Date.parse(c.issuedAt) > now) return { ok: false, reason: "unknown" };
   if (Date.parse(c.expiresAt) <= now) return { ok: false, reason: "expired" };
   if (v2 && (typeof audience !== "string" || audience === "" || c.audience !== audience)) return { ok: false, reason: "wrong_audience" };
   if (c.revoked || state?.sessionLive === false || (v2 && state?.projectMember === false)) return { ok: false, reason: "revoked" };

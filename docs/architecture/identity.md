@@ -61,7 +61,7 @@ The application capabilities below repeat `CAPABILITY_MATRIX`, as does [the cont
 | Signed-in account, any role | The public capabilities plus `account.read`, `account.email.change`, `account.delete`, `session.revoke`, `wall.sync`, `wall.publish`, `order.read`, `event.create`, `claim.redeem` |
 | Owner of the selected stub | `stub.read`, `stub.write`, `share.revoke`, `gift.create`; `stub.approve` and `order.authorize` additionally require a signed-in account, even when a guest device owns the stub |
 | Captain of the selected event | `event.read`, `event.publish`, `claims.read` |
-| Member or viewer of the selected project | `stub.read` for a stub or `event.read` for an event; these roles are modelled and fixture-tested but are not currently assigned by an invitation flow |
+| Member or viewer of the selected project | No capabilities granted by default; these roles are not assigned by an invitation flow and require live membership verification before grants are issued |
 | Staff account on `ADMIN_EMAILS` | `admin.view` in addition to ordinary account capabilities; staff status itself grants no access to another account's project |
 | No role on the selected project | No project capability; public and ordinary account capabilities still follow the actor's identity |
 
@@ -141,7 +141,7 @@ Stubs are private until explicitly shared. `publicStub` in `src/server/project.t
 
 Share links are unlisted and do not expire by default. The owner can revoke a stub share, making its old token return not-found. Public-wall visibility can be disabled and its token rotated. Gift links are separate, unlisted capabilities; revoking the gift deletes its message. `GET /api/gift/[token]` records the first open (except when the owner reads it), so this GET has a write side effect. `GET /api/health` can also write/read a scratch table during its first storage probe. Do not assume every GET handler is strictly read-only.
 
-Artwork files are content-addressed and can be served publicly by hash with long-lived immutable caching. Stopping a share does not invalidate an already-issued hash URL or remove a cached copy. The file endpoint is not an account-private download API. Retention and public projection details belong in the [HTTP API reference](../api/HTTP-API.md) and current [architecture boundaries](boundaries.md).
+Artwork files are content-addressed and served only to an owning account/guest session or while referenced by an active share, active public wall (torn stubs only), or organizer claim preview, with `cache-control: private, no-store`. Stopping a share denies unauthenticated direct `/api/files/[name]` reads for private wall art and unlinks unreferenced share files from disk. Retention and public projection details belong in the [HTTP API reference](../api/HTTP-API.md) and current [architecture boundaries](boundaries.md).
 
 ## Known limitations
 

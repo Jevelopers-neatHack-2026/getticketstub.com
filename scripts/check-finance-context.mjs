@@ -175,30 +175,59 @@ async function main() {
     if (!(server.status === 401 && server.json?.reason === "unsupported_version" && offline.ok === false && offline.reason === "unsupported_version")) schemaBad.push(`${name}: server ${server.status} ${server.json?.reason}, offline ${offline.reason}`);
   }
   check("parity: a wrong-typed schema (array, object, null, number, boolean; /1 and /2) is unsupported_version from the server and from verify.mjs", schemaBad.length === 0, schemaBad.join(" | "));
-  // GT-V2-FIN-002: the length boundary through the port. An account token needs a live session, so the same prefixed
-  // lengths are carried by a guest (6-character prefix, same total length) under the server's own modes. The server
-  // verifies all of them; the adapter then accepts exactly the ones that fit Finance's 128.
+  // GT-V2-FIN-002: the length boundary through the port. Actor lengths are carried by a projectless guest;
+  // project lengths are issued by the server for real shared stubs held by a guest device (guest project membership is verified live).
+  const bg = client();
   const boundaryBad = [];
   for (const [name, , bctx, tooLong] of BOUNDARY) {
-    const gid = bctx.actor.id.length > 40 ? `guest:${"a".repeat(Math.min(bctx.actor.id.length - 6, 128))}` : "guest:fxboundary0000001";
-    const g = {
-      ...bctx,
-      actor: { kind: "guest", id: gid },
-      tenant: { id: gid },
-      role: "none",
-      capabilities: bctx.capabilities.filter((c) => !c.startsWith("finance.")),
-      environment: "preview",
-      economicMode: "none",
-      evidenceMode: "synthetic",
-      issuedAt: new Date(Date.now()).toISOString(),
-      expiresAt: new Date(Date.now() + 300_000).toISOString(),
-    };
-    const server = await verify(signContext(g, SECRET, null));
+    let token;
+    let projectLen = 0;
+    let actorLen = 0;
+    if (bctx.actor.id.length > 40) {
+      const gid = `guest:${"a".repeat(Math.min(bctx.actor.id.length - 6, 128))}`;
+      const g = {
+        ...bctx,
+        actor: { kind: "guest", id: gid },
+        tenant: { id: gid },
+        role: "none",
+        capabilities: bctx.capabilities.filter((c) => !c.startsWith("finance.")),
+        environment: "preview",
+        economicMode: "none",
+        evidenceMode: "synthetic",
+        issuedAt: new Date(Date.now()).toISOString(),
+        expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      };
+      delete g.project;
+      actorLen = gid.length;
+      token = signContext(g, SECRET, null);
+    } else {
+      const stubId = "a".repeat(Math.min(bctx.project.ref.length - "stub:".length, 128));
+      await bg.api("POST", "/api/share", { stub: stub(stubId, "Boundary") });
+      const issued = await ctx2(bg, `stub:${stubId}`);
+      projectLen = issued.json?.context?.project?.ref?.length ?? 0;
+      actorLen = issued.json?.context?.actor?.id?.length ?? 0;
+      token = issued.json?.token;
+    }
+    const server = await verify(token);
     const r = server.json?.ok ? toFinanceScope(server.json.context) : undefined;
-    const fits = g.actor.id.length <= 128 && (g.project?.ref.length ?? 0) <= 128;
+    const fits = actorLen <= 128 && projectLen <= 128;
     if (!(server.status === 200 && r && r.ok === fits && r.ok === !tooLong && (r.ok ? r.scope.actorId.length <= 128 && r.scope.projectId.length <= 128 : r.reason === "identifier_too_long" && !("scope" in r)))) boundaryBad.push(`${name}: ${server.status} ${JSON.stringify(r)}`);
   }
   check(`boundary: ${BOUNDARY.length} prefixed-id lengths (128, 129, 128 raw; actor and project) verify through the port, and the adapter accepts exactly the ones that fit`, boundaryBad.length === 0, boundaryBad.join(" | "));
+  const unownedGuestTok = signContext({
+    ...v2Base(),
+    actor: { kind: "guest", id: "guest:fxboundary0000001" },
+    tenant: { id: "guest:fxboundary0000001" },
+    role: "owner",
+    capabilities: v2Base().capabilities.filter((c) => !c.startsWith("finance.")),
+    environment: "preview",
+    economicMode: "none",
+    evidenceMode: "synthetic",
+    issuedAt: new Date(Date.now()).toISOString(),
+    expiresAt: new Date(Date.now() + 300_000).toISOString(),
+  }, SECRET, null);
+  const unownedGuestRes = await verify(unownedGuestTok);
+  check("membership: a guest /2 project token without live ownership is revoked", unownedGuestRes.status === 401 && unownedGuestRes.json?.reason === "revoked");
   const now = Date.now();
   const fresh = (over) => ({ ...v2Base(), issuedAt: new Date(now).toISOString(), expiresAt: new Date(now + 300_000).toISOString(), ...over });
   const other = [
