@@ -30,6 +30,7 @@ export function contextOf(stub: Stub): VersionContext {
       ...(p.note ? { note: p.note } : {}),
       ...(p.stubSize ? { stubSize: p.stubSize } : {}),
       ...(p.typography ? { typography: p.typography } : {}),
+      ...(p.assetOverlay ? { assetOverlay: p.assetOverlay } : {}),
     },
   };
 }
@@ -45,6 +46,7 @@ export function artLabel(a: ArtLayer): { text: string; sample: boolean } {
       ? { text: "Your photo, image not kept on this device (sample shown)", sample: true }
       : { text: "Generated art, image not kept on this device (sample shown)", sample: true };
   }
+  if (a.vibe === "own-asset" || a.provenance === "customer") return { text: "Your uploaded artwork (preserved)", sample: false };
   if (a.vibe === "photo") return { text: "Your photo", sample: false };
   if (a.kind === "procedural") return { text: "Procedural art (sample)", sample: true };
   if (a.provenance === "live") return { text: "Generated art", sample: false };
@@ -101,6 +103,9 @@ function personalLines(a: VersionContext["personal"], b: VersionContext["persona
   }
   if (JSON.stringify(a.typography ?? null) !== JSON.stringify(b.typography ?? null)) {
     out.push("per-field typography updated");
+  }
+  if (JSON.stringify(a.assetOverlay ?? null) !== JSON.stringify(b.assetOverlay ?? null)) {
+    out.push("uploaded asset placement updated");
   }
   return out;
 }

@@ -1,7 +1,7 @@
 "use client";
 // Organizer mode: a locked design that attendees claim within, plus a client-side CSV guest list parser.
 import { NEATHACK, newStub } from "@/customer/studio/fixtures";
-import type { Edition, EventData, Stub, TypographyField, TypographySettings } from "@/customer/studio/types";
+import type { Edition, EventData, OwnAssetPlacement, OwnAssetRecord, Stub, TypographyField, TypographySettings } from "@/customer/studio/types";
 import { CURATED_FONT_CATALOG_VERSION } from "@/customer/studio/stub/fonts";
 import { flow } from "@/customer/flows/events";
 
@@ -17,6 +17,9 @@ export interface OrganizerDesign {
   locks: { logo: boolean; title: boolean; typographyFields?: TypographyField[] };
   /** Organizer-chosen font families & pt sizes reused across the guest batch while preserving guest text. */
   typography?: TypographySettings;
+  /** Organizer-uploaded assets reused consistently across every guest stub in the batch (#70). */
+  ownAssets?: OwnAssetRecord[];
+  assetOverlay?: OwnAssetPlacement;
 }
 
 export function defaultDesign(): OrganizerDesign {
@@ -55,6 +58,27 @@ export function designStub(d: OrganizerDesign, opts: { id?: string; name?: strin
         ...(lockedSet.size ? { lockedFields: [...lockedSet] } : {}),
       },
     };
+  }
+  if (d.ownAssets?.length) st.ownAssets = d.ownAssets.map((a) => ({ ...a }));
+  if (d.assetOverlay) {
+    st.personal = { ...st.personal, assetOverlay: { ...d.assetOverlay, crop: { ...d.assetOverlay.crop } } };
+  }
+  if (d.assetOverlay?.role === "artwork") {
+    const asset = d.ownAssets?.find((a) => a.id === d.assetOverlay?.assetId && a.status === "active");
+    if (asset) {
+      st.versions = st.versions.map((v) => ({
+        ...v,
+        art: {
+          kind: "image",
+          src: asset.src,
+          seed: v.art.seed,
+          vibe: "own-asset",
+          provenance: "customer",
+          assetId: asset.id,
+          assetVersion: asset.version,
+        },
+      }));
+    }
   }
   if (opts.name) st.personal = { ...st.personal, friends: [{ name: opts.name, seat: opts.seat, claimed: true }] };
   return st;

@@ -15,6 +15,7 @@ import { FactsReview, openCount } from "../facts/FactsReview";
 import { VersionsPanel } from "../versions/VersionsPanel";
 import { MaterialPicker } from "./MaterialPicker";
 import { SizePicker } from "./SizePicker";
+import { OwnAssetPanel } from "./OwnAssetPanel";
 import { Memories } from "./Memories";
 import { inspectStubSize } from "../stub/sizes";
 import styles from "./Inspector.module.css";
@@ -209,6 +210,14 @@ export function Inspector({ stub, selected: sel, onChange, onToggleFact, onDesel
         defaultOpen={false}
       >
         <SizePicker stub={stub} onChange={onChange} />
+      </DeskPanel>
+
+      <DeskPanel
+        title="Own assets"
+        meta={<span className={`${styles.num} ${styles.plain}`}>{(stub.ownAssets ?? []).filter((a) => a.status === "active").length} active</span>}
+        defaultOpen={false}
+      >
+        <OwnAssetPanel stub={stub} onChange={onChange} scope="personal_stub" />
       </DeskPanel>
 
       <DeskPanel title="Material & finish" meta={<span className={styles.num}>{stub.material} · {stub.finish}</span>}>

@@ -1,6 +1,7 @@
 import "server-only";
+import { ASSET_POLICY, clampPlacement } from "@/customer/studio/assets/assets";
 import { validateTypographySettings } from "@/customer/studio/stub/fonts";
-import type { Stub } from "@/customer/studio/types";
+import type { OwnAssetPlacement, OwnAssetRecord, Stub } from "@/customer/studio/types";
 import { externalizeArt } from "./files";
 import { isDisposableEmail } from "./disposable";
 import { HttpError, isObject } from "./http";
@@ -63,6 +64,53 @@ function parseStub(v: unknown, now: number): Stub {
     const checked = validateTypographySettings(personal.typography, stub);
     if (!checked.ok) throw bad(checked.message);
     stub.personal = { ...stub.personal, typography: checked.typography };
+  }
+  if (stub.ownAssets !== undefined) {
+    if (!Array.isArray(stub.ownAssets) || stub.ownAssets.length > 50) throw bad("Own assets list is invalid or too large.");
+    const sanitizedAssets: OwnAssetRecord[] = [];
+    for (const rawAsset of stub.ownAssets) {
+      if (!isObject(rawAsset) || typeof rawAsset.id !== "string" || typeof rawAsset.src !== "string") {
+        throw bad("An uploaded asset record is incomplete.");
+      }
+      if (typeof rawAsset.mime !== "string" || !(ASSET_POLICY.allowedMimes as readonly string[]).includes(rawAsset.mime)) {
+        throw bad("Only PNG, JPEG, and WebP uploaded assets are permitted.");
+      }
+      if (typeof rawAsset.bytes === "number" && rawAsset.bytes > ASSET_POLICY.maxBytes) {
+        throw new HttpError(413, "too_large", "An uploaded asset exceeds the 6 MB limit.");
+      }
+      if (
+        typeof rawAsset.width !== "number" ||
+        typeof rawAsset.height !== "number" ||
+        rawAsset.width < ASSET_POLICY.minWidthPx ||
+        rawAsset.height < ASSET_POLICY.minHeightPx ||
+        rawAsset.width > ASSET_POLICY.maxWidthPx ||
+        rawAsset.height > ASSET_POLICY.maxHeightPx
+      ) {
+        throw bad("Uploaded asset dimensions are outside supported bounds (64–4096 px).");
+      }
+      sanitizedAssets.push({
+        ...(rawAsset as unknown as OwnAssetRecord),
+        origin: "user_provided",
+        name: String(rawAsset.name ?? "asset").slice(0, 120),
+      });
+    }
+    stub.ownAssets = sanitizedAssets;
+  }
+  if (stub.personal.assetOverlay !== undefined) {
+    const ov = stub.personal.assetOverlay as unknown;
+    if (!isObject(ov) || typeof ov.assetId !== "string" || (ov.role !== "artwork" && ov.role !== "background" && ov.role !== "overlay")) {
+      throw bad("Asset placement settings are not valid.");
+    }
+    stub.personal = {
+      ...stub.personal,
+      assetOverlay: clampPlacement({
+        ...(ov as unknown as OwnAssetPlacement),
+        assetId: ov.assetId,
+        assetVersion: typeof ov.assetVersion === "number" ? ov.assetVersion : 1,
+        assetHash: typeof ov.assetHash === "string" ? ov.assetHash : "",
+        role: ov.role,
+      }),
+    };
   }
   return stub;
 }

@@ -225,9 +225,73 @@ function Facts({ c, className, sep = " · ", upper }: { c: Ctx; className?: stri
 /* ------------------------------------------------------------------ */
 /* art                                                                 */
 
-function ArtLayers({ art, edition }: { art: ArtLayer; edition: Edition }) {
+function OwnAssetLayer({ c, layer }: { c: Ctx; layer: "background" | "overlay" }) {
+  const placement = c.stub.personal.assetOverlay;
+  if (!placement || placement.role !== layer) return null;
+  const asset = c.stub.ownAssets?.find((a) => a.id === placement.assetId);
+  if (!asset || asset.status !== "active" || !asset.src) return null;
+
+  const objectFit = placement.crop.mode === "contain" ? "contain" : "cover";
+  const objectPosition = `${placement.crop.x}% ${placement.crop.y}%`;
+  const zoom = placement.crop.zoom / 100;
+
+  if (layer === "background") {
+    return (
+      <div className={s.ownBg} data-own-asset={asset.id} data-own-role="background" aria-hidden="true">
+        <img
+          src={asset.src}
+          alt=""
+          className={s.ownBgImg}
+          style={{
+            objectFit,
+            objectPosition,
+            transform: `translate(${(placement.xPct - 50) * 0.4}%, ${(placement.yPct - 50) * 0.4}%) scale(${(placement.scalePct / 100) * zoom})`,
+          }}
+          draggable={false}
+          decoding="sync"
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={s.ownOverlay}
+      data-own-asset={asset.id}
+      data-own-role="overlay"
+      style={{
+        left: `${placement.xPct}%`,
+        top: `${placement.yPct}%`,
+        width: `${placement.scalePct}%`,
+      }}
+    >
+      <img
+        src={asset.src}
+        alt={asset.name}
+        className={s.ownOverlayImg}
+        style={{
+          objectFit,
+          objectPosition,
+          transform: zoom !== 1 ? `scale(${zoom})` : undefined,
+        }}
+        draggable={false}
+        decoding="sync"
+      />
+    </div>
+  );
+}
+
+function ArtLayers({ art, edition, overlay }: { art: ArtLayer; edition: Edition; overlay?: Stub["personal"]["assetOverlay"] }) {
   if (art.kind === "image" && art.src) {
-    const img = <img className={s.artImg} src={art.src} alt="" draggable={false} decoding="sync" />;
+    const match = overlay && overlay.role === "artwork" && (!art.assetId || art.assetId === overlay.assetId);
+    const imgStyle: CSSProperties | undefined = match
+      ? {
+          objectFit: overlay.crop.mode === "contain" ? "contain" : "cover",
+          objectPosition: `${overlay.crop.x}% ${overlay.crop.y}%`,
+          transform: `scale(${overlay.crop.zoom / 100})`,
+        }
+      : undefined;
+    const img = <img className={s.artImg} src={art.src} style={imgStyle} alt="" draggable={false} decoding="sync" />;
     if (edition === "risograph")
       return (
         <>
@@ -254,7 +318,7 @@ function ArtBox({ c }: { c: Ctx }) {
   return (
     <div className={s.artBox}>
       <div className={s.artInner}>
-        <ArtLayers art={art} edition={c.edition} />
+        <ArtLayers art={art} edition={c.edition} overlay={c.stub.personal.assetOverlay} />
       </div>
       {c.onSelect && (
         <button
@@ -706,7 +770,9 @@ export function StubView({ stub, flipped = false, still, tilt = false, size = "m
         <div className={s.flipper}>
           <div className={cx(s.face, s.front)} aria-hidden={flipped || undefined}>
             <div className={s.paper} />
+            <OwnAssetLayer c={c} layer="background" />
             <Front c={c} />
+            <OwnAssetLayer c={c} layer="overlay" />
             <div className={s.grain} aria-hidden="true">
               {still && <GrainNoise />}
             </div>

@@ -110,9 +110,10 @@ export const hashJson = (v: unknown): string => sha256Hex(canonicalJson(v));
 // timestamps are not bound (they do not change the printed stub), so editing them does not stale an approval.
 export interface BindableStub {
   event: { type?: string; title?: string; subtitle?: string; venue?: string; city?: string; dateISO?: string; seat?: string; facts?: { clientEntityKey?: string; id: string; label: string; value: string; source: string; provenance: string; kept?: boolean }[] };
-  versions: { id: string; edition: string; art: { kind: string; seed?: number; src?: string; vibe?: string } }[];
+  versions: { id: string; edition: string; art: { kind: string; seed?: number; src?: string; vibe?: string; assetId?: string; assetVersion?: number } }[];
   currentVersionId: string;
-  personal: { titleFont: number; titleColor: string; foilTitle: boolean; hiddenFields: string[]; note?: string; guestName?: string; stubSize?: unknown; typography?: unknown };
+  personal: { titleFont: number; titleColor: string; foilTitle: boolean; hiddenFields: string[]; note?: string; guestName?: string; stubSize?: unknown; typography?: unknown; assetOverlay?: unknown };
+  ownAssets?: { id: string; version: number; assetHash: string; status: string }[];
   material: string;
   finish: string;
 }
@@ -121,7 +122,7 @@ export const HEX64 = /^[a-f0-9]{64}$/;
 
 /** The reference hash for art we hold no bytes of: a procedural seed, or an image url. */
 export function artRefHash(art: BindableStub["versions"][number]["art"]): string {
-  return hashJson({ kind: art.kind, seed: art.seed, src: art.src, vibe: art.vibe });
+  return hashJson({ kind: art.kind, seed: art.seed, src: art.src, vibe: art.vibe, ...(art.assetId ? { assetId: art.assetId, assetVersion: art.assetVersion } : {}) });
 }
 
 /**
@@ -173,6 +174,14 @@ export function bindStub(stub: BindableStub, size: string, art: { hash: string; 
         guestName: p.guestName,
         stubSize: p.stubSize,
         ...(p.typography !== undefined ? { typography: p.typography } : {}),
+        ...(p.assetOverlay !== undefined ? { assetOverlay: p.assetOverlay } : {}),
+        ...(stub.ownAssets?.length
+          ? {
+              ownAssets: stub.ownAssets
+                .map((a) => ({ id: a.id, version: a.version, assetHash: a.assetHash, status: a.status }))
+                .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
+            }
+          : {}),
       },
     }),
   };

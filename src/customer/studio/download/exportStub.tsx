@@ -18,6 +18,7 @@ import { StubView } from "../stub/StubView";
 import { EDITION_META } from "../stub/editions";
 import { CUSTOM_SIZE_POLICY, DIGITAL_EXPORT_DPI } from "../stub/sizes";
 import { planArtFetch } from "./artSource";
+import { validateOwnAssetsForOutput } from "../assets/assets";
 import { checkFactFit, checkTypographyFit } from "../facts/fitProof";
 
 export type StubSide = "front" | "back";
@@ -56,31 +57,48 @@ function coded(code: string, cause?: unknown): Error {
 
 const nextFrame = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
 
-/** The art as a data URL, so nothing is fetched or tainted while drawing. Cross-origin art that doesn't allow CORS can't be exported. */
-async function inlineArt(stub: Stub): Promise<Stub> {
-  const version = currentVersion(stub);
-  const art = version?.art;
-  if (!art || art.kind !== "image" || !art.src) return stub;
-  // Only data:, our own /api/art and https pictures are fetched; anything else keeps the procedural art (no request at all).
-  const plan = planArtFetch(art.src, location.href);
-  if (!plan.fetch) return stub;
+async function inlineUrl(srcUrl: string): Promise<string | null> {
+  const plan = planArtFetch(srcUrl, location.href);
+  if (!plan.fetch) return null;
   let res: Response;
   try {
-    res = await fetch(art.src, { mode: "cors", credentials: plan.credentials });
+    res = await fetch(srcUrl, { mode: "cors", credentials: plan.credentials });
   } catch (e) {
-    // a cross-origin picture without CORS headers throws here exactly like being offline; tell them apart
-    throw coded(new URL(art.src, location.href).origin === location.origin ? "network" : "bad_image", e);
+    throw coded(new URL(srcUrl, location.href).origin === location.origin ? "network" : "bad_image", e);
   }
   if (!res.ok) throw coded(res.status === 404 ? "not_found" : "unavailable");
   const blob = await res.blob();
   if (!blob.type.startsWith("image/")) throw coded("bad_image");
-  const src = await new Promise<string>((resolve, reject) => {
+  return await new Promise<string>((resolve, reject) => {
     const r = new FileReader();
     r.onerror = () => reject(coded("bad_image"));
     r.onload = () => resolve(String(r.result));
     r.readAsDataURL(blob);
   });
-  return { ...stub, versions: stub.versions.map((v) => (v.id === version.id ? { ...v, art: { ...v.art, src } } : v)) };
+}
+
+/** The art as a data URL, so nothing is fetched or tainted while drawing. Cross-origin art that doesn't allow CORS can't be exported. */
+async function inlineArt(stub: Stub): Promise<Stub> {
+  let next = stub;
+  const version = currentVersion(stub);
+  const art = version?.art;
+  if (art && art.kind === "image" && art.src) {
+    const inlined = await inlineUrl(art.src);
+    if (inlined) {
+      next = { ...next, versions: next.versions.map((v) => (v.id === version.id ? { ...v, art: { ...v.art, src: inlined } } : v)) };
+    }
+  }
+  if (next.ownAssets?.length) {
+    const updatedAssets = await Promise.all(
+      next.ownAssets.map(async (asset) => {
+        if (asset.status !== "active" || !asset.src) return asset;
+        const inlined = await inlineUrl(asset.src);
+        return inlined ? { ...asset, src: inlined } : asset;
+      }),
+    );
+    next = { ...next, ownAssets: updatedAssets };
+  }
+  return next;
 }
 
 const isWebKitOnly = () => /AppleWebKit/.test(navigator.userAgent) && !/Chrome|Chromium|CriOS|Edg|Android/.test(navigator.userAgent);
@@ -89,6 +107,7 @@ const isWebKitOnly = () => /AppleWebKit/.test(navigator.userAgent) && !/Chrome|C
 export async function renderStubPng(stub: Stub, side: StubSide = "front"): Promise<Blob> {
   if ((await checkFactFit(stub)).some((f) => f.state === "blocked")) throw coded("fact_layout_overflow");
   if ((await checkTypographyFit(stub)).approvalBlocked) throw coded("fact_layout_overflow");
+  if (!validateOwnAssetsForOutput(stub).ok) throw coded("bad_image");
   if (typeof document === "undefined") throw coded("unknown");
   const drawn = await inlineArt(stub);
 

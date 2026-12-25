@@ -10,13 +10,14 @@ import { reportEvent } from "@/customer/feedback-messages/report";
 import { PaperButton, PaperSheet, SourceMark, Stamp, type MarkKind } from "@/customer/desk/Desk";
 import { SIZE_COPY, TIER_SIZES, type PrintSize } from "@/customer/pages/capabilities";
 import { StubView } from "../stub/StubView";
+import { validateOwnAssetsForOutput } from "../assets/assets";
 import { FIELD_LABELS, resolveFieldTypography } from "../stub/fonts";
 import { stubSizeLabel } from "../stub/sizes";
 import { useFactFit, useTypographyFit } from "../facts/fitProof";
 import { blockerMessage, requiredBlockers } from "../facts/corrections";
 import { TYPOGRAPHY_FIELDS, currentVersion, type Stub } from "../types";
 import { versionHash } from "../versions/versions";
-import { changesSince, compositionParts, printedLines, printedRowKeys, valueWords, type ChangeSource, type Composition } from "./printed";
+import { changesSince, compositionParts, ownAssetSummary, printedLines, printedRowKeys, valueWords, type ChangeSource, type Composition } from "./printed";
 import styles from "./ApproveSheet.module.css";
 
 interface Props {
@@ -44,7 +45,10 @@ function Review({ stub, onClose, onApproved }: Omit<Props, "open">) {
   const factBlockers = requiredBlockers(stub);
   const blockerNote = blockerMessage(factBlockers);
   const factBlockerActive = factBlockers.length > 0;
-  const approvalBlocked = factFitBlocked || typoFitBlocked || factBlockerActive;
+  const assetValidation = validateOwnAssetsForOutput(stub);
+  const assetBlocked = !assetValidation.ok;
+  const assetSummary = ownAssetSummary(stub);
+  const approvalBlocked = factFitBlocked || typoFitBlocked || factBlockerActive || assetBlocked;
   const [history, setHistory] = useState<ApprovalInfo[] | "loading" | "failed">("loading");
   const [said, setSaid] = useState("");
   const [busy, setBusy] = useState(false);
@@ -195,6 +199,14 @@ function Review({ stub, onClose, onApproved }: Omit<Props, "open">) {
                   </dd>
                 </div>
               ) : null}
+              {assetSummary ? (
+                <div>
+                  <dt>Uploaded asset</dt>
+                  <dd>
+                    {assetSummary.name} · v{assetSummary.version} ({assetSummary.role}, user-provided #{assetSummary.hashPrefix})
+                  </dd>
+                </div>
+              ) : null}
             </dl>
           </section>
         </div>
@@ -216,6 +228,16 @@ function Review({ stub, onClose, onApproved }: Omit<Props, "open">) {
         {typoFit?.findings.map((f, i) => (
           <p key={`${f.field}-${f.code}-${i}`} role="status">
             {f.message} {f.suggestion}
+          </p>
+        ))}
+        {assetValidation.blocked.map((b) => (
+          <p key={b.assetId} role="status">
+            {b.message} {b.suggestion}
+          </p>
+        ))}
+        {assetValidation.warnings.map((w) => (
+          <p key={`warn-${w.assetId}`} role="status">
+            {w.message} {w.suggestion}
           </p>
         ))}
         <Stamp block disabled={busy || history === "loading" || approvalBlocked} onClick={approve}>
