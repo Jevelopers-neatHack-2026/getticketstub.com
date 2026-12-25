@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import type { BulkOrderSummary, Order, OrderShipment } from "@/customer/pages/commerce";
+import type { BulkOrderSummary, Order, OrderHandoffSummary, OrderShipment } from "@/customer/pages/commerce";
 import {
   MAX_BULK_TICKETS,
   estimateLabelFor,
@@ -15,6 +15,8 @@ import { recordEvent } from "@/server/event-log";
 import { HttpError, appOrigin, checkOrigin, configuredOrigin, clientIp, isObject, json, limit, notFound, readJson, route } from "@/server/http";
 import { getStorage, requireStorage } from "@/server/index";
 import { refOf } from "@/server/events";
+import { ORDER_AUTH_REASON_STATUS, verifyOrderAuthorizationLive } from "@/server/order-authorization";
+import { HEX64, orderAuthIdOf, type OrderAuthRecord } from "@/server/order-auth-token";
 import { sendReceipt } from "@/server/receipt";
 import { parseEmail, parseText } from "@/server/validate";
 import { PaymentError } from "@/server/payments/fetch";
@@ -66,10 +68,93 @@ function parseOrder(v: unknown): Omit<Order, "id" | "mode" | "createdAt"> {
   };
   if (typeof v.quoteId === "string" && v.quoteId.length <= 200) out.quoteId = v.quoteId;
   if (v.email !== undefined && v.email !== "") out.email = parseEmail(v.email);
+  if (v.handoff !== undefined) {
+    out.handoff = parseHandoff(v.handoff, out.lines);
+  }
   if (v.bulk !== undefined) {
     out.bulk = parseBulkSummary(v.bulk, out.lines, out.totalMinor, out.method);
   }
   return out;
+}
+
+const defaultHandoffSummary = (allDigital: boolean, provider: "sandbox" | "prodigi" | "direct_digital") =>
+  allDigital
+    ? "Digital PNG & wallet pass delivery (no physical shipment)"
+    : provider === "prodigi"
+      ? "Physical print fulfillment route (Prodigi)"
+      : "Physical print fulfillment route (sandbox fixture — no supplier dispatch)";
+
+const REF_RE = /^[\w.:-]{8,128}$/;
+function parseHandoff(raw: unknown, lines: Order["lines"]): OrderHandoffSummary {
+  if (!isObject(raw)) throw bad("Invalid handoff details.");
+  const allDigital = lines.every((l) => l.material === "digital");
+  const expectedChannel = allDigital ? "digital_delivery" : "physical_fulfillment";
+  if (raw.channel !== expectedChannel) throw bad("The handoff channel does not match the ordered items.");
+  const provider = raw.provider;
+  if (provider !== "sandbox" && provider !== "prodigi" && provider !== "direct_digital") throw bad("Invalid handoff provider.");
+  if (allDigital && provider === "prodigi") throw bad("Digital orders cannot use a physical print provider.");
+  const summary = typeof raw.summary === "string" && raw.summary.trim() ? parseText(raw.summary, 200, "Handoff summary") : defaultHandoffSummary(allDigital, provider);
+  const out: OrderHandoffSummary = { channel: expectedChannel, provider, summary };
+  if (typeof raw.destinationRef === "string" && REF_RE.test(raw.destinationRef)) out.destinationRef = raw.destinationRef;
+  if (typeof raw.destinationDigest === "string" && HEX64.test(raw.destinationDigest)) out.destinationDigest = raw.destinationDigest;
+  return out;
+}
+
+const authInvalid = (status = 403) =>
+  new HttpError(status, "authorization_invalid", "That order confirmation doesn't cover this purchase any more. Confirm the order again from your wall.");
+
+async function verifyAttachedAuthorization(
+  accountId: string,
+  parsed: Omit<Order, "id" | "mode" | "createdAt">,
+  rawAuth: unknown,
+): Promise<OrderHandoffSummary> {
+  if (!isObject(rawAuth) || typeof rawAuth.token !== "string" || rawAuth.token.length === 0 || rawAuth.token.length > 8192) {
+    throw authInvalid(403);
+  }
+  const token = rawAuth.token;
+  const authId = orderAuthIdOf(token);
+  if (!authId) throw authInvalid(403);
+  if (typeof rawAuth.authorizationId === "string" && rawAuth.authorizationId !== authId) throw authInvalid(403);
+  if (parsed.stubIds.length !== 1 || parsed.lines.length !== 1) throw authInvalid(403);
+  const snap = await getStorage().getOrderAuthSnapshot(authId);
+  if (!snap.auth) throw authInvalid(403);
+  const rec = JSON.parse(snap.auth.record) as OrderAuthRecord;
+  const line = parsed.lines[0];
+  const stubId = parsed.stubIds[0];
+  const termsMatch =
+    rec.tenant.id === accountId &&
+    rec.project.kind === "stub" &&
+    rec.project.id === stubId &&
+    rec.terms.options.material === line.material &&
+    rec.terms.options.finish === line.finish &&
+    rec.terms.options.size === line.size &&
+    rec.terms.quote.amountMinor === parsed.totalMinor &&
+    rec.terms.quote.currency === (parsed.currency ?? "USD") &&
+    (!parsed.quoteId || rec.terms.quote.id === parsed.quoteId) &&
+    rec.terms.capabilityVersion === CAPABILITY_VERSION &&
+    (typeof rawAuth.orderRef !== "string" || rec.terms.orderRef === rawAuth.orderRef);
+  if (!termsMatch) throw authInvalid(403);
+  const res = await verifyOrderAuthorizationLive(token, {
+    tenant: accountId,
+    project: { kind: "stub", id: stubId },
+    action: rec.action,
+    provider: rec.provider,
+    terms: rec.terms,
+  });
+  if (!res.ok) throw authInvalid(ORDER_AUTH_REASON_STATUS[res.reason] ?? 403);
+  const allDigital = line.material === "digital";
+  return {
+    channel: allDigital ? "digital_delivery" : "physical_fulfillment",
+    provider: rec.provider,
+    summary: defaultHandoffSummary(allDigital, rec.provider),
+    destinationRef: rec.terms.destination.ref,
+    destinationDigest: rec.terms.destination.digest,
+    authorizationId: rec.id,
+    actionId: rec.actionId,
+    orderRef: rec.terms.orderRef,
+    authorizedAt: rec.issuedAt,
+    expiresAt: rec.expiresAt,
+  };
 }
 
 function parseBulkSummary(
@@ -209,6 +294,26 @@ export const POST = route(async (req: Request) => {
   const account = ctx.actor.kind === "account" ? await accountOf(ctx) : null;
   // A guest order needs an email for the receipt. A signed-in order always uses the account's email.
   if (!account && !parsed.email) throw new HttpError(401, "unauthorized", "Add your email or sign in to place an order.");
+  const rawAuth =
+    body.orderAuthorization !== undefined
+      ? body.orderAuthorization
+      : typeof body.authorizationToken === "string"
+        ? { token: body.authorizationToken, authorizationId: body.authorizationId }
+        : undefined;
+  if (rawAuth !== undefined) {
+    if (!account) {
+      await recordEvent(req, "order_blocked", { code: "unauthorized" }, { ctx });
+      throw new HttpError(401, "unauthorized", "Sign in with an emailed link to do that.");
+    }
+    try {
+      parsed.handoff = await verifyAttachedAuthorization(account.id, parsed, rawAuth);
+    } catch (e) {
+      if (e instanceof HttpError && e.code === "authorization_invalid") {
+        await recordEvent(req, "order_blocked", { code: e.code }, { project: parsed.stubIds[0], ctx });
+      }
+      throw e;
+    }
+  }
   const email = account?.email ?? (parsed.email as string);
   const provider = providerFor({ lines: parsed.lines, method: parsed.method });
   if (provider && !attemptId) throw bad("Send the checkout attempt id with a paid order.");
