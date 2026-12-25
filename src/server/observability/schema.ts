@@ -10,6 +10,8 @@
 // Never a field: prompts, page text, event titles, search queries, URLs (full or partial), headers, cookies, IPs,
 // upstream response bodies, exception messages or anything shaped like a credential.
 
+import { RESEARCH_PROVIDER_IDS } from "../../customer/studio/research/providerIds.mjs";
+
 export const OPS_SCHEMA = "ticketstub.ops/1";
 
 type Kind = "id" | "code" | "model" | "status" | "ms" | "count" | "usd" | "flag" | readonly string[];
@@ -27,7 +29,7 @@ export const OPS_SPEC = {
     durationMs: "ms",
     dependency: ["none", "demo", "fixture", "page", "ticketmaster", "provider", "procedural", "manual"],
     fallback: ["none", "simulated", "procedural", "slug", "rules", "no_enrichment", "manual"],
-    provider: ["axs", "seatgeek", "stubhub", "ra", "eventim", "see_tickets", "shotgun", "etix", "tixr", "skiddle", "unknown"],
+    provider: RESEARCH_PROVIDER_IDS,
     code: "code",
     aborted: "flag",
     attempts: "count",

@@ -11,6 +11,7 @@
 // refused until a row is older than EVENT_RETENTION_DAYS, so only the nightly-ish prune can remove them).
 // When storage is unavailable, events go to a small in-memory ring (lost on restart) and nothing else.
 import { createHash, randomBytes } from "node:crypto";
+import { RESEARCH_PROVIDER_IDS } from "../customer/studio/research/providerIds.mjs";
 
 export const EVENT_SCHEMA = "ticketstub.event/1";
 export const EVENT_RETENTION_DAYS = 90;
@@ -21,7 +22,7 @@ type Kind = "ref" | "code" | "count" | "ts" | "flag" | readonly string[];
 /** The taxonomy: every event type and the fields it may carry. */
 export const EVENT_SPEC = {
   intake_submitted: { source: ["link", "search", "manual"] },
-  intake_rejected: { code: "code", provider: ["axs", "seatgeek", "stubhub", "ra", "eventim", "see_tickets", "shotgun", "etix", "tixr", "skiddle", "unknown"] },
+  intake_rejected: { code: "code", provider: RESEARCH_PROVIDER_IDS },
   research_started: { source: ["fixture", "link", "ticketmaster"], facts: "count" },
   fact_corrected: { fact: "ref", versions: "count" },
   art_requested: { first: "flag" },
