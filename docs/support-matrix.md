@@ -120,3 +120,15 @@ Registered in `src/customer/studio/research/adapters/index.ts` alongside `ticket
 - **ShowClix / Leap Events (#173 — `leap.ts`, `fixtures/research/leap/`):**
   - Recognizes `events.leapevents.com/event/{slug}` and legacy `showclix.com` / `www.showclix.com` `/event/{slug}` (canonicalized locally -> `https://events.leapevents.com/event/{slug}` for `#141` dedupe and future redirect safety).
   - Refuses `leapevents.com/events/...` category listings, `admin.*` hosts, and multi-event `ItemList` pages; maps multi-day `Event` JSON-LD (`under-the-big-sky-2026.capture.html` live capture 2026-12-24) with `Leap Events` provenance, dates (`2026-07-17 – 2026-07-19`), venue (`BIG MTN RANCH`), city (`Whitefish`), and pricing/sold-out status.
+
+## Dedicated Adapters — Wave P-B2 Batch B6 (#190 Fatsoma, #193 Weezevent, #194 District)
+
+- **Fatsoma (#190 — `fatsoma.ts`, `fixtures/research/fatsoma/`):**
+  - Recognizes `fatsoma.com` / `www.fatsoma.com` 8-character `/e/{code}/{slug}` links, canonicalizing on `{code}` (`https://www.fatsoma.com/e/{code}`); refuses home, `/discover`, and `/p/{org}` pre-fetch.
+  - **UTC `Z` verification (2026-12-24 live capture):** `manchester-halloween.capture.html` emits `"startDate":"2026-10-29T22:00:00.000Z"` aligned with UK GMT (`Last Entry 23:00` on Oct 29), confirming true UTC `Z`. `Z` timestamps convert to UK (`Europe/London`) or US (`America/New_York`) local dates so late-evening NJ/US shows crossing UTC midnight resolve to the correct local day, and heavy emoji runs in titles are cleaned safely.
+- **Weezevent (#193 — `weezevent.ts`, `fixtures/research/weezevent/`):**
+  - Recognizes customer minisite `my.weezevent.com/{slug}` and refuses corporate/marketing hosts (`weezevent.com`, `www.weezevent.com`, `billetterie.weezevent.com`, `app.weezevent.com`) and static paths pre-fetch.
+  - Live capture 2026-12-24 (`reims2026.capture.html`) confirms true UTC `+00:00` (`07:00+00:00` = `9h CEST`), HTML-entity decoding (`BROC' LAND GEEK - REIMS 2026`), `Europe/Paris` local conversion, and postal-city fallback (`Reims`) when `addressLocality` is empty.
+- **District (#194 — `district.ts`, `fixtures/research/district/`):**
+  - Recognizes `district.in`, `www.district.in`, `district.ae`, and `www.district.ae` **only** on `/events/{slug}-buy-tickets` paths; refuses home, `/events/` listings, `/events/{venue}/venue-guide`, categories, `/movies/...`, and `/dining/...` pre-fetch (movies and dining remain outside live-event scope).
+  - Maps India (`Asia/Kolkata` IST) and UAE (`Asia/Dubai` GST) events (`shreya-ghoshal.capture.html` and `al-rafaelo-dubai.capture.html` live captures 2026-12-24), strips trailing `| City` suffixes, parses cities cleanly, and returns HTTP `404` `not_found` on missing event pages.

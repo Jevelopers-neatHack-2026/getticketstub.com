@@ -69,6 +69,8 @@ const CITY_OR_COUNTRY_TZ: Record<string, string> = {
   MINNEAPOLIS: "America/Chicago",
   DENVER: "America/Denver",
   TORONTO: "America/Toronto",
+  MONTREAL: "America/Toronto",
+  OTTAWA: "America/Toronto",
   VANCOUVER: "America/Vancouver",
   AUCKLAND: "Pacific/Auckland",
   WELLINGTON: "Pacific/Auckland",
@@ -80,13 +82,22 @@ const CITY_OR_COUNTRY_TZ: Record<string, string> = {
   AU: "Australia/Sydney",
   AUSTRALIA: "Australia/Sydney",
   LONDON: "Europe/London",
+  MANCHESTER: "Europe/London",
+  INVERNESS: "Europe/London",
+  EDINBURGH: "Europe/London",
+  GLASGOW: "Europe/London",
+  BIRMINGHAM: "Europe/London",
   GB: "Europe/London",
   UK: "Europe/London",
   "UNITED KINGDOM": "Europe/London",
   BERLIN: "Europe/Berlin",
   DE: "Europe/Berlin",
   PARIS: "Europe/Paris",
+  REIMS: "Europe/Paris",
+  LYON: "Europe/Paris",
+  MARSEILLE: "Europe/Paris",
   FR: "Europe/Paris",
+  FRANCE: "Europe/Paris",
   RIO: "America/Sao_Paulo",
   "RIO DE JANEIRO": "America/Sao_Paulo",
   BR: "America/Sao_Paulo",
@@ -94,6 +105,24 @@ const CITY_OR_COUNTRY_TZ: Record<string, string> = {
   KR: "Asia/Seoul",
   TOKYO: "Asia/Tokyo",
   JP: "Asia/Tokyo",
+  "NEW DELHI": "Asia/Kolkata",
+  DELHI: "Asia/Kolkata",
+  MUMBAI: "Asia/Kolkata",
+  BENGALURU: "Asia/Kolkata",
+  BANGALORE: "Asia/Kolkata",
+  HYDERABAD: "Asia/Kolkata",
+  PUNE: "Asia/Kolkata",
+  CHENNAI: "Asia/Kolkata",
+  KOLKATA: "Asia/Kolkata",
+  GURUGRAM: "Asia/Kolkata",
+  NOIDA: "Asia/Kolkata",
+  IN: "Asia/Kolkata",
+  INDIA: "Asia/Kolkata",
+  DUBAI: "Asia/Dubai",
+  "ABU DHABI": "Asia/Dubai",
+  AE: "Asia/Dubai",
+  UAE: "Asia/Dubai",
+  "UNITED ARAB EMIRATES": "Asia/Dubai",
 };
 
 /** Resolve an IANA timezone from explicit tz, PostalAddress country/region/city, or undefined if ambiguous. */
@@ -115,6 +144,7 @@ export function resolveEventTimeZone(opts: {
     if (AU_REGION_TZ[region]) return AU_REGION_TZ[region];
   }
   if (city && CITY_OR_COUNTRY_TZ[city]) return CITY_OR_COUNTRY_TZ[city];
+  if (region && CITY_OR_COUNTRY_TZ[region]) return CITY_OR_COUNTRY_TZ[region];
   if (country && CITY_OR_COUNTRY_TZ[country]) return CITY_OR_COUNTRY_TZ[country];
   return undefined;
 }

@@ -1,0 +1,137 @@
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, test } from "node:test";
+import { registerHooks } from "node:module";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import ts from "typescript";
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "next/server") return nextResolve("next/server.js", context);
+    if (specifier === "server-only") return { url: "data:text/javascript,export{}", shortCircuit: true };
+    if (specifier.startsWith("@/")) {
+      const base = fileURLToPath(new URL(`../src/${specifier.slice(2)}`, import.meta.url));
+      for (const candidate of [`${base}.ts`, `${base}/index.ts`, `${base}.mjs`, base]) {
+        if (existsSync(candidate)) return { url: pathToFileURL(candidate).href, shortCircuit: true };
+      }
+    }
+    if (specifier.startsWith(".") && context.parentURL) {
+      for (const suffix of [".ts", "/index.ts", ""]) {
+        const url = new URL(`${specifier}${suffix}`, context.parentURL);
+        if (existsSync(fileURLToPath(url))) return { url: url.href, shortCircuit: true };
+      }
+    }
+    return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (url.endsWith(".ts")) {
+      return {
+        format: "module",
+        shortCircuit: true,
+        source: ts.transpileModule(readFileSync(fileURLToPath(url), "utf8"), {
+          compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+        }).outputText,
+      };
+    }
+    return nextLoad(url, context);
+  },
+});
+
+const scratch = mkdtempSync(join(tmpdir(), "ticketstub-fatsoma-"));
+process.env.TICKETSTUB_DB = join(scratch, "test.sqlite");
+process.env.TICKETSTUB_FILES = join(scratch, "files");
+process.env.TICKETSTUB_RUNTIME_MODE = "live";
+delete process.env.ANTHROPIC_API_KEY;
+delete process.env.OPENAI_API_KEY;
+delete process.env.TICKETMASTER_API_KEY;
+
+const { parseFatsomaUrl } = await import("../src/customer/studio/research/fatsoma.ts");
+const { parseBatchPaste } = await import("../src/customer/start/make.ts");
+const { POST } = await import("../src/app/api/research/route.ts");
+const { setTransport } = await import("../src/server/intake-url.ts");
+
+const fixture = (name) => readFileSync(new URL(`../fixtures/research/fatsoma/${name}`, import.meta.url), "utf8");
+const request = (url) =>
+  new Request("http://localhost/api/research", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ url }),
+  });
+
+const oldFetch = globalThis.fetch;
+let pageCalls;
+
+beforeEach(() => {
+  pageCalls = [];
+  process.env.TICKETSTUB_RUNTIME_MODE = "live";
+  setTransport(async (url) => {
+    pageCalls.push(url.href);
+    throw new Error("Unexpected page request");
+  });
+  globalThis.fetch = async (url) => {
+    assert.match(String(url), /^https:\/\/(?:customer-)?geocoding-api\.open-meteo\.com\//);
+    return Response.json({ results: [] });
+  };
+});
+
+afterEach(() => {
+  globalThis.fetch = oldFetch;
+  setTransport();
+});
+
+test("recognizes Fatsoma 8-char /e/{code}/{slug} links and refuses home/discover/organiser/lookalikes", () => {
+  const ev = parseFatsomaUrl("https://fatsoma.com/e/7724m810/project-halloween?utm_source=ig");
+  assert.equal(ev?.kind, "event");
+  assert.equal(ev.canonicalUrl, "https://www.fatsoma.com/e/7724m810");
+
+  for (const nonEvent of [
+    "https://www.fatsoma.com/",
+    "https://www.fatsoma.com/discover?category-id=club-nights",
+    "https://www.fatsoma.com/p/riffraff",
+    "https://www.fatsoma.com/e/short/slug",
+  ]) {
+    assert.equal(parseFatsomaUrl(nonEvent)?.kind, "not_event", nonEvent);
+  }
+  assert.equal(parseFatsomaUrl("https://evil-fatsoma.com/e/7724m810"), undefined);
+});
+
+test("deduplicates Fatsoma links sharing the same 8-character code in bulk paste (#141)", () => {
+  const pasted = parseBatchPaste([
+    "https://fatsoma.com/e/7724m810",
+    "https://www.fatsoma.com/e/7724m810/project-halloween-manchester",
+  ].join("\n"));
+  assert.equal(pasted.validCount, 1);
+  assert.equal(pasted.duplicateCount, 1);
+});
+
+test("maps UK live capture (stripping heavy emojis) and converts NJ Z midnight crossing to local 2026-11-20", async () => {
+  setTransport(async () => new Response(fixture("manchester-halloween.capture.html"), { status: 200 }));
+  const ukRes = await POST(request("https://www.fatsoma.com/e/7724m810/project-halloween"));
+  assert.equal(ukRes.status, 200);
+  const uk = await ukRes.json();
+  assert.equal(uk.dateISO, "2026-10-29");
+  assert.equal(uk.venue, "Mayfield Depot Home Of The Warehouse Project");
+  assert.equal(uk.city, "Manchester");
+  assert.doesNotMatch(uk.title, /🎃|‼️/);
+  assert.equal(uk.facts.find((f) => f.id === "date")?.source, "Fatsoma");
+
+  setTransport(async () => new Response(fixture("nj-candlelight-utc-crossing.synthetic.html"), { status: 200 }));
+  const njRes = await POST(request("https://www.fatsoma.com/e/b2he728o/a-queen-vs-elton-john-candlelight-experience-in-summit-nj"));
+  assert.equal(njRes.status, 200);
+  const nj = await njRes.json();
+  assert.equal(nj.dateISO, "2026-11-20", "01:00Z EST is Nov 20 local, not Nov 21 UTC");
+  assert.equal(nj.venue, "United Methodist Church of Summit");
+  assert.equal(nj.city, "Summit");
+});
+
+test("refuses Fatsoma home and /discover pre-fetch and rejects home HTML without producing a stub", async () => {
+  const pre = await POST(request("https://www.fatsoma.com/discover"));
+  assert.equal(pre.status, 422);
+  assert.deepEqual(pageCalls, []);
+
+  setTransport(async () => new Response(fixture("home.capture-shape.html"), { status: 200 }));
+  const homeRes = await POST(request("https://www.fatsoma.com/e/00000000/home-fallback"));
+  assert.equal(homeRes.status, 422);
+});

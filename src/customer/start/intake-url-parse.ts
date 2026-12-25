@@ -12,6 +12,9 @@ import { parseSongkickUrl } from "@/customer/studio/research/songkick";
 import { parseFeverUrl } from "@/customer/studio/research/fever";
 import { parseTicketLeapUrl } from "@/customer/studio/research/ticketleap";
 import { parseLeapUrl } from "@/customer/studio/research/leap";
+import { parseFatsomaUrl } from "@/customer/studio/research/fatsoma";
+import { parseWeezeventUrl } from "@/customer/studio/research/weezevent";
+import { parseDistrictUrl } from "@/customer/studio/research/district";
 
 // Client-safe URL intake parsing, validation and normalization equivalent to src/server/intake-url.ts.
 // Must contain no server-only or Node built-in imports so browser intake screens can validate before dispatch.
@@ -221,6 +224,12 @@ export function normalizeIntakeUrlKey(url: URL): string {
   if (ticketLeap?.kind === "event") return ticketLeap.url;
   const leap = parseLeapUrl(url);
   if (leap?.kind === "event") return leap.url;
+  const fatsoma = parseFatsomaUrl(url);
+  if (fatsoma?.kind === "event") return fatsoma.canonicalUrl;
+  const weezevent = parseWeezeventUrl(url);
+  if (weezevent?.kind === "event") return weezevent.canonicalUrl;
+  const district = parseDistrictUrl(url);
+  if (district?.kind === "event") return district.url;
 
   const u = new URL(url.href);
   u.hash = "";

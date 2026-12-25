@@ -16,6 +16,9 @@ import { songkickEvent, parseSongkickUrl } from "../songkick";
 import { feverEvent, parseFeverUrl } from "../fever";
 import { TICKETLEAP_404_MESSAGE, TICKETLEAP_JS_ONLY_MESSAGE, ticketLeapEvent, parseTicketLeapUrl } from "../ticketleap";
 import { leapEvent, parseLeapUrl } from "../leap";
+import { fatsomaEvent, parseFatsomaUrl } from "../fatsoma";
+import { weezeventEvent, parseWeezeventUrl } from "../weezevent";
+import { districtEvent, parseDistrictUrl } from "../district";
 
 export type AdapterExtractResult =
   | { kind: "ok"; event: EventData; dateConfidence?: number }
@@ -504,6 +507,90 @@ const leapAdapter: ResearchAdapter = {
   },
 };
 
+const fatsomaAdapter: ResearchAdapter = {
+  id: "fatsoma",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseFatsomaUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") {
+      return { kind: "not_event", message: parsed.message };
+    }
+    return {
+      kind: "event",
+      adapter: {
+        id: "fatsoma",
+        url: parsed.url,
+        sourceName: "Fatsoma",
+        destinationAllowed: (destination) => {
+          const next = parseFatsomaUrl(destination);
+          return next?.kind === "event" && next.code === parsed.code;
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseFatsomaUrl(destination);
+          return next && next.kind !== "event" ? next.message : undefined;
+        },
+        extract: (html) => fatsomaEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const weezeventAdapter: ResearchAdapter = {
+  id: "weezevent",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseWeezeventUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") {
+      return { kind: "not_event", message: parsed.message };
+    }
+    return {
+      kind: "event",
+      adapter: {
+        id: "weezevent",
+        url: parsed.url,
+        sourceName: "Weezevent",
+        destinationAllowed: (destination) => {
+          const next = parseWeezeventUrl(destination);
+          return next?.kind === "event" && next.canonicalId === parsed.canonicalId;
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseWeezeventUrl(destination);
+          return next && next.kind !== "event" ? next.message : undefined;
+        },
+        extract: (html) => weezeventEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const districtAdapter: ResearchAdapter = {
+  id: "district",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseDistrictUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") {
+      return { kind: "not_event", message: parsed.message };
+    }
+    return {
+      kind: "event",
+      adapter: {
+        id: "district",
+        url: parsed.url,
+        sourceName: "District",
+        destinationAllowed: (destination) => {
+          const next = parseDistrictUrl(destination);
+          return next?.kind === "event" && next.canonicalId === parsed.canonicalId;
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseDistrictUrl(destination);
+          return next && next.kind !== "event" ? next.message : undefined;
+        },
+        extract: (html) => districtEvent(html, parsed),
+      },
+    };
+  },
+};
+
 export const RESEARCH_ADAPTERS: readonly ResearchAdapter[] = [
   ticketinoAdapter,
   showpassAdapter,
@@ -521,6 +608,9 @@ export const RESEARCH_ADAPTERS: readonly ResearchAdapter[] = [
   feverAdapter,
   ticketLeapAdapter,
   leapAdapter,
+  fatsomaAdapter,
+  weezeventAdapter,
+  districtAdapter,
 ];
 
 /** Match the first dedicated platform adapter for a public URL, if any. */

@@ -179,6 +179,8 @@ for (const [file, url, expected] of [
   ["fever.synthetic.html", "https://feverup.com/m/123456", { title: "Candlelight: A Tribute to Coldplay", dateISO: "2026-11-14", venue: "St. Ann & the Holy Trinity Church", city: "Brooklyn" }],
   ["vividseats.synthetic.html", "https://www.vividseats.com/arsenal-tickets/production/12345", { title: "Arsenal vs Chelsea", dateISO: "2026-11-22", venue: "Emirates Stadium", city: "London" }],
   ["songkick.synthetic.html", "https://www.songkick.com/concerts/12345-fontaines-dc", { title: "Fontaines D.C.", dateISO: "2026-11-23", venue: "Alexandra Palace", city: "London" }],
+  ["../fatsoma/manchester-halloween.capture.html", "https://www.fatsoma.com/e/7724m810/project-halloween", { title: "PROJECT HALLOWEEN presents SEBS SOLD OUT Manchester's Biggest Halloween Event! 10,000 People!", dateISO: "2026-10-29", venue: "Mayfield Depot Home Of The Warehouse Project", city: "Manchester" }],
+  ["../district/shreya-ghoshal.capture.html", "https://www.district.in/events/shreya-ghoshal-the-unstoppable-india-tour-delhi-buy-tickets", { title: "Shreya Ghoshal - The Unstoppable India Tour", dateISO: "2027-02-14", venue: "Indira Gandhi Arena", city: "New Delhi" }],
 ]) test(`platform regression fixture ${file} parses offline`, async () => {
   setTransport(async () => new Response(fixture(file)));
   const res = await POST(request(url));
