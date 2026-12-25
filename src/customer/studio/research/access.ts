@@ -6,9 +6,13 @@ export interface RestrictedProviderSpec {
   label: string;
   hosts: readonly string[];
   subdomains: boolean;
+  hostMatch?: (host: string) => boolean;
+  /** Defaults to true; set false when Discovery API / page parsing runs before falling back to manual entry. */
+  shortCircuit?: boolean;
   /** When set, matching URLs short-circuit before fetching and non-matching URLs are refused. */
   eventMatch?: (url: URL) => boolean;
-  nonEventMessage?: string;
+  nonEventMessage?: string | ((url: URL) => string);
+  restrictedMessage?: string;
 }
 
 const STUBHUB_INTL_DOMAINS = [
@@ -33,6 +37,28 @@ const STUBHUB_INTL_DOMAINS = [
 ] as const;
 
 const STUBHUB_INTL_HOSTS = STUBHUB_INTL_DOMAINS.flatMap((d) => [d, `www.${d}`]);
+
+const FGT_SERVICE_SUBDOMAINS = new Set(["www", "support", "manage", "admin", "api", "assets", "static", "cart", "checkout", "queue"]);
+
+const BILLETTO_DOMAINS = [
+  "billetto.com",
+  "billetto.co.uk",
+  "billetto.dk",
+  "billetto.se",
+  "billetto.no",
+  "billetto.fi",
+  "billetto.de",
+  "billetto.at",
+  "billetto.be",
+  "billetto.nl",
+  "billetto.fr",
+  "billetto.es",
+  "billetto.pt",
+  "billetto.it",
+  "billetto.ie",
+] as const;
+
+const BILLETTO_HOSTS = [...BILLETTO_DOMAINS.flatMap((d) => [d, `www.${d}`]), "go.billetto.com"];
 
 export const PROVIDERS: readonly RestrictedProviderSpec[] = [
   {
@@ -199,6 +225,91 @@ export const PROVIDERS: readonly RestrictedProviderSpec[] = [
     eventMatch: (url) => /^\/event-tickets\/\d+\/[^/]+\/?$/.test(url.pathname),
     nonEventMessage: "Use a dated Platinumlist event link (/event-tickets/...), not a listing, attraction, or tour page.",
   },
+  {
+    id: "klook",
+    label: "Klook",
+    hosts: ["klook.com", "www.klook.com"],
+    subdomains: false,
+    eventMatch: (url) => /^\/(?:[a-z]{2}(?:-[A-Za-z]{2,4})?\/)?(?:event-detail|activity)\/\d+(?:-[^/]+)?\/?$/.test(url.pathname),
+    nonEventMessage: "Use a Klook event or attraction link (/event-detail/ or /activity/), not a destination guide, hub, hotel, rail, or transfer page.",
+  },
+  {
+    id: "kkday",
+    label: "KKday",
+    hosts: ["kkday.com", "www.kkday.com"],
+    subdomains: false,
+    eventMatch: (url) =>
+      /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?product\/\d+(?:-[^/]+)?\/?$/i.test(url.pathname) &&
+      !/\/product\/\d+[^/]*-(?:esim|sim-card|pocket-wifi|wi-fi|wifi|airport-transfer|private-transfer|rail-pass|jr-pass|car-rental|multi-day-tour)(?:-|$)/i.test(url.pathname),
+    nonEventMessage: "Use a KKday dated event or attraction ticket link (/product/...), not a destination guide, blog, transport pass, transfer, SIM, or hotel page.",
+    restrictedMessage: "KKday doesn't let us read this page automatically. Enter the event or visit date and details to make your stub.",
+  },
+  {
+    id: "bookmyshow",
+    label: "BookMyShow",
+    hosts: ["in.bookmyshow.com"],
+    subdomains: false,
+    eventMatch: (url) => /^\/(?:[^/]+\/)?(?:events|plays|sports|activities|comedy)\/[^/]+\/ET[A-Za-z0-9]+\/?$/i.test(url.pathname),
+    nonEventMessage: (url) =>
+      /^\/(?:[^/]+\/)?(?:movies|buytickets|cinemas)(?:\/|$)/i.test(url.pathname)
+        ? "Movies aren't supported yet on BookMyShow. Use a live event, play, comedy, or sport link."
+        : "Use a BookMyShow live event, play, comedy, or sport link, not a home, city, or listing page.",
+  },
+  {
+    id: "billetto",
+    label: "Billetto",
+    hosts: BILLETTO_HOSTS,
+    subdomains: false,
+    eventMatch: (url) =>
+      url.hostname.toLowerCase().replace(/\.$/, "") !== "go.billetto.com" &&
+      /^\/e\/[^/]+-\d+\/?$/i.test(url.pathname),
+    nonEventMessage: "Use a Billetto event link (/e/...), not a home, chooser, or go.billetto.com marketing page.",
+  },
+  {
+    id: "kktix",
+    label: "KKTIX",
+    hosts: ["kktix.com", "www.kktix.com", "kktix.cc"],
+    subdomains: true,
+    hostMatch: (host) =>
+      host === "kktix.com" ||
+      host === "www.kktix.com" ||
+      host === "kktix.cc" ||
+      (/^[a-z0-9-]+\.kktix\.cc$/.test(host) && host !== "www.kktix.cc" && host !== "support.kktix.cc"),
+    eventMatch: (url) =>
+      url.hostname.toLowerCase().replace(/\.$/, "") !== "kktix.cc" &&
+      /^\/events\/[^/]+\/?$/.test(url.pathname),
+    nonEventMessage: "Use a KKTIX event link (/events/...), not an organiser home page or listing.",
+  },
+  {
+    id: "universe",
+    label: "Universe",
+    hosts: ["universe.com", "www.universe.com"],
+    subdomains: false,
+    shortCircuit: false,
+    eventMatch: (url) => /^\/events\/[^/]+\/?$/i.test(url.pathname),
+    nonEventMessage: "Use a Universe event link (/events/...), not an explore, category, or user page.",
+    restrictedMessage: "We couldn't find or read this Universe event automatically. Enter the event details to make your stub.",
+  },
+  {
+    id: "frontgate",
+    label: "FrontGate Tickets",
+    hosts: ["frontgatetickets.com", "www.frontgatetickets.com"],
+    subdomains: true,
+    shortCircuit: false,
+    hostMatch: (host) =>
+      host === "frontgatetickets.com" ||
+      host === "www.frontgatetickets.com" ||
+      (/^[a-z0-9-]+\.frontgatetickets\.com$/.test(host) && !FGT_SERVICE_SUBDOMAINS.has(host.split(".")[0])),
+    eventMatch: (url) => {
+      const host = url.hostname.toLowerCase().replace(/\.$/, "");
+      if (host === "frontgatetickets.com" || host === "www.frontgatetickets.com") {
+        return /^\/events\/[^/]+\/?$/i.test(url.pathname);
+      }
+      return !/^\/(?:cart|checkout|login|account|support)(?:\/|$)/i.test(url.pathname);
+    },
+    nonEventMessage: "Use a FrontGate Tickets event or festival storefront link, not a listing or service page.",
+    restrictedMessage: "We couldn't find this FrontGate Tickets event automatically. Enter the event details to make your stub.",
+  },
 ];
 
 export type { ProviderId };
@@ -211,33 +322,52 @@ export interface ManualFallback {
 
 export function providerForUrl(url: URL) {
   const host = url.hostname.toLowerCase().replace(/\.$/, "");
-  return PROVIDERS.find((p) => p.hosts.some((root) => host === root || (p.subdomains && host.endsWith(`.${root}`))));
+  return PROVIDERS.find((p) =>
+    p.hostMatch
+      ? p.hostMatch(host)
+      : p.hosts.some((root) => host === root || (p.subdomains && host.endsWith(`.${root}`))),
+  );
 }
 
 export function providerLabel(id: ProviderId): string {
   return PROVIDERS.find((p) => p.id === id)?.label ?? "This site";
 }
 
+export function restrictedMessageFor(id: ProviderId): string {
+  const spec = PROVIDERS.find((p) => p.id === id);
+  return spec?.restrictedMessage ?? `${spec?.label ?? "This site"} doesn't let us read this page automatically. Enter the event details to make your stub.`;
+}
+
 /** Pre-fetch short-circuit for verified restricted event URL shapes. Listings and lookalikes are not events. */
 export function isRestrictedEvent(url: URL): boolean {
   const provider = providerForUrl(url);
-  return Boolean(provider?.eventMatch?.(url));
+  return Boolean(provider?.eventMatch?.(url) && provider.shortCircuit !== false);
 }
 
 /** Return a non-event refusal message when a restricted provider defines strict event paths and the URL does not match. */
 export function restrictedNonEventRefusal(url: URL): string | undefined {
   const provider = providerForUrl(url);
   if (!provider?.eventMatch || provider.eventMatch(url)) return undefined;
-  return provider.nonEventMessage ?? `Use a ${provider.label} event link, not a listing or profile page.`;
+  const msg = typeof provider.nonEventMessage === "function" ? provider.nonEventMessage(url) : provider.nonEventMessage;
+  return msg ?? `Use a ${provider.label} event link, not a listing or profile page.`;
 }
 
-export function manualFallback(url: URL): ManualFallback {
+export function manualFallback(url: URL, suggestedTitle?: string): ManualFallback {
   const provider = providerForUrl(url)?.id ?? "unknown";
   const clean = new URL(url);
   clean.search = "";
   clean.hash = "";
   if (provider === "ticketsource") {
     clean.hostname = clean.hostname.replace(/\.ticketsource\.(?:us|eu)$/i, ".ticketsource.com").replace(/^ticketsource\.(?:us|eu)$/i, "ticketsource.com");
+  }
+  if (provider === "klook" && clean.hostname.toLowerCase() === "klook.com") {
+    clean.hostname = "www.klook.com";
+  }
+  if (provider === "kkday" && clean.hostname.toLowerCase() === "kkday.com") {
+    clean.hostname = "www.kkday.com";
+  }
+  if (provider === "universe" && clean.hostname.toLowerCase() === "universe.com") {
+    clean.hostname = "www.universe.com";
   }
   if (provider === "ticketek" && /^\/shows\/show\.aspx$/i.test(clean.pathname)) {
     const sh = url.searchParams.get("sh");
@@ -303,8 +433,33 @@ export function manualFallback(url: URL): ManualFallback {
   if (provider === "platinumlist") {
     slug = url.pathname.match(/^\/event-tickets\/\d+\/([^/]+)/)?.[1] ?? "";
   }
+  if (provider === "klook") {
+    slug = url.pathname.match(/^\/(?:[a-z]{2}(?:-[A-Za-z]{2,4})?\/)?(?:event-detail|activity)\/\d+-([^/]+?)\/?$/)?.[1] ?? "";
+  }
+  if (provider === "kkday") {
+    slug = url.pathname.match(/^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?product\/\d+-([^/]+?)\/?$/i)?.[1] ?? "";
+  }
+  if (provider === "bookmyshow") {
+    slug = url.pathname.match(/\/(?:events|plays|sports|activities|comedy)\/([^/]+)\/ET[A-Za-z0-9]+\/?$/i)?.[1] ?? "";
+  }
+  if (provider === "billetto") {
+    slug = url.pathname.match(/^\/e\/([^/]+?)(?:-tickets)?-\d+\/?$/i)?.[1] ?? "";
+  }
+  if (provider === "kktix") {
+    slug = url.pathname.match(/^\/events\/([^/]+?)\/?$/)?.[1] ?? "";
+  }
+  if (provider === "universe") {
+    slug = url.pathname.match(/^\/events\/([^/]+?)(?:-tickets-[A-Za-z0-9]{4,12})?\/?$/i)?.[1] ?? "";
+  }
+  if (provider === "frontgate") {
+    const pathSlug = url.pathname.match(/^\/events?\/([^/]+?)\/?$/i)?.[1];
+    const sub = clean.hostname.toLowerCase().endsWith(".frontgatetickets.com") ? clean.hostname.split(".")[0] : "";
+    slug = pathSlug ?? (sub && sub !== "www" ? sub : "");
+  }
   try { slug = decodeURIComponent(slug); } catch { slug = ""; }
-  const title = slug.replace(/[-_]+/g, " ").replace(/[\x00-\x1f\x7f]/g, "").slice(0, 200).trim();
+  const fromSlug = slug.replace(/[-_]+/g, " ").replace(/[\x00-\x1f\x7f]/g, "").slice(0, 200).trim();
+  const safeSuggested = suggestedTitle ? suggestedTitle.replace(/[\x00-\x1f\x7f]/g, "").slice(0, 200).trim() : "";
+  const title = safeSuggested || fromSlug;
   return { kind: "manual_event", provider, url: clean.href, title };
 }
 
@@ -316,7 +471,7 @@ export function readManualFallback(value: unknown): ManualFallback | undefined {
   try {
     const url = new URL(v.url);
     if (!/^https?:$/.test(url.protocol) || url.username || url.password) return;
-    return manualFallback(url);
+    return manualFallback(url, v.title);
   } catch { return; }
 }
 
@@ -342,5 +497,6 @@ export function isAccessChallenge(status: number, headers: Headers, text = ""): 
     || (status === 403 && /<title[^>]*>\s*Ticketek Australia\s*<\/title>/i.test(page))
     || /(?:captcha-delivery\.com|geo\.captcha-delivery\.com|challenges\.cloudflare\.com|awswaf\.com\/|static\.arkoselabs\.com)/i.test(page)
     || /(?:Checking your browser before accessing|Enable JavaScript and cookies to continue|id=["'](?:challenge-form|cf-challenge-running)["']|class=["'][^"']*cf-browser-verification|_cf_chl_opt)/i.test(page)
+    || (status === 403 && /The request could not be satisfied/i.test(page) && /cloudfront/i.test(page))
     || ((status === 403 || status === 429) && /(?:unusual traffic|sorry, you have been blocked|akamai.*(?:access denied|reference #))/i.test(page));
 }
