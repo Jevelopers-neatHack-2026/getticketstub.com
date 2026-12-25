@@ -286,12 +286,13 @@ export function useOrderFlow() {
   // One id per checkout attempt, kept until the order is placed, so a double press or a retry can't start a second checkout.
   const attempt = useRef<string | undefined>(undefined);
   const heldAuth = useRef<BoundOrderAuthorization | null>(null);
+  const heldOnDenied = useRef<((code: string, message: string) => void) | undefined>(undefined);
 
   function settle(p: Placed | undefined) {
     if (!p) return;
     // The server started a provider checkout: payment happens on the provider's page, which returns to /payment/return.
     if (goToCheckout(p)) return;
-    if (!p.code || !payable.current) {
+    if (!p.code || (!payable.current && !heldAuth.current)) {
       afterPlaced.current?.();
       afterPlaced.current = undefined;
     }
@@ -299,16 +300,25 @@ export function useOrderFlow() {
     if (!p.code || p.code === "checkout_closed") {
       attempt.current = undefined;
       heldAuth.current = null;
+      heldOnDenied.current = undefined;
     }
     setHeld(p);
     setPlaced(p);
   }
 
+  function resetAttempt() {
+    attempt.current = undefined;
+    heldAuth.current = null;
+    heldOnDenied.current = undefined;
+  }
+
   async function authorize(input: Omit<OrderAuthFlowInput, "requireAuthorization" | "existing" | "onAuthorized" | "onDenied">): Promise<{ ok: true; authorization: BoundOrderAuthorization } | { ok: false; code: string; message: string }> {
     setAuthorizing(true);
-    attempt.current ??= newAttemptId();
+    // Always allocate a fresh attempt/idempotency key for explicit confirmation so re-confirming after revoke or expiry never replays a dead row.
+    const nextAttempt = newAttemptId();
+    attempt.current = nextAttempt;
     try {
-      const authorization = await issueOrderConfirmation(input, attempt.current);
+      const authorization = await issueOrderConfirmation(input, nextAttempt);
       return { ok: true, authorization };
     } catch (e) {
       const code = codeOf(e);
@@ -329,10 +339,12 @@ export function useOrderFlow() {
 
     if (!authInput?.requireAuthorization) {
       heldAuth.current = null;
+      heldOnDenied.current = undefined;
       void run(() => placeOrder(draft, attemptId)).then(settle);
       return;
     }
 
+    heldOnDenied.current = authInput.onDenied;
     setAuthorizing(true);
     void run(async () => {
       try {
@@ -363,6 +375,7 @@ export function useOrderFlow() {
         const message = e instanceof ApiError && e.message ? e.message : messageFor(code).message;
         attempt.current = undefined;
         heldAuth.current = null;
+        heldOnDenied.current = undefined;
         afterPlaced.current = undefined;
         authInput.onDenied?.(code, message);
         throw e;
@@ -403,12 +416,20 @@ export function useOrderFlow() {
               return checkoutUrl ? { order: sent, receipt: false, checkoutUrl, attemptId: held.attemptId } : { order: sent, receipt: !!order.email, attemptId: held.attemptId };
             } catch (e) {
               const code = codeOf(e);
+              const message = e instanceof ApiError && e.message ? e.message : messageFor(code).message;
+              flow("sandbox_order_retry", { result: "local", error_code: errorCode(e) });
               if (HARD_AUTH_DENIALS.has(code)) {
                 heldAuth.current = null;
                 attempt.current = undefined;
+                afterPlaced.current = undefined;
                 dropOrder(order.id);
+                setHeld(null);
+                setPlaced(null);
+                const onDenied = heldOnDenied.current;
+                heldOnDenied.current = undefined;
+                onDenied?.(code, message);
+                throw e;
               }
-              flow("sandbox_order_retry", { result: "local", error_code: errorCode(e) });
               return { order, receipt: false, code, attemptId: held.attemptId };
             }
           }).then(settle);
@@ -418,5 +439,5 @@ export function useOrderFlow() {
       }
     : undefined;
 
-  return { placed, progress: state, authorizing, place, authorize, retry };
+  return { placed, progress: state, authorizing, place, authorize, resetAttempt, retry };
 }

@@ -36,7 +36,7 @@ import {
   type BoundOrderAuthorization,
   type PrintSize,
 } from "@/customer/pages/commerce";
-import { CAPABILITY_VERSION, HOLO_WORDS, SIZE_COPY, statusMark } from "@/customer/pages/capabilities";
+import { CAPABILITY_VERSION, HOLO_WORDS, SIZE_COPY, authorizationGate, runtimeMode, statusMark, variantFor } from "@/customer/pages/capabilities";
 import { addToCartAndFly } from "@/customer/cart/cartStore";
 import { useMounted, nowMs } from "@/customer/pages/useMounted";
 import { flow, major, variantId } from "@/customer/flows/events";
@@ -158,7 +158,10 @@ export default function CheckoutClient({ id }: { id: string }) {
   const currentEdition = draft ? currentVersion(draft).edition : "classic";
 
   // A preview can be quoted as a sandbox fixture; what the gate holds back (an unavailable finish, or a preview in live mode) can't be ordered.
+  const mode = runtimeMode();
   const gate = draft ? sizeOrderGate(draft, material, finish, size) : gateFor(material, finish, size);
+  const currentVariant = variantFor(material, size, finish);
+  const canAuthorizeSandbox = authorizationGate(currentVariant, "sandbox", mode).ok;
   const blockers = draft ? requiredBlockers(draft) : [];
   const factBlockerNote = blockerMessage(blockers);
   const blockedByFacts = blockers.length > 0;
@@ -216,7 +219,7 @@ export default function CheckoutClient({ id }: { id: string }) {
 
   const validBoundAuth = useMemo(() => {
     const candidate = activeAuth ?? hydratedServerAuth;
-    if (!stub || !destination || !candidate || expired) return null;
+    if (!canAuthorizeSandbox || !stub || !destination || !candidate || expired) return null;
     if (revokedAuthId === candidate.authorizationId) return null;
     const ok = boundAuthorizationMatches(candidate, {
       stubId: stub.id,
@@ -235,7 +238,7 @@ export default function CheckoutClient({ id }: { id: string }) {
       nowMs: now,
     });
     return ok ? candidate : null;
-  }, [stub, destination, activeAuth, hydratedServerAuth, expired, revokedAuthId, material, finish, size, q, matchingApproval, now]);
+  }, [canAuthorizeSandbox, stub, destination, activeAuth, hydratedServerAuth, expired, revokedAuthId, material, finish, size, q, matchingApproval, now]);
 
   const handoff = useMemo(
     () =>
@@ -258,7 +261,7 @@ export default function CheckoutClient({ id }: { id: string }) {
 
   const newestServerAuth = serverAuths?.[0] ?? null;
   const authBlockedReason = useMemo(() => {
-    if (!receipt.signedIn) return "";
+    if (!receipt.signedIn || !canAuthorizeSandbox) return "";
     if (revokedAuthId && !validBoundAuth) {
       return "Your order confirmation was revoked. Confirm the updated terms again or review in studio before placing.";
     }
@@ -276,9 +279,10 @@ export default function CheckoutClient({ id }: { id: string }) {
       return "Your previous order confirmation is no longer current. Review in studio and confirm again before ordering.";
     }
     return "";
-  }, [receipt.signedIn, revokedAuthId, validBoundAuth, matchingApproval, newestApproval, newestServerAuth]);
+  }, [receipt.signedIn, canAuthorizeSandbox, revokedAuthId, validBoundAuth, matchingApproval, newestApproval, newestServerAuth]);
 
   function invalidateOnTermChange(what: string) {
+    orderFlow.resetAttempt?.();
     if (activeAuth) {
       setActiveAuth(null);
       setAuthNotice(`Order confirmation cleared because the ${what} changed. Review the updated quote and confirm again.`);
@@ -316,6 +320,7 @@ export default function CheckoutClient({ id }: { id: string }) {
       setError("This quote has run out. Refresh it to see the current price.");
       return;
     }
+    if (!canAuthorizeSandbox) return;
     if (!receipt.signedIn) {
       askToSignIn(receipt, () => {});
       return;
@@ -358,6 +363,7 @@ export default function CheckoutClient({ id }: { id: string }) {
       await revokeOrderConfirmation(stub.id, validBoundAuth.authorizationId);
       setRevokedAuthId(validBoundAuth.authorizationId);
       setActiveAuth(null);
+      orderFlow.resetAttempt?.();
       setAuthNotice("Order confirmation revoked. No order will be placed until you confirm again.");
     } catch {
       setError("We couldn't revoke that confirmation right now. Try again in a moment.");
@@ -414,6 +420,15 @@ export default function CheckoutClient({ id }: { id: string }) {
     }
 
     const runWithStanding = (resolvedApprovals: ApprovalInfo[] | null, resolvedAuths: ServerOrderAuthView[] | null) => {
+      if (!canAuthorizeSandbox && !physical) {
+        // Live-mode direct digital delivery proceeds without a sandbox fulfillment authorization.
+        setPaid(true);
+        flow("add_payment_info", { payment_type: "card", capability: "sandbox" });
+        placeOrder(orderDraft, onPlaced);
+        haptic([18, 40, 28]);
+        return;
+      }
+
       const aprList = (resolvedApprovals ?? []).filter((a) => a.approval.purpose === "print.compose");
       const activeMatch =
         aprList.find(
@@ -633,10 +648,14 @@ export default function CheckoutClient({ id }: { id: string }) {
                 <TearLink
                   type="button"
                   onClick={() => {
+                    const refreshed = nowMs();
                     flow("quote_refresh", { context: "checkout" });
-                    setQuoteAt(nowMs());
+                    setQuoteAt(refreshed);
+                    setNow(refreshed);
+                    setActiveAuth(null);
                     setError("");
                     setAuthNotice("");
+                    orderFlow.resetAttempt?.();
                   }}
                 >
                   Refresh the quote
@@ -672,7 +691,11 @@ export default function CheckoutClient({ id }: { id: string }) {
               </p>
             ) : null}
             {receipt.signedIn && !paid ? (
-              matchingApproval ? (
+              !canAuthorizeSandbox && !physical ? (
+                <p className={ui.status} style={{ margin: 0 }} data-order-auth-status="direct_digital">
+                  Direct digital delivery (live mode — no physical fulfillment authorization required).
+                </p>
+              ) : matchingApproval ? (
                 validBoundAuth ? (
                   <div style={{ display: "grid", gap: 6 }} data-order-auth-status="active">
                     <p className={ui.status} style={{ margin: 0 }}>
