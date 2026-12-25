@@ -1,0 +1,154 @@
+.panel {
+  display: grid;
+  gap: 10px;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.search {
+  width: 100%;
+  min-height: 40px;
+  padding: 6px 10px;
+  border: 1px solid var(--desk-rule);
+  border-radius: 6px;
+  background: var(--desk-paper);
+  color: var(--desk-ink);
+  font: inherit;
+}
+
+.cats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.catBtn {
+  min-height: 36px;
+  padding: 4px 10px;
+  border: 1px solid var(--desk-rule);
+  border-radius: 999px;
+  background: var(--desk-paper);
+  color: var(--desk-ink);
+  font: var(--type-label);
+  cursor: pointer;
+}
+
+.catBtn[aria-pressed="true"] {
+  background: var(--desk-ink);
+  color: var(--desk-paper);
+  border-color: var(--desk-ink);
+}
+
+.fontList {
+  display: grid;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.fontItem {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 8px;
+  align-items: center;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid var(--desk-rule);
+  border-radius: 6px;
+  background: var(--desk-paper);
+  color: var(--desk-ink);
+  text-align: left;
+  cursor: pointer;
+}
+
+.fontItem[aria-checked="true"] {
+  border-color: var(--desk-ink);
+  box-shadow: inset 0 0 0 1px var(--desk-ink);
+  background: var(--desk-paper-raised);
+}
+
+.fontItem:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.fontName {
+  font-weight: 600;
+  font-size: 0.92rem;
+}
+
+.fontSample {
+  font-size: 0.95rem;
+  color: var(--desk-ink);
+  grid-column: 1 / -1;
+}
+
+.fontMeta {
+  font: var(--type-label);
+  color: var(--desk-ink-soft);
+}
+
+.sizeBox {
+  display: grid;
+  gap: 6px;
+}
+
+.sizeRow {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.sizeInput {
+  width: 76px;
+  min-height: 44px;
+  padding: 4px 8px;
+  border: 1px solid var(--desk-rule);
+  border-radius: 6px;
+  background: var(--desk-paper);
+  color: var(--desk-ink);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
+.stepBtn {
+  min-width: 44px;
+  min-height: 44px;
+  border: 1px solid var(--desk-rule);
+  border-radius: 6px;
+  background: var(--desk-paper);
+  color: var(--desk-ink);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.stepBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.lockNote {
+  margin: 0;
+  font: var(--type-label);
+  color: var(--desk-ink-soft);
+}
+
+.findings {
+  display: grid;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px dashed #e4572e;
+  border-radius: 6px;
+  font: var(--type-label);
+}
+
+.findings p {
+  margin: 0;
+}

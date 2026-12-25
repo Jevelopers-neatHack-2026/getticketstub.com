@@ -29,6 +29,7 @@ export function contextOf(stub: Stub): VersionContext {
       hiddenFields: [...p.hiddenFields],
       ...(p.note ? { note: p.note } : {}),
       ...(p.stubSize ? { stubSize: p.stubSize } : {}),
+      ...(p.typography ? { typography: p.typography } : {}),
     },
   };
 }
@@ -97,6 +98,9 @@ function personalLines(a: VersionContext["personal"], b: VersionContext["persona
   if (hideShown.length) out.push(`shown again: ${hideShown.join(", ")}`);
   if (!sameStubSize(a.stubSize, b.stubSize)) {
     out.push(`size ${a.stubSize ? stubSizeLabel(a.stubSize) : "edition default"} to ${b.stubSize ? stubSizeLabel(b.stubSize) : "edition default"}`);
+  }
+  if (JSON.stringify(a.typography ?? null) !== JSON.stringify(b.typography ?? null)) {
+    out.push("per-field typography updated");
   }
   return out;
 }

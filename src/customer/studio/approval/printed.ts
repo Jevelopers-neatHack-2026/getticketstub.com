@@ -146,8 +146,8 @@ export function changesSince(prev: ChangeSource | undefined, now: { printed: Pri
     for (const n of names) items.push(`Facts: ${n}`);
   } else if (d?.facts) items.push("Facts changed");
   if (d?.facts && !items.some((i) => i.startsWith("Facts"))) items.push("Facts: a source or detail changed");
-  // Something in the signed settings moved that the words above don't name (title style, size/dimensions, hidden fields, note).
-  if (d?.composition && !items.some((i) => /^(Style|Material|Finish|Size):/.test(i))) items.push("Title style, size/dimensions, hidden fields or note changed");
+  // Something in the signed settings moved that the words above don't name (typography, size/dimensions, hidden fields, note).
+  if (d?.composition && !items.some((i) => /^(Style|Material|Finish|Size):/.test(i))) items.push("Typography, size/dimensions, hidden fields or note changed");
   if (d?.design && !items.length) items.push("Design settings changed");
   return { first: false, items, same: !items.length && d !== null && !d.version && !d.art && !d.design && !d.facts && !d.composition, hash };
 }

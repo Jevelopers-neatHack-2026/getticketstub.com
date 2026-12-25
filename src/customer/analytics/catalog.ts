@@ -108,7 +108,7 @@ export const EVENTS = {
   }),
   studio_flip: ev("editor", { method: oneOf("button", "keyboard") }),
   studio_view: ev("editor", { action: oneOf("zoom_in", "zoom_out", "fit", "zoom_selection", "preview_on", "preview_off") }),
-  studio_panel: ev("editor", { panel: oneOf("rail", "inspector", "focus", "styles", "remix", "agent", "facts", "versions"), open: bool }),
+  studio_panel: ev("editor", { panel: oneOf("rail", "inspector", "focus", "styles", "remix", "agent", "facts", "versions", "typography"), open: bool }),
   remix_request: ev("remix", { via: oneOf("sheet", "agent", "note"), vibe: oneOf("neon", "risograph", "70s", "minimal", "custom", "none") }),
   remix_result: ev("remix", { via: oneOf("sheet", "agent", "note"), result: oneOf("success", "limited", "error"), art: oneOf("generated", "procedural", "uploaded"), capability: CAPABILITY, duration_ms: MS, error_code: ERROR_CODE }),
   photo_add: ev("memories", { via: oneOf("memories", "agent", "memory_page", "organizer_claim"), result: oneOf("success", "error"), photo_count: COUNT }),

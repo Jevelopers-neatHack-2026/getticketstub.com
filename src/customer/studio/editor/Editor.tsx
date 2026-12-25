@@ -31,6 +31,7 @@ import { StyleGrid, StyleGridItems } from "./StyleGrid";
 import { RemixSheet } from "./RemixSheet";
 import { MaterialFrame } from "./MaterialFrame";
 import { Inspector } from "./Inspector";
+import { TypographyPanel } from "./TypographyPanel";
 import { FactsReview } from "../facts/FactsReview";
 import { VersionsPanel } from "../versions/VersionsPanel";
 import { Tray } from "./Tray";
@@ -45,7 +46,7 @@ const HINT_KEY = "ticketstub.hint.swipe.v1";
 const PANELS_KEY = "ticketstub.studio.panels.v1";
 /** Print preview comes on by itself past this zoom. */
 const AUTO_PREVIEW = 1.5;
-type SheetName = null | "styles" | "remix" | "agent" | "finish" | "facts" | "versions";
+type SheetName = null | "styles" | "remix" | "agent" | "finish" | "facts" | "versions" | "typography";
 /** How a style was dealt, for analytics: the gesture or control that committed it. */
 type DealMethod = "swipe" | "keyboard" | "grid" | "rail" | "dots";
 
@@ -297,7 +298,7 @@ function EditorLoaded({ id }: { id: string }) {
   );
 
   /** Open a sheet from a control, and say which panel opened. */
-  const openSheet = useCallback((name: "styles" | "remix" | "facts" | "versions") => {
+  const openSheet = useCallback((name: "styles" | "remix" | "facts" | "versions" | "typography") => {
     flow("studio_panel", { panel: name, open: true });
     setSheet(name);
   }, []);
@@ -699,6 +700,11 @@ function EditorLoaded({ id }: { id: string }) {
       <PaperSheet title="Versions" open={sheet === "versions"} onClose={() => setSheet(null)}>
         <div className={styles.reviewSheet}>
           <VersionsPanel stub={stub} onChange={update} layout="switch" />
+        </div>
+      </PaperSheet>
+      <PaperSheet title="Typography" open={sheet === "typography"} onClose={() => setSheet(null)}>
+        <div className={styles.reviewSheet}>
+          <TypographyPanel stub={stub} onChange={update} />
         </div>
       </PaperSheet>
       <FinishSheet stub={stub} open={sheet === "finish"} onClose={() => setSheet(null)} />

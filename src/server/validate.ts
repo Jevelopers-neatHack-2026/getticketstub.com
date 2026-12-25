@@ -1,4 +1,5 @@
 import "server-only";
+import { validateTypographySettings } from "@/customer/studio/stub/fonts";
 import type { Stub } from "@/customer/studio/types";
 import { externalizeArt } from "./files";
 import { isDisposableEmail } from "./disposable";
@@ -58,6 +59,11 @@ function parseStub(v: unknown, now: number): Stub {
     stamp = Math.min(Math.floor(updatedAt), now + 24 * 3600_000); // a wrong clock can't pin a stub forever
   }
   const stub = { ...v, photos: [], ...(stamp === undefined ? {} : { updatedAt: stamp }) } as unknown as Stub;
+  if (personal.typography !== undefined) {
+    const checked = validateTypographySettings(personal.typography, stub);
+    if (!checked.ok) throw bad(checked.message);
+    stub.personal = { ...stub.personal, typography: checked.typography };
+  }
   return stub;
 }
 
