@@ -450,8 +450,16 @@ const TM_OUTCOME: Record<TmLookupMiss["reason"], SourceOutcome> = {
 };
 
 /** A refusal before any lookup or fetch. One fixed message per class; the input is never echoed or logged. */
-async function intakeRefusal(req: Request, status: number, code: string, message: string) {
+async function intakeRefusal(req: Request, status: number, code: string, message: string, source?: "link" | "search" | "manual", startedAt?: number) {
   annotate({ code });
+  if (source) {
+    await recordEvent(req, "intake_validated", {
+      source,
+      valid: false,
+      code,
+      ...(startedAt !== undefined ? { durationMs: Math.max(0, Date.now() - startedAt) } : {}),
+    });
+  }
   await recordEvent(req, "intake_rejected", { code });
   return errorJson(status, code, message);
 }
@@ -469,6 +477,7 @@ const RESEARCH_WINDOW = 15 * 60_000;
 const RESEARCH_PER_IP = 120;
 
 export const POST = route(observeRoute("research", async (req: Request) => {
+  const startedAt = Date.now();
   try {
     limit(`research:ip:${clientIp(req)}`, RESEARCH_PER_IP, RESEARCH_WINDOW);
   } catch (e) {
@@ -504,11 +513,12 @@ export const POST = route(observeRoute("research", async (req: Request) => {
 
   if (body.manual !== undefined) {
     const details = readManualDetails(body.manual);
-    if (!details || body.query !== undefined) return intakeRefusal(req, 400, "bad_request", "Enter an event name and a valid date, with an optional venue and city.");
+    if (!details || body.query !== undefined) return intakeRefusal(req, 400, "bad_request", "Enter an event name and a valid date, with an optional venue and city.", "manual", startedAt);
     const checked = body.url === undefined ? undefined : parseIntakeUrl(body.url as string);
-    if (checked && !checked.ok) return intakeRefusal(req, 422, "unsupported_url", "Use a public event page link.");
+    if (checked && !checked.ok) return intakeRefusal(req, 422, "unsupported_url", "Use a public event page link.", "manual", startedAt);
     const event = eventFromManual(details, checked?.ok ? manualFallback(checked.url).url : undefined);
     annotate({ operation: "research_manual", dependency: "manual", facts: event.facts.length });
+    await recordEvent(req, "intake_validated", { source: "manual", valid: true, durationMs: Math.max(0, Date.now() - startedAt) });
     await recordEvent(req, "intake_submitted", { source: "manual" });
     if (details.city && process.env.TICKETSTUB_RUNTIME_MODE === "live") {
       const weather = await weatherFact(details.city, details.dateISO, 1).catch(() => undefined);
@@ -519,6 +529,7 @@ export const POST = route(observeRoute("research", async (req: Request) => {
   }
 
   if (typeof body.query === "string" && !body.url) {
+    await recordEvent(req, "intake_validated", { source: "search", valid: true, durationMs: Math.max(0, Date.now() - startedAt) });
     await recordEvent(req, "intake_submitted", { source: "search" });
     const results = searchFixtures(body.query);
     annotate({ operation: "research_search", dependency: "fixture", fallback: "simulated", results: results.length });
@@ -531,14 +542,14 @@ export const POST = route(observeRoute("research", async (req: Request) => {
 
   // Control characters are never valid in a link or a keyword. A link-shaped value must pass the full boundary
   // on its own: a demo keyword inside a malformed link ("https://neat hack.example/") does not rescue it.
-  if (/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(raw)) return intakeRefusal(req, 422, "unreadable_link", READ_ERROR);
+  if (/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(raw)) return intakeRefusal(req, 422, "unreadable_link", READ_ERROR, "link", startedAt);
   const linkShaped = /^https?:\/\//i.test(raw) || /^[a-z][a-z0-9+.-]*:(?!\d+(?:[/?#]|$))/i.test(raw) || raw.startsWith("//") || /[./@\\]/.test(raw);
   let url: URL | undefined;
   if (linkShaped) {
     const checked = parseIntakeUrl(raw);
     if (!checked.ok) {
-      if (checked.reason === "url_malformed") return intakeRefusal(req, 422, "unreadable_link", READ_ERROR);
-      return intakeRefusal(req, 422, checked.reason === "url_too_long" ? "too_large" : "unsupported_url", URL_REFUSAL[checked.reason]);
+      if (checked.reason === "url_malformed") return intakeRefusal(req, 422, "unreadable_link", READ_ERROR, "link", startedAt);
+      return intakeRefusal(req, 422, checked.reason === "url_too_long" ? "too_large" : "unsupported_url", URL_REFUSAL[checked.reason], "link", startedAt);
     }
     url = checked.url;
   }
@@ -546,6 +557,7 @@ export const POST = route(observeRoute("research", async (req: Request) => {
   // Ticketmaster / Live Nation links go to the Discovery API first. Without a key, or on any API failure
   // (429 included), we fall through to the page parse below and say so in `ticketmaster`.
   // Demo preview (the default) never calls Ticketmaster or fetches pages; only live mode does.
+  await recordEvent(req, "intake_validated", { source: "link", valid: true, durationMs: Math.max(0, Date.now() - startedAt) });
   await recordEvent(req, "intake_submitted", { source: "link" });
   const live = process.env.TICKETSTUB_RUNTIME_MODE === "live";
   if (url && live && isRestrictedEvent(url)) return restricted(req, url);

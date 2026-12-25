@@ -807,11 +807,19 @@ export class SqliteStorage implements Storage {
     return r ? { claim: this.orderClaimRow(r), project: r.project as string } : null;
   }
 
-  async appendEvent(e: TicketstubEvent, tenantRef?: string): Promise<void> {
+  async appendEvent(e: TicketstubEvent, tenantRef?: string, dedupKey?: string): Promise<boolean> {
+    if (dedupKey) {
+      const res = this.run(
+        "INSERT OR IGNORE INTO events (type, at, request_id, actor, actor_ref, tenant_ref, project_ref, mode, fields, dedup_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        e.type, e.at, e.requestId, e.actor, e.actorRef ?? null, tenantRef ?? null, e.projectRef ?? null, e.mode, JSON.stringify(e.fields), dedupKey,
+      );
+      return Number(res.changes) > 0;
+    }
     this.run(
       "INSERT INTO events (type, at, request_id, actor, actor_ref, tenant_ref, project_ref, mode, fields) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
       e.type, e.at, e.requestId, e.actor, e.actorRef ?? null, tenantRef ?? null, e.projectRef ?? null, e.mode, JSON.stringify(e.fields),
     );
+    return true;
   }
 
   async listEvents(filter: { projectRef?: string; limit: number }): Promise<StoredEvent[]> {

@@ -1,6 +1,6 @@
 import "server-only";
 import { getRequestContext, type RequestContext } from "./context";
-import { EVENT_SPEC, exportToHarness, pushRing, refOf, requestIdOf, sanitizeEvent, type EventType, type EventValue } from "./events";
+import { EVENT_SPEC, exportToHarness, pushRing, refOf, requestIdOf, sanitizeDedupKey, sanitizeEvent, type EventType, type EventValue } from "./events";
 import { getStorage, storageAvailable } from "./index";
 
 // Recording is a side effect of a request, never a reason for it to fail: any trouble is swallowed after one
@@ -14,9 +14,16 @@ interface Opts {
   account?: string;
   /** A context the route already has, to save a lookup. */
   ctx?: RequestContext;
+  /** Optional caller or operation key used to deduplicate accepted actions versus retries. */
+  idempotencyKey?: string;
 }
 
-export async function recordEvent(req: Request, type: EventType, fields: Record<string, EventValue | undefined> = {}, opts: Opts = {}): Promise<void> {
+export async function recordEvent(
+  req: Request,
+  type: EventType,
+  fields: Record<string, EventValue | undefined> = {},
+  opts: Opts = {},
+): Promise<{ recorded: boolean; deduplicated: boolean }> {
   try {
     const ctx = opts.account ? undefined : (opts.ctx ?? (await getRequestContext(req)));
     const tenant = opts.account ?? ctx?.tenant.id;
@@ -30,20 +37,25 @@ export async function recordEvent(req: Request, type: EventType, fields: Record<
       mode: process.env.TICKETSTUB_RUNTIME_MODE === "live" ? "live" : "sandbox",
       fields,
     });
-    if (!ev) return;
+    if (!ev) return { recorded: false, deduplicated: false };
     const tenantRef = tenant && kind !== "anonymous" ? refOf(tenant) : undefined;
-    // The harness copy is a side channel next to the store below: never awaited, and it cannot fail this.
-    void exportToHarness([ev]);
+    const dedupKey = opts.idempotencyKey
+      ? sanitizeDedupKey(opts.idempotencyKey, { tenantRef, actorRef: ev.actorRef, projectRef: ev.projectRef, type: ev.type })
+      : undefined;
     if (storageAvailable()) {
       try {
-        await getStorage().appendEvent(ev, tenantRef);
-        return;
+        const inserted = await getStorage().appendEvent(ev, tenantRef, dedupKey);
+        if (inserted) void exportToHarness([ev]);
+        return { recorded: inserted, deduplicated: !inserted };
       } catch {
         /* fall through to the ring */
       }
     }
-    pushRing(ev, tenantRef);
+    const inserted = pushRing(ev, tenantRef, dedupKey);
+    if (inserted) void exportToHarness([ev]);
+    return { recorded: inserted, deduplicated: !inserted };
   } catch {
     console.warn(`[events] could not record ${EVENT_SPEC[type] ? type : "event"}`);
+    return { recorded: false, deduplicated: false };
   }
 }

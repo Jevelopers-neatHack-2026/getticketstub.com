@@ -208,11 +208,23 @@ function EditorLoaded({ id }: { id: string }) {
       const added = s.corrections ?? [];
       if (added.length > before) {
         const last = added[added.length - 1];
-        if (last.kind !== "undo") reportEvent("fact_corrected", { fact: last.factId, versions: s.versions.length }, s.id);
+        if (last.kind !== "undo") {
+          reportEvent("fact_corrected", { fact: last.factId, versions: s.versions.length }, s.id, {
+            idempotencyKey: `fc:${s.id}:${last.factId}:${added.length}`,
+          });
+        }
       }
-      // A pick from the history changes the current version without making a new one.
-      if (s.currentVersionId !== prev.currentVersionId && s.versions.length === prev.versions.length) {
-        reportEvent("version_selected", { version: s.currentVersionId, versions: s.versions.length }, s.id);
+      if (s.versions.length > prev.versions.length && s.currentVersionId !== prev.currentVersionId) {
+        const latest = s.versions.find((v) => v.id === s.currentVersionId);
+        const via = latest?.art.vibe === "photo" ? "photo" : latest?.art.provenance === "simulated" ? "fallback" : "manual";
+        reportEvent("art_applied", { version: s.currentVersionId, via, versions: s.versions.length }, s.id, {
+          idempotencyKey: `aa:${s.id}:${s.currentVersionId}`,
+        });
+      } else if (s.currentVersionId !== prev.currentVersionId && s.versions.length === prev.versions.length) {
+        // A pick from the history changes the current version without making a new one.
+        reportEvent("version_selected", { version: s.currentVersionId, versions: s.versions.length }, s.id, {
+          idempotencyKey: `vs:${s.id}:${s.currentVersionId}:${revisionRef.current}`,
+        });
       }
     }
     return stored;
@@ -248,6 +260,15 @@ function EditorLoaded({ id }: { id: string }) {
       applied: (op) => {
         play("success", { emphasis: op.fallback ? "subtle" : undefined });
         haptic([18, 40, 28]);
+        const current = stubRef.current;
+        if (current && getAccountState().status === "in" && isOnServer(current.id)) {
+          reportEvent(
+            "art_regenerated",
+            { via: op.via === "photo" ? "photo" : op.via === "agent" ? "agent" : "sheet", fallback: !!op.fallback, versions: current.versions.length },
+            current.id,
+            { idempotencyKey: `regen:${current.id}:${op.runId}` },
+          );
+        }
       },
       failed: () => play("close"),
     });
@@ -299,6 +320,17 @@ function EditorLoaded({ id }: { id: string }) {
   /** Open a sheet from a control, and say which panel opened. */
   const openSheet = useCallback((name: "styles" | "remix" | "facts" | "versions") => {
     flow("studio_panel", { panel: name, open: true });
+    if (name === "facts") {
+      const current = stubRef.current;
+      if (current && getAccountState().status === "in" && isOnServer(current.id)) {
+        const facts = current.event.facts.length;
+        const kept = current.event.facts.filter((f) => f.kept).length;
+        const corrected = current.corrections?.length ?? 0;
+        reportEvent("research_reviewed", { facts, kept, corrected }, current.id, {
+          idempotencyKey: `rr:${current.id}:${revisionRef.current}`,
+        });
+      }
+    }
     setSheet(name);
   }, []);
 

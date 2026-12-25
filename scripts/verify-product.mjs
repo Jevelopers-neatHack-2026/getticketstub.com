@@ -1,6 +1,7 @@
 // One entry point for the product checks, with evidence.
 //   npm run verify:product -- --suite <foundation|access|approval|order-auth|finance-context|research|creative|review|capabilities|messages|a11y|pay-signin|agent|download|facts|generation|generation-entrypoints|generation-account-delete|production|degraded|mail-off|backup-drill> --mode fixture --evidence-dir <dir>
 // (`accessibility` is an alias of `a11y`: GT-11 names the suite that way.)
+// (`observability` runs the GT-09 observability suite: `access`, `messages`, and `scripts/check-observability.mjs`.)
 // `all` runs every declared leaf suite serially and retains each fresh result.
 // It does not replace the correlated integration journey or verify:release.
 // `integration` separately executes one new correlated available-app fixture journey;
@@ -88,6 +89,18 @@ const INTEGRATION = {
   run: (ctx) => script("scripts/check-integration.mjs", [ctx.base, join(evidenceDir, "integration")], ctx.env),
 };
 
+// GT-09 observability alias outside `all` leaf suites: runs access (GT-08/GT-09 server events),
+// messages (GT-09.3 catalog), and check-observability (taxonomy, dedup, redaction, /account history UI).
+const OBSERVABILITY = {
+  server: true,
+  needs: [".next/BUILD_ID", "scripts/smoke-server.mjs", "scripts/check-messages.mjs", "scripts/check-observability.mjs", "src/customer/feedback-messages/messages.ts"],
+  run: async (ctx) => {
+    await script("scripts/smoke-server.mjs", [ctx.base], { SMOKE_ADMIN_EMAIL: STAFF_EMAIL });
+    await script("scripts/check-messages.mjs");
+    await script("scripts/check-observability.mjs", [ctx.base]);
+  },
+};
+
 function parseArgs(argv) {
   const out = {};
   for (let i = 0; i < argv.length; i++) {
@@ -101,14 +114,14 @@ function parseArgs(argv) {
 
 function fail(msg) {
   console.error(`verify:product: ${msg}`);
-  console.error(`usage: npm run verify:product -- --suite <all|integration|${Object.keys(SUITES).join("|")}> --mode fixture --evidence-dir <dir>`);
+  console.error(`usage: npm run verify:product -- --suite <all|integration|observability|${Object.keys(SUITES).join("|")}> --mode fixture --evidence-dir <dir>`);
   process.exit(2);
 }
 
 const args = parseArgs(process.argv.slice(2));
 if (!args.suite) fail("--suite is required");
 if (args.suite === "accessibility") args.suite = "a11y";
-const suite = args.suite === "integration" ? INTEGRATION : Object.hasOwn(SUITES, args.suite) ? SUITES[args.suite] : null;
+const suite = args.suite === "integration" ? INTEGRATION : args.suite === "observability" ? OBSERVABILITY : Object.hasOwn(SUITES, args.suite) ? SUITES[args.suite] : null;
 if (!suite && args.suite !== "all") fail(`unknown suite "${args.suite}"`);
 if (args.mode !== "fixture") fail(`unsupported --mode "${args.mode ?? ""}": only "fixture" runs without live services`);
 if (!args["evidence-dir"]) fail("--evidence-dir is required");

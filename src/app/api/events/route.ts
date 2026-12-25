@@ -10,7 +10,8 @@ import { getStorage, storageAvailable } from "@/server/index";
 // Every event is already sanitized: hashes, codes, counts and timestamps only. See src/server/events.ts.
 const PAGE = 200;
 const PROJECT = /^(?:(stub|event):)?([\w.:-]{1,128})$/;
-const REF_FIELDS = new Set(["fact", "version"]);
+const REF_FIELDS = new Set(["fact", "version", "approval"]);
+const IDEMPOTENCY_KEY = /^[A-Za-z0-9_.:-]{8,128}$/;
 
 export const GET = route(async (req: Request) => {
   const q = new URL(req.url).searchParams;
@@ -40,15 +41,24 @@ function merge(stored: StoredEvent[], projectRef?: string) {
     .map((e) => ({ schema: e.schema, type: e.type, at: e.at, requestId: e.requestId, actor: e.actor, ...(e.projectRef ? { projectRef: e.projectRef } : {}), mode: e.mode, fields: e.fields }));
 }
 
-// The browser reports the two things only it can see: a version chosen, a fact corrected. The body is
-// { type, project?, fields }, `project` being the stub id and ref fields (fact, version) raw ids that the
-// server hashes. Anything outside the taxonomy for that type is dropped by the sanitizer.
+// The browser reports client-only transitions (version selected, fact corrected, review, apply/regenerate,
+// approval invalidation, download). The body is { type, project?, fields, idempotencyKey? }, `project` being
+// the stub id and ref fields (fact, version, approval) raw ids that the server hashes. Anything outside the
+// taxonomy for that type is dropped by the sanitizer.
 export const POST = route(async (req: Request) => {
   checkOrigin(req);
   limit(`events:ip:${clientIp(req)}`, 120, 15 * 60_000);
   const body = await readJson(req, 2048);
   if (!isObject(body) || typeof body.type !== "string" || !CLIENT_EVENT_TYPES.includes(body.type as EventType)) {
     throw new HttpError(400, "bad_request", "Send { type, project, fields }.");
+  }
+  const rawKey = body.idempotencyKey ?? req.headers.get("idempotency-key") ?? undefined;
+  let idempotencyKey: string | undefined;
+  if (rawKey !== undefined) {
+    if (typeof rawKey !== "string" || !IDEMPOTENCY_KEY.test(rawKey.trim())) {
+      throw new HttpError(400, "bad_request", "idempotencyKey must be 8 to 128 safe characters.");
+    }
+    idempotencyKey = rawKey.trim();
   }
   const project = typeof body.project === "string" && /^[\w.:-]{1,128}$/.test(body.project) ? body.project : undefined;
   const ctx = await getRequestContext(req, project ? { kind: "stub", id: project } : undefined);
@@ -57,6 +67,6 @@ export const POST = route(async (req: Request) => {
   if (isObject(body.fields)) {
     for (const [k, v] of Object.entries(body.fields)) fields[k] = REF_FIELDS.has(k) && typeof v === "string" && /^[\w.:-]{1,128}$/.test(v) ? refOf(v) : v;
   }
-  await recordEvent(req, body.type as EventType, fields as Record<string, never>, { project, ctx });
-  return json({ ok: true });
+  const result = await recordEvent(req, body.type as EventType, fields as Record<string, never>, { project, ctx, idempotencyKey });
+  return json({ ok: true, deduplicated: result.deduplicated });
 });

@@ -253,8 +253,12 @@ export const POST = route(async (req: Request) => {
   // A paid order's receipt is sent once its payment is confirmed (see the provider webhooks), not now.
   if (!checkoutUrl) await sendReceipt(order, account?.id ?? null, email, appOrigin(req));
   // A started checkout is not an order yet: it counts as paid only when the provider's webhook says so (order_paid).
-  if (provider && checkoutUrl) await recordEvent(req, "checkout_started", { order: refOf(order.id), lines: order.lines.length, totalMinor: order.totalMinor, provider: provider.name }, { ctx });
-  else await recordEvent(req, "order_placed", { order: refOf(order.id), lines: order.lines.length, totalMinor: order.totalMinor }, { ctx });
+  if (provider && checkoutUrl) {
+    await recordEvent(req, "checkout_started", { order: refOf(order.id), lines: order.lines.length, totalMinor: order.totalMinor, provider: provider.name }, { ctx, idempotencyKey: attemptId ? `checkout:${id}` : undefined });
+    await recordEvent(req, "handoff_completed", { channel: "checkout", outcome: "created" }, { ctx, idempotencyKey: attemptId ? `handoff_checkout:${id}` : undefined });
+  } else {
+    await recordEvent(req, "order_placed", { order: refOf(order.id), lines: order.lines.length, totalMinor: order.totalMinor }, { ctx, idempotencyKey: attemptId ? `order:${id}` : undefined });
+  }
   return json(checkoutUrl ? { order, checkoutUrl } : { order });
 });
 
