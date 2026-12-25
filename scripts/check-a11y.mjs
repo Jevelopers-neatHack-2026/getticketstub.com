@@ -443,6 +443,81 @@ try {
     check("reduced motion gift unwrap: no long animations and Enter unwraps immediately", giftOpen && giftRunning.length === 0 && tearBtnFocused && unwrapped && postRunning.length === 0, JSON.stringify({ giftOpen, giftRunning, tearBtnFocused, activeDiag, unwrapped, postRunning }));
   }
   await motion.close();
+
+  // ---- 5. orientation & touch targets (GT-11.1, GT-11.4) ----
+  evidence.orientation = [];
+  for (const url of ["/make", "/wall", `/studio/${DEMO}`, `/checkout/${DEMO}`, "/cart"]) {
+    await open(url, 844, 390, { desktop: false });
+    const landscapeMatch = await page.eval(`matchMedia("(orientation: landscape)").matches`);
+    const o = await page.eval(overflowJs);
+    const cut = await page.eval(cutOffJs);
+    evidence.orientation.push({ url, orientation: "landscape", width: 844, height: 390, landscapeMatch, ...o, cutOff: cut });
+    check(`orientation landscape ${url} @844x390: no horizontal overflow and no cut-off control`, landscapeMatch && o.scroll <= o.client + 1 && cut.length === 0, JSON.stringify({ landscapeMatch, scroll: o.scroll, client: o.client, bad: o.bad, cut }));
+  }
+  await open(`/studio/${DEMO}`, 390, 844, { desktop: false });
+  const portraitMatch = await page.eval(`matchMedia("(orientation: portrait)").matches`);
+  const portraitOverflow = await page.eval(overflowJs);
+  const targetAudit = await page.eval(`(() => {
+    const dots = [...document.querySelectorAll('[role="group"][aria-label="Styles"] button')].map((b) => {
+      const r = b.getBoundingClientRect();
+      return { label: b.getAttribute("aria-label"), w: Math.round(r.width * 100) / 100, h: Math.round(r.height * 100) / 100 };
+    });
+    const dismiss = [...document.querySelectorAll('button[aria-label="Dismiss this note"]')].filter((b) => b.getClientRects().length).map((b) => {
+      const r = b.getBoundingClientRect();
+      return { label: b.getAttribute("aria-label"), w: Math.round(r.width * 100) / 100, h: Math.round(r.height * 100) / 100 };
+    });
+    return { dots, dismiss };
+  })()`);
+  await page.eval(`[...document.querySelectorAll("button")].find((b) => /^Facts/.test((b.textContent || "").trim()))?.click(); 0`);
+  await page.waitFor(`!!document.querySelector('${OPEN_DIALOG} [data-close]')`, 3000);
+  const closeTarget = await page.eval(`(() => {
+    const b = document.querySelector('${OPEN_DIALOG} [data-close]');
+    if (!b) return null;
+    const r = b.getBoundingClientRect();
+    return { label: b.getAttribute("aria-label"), w: Math.round(r.width * 100) / 100, h: Math.round(r.height * 100) / 100 };
+  })()`);
+  await page.key("Escape");
+  await page.waitFor(noDialog, 3000);
+  evidence.orientation.push({ url: `/studio/${DEMO}`, orientation: "portrait", width: 390, height: 844, portraitMatch, ...portraitOverflow, targetAudit, closeTarget });
+  check("orientation portrait /studio @390x844: portrait media matches with no overflow", portraitMatch && portraitOverflow.scroll <= portraitOverflow.client + 1);
+  check("touch targets @390: style dots, dismiss-note and sheet close are >=44x44 CSS px", targetAudit.dots.length === 5 && targetAudit.dots.every((d) => d.w >= 44 && d.h >= 44) && targetAudit.dismiss.length >= 1 && targetAudit.dismiss.every((d) => d.w >= 44 && d.h >= 44) && !!closeTarget && closeTarget.w >= 44 && closeTarget.h >= 44, JSON.stringify({ targetAudit, closeTarget }));
+
+  // ---- 6. forced-colors / high-contrast mode (GT-11.5) ----
+  evidence.forcedColors = [];
+  await page.send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }, { name: "prefers-reduced-motion", value: "no-preference" }] });
+  try {
+    for (const [url, width, height] of [["/make", 390, 844], [`/studio/${DEMO}`, 390, 844], [`/studio/${DEMO}`, 1280, 800]]) {
+      await open(url, width, height, { desktop: width >= 960 });
+      const active = await page.eval(`matchMedia("(forced-colors: active)").matches`);
+      await page.eval(`document.body.focus(); 0`);
+      let focusOutline = false;
+      for (let i = 0; i < 6; i++) {
+        await page.key("Tab");
+        focusOutline = await page.eval(`(() => { const e = document.activeElement; if (!e || e === document.body) return false; const r = e.getBoundingClientRect(); if (!r.width || !r.height) return false; const fcs = getComputedStyle(e); return parseFloat(fcs.outlineWidth) >= 2 && fcs.outlineStyle !== "none"; })()`);
+        if (focusOutline) break;
+      }
+      const controls = await page.eval(`(() => {
+        const btns = [...document.querySelectorAll('button[aria-pressed="true"], button[aria-current="true"], [role="radio"][aria-checked="true"], [role="switch"][aria-checked="true"]')].filter((b) => b.getClientRects().length && !b.closest("[inert]"));
+        const withEdge = btns.map((b) => {
+          const cs = getComputedStyle(b);
+          const slot = b.querySelector('[class*="switchSlot"], [class*="swatchChip"]');
+          const scs = slot ? getComputedStyle(slot) : null;
+          const hasBorder = (s) => parseFloat(s.borderTopWidth) > 0 || parseFloat(s.borderBottomWidth) > 0 || parseFloat(s.outlineWidth) > 0;
+          const beforeCs = getComputedStyle(b, "::before");
+          return {
+            name: (b.getAttribute("aria-label") || b.textContent || "").trim().slice(0, 32),
+            edge: hasBorder(cs) || (scs ? hasBorder(scs) : false) || (beforeCs.content !== "none" && parseFloat(beforeCs.borderTopWidth) > 0),
+          };
+        });
+        return { count: withEdge.length, missingEdge: withEdge.filter((x) => !x.edge) };
+      })()`);
+      evidence.forcedColors.push({ url, width, active, focusOutline, ...controls });
+      check(`forced-colors ${url} @${width}: active state edges and focus outline remain visible`, active && controls.missingEdge.length === 0 && focusOutline, JSON.stringify({ active, focusOutline, ...controls }));
+    }
+  } finally {
+    await page.send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "none" }, { name: "prefers-reduced-motion", value: "no-preference" }] });
+  }
+
   pageErrors.push(...page.consoleErrors);
   await page.close();
 } catch (e) {

@@ -74,8 +74,10 @@
 .handle {
   display: inline-grid;
   place-items: center;
-  width: 36px;
-  height: 36px;
+  min-width: 44px;
+  min-height: 44px;
+  width: 44px;
+  height: 44px;
   padding: 0;
   border: 0;
   border-radius: 8px;
@@ -468,8 +470,8 @@
     display: none;
   }
   .frame[data-full="false"] .handle {
-    width: 40px;
-    height: 40px;
+    width: 44px;
+    height: 44px;
   }
   .frame[data-full="false"] .item {
     min-height: 48px;
@@ -521,5 +523,38 @@
   .fly {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
+  }
+}
+
+@media (forced-colors: active) {
+  .side {
+    border-right: 1px solid CanvasText;
+  }
+  .handle {
+    border: 1px solid ButtonText;
+    color: ButtonText;
+  }
+  .item {
+    border: 1px solid transparent;
+    color: ButtonText;
+  }
+  .item[aria-current="page"] {
+    border: 2px solid Highlight;
+    box-shadow: none;
+  }
+  .item[aria-pressed="true"] {
+    border: 1.5px solid Highlight;
+  }
+  .fly {
+    border: 1.5px solid CanvasText;
+    background: Canvas;
+    color: CanvasText;
+    box-shadow: none;
+  }
+  .item:focus-visible,
+  .chev:focus-visible,
+  .handle:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
   }
 }

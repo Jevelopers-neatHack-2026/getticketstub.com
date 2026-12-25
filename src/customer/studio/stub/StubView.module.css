@@ -1173,3 +1173,49 @@ button.chip:focus-visible {
   height: auto;
   display: block;
 }
+
+@media (forced-colors: active) {
+  .face {
+    border: 1px solid CanvasText;
+  }
+  .artButton:hover {
+    outline: 1px dashed Highlight;
+    outline-offset: -2px;
+    box-shadow: none;
+  }
+  .artButton.selected {
+    outline: 3px solid Highlight;
+    outline-offset: -3px;
+    box-shadow: none;
+  }
+  .artButton:focus-visible {
+    outline: 3px solid Highlight;
+    outline-offset: -3px;
+    box-shadow: none;
+  }
+  .pickBtn:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+    box-shadow: none;
+  }
+  .selected {
+    outline: 3px solid Highlight !important;
+    outline-offset: 2px;
+  }
+  .chip {
+    border: 1.5px dashed ButtonText;
+    background: Canvas;
+    color: ButtonText;
+  }
+  button.chip:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+  .qr {
+    border: 1px solid CanvasText;
+    box-shadow: none;
+  }
+  .qr svg {
+    forced-color-adjust: none;
+  }
+}

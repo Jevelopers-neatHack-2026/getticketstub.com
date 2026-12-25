@@ -272,3 +272,32 @@
     animation: none;
   }
 }
+
+@media (forced-colors: active) {
+  .toolbar {
+    border: 1.5px solid CanvasText;
+    box-shadow: none;
+  }
+  .pickItem {
+    border: 1px solid transparent;
+  }
+  .pickItem[aria-checked="true"] {
+    border: 2px solid Highlight;
+    box-shadow: none;
+  }
+  .pickDot {
+    border: 1px solid CanvasText;
+    box-shadow: none;
+    forced-color-adjust: none;
+  }
+  .field textarea {
+    border: 1px solid ButtonText;
+    box-shadow: none;
+  }
+  .iconBtn:focus-visible,
+  .pickItem:focus-visible,
+  .field textarea:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
