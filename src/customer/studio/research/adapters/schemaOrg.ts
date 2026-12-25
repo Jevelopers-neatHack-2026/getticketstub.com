@@ -214,21 +214,37 @@ function extractImages(node: Json, sourceName: string): ReviewAsset[] | undefine
   ];
 }
 
+export function shiftCalendarDay(iso: string, delta: number): string {
+  const dt = new Date(`${iso}T12:00:00Z`);
+  dt.setUTCDate(dt.getUTCDate() + delta);
+  return dt.toISOString().slice(0, 10);
+}
+
 export interface SchemaOrgMapOptions {
   sourceName: string;
   canonicalUrl: string;
   extractDoors?: boolean;
   includeStatusFact?: boolean;
   hiddenVenuePattern?: RegExp;
+  timeZone?: string;
+  uncertainUtcDateAlternatives?: boolean;
+  redactStreetAddress?: boolean;
+  includeRegionInCity?: boolean;
+  pastEvent?: boolean;
 }
+
+const STREET_LIKE_RE = /^\d{1,6}\s+[A-Za-z0-9]|\b(?:street|st\.?|avenue|ave\.?|road|rd\.?|boulevard|blvd\.?|drive|dr\.?|lane|ln\.?|way|court|ct\.?|place|pl\.?|apt|apartment|suite|ste|unit|#\s*\d+)\b/i;
+const UTC_SUFFIX_RE = /(?:Z|[+-]00:?00)$/i;
 
 export function mapSchemaOrgEvent(node: Json, opts: SchemaOrgMapOptions): EventData | undefined {
   const rawTitle = cleanStr(node.name);
   const title = rawTitle ? cleanEventName(rawTitle) : undefined;
   if (!title) return undefined;
 
-  const dateISO = localCalendarDate(node.startDate);
-  const endISO = localCalendarDate(node.endDate);
+  const dateISO = localCalendarDate(node.startDate, opts.timeZone);
+  const endISO = localCalendarDate(node.endDate, opts.timeZone);
+  const rawStartStr = typeof node.startDate === "string" ? node.startDate.trim() : "";
+  const needsUtcConfirm = !!(opts.uncertainUtcDateAlternatives && dateISO && !opts.timeZone && UTC_SUFFIX_RE.test(rawStartStr));
 
   const locs = Array.isArray(node.location) ? node.location : node.location ? [node.location] : [];
   const physicalLoc = locs.find((l) => typeof l === "string" || (l && typeof l === "object" && !schemaTypesOf(l as Json).includes("VirtualLocation")));
@@ -237,22 +253,30 @@ export function mapSchemaOrgEvent(node: Json, opts: SchemaOrgMapOptions): EventD
   const addrRaw = locObj?.address;
   const addrObj = addrRaw && typeof addrRaw === "object" ? (addrRaw as Json) : undefined;
   const addrStr = typeof addrRaw === "string" ? cleanStr(addrRaw) : undefined;
+  const streetAddr = addrObj ? cleanStr(addrObj.streetAddress) : undefined;
 
   const attendance = detectAttendance(node, rawVenue, addrStr);
   const hiddenVenue = !!(opts.hiddenVenuePattern && rawVenue && opts.hiddenVenuePattern.test(rawVenue));
+  const venueLooksStreet = !!(
+    opts.redactStreetAddress &&
+    rawVenue &&
+    (STREET_LIKE_RE.test(rawVenue) || (streetAddr && rawVenue.toLowerCase() === streetAddr.toLowerCase()))
+  );
 
   let venue: string | undefined;
   let city: string | undefined;
+  let region: string | undefined;
   let country: string | undefined;
 
   if (attendance !== "online" && !hiddenVenue) {
-    venue = rawVenue && rawVenue.toLowerCase() !== "online" ? rawVenue : undefined;
+    venue = rawVenue && rawVenue.toLowerCase() !== "online" && !venueLooksStreet ? rawVenue : undefined;
     const rawCity = addrObj
       ? cleanStr(addrObj.addressLocality)
-      : addrStr && addrStr.toLowerCase() !== "online"
+      : !opts.redactStreetAddress && addrStr && addrStr.toLowerCase() !== "online"
         ? cleanStr(addrStr.split(",").slice(-2, -1)[0] ?? addrStr)
         : undefined;
     if (rawCity && rawCity.toLowerCase() !== "online") city = rawCity;
+    region = addrObj ? cleanStr(addrObj.addressRegion) : undefined;
     country = addrObj
       ? cleanStr(typeof addrObj.addressCountry === "object" && addrObj.addressCountry ? (addrObj.addressCountry as Json).name : addrObj.addressCountry)
       : undefined;
@@ -275,9 +299,13 @@ export function mapSchemaOrgEvent(node: Json, opts: SchemaOrgMapOptions): EventD
 
   const facts: Fact[] = [];
   if (dateISO) {
-    facts.push(makeFact("date", shortDate(dateISO), dateISO, 0.9, true));
+    const dateConf = needsUtcConfirm ? 0.5 : 0.9;
+    facts.push({
+      ...makeFact("date", shortDate(dateISO), dateISO, dateConf, !needsUtcConfirm),
+      ...(needsUtcConfirm ? { alternatives: [shiftCalendarDay(dateISO, -1), dateISO, shiftCalendarDay(dateISO, 1)] } : {}),
+    });
     if (endISO && endISO > dateISO) {
-      facts.push(makeFact("date_range", `${shortDate(dateISO)} – ${shortDate(endISO)}`, `${dateISO} – ${endISO}`));
+      facts.push(makeFact("date_range", `${shortDate(dateISO)} – ${shortDate(endISO)}`, `${dateISO} – ${endISO}`, dateConf));
     }
   }
 
@@ -305,7 +333,12 @@ export function mapSchemaOrgEvent(node: Json, opts: SchemaOrgMapOptions): EventD
   } else if (venue) {
     facts.push(makeFact("venue", venue));
   }
-  if (city) facts.push(makeFact("city", city));
+  if (city) {
+    const cityVal = opts.includeRegionInCity && region ? `${city}, ${region}` : city;
+    facts.push(makeFact("city", cityVal, cityVal));
+  } else if (opts.includeRegionInCity && region && attendance !== "online") {
+    facts.push(makeFact("city", region, region));
+  }
   if (country && attendance !== "online") facts.push(makeFact("country", country));
 
   const organizers = extractOrganizerNames(node);
@@ -321,6 +354,8 @@ export function mapSchemaOrgEvent(node: Json, opts: SchemaOrgMapOptions): EventD
   const status = mapSchemaEventStatus(node);
   if (status) {
     facts.push(makeFact("status", status.label, status.value));
+  } else if (opts.pastEvent) {
+    facts.push(makeFact("status", "Past event", "Past event"));
   } else if (opts.includeStatusFact) {
     const offer = extractOfferSummary(node);
     if (offer?.soldOut) facts.push(makeFact("status", "Sold out", "Sold out"));
