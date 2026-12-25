@@ -798,3 +798,26 @@ test("declarative control schema binding rejects locked, disallowed, or malforme
     "validation",
   );
 });
+
+test("validateAgentActionAgainstControls never throws FactIdentityMappingError on duplicate, empty, or ce_ fact IDs", () => {
+  const mk = (facts, hiddenFields = []) => {
+    const s = stub();
+    s.event.facts = facts;
+    s.personal.hiddenFields = hiddenFields;
+    return s;
+  };
+  const dup = mk([
+    { id: "note", clientEntityKey: "ce_1", label: "Note 1", value: "a", source: "page", confidence: 0.9, provenance: "simulated" },
+    { id: "note", clientEntityKey: "ce_2", label: "Note 2", value: "b", source: "page", confidence: 0.9, provenance: "simulated" },
+  ], ["ce_unknown"]);
+  const emptyId = mk([{ id: "", clientEntityKey: "ce_empty", label: "Empty", value: "v", source: "page", confidence: 0.9, provenance: "simulated" }]);
+  const ceId = mk([{ id: "ce_spoof", clientEntityKey: "ce_real", label: "Spoof", value: "v", source: "page", confidence: 0.9, provenance: "simulated" }]);
+
+  for (const s of [dup, emptyId, ceId]) {
+    assert.equal(validateAgentActionAgainstControls(s, { type: "set_style", edition: "letterpress" }).ok, true);
+    assert.equal(validateAgentActionAgainstControls(s, { type: "set_finish", finish: "holo" }).ok, true);
+    assert.equal(validateAgentActionAgainstControls(s, { type: "set_text", field: "note", value: "Safe note" }).ok, true);
+    assert.equal(validateAgentActionAgainstControls(s, { type: "set_fact", field: "keep", value: "note" }).ok, true);
+    assert.equal(validateAgentActionAgainstControls(s, { type: "set_fact", field: "keep", value: "ce_spoof" }).ok, true);
+  }
+});

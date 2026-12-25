@@ -1,4 +1,4 @@
-import { requireSourceIdentity, resolveFact, sourceHiddenFields } from "../facts/identity";
+import { factKey, requireSourceIdentity, resolveFact, sourceHiddenFields } from "../facts/identity";
 // The studio's allowlisted controls, declared in creative-engine's creative-controls/1.1 shape.
 // Ids, ranges and enums mirror the real editor (ops.ts, editions.ts, RemixSheet.tsx, Memories.tsx).
 // Upstream's producer only knows four fixed selects today (name_size, layout, logo_position, style), so every
@@ -87,12 +87,62 @@ export const STUDIO_CONTROL_ALLOWLIST: Readonly<Record<string, { kind: ControlKi
   art_seed: { kind: "range", value_type: "integer", field: "seed", route: "artwork.edit" },
 };
 
-/** Control definitions. Fact lists are dynamic, so pass the stub (or omit it for the static shape). */
-export function studioControls(stub?: Stub): Control[] {
-  if (stub) requireSourceIdentity(stub);
+function sanitizeControlLabel(raw: unknown, fallback: string): string {
+  if (typeof raw !== "string") return fallback;
+  const cleaned = raw
+    .replace(CONTROL_CHAR, " ")
+    .replace(/[<>]/g, "")
+    .replace(/(?:javascript|vbscript):|data:text\/html|\bon[a-z]+\s*=/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return fallback;
+  return cleaned.length > 100 ? `${cleaned.slice(0, 99).trimEnd()}…` : cleaned;
+}
+
+function buildControlList(stub: Stub | undefined, opts: { localKeys: boolean }): Control[] {
+  if (stub && !opts.localKeys) requireSourceIdentity(stub);
   const cur = stub ? currentVersion(stub) : undefined;
-  const factOptions = (stub?.event.facts ?? []).map((f) => ({ value: f.id, label: f.label }));
+  const facts = stub?.event.facts ?? [];
+  let factOptions: { value: string; label: string }[];
+  let keptDefaults: string[];
+  let hiddenOptions: { value: string; label: string }[];
+  let hiddenDefaults: string[];
+
+  if (opts.localKeys) {
+    const keyCounts = new Map<string, number>();
+    for (const f of facts) {
+      const k = factKey(f);
+      keyCounts.set(k, (keyCounts.get(k) ?? 0) + 1);
+    }
+    const localFacts = facts.filter((f) => {
+      const k = factKey(f);
+      return k.trim().length > 0 && isSafeControlText(k, 120) && keyCounts.get(k) === 1;
+    });
+    factOptions = localFacts.map((f) => ({ value: factKey(f), label: sanitizeControlLabel(f.label, "Fact") }));
+    keptDefaults = localFacts.filter((f) => f.kept).map((f) => factKey(f));
+    hiddenOptions = [
+      { value: "subtitle", label: "Subtitle" },
+      { value: "facts", label: "Fact line" },
+      ...(stub?.personal.hiddenFields.includes("title") ? [{ value: "title", label: "Title" }] : []),
+      ...(stub?.personal.hiddenFields.includes("art") ? [{ value: "art", label: "Art" }] : []),
+      ...factOptions,
+    ];
+    const allowedHidden = new Set(hiddenOptions.map((o) => o.value));
+    hiddenDefaults = [...new Set((stub?.personal.hiddenFields ?? []).filter((h) => allowedHidden.has(h)))];
+  } else {
+    factOptions = facts.map((f) => ({ value: f.id, label: f.label }));
+    keptDefaults = facts.filter((f) => f.kept).map((f) => f.id);
+    hiddenOptions = [{ value: "subtitle", label: "Subtitle" }, { value: "facts", label: "Fact line" }, ...factOptions];
+    hiddenDefaults = stub ? sourceHiddenFields(stub) : [];
+  }
+
   const p = stub?.personal;
+  const safeNoteDefault =
+    typeof p?.note === "string" && isSafeControlText(p.note, NOTE_MAX_LENGTH)
+      ? p.note
+      : typeof p?.note === "string"
+        ? sanitizeControlLabel(p.note, "").slice(0, NOTE_MAX_LENGTH)
+        : "";
   const typoControls: Control[] = TYPOGRAPHY_FIELDS.flatMap((field: TypographyField): Control[] => {
     const locked = stub ? isTypographyFieldLocked(stub, field) : false;
     const bounds = stub
@@ -139,18 +189,28 @@ export function studioControls(stub?: Stub): Control[] {
       options: FINISHES.map((f) => ({ value: f, label: cap(f) })), default_value: stub?.finish ?? "foil", locked: false },
     { id: "kept_facts", label: "Facts kept on the stub", kind: "multi_select", value_type: "string[]", field: "kept_fact_ids",
       route: "composition.update", options: factOptions,
-      default_value: (stub?.event.facts ?? []).filter((f) => f.kept).map((f) => f.id), locked: false },
+      default_value: keptDefaults, locked: false },
     { id: "hidden_facts", label: "Hidden from the stub", kind: "multi_select", value_type: "string[]", field: "hidden_fields",
-      route: "composition.update", options: [{ value: "subtitle", label: "Subtitle" }, { value: "facts", label: "Fact line" }, ...factOptions],
-      default_value: stub ? sourceHiddenFields(stub) : [], locked: false },
+      route: "composition.update", options: hiddenOptions,
+      default_value: hiddenDefaults, locked: false },
     { id: "note", label: "Note on the back", kind: "text", value_type: "string", field: "note", route: "composition.update",
-      max_length: NOTE_MAX_LENGTH, default_value: p?.note ?? "", locked: false },
+      max_length: NOTE_MAX_LENGTH, default_value: opts.localKeys ? safeNoteDefault : (p?.note ?? ""), locked: false },
     { id: "art_vibe", label: "Art vibe", kind: "select", value_type: "string", field: "vibe", route: "artwork.edit",
       options: [{ value: "", label: "None" }, ...ART_VIBES.map((v) => ({ value: v, label: v }))],
       default_value: cur?.art.vibe && (ART_VIBES as readonly string[]).includes(cur.art.vibe) ? cur.art.vibe : "", locked: false },
     { id: "art_seed", label: "Art seed", kind: "range", value_type: "integer", field: "seed", route: "artwork.edit",
       min: 0, max: SEED_MAX, default_value: cur?.art.seed ?? 0, locked: false },
   ];
+}
+
+/** Control definitions for creative-engine DTOs. Throws FactIdentityMappingError if source fact IDs are ambiguous. */
+export function studioControls(stub?: Stub): Control[] {
+  return buildControlList(stub, { localKeys: false });
+}
+
+/** Non-throwing local studio control definitions keyed by local factKey(f) with sanitized labels. */
+export function localStudioControls(stub?: Stub): Control[] {
+  return buildControlList(stub, { localKeys: true });
 }
 
 export interface ControlScope {
@@ -172,6 +232,28 @@ export function studioControlSchema(
     brief_id: briefId,
     expected_versions: versions,
     controls: studioControls(stub),
+    follow_up_questions: [],
+    submit_intent: "apply",
+    approval: false,
+    purchase: false,
+  };
+}
+
+/** Non-throwing local studio ControlSchema for in-app Editor and AgentChat rendering. */
+export function localStudioControlSchema(
+  scope: ControlScope,
+  briefId: string,
+  versions: { brief: string; design: string; composition: string },
+  stub?: Stub,
+): ControlSchema {
+  return {
+    schema_version: "creative-controls/1.1",
+    contract_status: "local-consumer-proposal",
+    tenant_id: scope.tenantId,
+    project_id: scope.projectId,
+    brief_id: briefId,
+    expected_versions: versions,
+    controls: localStudioControls(stub),
     follow_up_questions: [],
     submit_intent: "apply",
     approval: false,
@@ -990,22 +1072,28 @@ export function applyControlDraftToStub(
         break;
       case "kept_facts": {
         const wanted = new Set(ch.value as string[]);
+        const idCounts = new Map<string, number>();
+        for (const f of next.event.facts) idCounts.set(f.id, (idCounts.get(f.id) ?? 0) + 1);
         for (const f of next.event.facts) {
+          const key = factKey(f);
           const isKept = !!f.kept;
-          const shouldKeep = wanted.has(f.id);
+          const shouldKeep = wanted.has(key) || (idCounts.get(f.id) === 1 && wanted.has(f.id));
           if (isKept !== shouldKeep) {
-            next = toggleKept(next, f.clientEntityKey ?? f.id);
+            next = toggleKept(next, key);
           }
         }
         break;
       }
       case "hidden_facts": {
         const wanted = new Set(ch.value as string[]);
+        const idCounts = new Map<string, number>();
+        for (const f of next.event.facts) idCounts.set(f.id, (idCounts.get(f.id) ?? 0) + 1);
         next = setHidden(next, "subtitle", wanted.has("subtitle"));
+        next = setHidden(next, "facts", wanted.has("facts"));
         for (const f of next.event.facts) {
-          const key = f.clientEntityKey ?? f.id;
+          const key = factKey(f);
           const hiddenNow = next.personal.hiddenFields.includes(key) || next.personal.hiddenFields.includes(f.id);
-          const wantHidden = wanted.has(f.id);
+          const wantHidden = wanted.has(key) || (idCounts.get(f.id) === 1 && wanted.has(f.id));
           if (hiddenNow !== wantHidden) {
             next = setHidden(next, key, wantHidden);
           }
@@ -1053,19 +1141,20 @@ export function applyControlDraftToStub(
   };
 }
 
-/** Validate an agent action against the declarative controls schema before applying it to a stub. */
+/** Validate an agent action against the declarative controls schema before applying it to a stub (non-throwing). */
 export function validateAgentActionAgainstControls(
   stub: Stub,
   action: { type: string; field?: string; value?: unknown; edition?: unknown; finish?: unknown; material?: unknown },
   schemaOverride?: unknown,
 ): ControlCheck {
   let controls: Control[];
+  const useLocalKeys = schemaOverride === undefined;
   if (schemaOverride !== undefined) {
     const checked = validateControlSchema(schemaOverride, { requireStudioAllowlist: true });
     if (!checked.ok) return fail(checked.code as RejectionCode, checked.message);
     controls = checked.schema.controls;
   } else {
-    controls = studioControls(stub);
+    controls = localStudioControls(stub);
   }
   switch (action.type) {
     case "set_style":
@@ -1077,15 +1166,26 @@ export function validateAgentActionAgainstControls(
       return { ok: true };
     case "set_fact":
       if (action.field === "keep" || action.field === "unkeep") {
-        if (typeof action.value !== "string" || action.value.startsWith("ce_") || !resolveFact(stub.event.facts, action.value)) {
-          // Let applyToStub report not_found when the fact does not exist on the stub.
+        if (typeof action.value !== "string" || action.value.startsWith("ce_")) {
           return { ok: true };
         }
-        const currentKept = stub.event.facts.filter((f) => f.kept).map((f) => f.id);
+        const sourceMatches = stub.event.facts.filter((f) => f.id === action.value);
+        const target = sourceMatches.length === 1 ? sourceMatches[0] : undefined;
+        if (!target || !resolveFact(stub.event.facts, factKey(target))) {
+          // Let applyToStub report not_found when the fact does not resolve uniquely on the stub.
+          return { ok: true };
+        }
+        const targetToken = useLocalKeys ? factKey(target) : target.id;
+        const keptCtrl = controls.find((c) => c.id === "kept_facts");
+        const allowedTokens = new Set((keptCtrl?.options ?? []).map((o) => String(o.value)));
+        if (!allowedTokens.has(targetToken)) {
+          return { ok: true };
+        }
+        const currentKept = Array.isArray(keptCtrl?.default_value) ? (keptCtrl.default_value as string[]) : [];
         const nextKept =
           action.field === "keep"
-            ? (currentKept.includes(action.value) ? currentKept : [...currentKept, action.value])
-            : currentKept.filter((id) => id !== action.value);
+            ? (currentKept.includes(targetToken) ? currentKept : [...currentKept, targetToken])
+            : currentKept.filter((id) => id !== targetToken);
         return validateControl(controls, "kept_facts", nextKept);
       }
       return { ok: true };

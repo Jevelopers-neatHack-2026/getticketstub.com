@@ -16,7 +16,7 @@ import {
   buildControlApplySubmission,
   buildDefaultControlDraft,
   canonicalJson,
-  studioControlSchema,
+  localStudioControlSchema,
   validateControlDraft,
   validateControlSchema,
   validateDesignControlEnvelope,
@@ -77,6 +77,75 @@ function writeStoredDraft(stubId: string, state: StoredDraftState | null): void 
   }
 }
 
+export type DesignControlsApplyOutcome =
+  | { kind: "applied"; summary: string }
+  | { kind: "ready"; message: string; committedStub?: Stub }
+  | { kind: "error"; error: string; committedStub?: Stub };
+
+/** Validates, commits composition edits, and dispatches explicit artwork generation without reporting premature success. */
+export async function submitDesignControlsApply(params: {
+  stub: Stub;
+  validSchema: ValidatedControlSchema;
+  activeDraft: ControlDraft;
+  usingOverride: boolean;
+  generation?: Pick<GenerationController, "start">;
+  onChange: (s: Stub) => void;
+}): Promise<DesignControlsApplyOutcome> {
+  const { stub, validSchema, activeDraft, usingOverride, generation, onChange } = params;
+  const actionId = `apply-${Date.now().toString(36)}`;
+  const built = await buildControlApplySubmission(validSchema, activeDraft, {
+    actionId,
+    requireStudioAllowlist: !usingOverride,
+  });
+  if (!built.ok) {
+    return { kind: "error", error: `${built.code}: ${built.message}` };
+  }
+  const applied = applyControlDraftToStub(stub, validSchema, activeDraft, {
+    allowArtworkUpdates: !generation,
+  });
+  if (!applied.ok) {
+    return { kind: "error", error: `${applied.code}: ${applied.message}` };
+  }
+
+  let committedStub: Stub | undefined;
+  if (applied.compositionChanges.length > 0) {
+    onChange(applied.stub);
+    committedStub = applied.stub;
+  }
+
+  let artNote = "";
+  if (applied.needsArtworkDispatch && generation) {
+    if (requiredBlockers(applied.stub).length > 0) {
+      return {
+        kind: "error",
+        error: "review_required: Resolve required event facts before regenerating artwork.",
+        committedStub,
+      };
+    }
+    const vibeChange = applied.artworkChanges.find((c) => c.controlId === "art_vibe");
+    const vibe = vibeChange ? ((vibeChange.value as string) || undefined) : currentVersion(applied.stub).art.vibe;
+    const { started, op: genOp } = await generation.start({
+      via: "sheet",
+      vibe,
+      fallback: "apply",
+      run: remixProducer("sheet", vibe, vibeOf(vibe)),
+    });
+    if (!started && genOp.phase === "pending") {
+      return { kind: "error", error: "An artwork generation is already in progress.", committedStub };
+    }
+    if (genOp.phase === "ready") {
+      return { kind: "ready", message: genOp.message, committedStub };
+    }
+    if (genOp.phase !== "applied") {
+      return { kind: "error", error: `${genOp.code ?? genOp.phase}: ${genOp.message}`, committedStub };
+    }
+    artNote = " Artwork updated as a new version.";
+  }
+
+  const summary = `Applied ${applied.compositionChanges.length + applied.artworkChanges.length} design control change(s).${artNote} Prior approval (if any) is dirtied; Apply never approves or purchases.`;
+  return { kind: "applied", summary };
+}
+
 export function DesignControlsPanel({
   stub,
   onChange,
@@ -94,15 +163,22 @@ export function DesignControlsPanel({
 
   const rawSchema = useMemo(() => {
     if (usingOverride) return schemaOverride;
-    return studioControlSchema(
-      { tenantId: "ticketstub-studio", projectId: stub.id },
-      `brief-${stub.id}`,
-      { brief: "brief-local-1", design: curVersion.id, composition: `comp-${stub.versions.length}` },
-      stub,
-    );
+    try {
+      return localStudioControlSchema(
+        { tenantId: "ticketstub-studio", projectId: stub.id },
+        `brief-${stub.id}`,
+        { brief: "brief-local-1", design: curVersion.id, composition: `comp-${stub.versions.length}` },
+        stub,
+      );
+    } catch (e) {
+      return e instanceof Error ? e : new Error("Failed to construct local control schema.");
+    }
   }, [usingOverride, schemaOverride, stub, curVersion.id]);
 
   const schemaCheck = useMemo(() => {
+    if (rawSchema instanceof Error) {
+      return { ok: false as const, code: "validation" as const, message: rawSchema.message };
+    }
     return validateControlSchema(rawSchema, { requireStudioAllowlist: !usingOverride });
   }, [rawSchema, usingOverride]);
 
@@ -248,61 +324,64 @@ export function DesignControlsPanel({
     writeStoredDraft(stub.id, null);
   };
 
+  const preserveArtworkDraft = (committedStub: Stub) => {
+    const nextDefault = buildDefaultControlDraft(
+      localStudioControlSchema(
+        { tenantId: validSchema.tenant_id, projectId: validSchema.project_id },
+        `brief-${stub.id}`,
+        { brief: "brief-local-1", design: currentVersion(committedStub).id, composition: `comp-${committedStub.versions.length}` },
+        committedStub,
+      ),
+    );
+    const preservedDraft: ControlDraft = {
+      selections: {
+        ...nextDefault.selections,
+        ...(Object.hasOwn(activeDraft.selections, "art_vibe") ? { art_vibe: activeDraft.selections.art_vibe } : {}),
+        ...(Object.hasOwn(activeDraft.selections, "art_seed") ? { art_seed: activeDraft.selections.art_seed } : {}),
+      },
+      answers: { ...nextDefault.answers },
+    };
+    const preservedState: StoredDraftState = {
+      versionId: currentVersion(committedStub).id,
+      draft: preservedDraft,
+      baselineJson: canonicalJson(nextDefault),
+    };
+    setDraftState(preservedState);
+    writeStoredDraft(stub.id, preservedState);
+  };
+
   const handleApply = async () => {
     if (busy || staleNotice) return;
     setApplying(true);
     setApplyError(null);
     setStatusMessage(null);
     try {
-      const actionId = `apply-${Date.now().toString(36)}`;
-      const built = await buildControlApplySubmission(validSchema, activeDraft, {
-        actionId,
-        requireStudioAllowlist: !usingOverride,
+      const outcome = await submitDesignControlsApply({
+        stub,
+        validSchema,
+        activeDraft,
+        usingOverride,
+        generation,
+        onChange,
       });
-      if (!built.ok) {
-        setApplyError(`${built.code}: ${built.message}`);
+      if (outcome.kind === "error") {
+        setApplyError(outcome.error);
+        if (outcome.committedStub) preserveArtworkDraft(outcome.committedStub);
+        announce(outcome.error);
         return;
       }
-      const applied = applyControlDraftToStub(stub, validSchema, activeDraft, {
-        allowArtworkUpdates: !generation,
-      });
-      if (!applied.ok) {
-        setApplyError(`${applied.code}: ${applied.message}`);
+      if (outcome.kind === "ready") {
+        setStatusMessage(outcome.message);
+        if (outcome.committedStub) preserveArtworkDraft(outcome.committedStub);
+        announce(outcome.message);
         return;
       }
-
-      if (applied.compositionChanges.length > 0) {
-        onChange(applied.stub);
-      }
-
-      let artNote = "";
-      if (applied.needsArtworkDispatch && generation) {
-        if (requiredBlockers(applied.stub).length > 0) {
-          setApplyError("review_required: Resolve required event facts before regenerating artwork.");
-          return;
-        }
-        const vibeChange = applied.artworkChanges.find((c) => c.controlId === "art_vibe");
-        const vibe = vibeChange ? ((vibeChange.value as string) || undefined) : currentVersion(applied.stub).art.vibe;
-        const { started, op: genOp } = await generation.start({
-          via: "sheet",
-          vibe,
-          fallback: "apply",
-          run: remixProducer("sheet", vibe, vibeOf(vibe)),
-        });
-        if (!started && genOp.phase === "pending") {
-          setApplyError("An artwork generation is already in progress.");
-          return;
-        }
-        artNote = genOp.phase === "applied" ? " Artwork updated as a new version." : ` Artwork status: ${genOp.phase}.`;
-      }
-
       play("success", { emphasis: "subtle" });
       writeStoredDraft(stub.id, null);
       setDraftState(null);
-      const summary = `Applied ${applied.compositionChanges.length + applied.artworkChanges.length} design control change(s).${artNote} Prior approval (if any) is dirtied; Apply never approves or purchases.`;
-      setStatusMessage(summary);
-      announce(summary);
-      onApplied?.(summary);
+      setStatusMessage(outcome.summary);
+      announce(outcome.summary);
+      onApplied?.(outcome.summary);
       onDone?.();
     } finally {
       setApplying(false);

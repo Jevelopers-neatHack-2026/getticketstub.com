@@ -1,9 +1,45 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
 import { join } from "node:path";
 import { test } from "node:test";
-import { loadServerModule } from "./lib/load-server.mjs";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
 
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "server-only") return { url: "data:text/javascript,export{}", shortCircuit: true };
+    if (specifier === "next/server") return nextResolve("next/server.js", context);
+    if (specifier.endsWith(".css")) return { url: "data:text/javascript,export default {}", shortCircuit: true };
+    const candidates = specifier.startsWith("@/")
+      ? [new URL(`../src/${specifier.slice(2)}`, import.meta.url)]
+      : specifier.startsWith(".") && context.parentURL?.startsWith("file:")
+        ? [new URL(specifier, context.parentURL)]
+        : [];
+    for (const base of candidates) {
+      for (const ext of ["", ".ts", ".tsx", ".mjs", "/index.ts"]) {
+        const u = new URL(`${base.href}${ext}`);
+        if (existsSync(fileURLToPath(u))) return { url: u.href, shortCircuit: true };
+      }
+    }
+    return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (url.startsWith("file:") && (url.endsWith(".ts") || url.endsWith(".tsx"))) {
+      return {
+        format: "module",
+        shortCircuit: true,
+        source: ts.transpileModule(readFileSync(fileURLToPath(url), "utf8"), {
+          compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+        }).outputText,
+      };
+    }
+    return nextLoad(url, context);
+  },
+});
+
+const React = await import("react");
+const { renderToStaticMarkup } = await import("react-dom/server");
 const {
   ALLOWLISTED_CONTROL_KINDS,
   ALLOWLISTED_CONTROL_ROUTES,
@@ -14,6 +50,8 @@ const {
   buildControlApplySubmission,
   buildDefaultControlDraft,
   controlSchemaHash,
+  localStudioControlSchema,
+  localStudioControls,
   studioControlSchema,
   studioControls,
   toDesignControlSchema,
@@ -23,10 +61,11 @@ const {
   validateControlSchema,
   validateDesignControlEnvelope,
   validateDesignControlSchema,
-} = await loadServerModule("src/customer/studio/creative/controls.ts");
-const { PALE_HOURS, newStub } = await loadServerModule("src/customer/studio/fixtures.ts");
-const { currentVersion } = await loadServerModule("src/customer/studio/types.ts");
-const { CURATED_FONT_CATALOG_VERSION } = await loadServerModule("src/customer/studio/stub/fonts.ts");
+} = await import("../src/customer/studio/creative/controls.ts");
+const { DesignControlsPanel, submitDesignControlsApply } = await import("../src/customer/studio/creative/DesignControlsPanel.tsx");
+const { PALE_HOURS, newStub } = await import("../src/customer/studio/fixtures.ts");
+const { currentVersion } = await import("../src/customer/studio/types.ts");
+const { CURATED_FONT_CATALOG_VERSION } = await import("../src/customer/studio/stub/fonts.ts");
 
 const fx = (name) => JSON.parse(readFileSync(join(process.cwd(), "src/customer/studio/creative/fixtures", name), "utf8"));
 
@@ -52,6 +91,32 @@ const makeEnvelope = (schema, hash, overrides = {}) => ({
     hash,
   ),
   ...overrides,
+});
+
+const stubController = (phase, code) => ({
+  subscribe: () => () => {},
+  version: () => 0,
+  get: () => null,
+  cancel: () => {},
+  apply: () => null,
+  discard: () => {},
+  canRetry: () => false,
+  retry: () => null,
+  start: async () => ({
+    started: true,
+    op: {
+      runId: "gen-test-1",
+      stubId: "dc-test",
+      sourceVersionId: "v-1",
+      sourceRevision: 1,
+      via: "sheet",
+      phase,
+      ...(code ? { code } : {}),
+      startedAt: 1,
+      endedAt: 2,
+      message: `Mock ${phase} outcome.`,
+    },
+  }),
 });
 
 test("studioControlSchema + DesignControlSchema validate deterministically with real sha256 hash", async () => {
@@ -328,4 +393,96 @@ test("applyControlDraftToStub applies valid composition & artwork changes determ
   assert.equal(validateAgentActionAgainstControls(stub, { type: "set_style", edition: "letterpress" }).ok, true);
   assert.equal(validateAgentActionAgainstControls(stub, { type: "set_style", edition: "gothic" }).code, "invalid_value");
   assert.equal(validateAgentActionAgainstControls(stub, { type: "set_text", field: "note", value: "<script>" }).code, "invalid_value");
+});
+
+test("localStudioControls and DesignControlsPanel handle duplicate, empty, ce_ fact IDs, and markup labels without throwing", () => {
+  const base = makeStub();
+  base.event.facts = [
+    { id: "note", clientEntityKey: "ce_dup_1", label: "<script>alert(1)</script> First " + "x".repeat(130), value: "one", source: "page", confidence: 0.9, provenance: "simulated", kept: true },
+    { id: "note", clientEntityKey: "ce_dup_2", label: "Second note", value: "two", source: "page", confidence: 0.9, provenance: "simulated", kept: false },
+    { id: "", clientEntityKey: "ce_empty_1", label: "Empty ID fact", value: "three", source: "page", confidence: 0.9, provenance: "simulated", kept: false },
+    { id: "ce_spoofed", clientEntityKey: "ce_spoof_real", label: "CE prefix source", value: "four", source: "page", confidence: 0.9, provenance: "simulated", kept: false },
+  ];
+  base.personal.hiddenFields = ["ce_unmapped_stale"];
+
+  // Foreign DTO studioControls MUST still throw FactIdentityMappingError
+  assert.throws(() => studioControls(base), (e) => e.code === "fact_identity_mapping_required");
+
+  // Local studio schema & DesignControlsPanel render safely without throwing
+  const cur = currentVersion(base);
+  const localSchema = localStudioControlSchema(scope, "brief-local", { brief: "b1", design: cur.id, composition: "c1" }, base);
+  assert.equal(validateControlSchema(localSchema, { requireStudioAllowlist: true }).ok, true);
+  assert.equal(localStudioControls(base).find((c) => c.id === "kept_facts").options.length, 4);
+
+  const validHtml = renderToStaticMarkup(
+    React.createElement(DesignControlsPanel, {
+      stub: base,
+      onChange: () => {},
+      generation: stubController("applied"),
+    }),
+  );
+  assert.match(validHtml, /data-testid="design-controls-panel"/);
+  assert.ok(!validHtml.includes("<script>alert(1)</script>"));
+
+  // Tampered schema fails closed in DesignControlsPanel without crashing
+  const failHtml = renderToStaticMarkup(
+    React.createElement(DesignControlsPanel, {
+      stub: base,
+      onChange: () => {},
+      generation: stubController("applied"),
+      schemaOverride: { ...localSchema, schema_version: "creative-controls/9.9" },
+    }),
+  );
+  assert.match(failHtml, /data-testid="design-controls-error"/);
+  assert.ok(!failHtml.includes("data-testid=\"design-controls-panel\""));
+});
+
+test("submitDesignControlsApply keeps error/ready outcomes open instead of reporting premature success", async () => {
+  const stub = makeStub();
+  const cur = currentVersion(stub);
+  const localSchema = localStudioControlSchema(scope, "brief-apply", { brief: "b1", design: cur.id, composition: "c1" }, stub);
+  const validSchema = validateControlSchema(localSchema, { requireStudioAllowlist: true }).schema;
+  const baseDraft = buildDefaultControlDraft(validSchema);
+  const artDraft = {
+    ...baseDraft,
+    selections: { ...baseDraft.selections, finish: "holo", art_vibe: "Neon" },
+  };
+
+  for (const [phase, code] of [["failed", "provider_unavailable"], ["canceled", "canceled"], ["interrupted", "interrupted"]]) {
+    let committed = null;
+    const res = await submitDesignControlsApply({
+      stub,
+      validSchema,
+      activeDraft: artDraft,
+      usingOverride: false,
+      generation: stubController(phase, code),
+      onChange: (next) => { committed = next; },
+    });
+    assert.equal(res.kind, "error", phase);
+    assert.ok(committed && committed.finish === "holo", "composition edit still committed");
+    assert.match(res.error, new RegExp(code));
+  }
+
+  let readyCommitted = null;
+  const readyRes = await submitDesignControlsApply({
+    stub,
+    validSchema,
+    activeDraft: artDraft,
+    usingOverride: false,
+    generation: stubController("ready"),
+    onChange: (next) => { readyCommitted = next; },
+  });
+  assert.equal(readyRes.kind, "ready");
+  assert.ok(readyCommitted && readyCommitted.finish === "holo");
+
+  const appliedRes = await submitDesignControlsApply({
+    stub,
+    validSchema,
+    activeDraft: artDraft,
+    usingOverride: false,
+    generation: stubController("applied"),
+    onChange: () => {},
+  });
+  assert.equal(appliedRes.kind, "applied");
+  assert.match(appliedRes.summary, /Artwork updated as a new version/);
 });
