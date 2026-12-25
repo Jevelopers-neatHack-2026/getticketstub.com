@@ -35,10 +35,17 @@ export const GET = route(async (req: Request) => {
 /** Stored rows plus the in-memory ring (events from while storage was down), newest first, without internal refs. */
 function merge(stored: StoredEvent[], projectRef?: string) {
   const ring = ringEvents().filter((e) => !projectRef || e.projectRef === projectRef);
-  return [...stored, ...ring]
-    .sort((a, b) => b.at - a.at)
-    .slice(0, PAGE)
-    .map((e) => ({ schema: e.schema, type: e.type, at: e.at, requestId: e.requestId, actor: e.actor, ...(e.projectRef ? { projectRef: e.projectRef } : {}), mode: e.mode, fields: e.fields }));
+  const seenDedup = new Set<string>();
+  const deduped: StoredEvent[] = [];
+  for (const e of [...stored, ...ring].sort((a, b) => b.at - a.at)) {
+    if (e.dedupKey) {
+      if (seenDedup.has(e.dedupKey)) continue;
+      seenDedup.add(e.dedupKey);
+    }
+    deduped.push(e);
+    if (deduped.length >= PAGE) break;
+  }
+  return deduped.map((e) => ({ schema: e.schema, type: e.type, at: e.at, requestId: e.requestId, actor: e.actor, ...(e.projectRef ? { projectRef: e.projectRef } : {}), mode: e.mode, fields: e.fields }));
 }
 
 // The browser reports client-only transitions (version selected, fact corrected, review, apply/regenerate,

@@ -33,6 +33,7 @@ import { MaterialFrame } from "./MaterialFrame";
 import { Inspector } from "./Inspector";
 import { FactsReview } from "../facts/FactsReview";
 import { VersionsPanel } from "../versions/VersionsPanel";
+import { sameArt } from "../versions/versions";
 import { Tray } from "./Tray";
 import { FinishSheet, TearStage } from "./TearFlow";
 import { useIsClient, useMediaQuery } from "./useClient";
@@ -179,6 +180,8 @@ function EditorLoaded({ id }: { id: string }) {
   const stubRef = useRef(stub);
   /** Counts committed edits: the "source revision" an art operation records when it is dispatched. */
   const revisionRef = useRef(0);
+  /** Unique per editor mount so revision-scoped idempotency keys never collide across revisits. */
+  const [visitId] = useState(() => Math.random().toString(36).slice(2, 10));
   const update = useCallback((s: Stub, opts?: { persist?: boolean }): boolean => {
     const prev = stubRef.current;
     stubRef.current = s;
@@ -214,21 +217,22 @@ function EditorLoaded({ id }: { id: string }) {
           });
         }
       }
-      if (s.versions.length > prev.versions.length && s.currentVersionId !== prev.currentVersionId) {
-        const latest = s.versions.find((v) => v.id === s.currentVersionId);
-        const via = latest?.art.vibe === "photo" ? "photo" : latest?.art.provenance === "simulated" ? "fallback" : "manual";
+      const prevCur = currentVersion(prev);
+      const nextCur = currentVersion(s);
+      if (s.versions.length > prev.versions.length && s.currentVersionId !== prev.currentVersionId && !sameArt(prevCur.art, nextCur.art)) {
+        const via = nextCur.art.vibe === "photo" ? "photo" : "manual";
         reportEvent("art_applied", { version: s.currentVersionId, via, versions: s.versions.length }, s.id, {
           idempotencyKey: `aa:${s.id}:${s.currentVersionId}`,
         });
-      } else if (s.currentVersionId !== prev.currentVersionId && s.versions.length === prev.versions.length) {
-        // A pick from the history changes the current version without making a new one.
+      } else if (s.currentVersionId !== prev.currentVersionId) {
+        // Switching editions or picking from history without changing artwork is a version selection.
         reportEvent("version_selected", { version: s.currentVersionId, versions: s.versions.length }, s.id, {
-          idempotencyKey: `vs:${s.id}:${s.currentVersionId}:${revisionRef.current}`,
+          idempotencyKey: `vs:${s.id}:${s.currentVersionId}:${visitId}:${revisionRef.current}`,
         });
       }
     }
     return stored;
-  }, []);
+  }, [visitId]);
 
   const toggleFact = useCallback((projectId: string, factId: string) => {
     const current = stubRef.current;
@@ -327,12 +331,12 @@ function EditorLoaded({ id }: { id: string }) {
         const kept = current.event.facts.filter((f) => f.kept).length;
         const corrected = current.corrections?.length ?? 0;
         reportEvent("research_reviewed", { facts, kept, corrected }, current.id, {
-          idempotencyKey: `rr:${current.id}:${revisionRef.current}`,
+          idempotencyKey: `rr:${current.id}:${visitId}:${revisionRef.current}`,
         });
       }
     }
     setSheet(name);
-  }, []);
+  }, [visitId]);
 
   const flip = useCallback((method: "button" | "keyboard" = "button") => {
     flow("studio_flip", { method });

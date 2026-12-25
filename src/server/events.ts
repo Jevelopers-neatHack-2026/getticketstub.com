@@ -225,6 +225,9 @@ export function pushRing(ev: TicketstubEvent, tenantRef?: string, dedupKey?: str
   return true;
 }
 
+export const hasRingDedupKey = (dedupKey: string): boolean =>
+  (g.__ticketstubEventRing ?? []).some((e) => e.dedupKey === dedupKey);
+
 export const ringEvents = (): StoredEvent[] => [...(g.__ticketstubEventRing ?? [])];
 
 // ---------------------------------------------------------------------------------------------

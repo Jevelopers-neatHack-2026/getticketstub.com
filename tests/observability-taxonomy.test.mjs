@@ -102,6 +102,64 @@ test("recordEvent deduplicates accepted actions against retries across SQLite an
   assert.equal(events.pushRing(ringEv, undefined, ringKey), false);
 });
 
+test("transient storage fallback to ring deduplicates against subsequent SQLite recovery and GET merge", async () => {
+  const now = Date.now();
+  const user = await storage.findOrCreateAccount("obs-recover@example.test", now);
+  const tok = "tok_obs_rec_0123456789abcdef01234567";
+  await storage.createSession(hashToken(tok), user.id, now, now + 3_600_000);
+  await storage.syncWall(user.id, [{ id: "stub-rec-1", createdAt: new Date(now).toISOString(), event: { type: "concert", title: "Recover", facts: [] }, versions: [], currentVersionId: "v1", personal: { titleFont: 0, titleColor: "#000", foilTitle: false, hiddenFields: [], friends: [] }, material: "card", finish: "matte", torn: false, wallAngle: 0, photos: [], updatedAt: now }], [], now);
+
+  const origAppend = storage.appendEvent.bind(storage);
+  try {
+    // 1. Transient SQLite failure sends accepted action to the ring.
+    storage.appendEvent = async () => {
+      throw new Error("transient sqlite busy");
+    };
+    const r1 = await recordEvent(
+      new Request("http://127.0.0.1:3000/api/events", { headers: { "x-request-id": "rec_req_0001" } }),
+      "artifact_downloaded",
+      { side: "front", context: "editor", method: "download", durationMs: 50 },
+      { project: "stub-rec-1", account: user.id, idempotencyKey: "dl-rec-1" },
+    );
+    assert.deepEqual(r1, { recorded: true, deduplicated: false });
+
+    // 2. SQLite recovers; retry with same idempotencyKey must deduplicate against the ring without inserting into SQLite.
+    storage.appendEvent = origAppend;
+    const r2 = await recordEvent(
+      new Request("http://127.0.0.1:3000/api/events", { headers: { "x-request-id": "rec_req_0002" } }),
+      "artifact_downloaded",
+      { side: "front", context: "editor", method: "download", durationMs: 50 },
+      { project: "stub-rec-1", account: user.id, idempotencyKey: "dl-rec-1" },
+    );
+    assert.deepEqual(r2, { recorded: false, deduplicated: true });
+
+    // 3. Even if both ring and SQLite hold the same dedupKey, GET /api/events merge() deduplicates them cleanly.
+    const dedupKey = events.sanitizeDedupKey("dl-rec-1", { tenantRef: events.refOf(user.id), projectRef: events.refOf("stub-rec-1"), type: "artifact_downloaded" });
+    const evDup = events.sanitizeEvent({
+      type: "artifact_downloaded",
+      requestId: "rec_req_0003",
+      actor: "account",
+      actorRef: events.refOf(user.id),
+      projectRef: events.refOf("stub-rec-1"),
+      fields: { side: "front", context: "editor", method: "download", durationMs: 50 },
+    });
+    await origAppend(evDup, events.refOf(user.id), dedupKey);
+
+    const getRes = await eventsRoute.GET(
+      new Request("http://127.0.0.1:3000/api/events?project=stub:stub-rec-1", {
+        headers: { cookie: `ts_session=${tok}` },
+      }),
+    );
+    assert.equal(getRes.status, 200);
+    const body = await getRes.json();
+    const downloads = body.events.filter((e) => e.type === "artifact_downloaded");
+    assert.equal(downloads.length, 1);
+    assert.equal("dedupKey" in downloads[0], false);
+  } finally {
+    storage.appendEvent = origAppend;
+  }
+});
+
 test("POST and GET /api/events deduplicate client retries, redact secrets, and enforce owner 404 parity", async () => {
   const now = Date.now();
   const userA = await storage.findOrCreateAccount("obs-a@example.test", now);

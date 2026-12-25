@@ -1,6 +1,6 @@
 import "server-only";
 import { getRequestContext, type RequestContext } from "./context";
-import { EVENT_SPEC, exportToHarness, pushRing, refOf, requestIdOf, sanitizeDedupKey, sanitizeEvent, type EventType, type EventValue } from "./events";
+import { EVENT_SPEC, exportToHarness, hasRingDedupKey, pushRing, refOf, requestIdOf, sanitizeDedupKey, sanitizeEvent, type EventType, type EventValue } from "./events";
 import { getStorage, storageAvailable } from "./index";
 
 // Recording is a side effect of a request, never a reason for it to fail: any trouble is swallowed after one
@@ -42,6 +42,8 @@ export async function recordEvent(
     const dedupKey = opts.idempotencyKey
       ? sanitizeDedupKey(opts.idempotencyKey, { tenantRef, actorRef: ev.actorRef, projectRef: ev.projectRef, type: ev.type })
       : undefined;
+    // If an earlier transient storage failure put this accepted action in the ring, deduplicate retries before writing SQLite.
+    if (dedupKey && hasRingDedupKey(dedupKey)) return { recorded: false, deduplicated: true };
     if (storageAvailable()) {
       try {
         const inserted = await getStorage().appendEvent(ev, tenantRef, dedupKey);
