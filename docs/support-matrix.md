@@ -110,3 +110,13 @@ Registered in `src/customer/studio/research/adapters/index.ts` alongside `ticket
 - **Fever (#174 — `fever.ts`, `fixtures/research/fever/`):**
   - Recognizes `feverup.com` / `www.feverup.com` `/m/{id}` and `/{lang}/m/{id}`, canonicalized locally to `https://feverup.com/m/{id}` (`#141` dedupe); refuses city (`/{lang}/{city}`), category, search, and root pages pre-fetch.
   - Rejects `ItemList` city pages, gift-card `Product`-only listings (`861005` capture 2026-12-24), and ambiguous multi-date `subEvent` schedules. Pages exceeding `INTAKE_LIMITS.pageBytes` throw typed `PageTooLargeError` -> HTTP `422` (`too_large`) + manual fallback without raising the global byte cap.
+
+## Dedicated Adapters — Wave P-B2 Batch B5 (#162 TicketLeap, #173 ShowClix / Leap Events)
+
+- **TicketLeap (#162 — `ticketleap.ts`, `fixtures/research/ticketleap/`):**
+  - Recognizes buyer hosts `events.ticketleap.com` and `www.ticketleap.events` `/tickets/{slug}` (canonicalized locally to `https://events.ticketleap.com/tickets/{slug}`), keeping host matching strictly disjoint from `leap.ts`.
+  - Refuses organiser storefronts (`/events/{org}`), private routes (`/my-tickets`, `/receipt`), `www.ticketleap.com`, and admin hosts (`admin.*`, `app.*`) pre-fetch. Live probe 2026-12-24 observed `www.ticketleap.events` -> `events.ticketleap.com` -> `/my-tickets/login` (200 HTML shell with Turnstile) and `www.ticketleap.com` Cloudflare 403.
+  - Refuses `"… Events Home"` storefronts post-fetch, preserves `404` on redirected `/tickets/{missing}` -> `/events/{missing}` as specific `"This TicketLeap event wasn't found"` copy, and returns slug-prefilled manual fallback on JS-only buyer shells lacking JSON-LD.
+- **ShowClix / Leap Events (#173 — `leap.ts`, `fixtures/research/leap/`):**
+  - Recognizes `events.leapevents.com/event/{slug}` and legacy `showclix.com` / `www.showclix.com` `/event/{slug}` (canonicalized locally -> `https://events.leapevents.com/event/{slug}` for `#141` dedupe and future redirect safety).
+  - Refuses `leapevents.com/events/...` category listings, `admin.*` hosts, and multi-event `ItemList` pages; maps multi-day `Event` JSON-LD (`under-the-big-sky-2026.capture.html` live capture 2026-12-24) with `Leap Events` provenance, dates (`2026-07-17 – 2026-07-19`), venue (`BIG MTN RANCH`), city (`Whitefish`), and pricing/sold-out status.

@@ -14,6 +14,8 @@ import { titoEvent, parseTitoUrl } from "../tito";
 import { BANDSINTOWN_BLOCKED_MESSAGE, bandsintownEvent, parseBandsintownUrl } from "../bandsintown";
 import { songkickEvent, parseSongkickUrl } from "../songkick";
 import { feverEvent, parseFeverUrl } from "../fever";
+import { TICKETLEAP_404_MESSAGE, TICKETLEAP_JS_ONLY_MESSAGE, ticketLeapEvent, parseTicketLeapUrl } from "../ticketleap";
+import { leapEvent, parseLeapUrl } from "../leap";
 
 export type AdapterExtractResult =
   | { kind: "ok"; event: EventData; dateConfidence?: number }
@@ -27,6 +29,7 @@ export interface MatchedEventAdapter {
   url: string;
   sourceName: string;
   privateOn404Message?: string;
+  notFoundMessage?: string;
   failOnOversize?: boolean;
   fallbackTitle?: string;
   fallbackMessage?: string;
@@ -445,6 +448,62 @@ const feverAdapter: ResearchAdapter = {
   },
 };
 
+const ticketLeapAdapter: ResearchAdapter = {
+  id: "ticketleap",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseTicketLeapUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") {
+      return { kind: "not_event", message: parsed.message };
+    }
+    return {
+      kind: "event",
+      adapter: {
+        id: "ticketleap",
+        url: parsed.url,
+        sourceName: "TicketLeap",
+        notFoundMessage: TICKETLEAP_404_MESSAGE,
+        fallbackTitle: parsed.fallbackTitle || undefined,
+        fallbackMessage: TICKETLEAP_JS_ONLY_MESSAGE,
+        // Allow 301 `/tickets/{missing}` -> `/events/{missing}` -> 404 on the buyer hosts so missing listings report 404 not_found.
+        destinationAllowed: (destination) => {
+          const host = destination.hostname.toLowerCase();
+          return host === "events.ticketleap.com" || host === "www.ticketleap.events";
+        },
+        extract: (html) => ticketLeapEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const leapAdapter: ResearchAdapter = {
+  id: "leap",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseLeapUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") {
+      return { kind: "not_event", message: parsed.message };
+    }
+    return {
+      kind: "event",
+      adapter: {
+        id: "leap",
+        url: parsed.url,
+        sourceName: "Leap Events",
+        destinationAllowed: (destination) => {
+          const next = parseLeapUrl(destination);
+          return next?.kind === "event" && next.slug.toLowerCase() === parsed.slug.toLowerCase();
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseLeapUrl(destination);
+          return next && next.kind !== "event" ? next.message : undefined;
+        },
+        extract: (html) => leapEvent(html, parsed),
+      },
+    };
+  },
+};
+
 export const RESEARCH_ADAPTERS: readonly ResearchAdapter[] = [
   ticketinoAdapter,
   showpassAdapter,
@@ -460,6 +519,8 @@ export const RESEARCH_ADAPTERS: readonly ResearchAdapter[] = [
   bandsintownAdapter,
   songkickAdapter,
   feverAdapter,
+  ticketLeapAdapter,
+  leapAdapter,
 ];
 
 /** Match the first dedicated platform adapter for a public URL, if any. */

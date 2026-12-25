@@ -750,7 +750,7 @@ export const POST = route(observeRoute("research", async (req: Request) => {
     }
     if (ex?.kind === "private_manual") {
       recordParse({ parser: "none", facts: 0, date: false });
-      const fallback = manualFallback(url);
+      const fallback = adapterFallback(url, adapter);
       annotate({ code: "access_restricted", provider: fallback.provider, fallback: "manual" });
       await recordEvent(req, "intake_rejected", { code: "access_restricted", provider: fallback.provider });
       return errorJson(422, "access_restricted", ex.message, { fallback });
@@ -820,7 +820,12 @@ export const POST = route(observeRoute("research", async (req: Request) => {
           await recordEvent(req, "intake_rejected", { code: "access_restricted", provider: fallback.provider });
           return errorJson(422, "access_restricted", adapter.privateOn404Message, { fallback });
         }
-        return intakeRefusal(req, 404, "not_found", `We couldn't find that ${error.sourceName} event. Check the link or copy a fresh one from the event page.`);
+        return intakeRefusal(
+          req,
+          404,
+          "not_found",
+          adapter?.notFoundMessage ?? `We couldn't find that ${error.sourceName} event. Check the link or copy a fresh one from the event page.`,
+        );
       }
       if (error.status === 403 || error.status === 429) {
         const fallback = adapterFallback(url, adapter);
