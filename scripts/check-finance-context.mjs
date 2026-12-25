@@ -177,6 +177,10 @@ async function main() {
   check("parity: a wrong-typed schema (array, object, null, number, boolean; /1 and /2) is unsupported_version from the server and from verify.mjs", schemaBad.length === 0, schemaBad.join(" | "));
   // GT-V2-FIN-002: the length boundary through the port. Actor lengths are carried by a projectless guest;
   // project lengths are issued by the server for real shared stubs held by a guest device (guest project membership is verified live).
+  const issuedWindow = (at = Date.now()) => ({
+    issuedAt: new Date(at).toISOString(),
+    expiresAt: new Date(at + 300_000).toISOString(),
+  });
   const bg = client();
   const boundaryBad = [];
   for (const [name, , bctx, tooLong] of BOUNDARY) {
@@ -194,8 +198,7 @@ async function main() {
         environment: "preview",
         economicMode: "none",
         evidenceMode: "synthetic",
-        issuedAt: new Date(Date.now()).toISOString(),
-        expiresAt: new Date(Date.now() + 300_000).toISOString(),
+        ...issuedWindow(),
       };
       delete g.project;
       actorLen = gid.length;
@@ -223,13 +226,12 @@ async function main() {
     environment: "preview",
     economicMode: "none",
     evidenceMode: "synthetic",
-    issuedAt: new Date(Date.now()).toISOString(),
-    expiresAt: new Date(Date.now() + 300_000).toISOString(),
+    ...issuedWindow(),
   }, SECRET, null);
   const unownedGuestRes = await verify(unownedGuestTok);
   check("membership: a guest /2 project token without live ownership is revoked", unownedGuestRes.status === 401 && unownedGuestRes.json?.reason === "revoked");
   const now = Date.now();
-  const fresh = (over) => ({ ...v2Base(), issuedAt: new Date(now).toISOString(), expiresAt: new Date(now + 300_000).toISOString(), ...over });
+  const fresh = (over) => ({ ...v2Base(), ...issuedWindow(now), ...over });
   const other = [
     ["forged (other key)", signContext(fresh({}), "another-key-0000000000000000000000000", null), {}, "forged"],
     ["expired", signContext(fresh({ issuedAt: new Date(now - 700_000).toISOString(), expiresAt: new Date(now - 400_000).toISOString() }), SECRET, null), {}, "expired"],
