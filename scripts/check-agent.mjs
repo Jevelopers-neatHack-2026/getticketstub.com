@@ -101,10 +101,67 @@ async function journey(j) {
   const before = await snap("opened");
   check(T("the stub has its researched facts and one version"), before && before.versions >= 1 && before.corrections === 0, JSON.stringify(before));
 
+  const tapAria = async (label, scope = '[role="dialog"]') => {
+    const pt = await page.eval(`(() => {
+      const b = [...document.querySelectorAll(${JSON.stringify(scope + ' button')})].find((e) => e.getAttribute('aria-label') === ${JSON.stringify(label)} && !e.disabled && !e.closest('[inert]'));
+      if (!b) return null;
+      b.scrollIntoView({ block: 'center' });
+      const r = b.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 ? { x: r.x + r.width / 2, y: r.y + r.height / 2 } : null;
+    })()`);
+    if (!pt) return false;
+    await page.click(pt.x, pt.y);
+    return true;
+  };
+
+  // Verify AgentNotes uses Add to stub (not Keep it) on optional unincluded facts before opening Ask
+  if (j.width >= 960) {
+    let foundAddNote = false;
+    for (let stepIdx = 0; stepIdx < 4; stepIdx++) {
+      const noteText = await page.eval(`document.querySelector('[data-note]')?.innerText ?? ""`);
+      if (/Add it to the stub\?/.test(noteText)) {
+        foundAddNote = true;
+        check(T("AgentNotes uses Add to stub without legacy Keep it wording"), !/Keep it/.test(noteText), noteText);
+        check(T("AgentNotes Add to stub adds the optional fact"), await tap("Add to stub", "[data-note]"));
+        check(T("AgentNotes persisted winner fact inclusion"), await page.waitFor(`JSON.parse(localStorage.getItem("ticketstub.wall.v1") || "[]").find((x) => x.id === ${JSON.stringify(j.id)})?.event.facts.find((f) => f.id === "winner")?.kept === true`, 4000));
+        break;
+      }
+      if (!(await tap("›", "[data-note]"))) break;
+      await sleep(150);
+    }
+    check(T("AgentNotes surfaced the optional Add to stub note"), foundAddNote);
+  }
+
   // open the agent
   const opened = (await tap("Ask", "button")) || (await tap("Ask", "[role=toolbar]"));
   check(T("the Ask button opens the agent"), opened && (await page.waitFor(`document.querySelector('[role="dialog"] form input')`, 6000)), await page.eval("document.body.innerText.slice(0, 200)"));
   await sleep(900);
+
+  // Verify AgentChat fact inclusion labels, status, core-fact protection, and no aria-pressed
+  const chatInclusion = await page.eval(`(() => {
+    const dlg = document.querySelector('[role="dialog"]');
+    if (!dlg) return null;
+    const btns = [...dlg.querySelectorAll('button[aria-label^="Add to stub:"], button[aria-label^="Remove from stub:"]')];
+    return {
+      text: dlg.innerText,
+      legacyButtons: [...dlg.querySelectorAll('button')].filter((b) => /^(Keep on stub|Kept)$/.test(b.innerText.trim())).length,
+      buttons: btns.map((b) => ({
+        label: b.getAttribute('aria-label'),
+        pressed: b.getAttribute('aria-pressed'),
+        desc: b.getAttribute('aria-describedby') ? dlg.querySelector('#' + CSS.escape(b.getAttribute('aria-describedby')))?.textContent?.trim() : null,
+      })),
+    };
+  })()`);
+  check(T("AgentChat has no legacy Keep on stub / Kept toggle buttons"), chatInclusion && chatInclusion.legacyButtons === 0 && !/Keep on stub/.test(chatInclusion.text), JSON.stringify(chatInclusion));
+  check(T("AgentChat inclusion buttons omit aria-pressed and link to status text"), chatInclusion && chatInclusion.buttons.length > 0 && chatInclusion.buttons.every((b) => b.pressed === null && (b.desc === "Selected for stub" || b.desc === "Not selected")), JSON.stringify(chatInclusion?.buttons));
+  if (j.demo === "pale") {
+    check(T("AgentChat marks core date fact as Included by default with no toggle"), /Included by default/.test(chatInclusion.text) && !chatInclusion.buttons.some((b) => /12 Oct/.test(b.label)));
+    check(T("AgentChat toggles optional opener fact between Add to stub and Remove from stub"), (await tapAria("Add to stub: Opener: Velvet Coast")) && await page.waitFor(`!!document.querySelector('[role="dialog"] button[aria-label="Remove from stub: Opener: Velvet Coast"]')`, 4000) && /3 extra facts selected/.test(await dialogText()) && (await tapAria("Remove from stub: Opener: Velvet Coast")) && await page.waitFor(`!!document.querySelector('[role="dialog"] button[aria-label="Add to stub: Opener: Velvet Coast"]')`, 4000));
+  }
+  if (j.demo === "harbour") {
+    check(T("AgentChat reflects and restores winner fact toggled from AgentNotes"), await page.waitFor(`!!document.querySelector('[role="dialog"] button[aria-label="Remove from stub: Winner at 89\\x27"]')`, 4000) && (await tapAria("Remove from stub: Winner at 89'")) && await page.waitFor(`!!document.querySelector('[role="dialog"] button[aria-label="Add to stub: Winner at 89\\x27"]')`, 4000));
+  }
+
   await shot("01-open");
 
   // correction: ask, see a proposal that changes nothing, then apply it

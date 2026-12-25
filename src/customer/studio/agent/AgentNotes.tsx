@@ -18,6 +18,7 @@ import { haptic, play } from "@/customer/studio/feedback";
 import { MarkLegend, SourceMark, Tag, Tags } from "@/customer/desk/Desk";
 import { CloseIcon } from "@/customer/desk/icons";
 import { toggleKept } from "../editor/ops";
+import { includedExtraFacts, isCoreFact, isFactIncluded } from "../facts/inclusion";
 import { FactQuestion } from "../facts/FactsReview";
 import styles from "./AgentNotes.module.css";
 
@@ -108,7 +109,7 @@ export function AgentNotes({ stub, onChange, generation, onAsk, onShowBack, vari
 
   const ev = stub.event;
   const edition = EDITION_META[currentVersion(stub).edition];
-  const kept = ev.facts.filter((f) => f.kept && f.confidence >= 0.8).slice(0, 3);
+  const kept = includedExtraFacts(stub).filter((f) => f.confidence >= 0.8).slice(0, 3);
   const notes: Note[] = [];
 
   // 1. Facts I need an answer for come first: the same short question the Facts panel asks. It closes everywhere once answered.
@@ -184,9 +185,9 @@ export function AgentNotes({ stub, onChange, generation, onAsk, onShowBack, vari
     });
   }
 
-  // 4. A couple of facts I found but did not put on the stub.
+  // 4. A couple of optional facts I found that are not currently on the stub.
   ev.facts
-    .filter((f) => !f.kept && f.provenance !== "pending" && f.confidence >= 0.8)
+    .filter((f) => !isCoreFact(f) && !isFactIncluded(stub, f) && f.provenance !== "pending" && !!f.value.trim() && f.confidence >= 0.8)
     .slice(0, 2)
     .forEach((f) => {
       const id = `keep-${factKey(f)}`;
@@ -194,11 +195,11 @@ export function AgentNotes({ stub, onChange, generation, onAsk, onShowBack, vari
         id,
         body: (
           <>
-            Found <FactMark f={f} /> from {f.source}. Keep it on the stub?
+            Found <FactMark f={f} /> from {f.source}. Add it to the stub?
           </>
         ),
         answers: [
-          { label: "Keep it", run: answer(id, () => commit(toggleKept(stub, factKey(f)))) },
+          { label: "Add to stub", run: answer(id, () => commit(toggleKept(stub, factKey(f)))) },
           { label: "Skip", run: answer(id, () => {}) },
         ],
       });
