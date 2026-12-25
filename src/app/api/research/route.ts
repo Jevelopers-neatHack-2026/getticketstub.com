@@ -88,7 +88,8 @@ class AdapterHttpStatusError extends Error {
 }
 
 async function fetchPage(url: string, adapter?: MatchedEventAdapter): Promise<string> {
-  const restrictedHost = Boolean(providerForUrl(new URL(url)));
+  const providerSpec = providerForUrl(new URL(url));
+  const restrictedHost = Boolean(providerSpec && !providerSpec.attributionOnly);
   const destinationAllowed = adapter
     ? (dest: URL) => {
         const msg = adapter.redirectNotEventMessage?.(dest);
@@ -828,6 +829,7 @@ export const POST = route(observeRoute("research", async (req: Request) => {
         );
       }
       if (error.status === 403 || error.status === 429) {
+        if (providerForUrl(url)) return restricted(req, url, { tmMeta, adapter });
         const fallback = adapterFallback(url, adapter);
         annotate({ code: "access_restricted", fallback: "manual" });
         await recordEvent(req, "intake_rejected", { code: "access_restricted", provider: "unknown" });
@@ -839,7 +841,8 @@ export const POST = route(observeRoute("research", async (req: Request) => {
       return errorJson(422, "unreadable_link", `${error.sourceName} is temporarily unavailable. Try again in a moment.`);
     }
     if (tmLink?.platform === "universe" || tmLink?.platform === "frontgate") return restricted(req, url, { tmMeta });
-    if (providerForUrl(url) && ["network_error", "timeout"].includes(fetchFailure(error))) return restricted(req, url);
+    const errorHost = providerForUrl(url);
+    if (errorHost && !errorHost.attributionOnly && ["network_error", "timeout"].includes(fetchFailure(error))) return restricted(req, url);
     const failure = providerFailure(error);
     if (failure) return providerEnvelope(failure);
     // A redirect or resolved address that left the public web is refused, not papered over with a slug guess.
