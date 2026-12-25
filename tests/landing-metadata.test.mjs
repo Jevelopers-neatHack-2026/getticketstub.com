@@ -11,6 +11,8 @@ import { metadataPagePath, metadataPageStatus } from "../scripts/lib/landing-met
 const renderedChildren = {
   "@/customer/analytics/Analytics": "Analytics",
   "@/customer/analytics/config": "analyticsConfigFromEnv",
+  "@/customer/studio/webmcp/WebMcpMount": "WebMcpMount",
+  "@/customer/studio/webmcp/config": "webMcpConfigFromEnv",
   "@/customer/nav/DemoPill": "DemoPill",
   "@/customer/nav/NavFrame": "NavFrame",
 };

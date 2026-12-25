@@ -2,6 +2,8 @@ import type { Metadata, Viewport } from "next";
 import { Fraunces, Inter_Tight } from "next/font/google";
 import { Analytics } from "@/customer/analytics/Analytics";
 import { analyticsConfigFromEnv } from "@/customer/analytics/config";
+import { WebMcpMount } from "@/customer/studio/webmcp/WebMcpMount";
+import { webMcpConfigFromEnv } from "@/customer/studio/webmcp/config";
 import { DemoPill } from "@/customer/nav/DemoPill";
 import { NavFrame } from "@/customer/nav/NavFrame";
 import { configuredOrigin } from "@/server/http";
@@ -65,6 +67,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           {children}
         </NavFrame>
         <Analytics config={analyticsConfigFromEnv(process.env)} />
+        <WebMcpMount config={webMcpConfigFromEnv(process.env)} />
       </body>
     </html>
   );

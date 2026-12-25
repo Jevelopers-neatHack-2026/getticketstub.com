@@ -32,6 +32,8 @@ import { useIdleSway } from "./useIdleSway";
 import { useReducedMotion } from "@/customer/landing/MotionContext";
 import { ManualEvent } from "./ManualEvent";
 import { readManualFallback, type ManualFallback } from "@/customer/studio/research/access";
+import { setWebMcpIntakeHandler } from "@/customer/studio/webmcp/context";
+import type { WebMcpIntakeOutcome } from "@/customer/studio/webmcp/types";
 import s from "./StudioStart.module.css";
 
 type Phase = "idle" | "feeding" | "printing" | "leaving";
@@ -67,6 +69,11 @@ export function StudioStart({ fill = false }: { fill?: boolean } = {}) {
   const [job, setJob] = useState<Job | null>(null);
   const [manual, setManual] = useState<ManualFallback | undefined>();
   const [batchMode, setBatchMode] = useState<{ summary: BatchSummary | null; rawText: string } | null>(null);
+  const phaseRef = useRef(phase);
+  useEffect(() => {
+    phaseRef.current = phase;
+  }, [phase]);
+  const pendingWebMcpRef = useRef<((outcome: WebMcpIntakeOutcome) => void) | null>(null);
 
   useIdleSway(showcase);
 
@@ -110,6 +117,43 @@ export function StudioStart({ fill = false }: { fill?: boolean } = {}) {
     });
     later(() => setPhase("printing"), FEED_MS);
   };
+  const beginRef = useRef(begin);
+  useEffect(() => {
+    beginRef.current = begin;
+  });
+
+  useEffect(() => {
+    setWebMcpIntakeHandler((normalizedUrl) => {
+      if (phaseRef.current !== "idle") {
+        return Promise.resolve({
+          ok: false,
+          error: { code: "conflict", message: "A stub is already printing. Wait for it to finish before submitting another link." },
+        });
+      }
+      if (pendingWebMcpRef.current) {
+        return Promise.resolve({
+          ok: false,
+          error: { code: "conflict", message: "Another intake request is already running." },
+        });
+      }
+      return new Promise<WebMcpIntakeOutcome>((resolve) => {
+        pendingWebMcpRef.current = resolve;
+        setBatchMode(null);
+        setLink(normalizedUrl);
+        const input: PrintInput = { url: normalizedUrl };
+        flow("intake_submit", { entry, input_source: "link", result: "accepted" });
+        beginRef.current({ input, stubId: freshId() });
+      });
+    });
+    return () => {
+      setWebMcpIntakeHandler(null);
+      const pending = pendingWebMcpRef.current;
+      if (pending) {
+        pendingWebMcpRef.current = null;
+        pending({ ok: false, error: { code: "cancelled", message: "Intake closed before printing finished." } });
+      }
+    };
+  }, [entry]);
 
   const openBatch = (raw: string, via: "button" | "field" | "manual") => {
     const parsed = parseBatchPaste(raw);
@@ -222,10 +266,23 @@ export function StudioStart({ fill = false }: { fill?: boolean } = {}) {
                 onDone={(event) => {
                   const kept = keepStubResult(event, job.stubId);
                   flow("creation_complete", { entry, input_source: inputSource(job.input), result: kept.created ? "created" : "reopened", storage: kept.stored ? "ok" : "failed" });
+                  const resolvePending = pendingWebMcpRef.current;
+                  if (resolvePending) {
+                    pendingWebMcpRef.current = null;
+                    resolvePending({ ok: true, stubId: kept.id, title: event.title, created: kept.created, stored: kept.stored });
+                  }
                   open(kept.id);
                 }}
                 onError={(msg, err) => {
                   flow("creation_error", { entry, input_source: inputSource(job.input), error_code: errorCode(err) });
+                  const resolvePending = pendingWebMcpRef.current;
+                  if (resolvePending) {
+                    pendingWebMcpRef.current = null;
+                    resolvePending({
+                      ok: false,
+                      error: { code: errorCode(err), message: msg || "Try a different link, or search for your show." },
+                    });
+                  }
                   setPhase("idle");
                   setJob(null);
                   const fallback = readManualFallback((err as { fallback?: unknown } | null)?.fallback);
