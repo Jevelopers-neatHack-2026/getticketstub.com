@@ -71,6 +71,7 @@ export const MESSAGES = {
   approval_required: { message: "Approve this version in the studio before making a wallet pass. Your stub is waiting on your wall.", action: WALL },
   wallet_unconfigured: { message: "Wallet passes aren't set up on this server yet. Your stub is safe, and you can still preview it here.", action: WALL },
   wallet_demo_restricted: { message: "Google Wallet testing is limited to invited accounts right now. Your stub is safe on your wall.", action: WALL },
+  invalid_address: { message: "Check the delivery address details before placing this order. Fix or exclude any invalid row and try again.", action: RETRY, retryable: true },
   wallet_revoked: { message: "This pass record was revoked, so phone links are blocked. Issue a new pass to send it to your phone.", action: RETRY },
   authorization_conflict: { message: "That order changed while you were confirming it. Look it over once more, then confirm it again.", action: RELOAD },
   authorization_invalid: { message: "That order confirmation doesn't cover this purchase any more. Confirm the order again from your wall.", action: WALL },

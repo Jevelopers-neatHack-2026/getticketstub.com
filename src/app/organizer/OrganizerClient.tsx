@@ -17,19 +17,28 @@ import { PageShell, CopyField, OnDesk, PaperLink, TearAnchor, ui } from "@/custo
 import { FINISHES, SANDBOX_LABEL, defaultSize, finishMarks, finishPrices, gateFor, quote, sizesFor, type PrintSize } from "@/customer/pages/commerce";
 import { CAPABILITY_VERSION, HOLO_WORDS, SIZE_COPY, statusMark } from "@/customer/pages/capabilities";
 import {
+  SAMPLE_BULK_CSV,
   SAMPLE_CSV,
+  SANDBOX_SHARED_ADDRESS,
   autoMatch,
+  autoMatchBulkColumns,
+  buildBulkOrderQuote,
   defaultDesign,
   designStub,
   encodeDesign,
   csvSummary,
+  extractRosterParticipants,
   mappedCounts,
   parseCsv,
   reportOpeningStep,
   reportStepMove,
+  type BulkColumnMap,
   type ColumnMap,
+  type DeliveryMode,
   type GuestList,
   type OrganizerDesign,
+  type RosterParticipant,
+  type ShippingAddress,
 } from "@/customer/pages/organizer";
 import { useMounted } from "@/customer/pages/useMounted";
 import { LockSwitch, Padlock } from "./LockSwitch";
@@ -165,6 +174,12 @@ export default function OrganizerClient() {
   const orderProgress = useProgress();
   const [heldOrder, setHeldOrder] = useState<Placed | null>(null);
   const [resumed, setResumed] = useState(false);
+  const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>("shared");
+  const [sharedAddress, setSharedAddress] = useState<ShippingAddress>(() => ({ ...SANDBOX_SHARED_ADDRESS }));
+  const [participants, setParticipants] = useState<RosterParticipant[]>([]);
+  const [bulkMap, setBulkMap] = useState<BulkColumnMap | null>(null);
+  const [recoveringShipment, setRecoveringShipment] = useState<string | null>(null);
+  const [recoveryError, setRecoveryError] = useState<string | null>(null);
 
   // Back from the emailed link: put the design, the guest list and the choices back as they were.
   const opened = useRef(false);
@@ -223,6 +238,22 @@ export default function OrganizerClient() {
   function remap(next: ColumnMap) {
     flow("organizer_mapping", { result: "manual", has_seat: next.seat >= 0, has_extra: next.extra >= 0 });
     setMap(next);
+    if (list && bulkMap) {
+      const nextBulk: BulkColumnMap = { ...bulkMap, ...next };
+      setBulkMap(nextBulk);
+      setParticipants(extractRosterParticipants(list.rows, nextBulk));
+      setOrdered(null);
+    }
+  }
+
+  function updateParticipant(rowId: string, patchRow: Partial<RosterParticipant>) {
+    setParticipants((prev) => prev.map((p) => (p.rowId === rowId ? { ...p, ...patchRow } : p)));
+    setOrdered(null);
+  }
+
+  function updateParticipantAddress(rowId: string, patchAddr: Partial<ShippingAddress>) {
+    setParticipants((prev) => prev.map((p) => (p.rowId === rowId ? { ...p, address: { ...p.address, ...patchAddr } } : p)));
+    setOrdered(null);
   }
 
   function loadText(text: string, name: string, source: "file" | "sample") {
@@ -234,14 +265,18 @@ export default function OrganizerClient() {
       return;
     }
     const auto = autoMatch(parsed.headers);
+    const autoBulk = autoMatchBulkColumns(parsed.headers);
     flow("organizer_mapping", { result: "auto", has_seat: auto.seat >= 0, has_extra: auto.extra >= 0 });
     setFileError("");
     setList(parsed);
     setFileName(name);
     setMap(auto);
+    setBulkMap(autoBulk);
+    setParticipants(extractRosterParticipants(parsed.rows, autoBulk));
     setPage(0);
     setShown(PAGE);
     setOrdered(null);
+    setHeldOrder(null);
     setPublished(false);
     play("drop");
     haptic(10);
@@ -274,34 +309,100 @@ export default function OrganizerClient() {
   const size: PrintSize = sizePick && sizes.includes(sizePick) ? sizePick : defaultSize(preview, material);
   const each = quote(material, finish, size);
   const run = quote(material, finish, size, n);
-  const total = run.totalMinor;
+  const bulkQuote = useMemo(
+    () => buildBulkOrderQuote({ participants, deliveryMode, sharedAddress, material, finish }),
+    [participants, deliveryMode, sharedAddress, material, finish],
+  );
+  const effectiveQty = bulkQuote.totalTickets > 0 ? bulkQuote.totalTickets : n;
+  const total = participants.length > 0 ? bulkQuote.totalMinor : run.totalMinor;
   const gate = gateFor(material, finish, size);
   const mark = statusMark(run.variantStatus);
   const materialLabel = MATERIALS.find((m) => m.id === material)?.label ?? material;
   const finishLabel = FINISHES.find((f) => f.id === finish)?.label ?? finish;
   const verb = physical ? "Print" : "Send";
+  const canPlaceBulk = gate.ok && !orderProgress.busy && (participants.length === 0 || bulkQuote.valid);
 
   /** The order is real only once the server (or, with saving off, this device) has it; a refusal leaves it on this device and says so. */
   function settleOrder(p: Placed | undefined) {
     if (!p || goToCheckout(p)) return;
     setHeldOrder(p);
     setOrdered(p.order.id);
+    setRecoveryError(null);
   }
   function retryOrder() {
     if (heldOrder) void orderProgress.run(() => resendOrder(heldOrder)).then(settleOrder);
   }
 
+  async function retryShipment(shipmentId: string) {
+    if (!heldOrder || recoveringShipment) return;
+    setRecoveringShipment(shipmentId);
+    setRecoveryError(null);
+    try {
+      if (acct === "in" && !savingOff && !heldOrder.code) {
+        const res = await api.recoverOrderShipment(heldOrder.order.id, shipmentId);
+        setHeldOrder({ ...heldOrder, order: res.order });
+      } else if (heldOrder.order.bulk) {
+        setHeldOrder({
+          ...heldOrder,
+          order: {
+            ...heldOrder.order,
+            bulk: {
+              ...heldOrder.order.bulk,
+              shipments: heldOrder.order.bulk.shipments.map((sh) =>
+                sh.shipmentId === shipmentId && sh.status === "failed"
+                  ? { ...sh, status: "sandbox_mock", lastError: undefined, mockTrackingCode: `SBX-LOCAL-${shipmentId.slice(-4).toUpperCase()}` }
+                  : sh,
+              ),
+            },
+          },
+        });
+      }
+    } catch {
+      setRecoveryError("We couldn't retry that shipment yet. Try again in a moment.");
+    } finally {
+      setRecoveringShipment(null);
+    }
+  }
+
   function startRun() {
-    if (!gate.ok || orderProgress.busy) return;
+    if (!canPlaceBulk) return;
     if (!ordered) {
+      const hasBulk = bulkQuote.valid && bulkQuote.shipments.length > 0;
+      const orderProduction = hasBulk ? bulkQuote.productionMinor : run.itemMinor + run.finishMinor;
+      const orderTotal = hasBulk ? bulkQuote.totalMinor : total;
+      const bulkPayload = hasBulk
+        ? {
+            deliveryMode: bulkQuote.deliveryMode,
+            totalParticipants: bulkQuote.includedCount,
+            excludedParticipants: bulkQuote.excludedCount,
+            totalTickets: bulkQuote.totalTickets,
+            productionMinor: bulkQuote.productionMinor,
+            shippingMinor: bulkQuote.shippingMinor,
+            totalMinor: bulkQuote.totalMinor,
+            shipments: bulkQuote.shipments.map((sh) => ({
+              shipmentId: sh.shipmentId,
+              participantRowIds: sh.participantRowIds,
+              recipientLabel: sh.recipientLabel,
+              destination: sh.destination,
+              ticketCount: sh.ticketCount,
+              parcelCount: sh.parcelCount,
+              productionMinor: sh.productionMinor,
+              shippingMinor: sh.shippingMinor,
+              totalMinor: sh.totalMinor,
+              estimateLabel: sh.estimateLabel,
+              status: "sandbox_mock" as const,
+            })),
+          }
+        : undefined;
       void orderProgress.run(() => placeOrder({
         stubIds: guests.map((_, i) => `${design.setId}-${i}`),
-        lines: [{ title: `${design.title} · ${n} guest stubs`, material, finish, size, totalMinor: total, variantStatus: run.variantStatus }],
+        lines: [{ title: `${design.title} · ${effectiveQty} guest stubs`, material, finish, size, totalMinor: bulkPayload ? orderProduction : orderTotal, variantStatus: run.variantStatus }],
         capabilityVersion: run.capabilityVersion,
-        totalMinor: total,
+        totalMinor: orderTotal,
         quoteId: run.quoteId,
         method: "organizer-print",
         email: account?.email,
+        ...(bulkPayload ? { bulk: bulkPayload } : {}),
       })).then((p) => {
         settleOrder(p);
         if (p) setRunning(true);
@@ -509,6 +610,9 @@ export default function OrganizerClient() {
                 <TearLink type="button" onClick={() => loadText(SAMPLE_CSV, "sample-guests.csv", "sample")}>
                   Use a sample list
                 </TearLink>
+                <TearLink type="button" onClick={() => loadText(SAMPLE_BULK_CSV, "sample-bulk-guests.csv", "sample")}>
+                  Sample with addresses
+                </TearLink>
               </div>
               <p className={ui.status}>A header row, then one guest per line. We read it on this device; nothing is uploaded.</p>
               {fileError ? (
@@ -581,6 +685,91 @@ export default function OrganizerClient() {
                   </PaperButton>
                 ) : null}
               </div>
+
+              {participants.length > 0 ? (
+                <div className={s.rosterBox}>
+                  <Rule kind="perf" />
+                  <p className="desk-label">Roster quantities &amp; delivery rows</p>
+                  <p className={ui.status}>Distinct rows stay separate even when guests share names or addresses. Invalid rows can be fixed or explicitly excluded.</p>
+                  <ul className={s.rosterList}>
+                    {participants.map((p) => {
+                      const rowErr = bulkQuote.rowErrors.find((er) => er.rowId === p.rowId);
+                      return (
+                        <li key={p.rowId} className={s.rosterRow} data-excluded={!p.included ? "" : undefined}>
+                          <div className={s.rosterRowHead}>
+                            <input
+                              aria-label={`Participant name for ${p.rowId}`}
+                              className={s.inlineInput}
+                              value={p.name}
+                              onChange={(e) => updateParticipant(p.rowId, { name: e.target.value })}
+                              placeholder="Guest name"
+                            />
+                            <label className={s.qtyWrap}>
+                              <span className={ui.status}>Qty</span>
+                              <input
+                                type="number"
+                                min={1}
+                                max={50}
+                                aria-label={`Quantity for ${p.name || p.rowId}`}
+                                className={s.qtyInput}
+                                value={p.quantity}
+                                onChange={(e) => updateParticipant(p.rowId, { quantity: Math.max(0, Number.parseInt(e.target.value || "0", 10) || 0) })}
+                              />
+                            </label>
+                            <PaperButton type="button" onClick={() => updateParticipant(p.rowId, { included: !p.included })}>
+                              {p.included ? "Exclude" : "Include"}
+                            </PaperButton>
+                          </div>
+                          {p.included ? (
+                            <div className={s.addrMiniGrid}>
+                              <input
+                                aria-label={`Street for ${p.name || p.rowId}`}
+                                className={s.inlineInput}
+                                value={p.address.line1}
+                                onChange={(e) => updateParticipantAddress(p.rowId, { line1: e.target.value })}
+                                placeholder="Street address"
+                              />
+                              <input
+                                aria-label={`City for ${p.name || p.rowId}`}
+                                className={s.inlineInput}
+                                value={p.address.city}
+                                onChange={(e) => updateParticipantAddress(p.rowId, { city: e.target.value })}
+                                placeholder="City"
+                              />
+                              <input
+                                aria-label={`Region for ${p.name || p.rowId}`}
+                                className={s.inlineInput}
+                                value={p.address.region}
+                                onChange={(e) => updateParticipantAddress(p.rowId, { region: e.target.value })}
+                                placeholder="State / Region"
+                              />
+                              <input
+                                aria-label={`Postal code for ${p.name || p.rowId}`}
+                                className={s.inlineInput}
+                                value={p.address.postalCode}
+                                onChange={(e) => updateParticipantAddress(p.rowId, { postalCode: e.target.value })}
+                                placeholder="Postal"
+                              />
+                              <input
+                                aria-label={`Country for ${p.name || p.rowId}`}
+                                className={s.inlineInput}
+                                value={p.address.country}
+                                onChange={(e) => updateParticipantAddress(p.rowId, { country: e.target.value })}
+                                placeholder="Country (US, CA, GB...)"
+                              />
+                            </div>
+                          ) : (
+                            <p className={ui.status}>Excluded from this batch.</p>
+                          )}
+                          {rowErr && deliveryMode === "participant" ? (
+                            <p className={ui.err}>{rowErr.message}</p>
+                          ) : null}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              ) : null}
             </div>
           ) : null}
 
@@ -636,34 +825,168 @@ export default function OrganizerClient() {
                   ) : null}
                   <p className={ui.status}>{SIZE_COPY[size].caption}</p>
 
+                  {physical ? (
+                    <div className={s.group}>
+                      <span className="desk-label">Delivery mode</span>
+                      <PunchTabs
+                        label="Delivery mode"
+                        options={[
+                          { value: "shared" as const, label: "One shared address", sub: "1 destination" },
+                          { value: "participant" as const, label: "Each participant", sub: `${bulkQuote.includedCount} rows` },
+                        ]}
+                        value={deliveryMode}
+                        onChange={(mode) => {
+                          setDeliveryMode(mode);
+                          setOrdered(null);
+                        }}
+                      />
+                      {deliveryMode === "shared" ? (
+                        <div className={s.addrCard}>
+                          <p className={ui.status}>
+                            Sandbox shared destination <SourceMark p="simulated" /> — edit or clear to test validation.
+                          </p>
+                          <div className={s.addrMiniGrid}>
+                            <input
+                              aria-label="Shared recipient"
+                              className={s.inlineInput}
+                              value={sharedAddress.recipient ?? ""}
+                              onChange={(e) => (setSharedAddress((a) => ({ ...a, recipient: e.target.value })), setOrdered(null))}
+                              placeholder="Recipient / Attn"
+                            />
+                            <input
+                              aria-label="Shared street"
+                              className={s.inlineInput}
+                              value={sharedAddress.line1}
+                              onChange={(e) => (setSharedAddress((a) => ({ ...a, line1: e.target.value })), setOrdered(null))}
+                              placeholder="Street address"
+                            />
+                            <input
+                              aria-label="Shared city"
+                              className={s.inlineInput}
+                              value={sharedAddress.city}
+                              onChange={(e) => (setSharedAddress((a) => ({ ...a, city: e.target.value })), setOrdered(null))}
+                              placeholder="City"
+                            />
+                            <input
+                              aria-label="Shared region"
+                              className={s.inlineInput}
+                              value={sharedAddress.region}
+                              onChange={(e) => (setSharedAddress((a) => ({ ...a, region: e.target.value })), setOrdered(null))}
+                              placeholder="State / Region"
+                            />
+                            <input
+                              aria-label="Shared postal code"
+                              className={s.inlineInput}
+                              value={sharedAddress.postalCode}
+                              onChange={(e) => (setSharedAddress((a) => ({ ...a, postalCode: e.target.value })), setOrdered(null))}
+                              placeholder="Postal code"
+                            />
+                            <input
+                              aria-label="Shared country"
+                              className={s.inlineInput}
+                              value={sharedAddress.country}
+                              onChange={(e) => (setSharedAddress((a) => ({ ...a, country: e.target.value })), setOrdered(null))}
+                              placeholder="Country (US, CA, GB...)"
+                            />
+                          </div>
+                          {bulkQuote.sharedAddressError && !bulkQuote.sharedAddressError.ok ? (
+                            <p className={ui.err} data-announce>
+                              {bulkQuote.sharedAddressError.message}
+                            </p>
+                          ) : null}
+                        </div>
+                      ) : bulkQuote.rowErrors.length > 0 ? (
+                        <div className={s.addrCard} data-announce>
+                          <p className={ui.err}>
+                            {bulkQuote.rowErrors.length} {bulkQuote.rowErrors.length === 1 ? "row needs" : "rows need"} a valid delivery address or exclusion before placing this order.
+                          </p>
+                          <ul className={s.errorRows}>
+                            {bulkQuote.rowErrors.map((err) => (
+                              <li key={err.rowId} className={s.errorRowItem}>
+                                <span>
+                                  <strong>{err.name}</strong>: {err.message}
+                                </span>
+                                <div className={s.rowFixes}>
+                                  <TearLink type="button" onClick={() => go(2)}>
+                                    Edit row
+                                  </TearLink>
+                                  <TearLink type="button" onClick={() => updateParticipant(err.rowId, { included: false })}>
+                                    Exclude
+                                  </TearLink>
+                                </div>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ) : (
+                        <p className={ui.status}>
+                          All {bulkQuote.includedCount} included participants have valid {deliveryMode === "participant" ? "per-recipient" : "shared"} destinations.
+                        </p>
+                      )}
+                      {bulkQuote.batchError ? (
+                        <p className={ui.err} data-announce>
+                          {bulkQuote.batchError}
+                        </p>
+                      ) : null}
+                    </div>
+                  ) : null}
+
                   <Rule kind="perf" />
                   <dl className={s.receipt}>
                     <div className={s.runLine}>
                       <dt>
-                        {n} × {materialLabel}, per guest
+                        {effectiveQty} × {materialLabel}, per stub
                       </dt>
-                      <dd>{formatMoney(run.itemMinor)}</dd>
+                      <dd>{formatMoney(bulkQuote.shipments.length ? bulkQuote.productionMinor : run.itemMinor)}</dd>
                     </div>
-                    <div className={s.runLine}>
-                      <dt>{finish === "holo" && physical ? HOLO_WORDS : `${n} × ${finishLabel} finish`}</dt>
-                      <dd>{finish === "holo" && physical ? "Not printed" : run.finishMinor ? formatMoney(run.finishMinor) : "Included"}</dd>
-                    </div>
+                    {!bulkQuote.shipments.length ? (
+                      <div className={s.runLine}>
+                        <dt>{finish === "holo" && physical ? HOLO_WORDS : `${effectiveQty} × ${finishLabel} finish`}</dt>
+                        <dd>{finish === "holo" && physical ? "Not printed" : run.finishMinor ? formatMoney(run.finishMinor) : "Included"}</dd>
+                      </div>
+                    ) : null}
                     {physical ? (
                       <div className={s.runLine}>
-                        <dt>Shipping, once</dt>
+                        <dt>
+                          Mock shipping ({bulkQuote.shipments.length} {bulkQuote.shipments.length === 1 ? "shipment" : "shipments"})
+                        </dt>
                         <dd>
-                          {formatMoney(run.shippingMinor)}
+                          {formatMoney(bulkQuote.shipments.length ? bulkQuote.shippingMinor : run.shippingMinor)}
                           <SourceMark p="estimated" />
                         </dd>
                       </div>
                     ) : null}
+                    <div className={s.runLine}>
+                      <dt>Taxes &amp; duties</dt>
+                      <dd>{bulkQuote.taxesNote}</dd>
+                    </div>
                     <div className={`${s.runLine} ${s.runTotal}`}>
                       <dt>
-                        Total for {n} {n === 1 ? "guest" : "guests"}
+                        Total for {effectiveQty} {effectiveQty === 1 ? "stub" : "stubs"}
                       </dt>
                       <dd>{formatMoney(total)}</dd>
                     </div>
                   </dl>
+                  {bulkQuote.shipments.length > 0 ? (
+                    <div className={s.shipmentList}>
+                      <p className="desk-label">Shipment breakdown (mock)</p>
+                      <ul>
+                        {bulkQuote.shipments.map((sh) => (
+                          <li key={sh.shipmentId} className={s.shipmentRow}>
+                            <div>
+                              <strong>{sh.recipientLabel}</strong> · {sh.ticketCount} {sh.ticketCount === 1 ? "stub" : "stubs"}
+                              {sh.parcelCount > 1 ? ` · ${sh.parcelCount} parcels (${sh.parcelBreakdown.join(" + ")})` : ""}
+                              <div className={ui.status}>
+                                {sh.destination.city}
+                                {sh.destination.region ? `, ${sh.destination.region}` : ""} · {sh.destination.country} · {sh.estimateLabel}
+                              </div>
+                            </div>
+                            <span className={ui.num}>{formatMoney(sh.totalMinor)}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
                   <p className={ui.status}>Prices are sandbox fixtures, not printer quotes · capability map {CAPABILITY_VERSION}.</p>
                   {gate.ok ? null : (
                     <p className={ui.err} data-announce>
@@ -678,6 +1001,35 @@ export default function OrganizerClient() {
                         Sandbox order <span className={ui.num}>{ordered}</span>
                         <SourceMark p="sandbox" />. No real charge, and nothing went to a printer.
                       </p>
+                      {heldOrder?.order.bulk ? (
+                        <div className={s.shipmentList}>
+                          <p className="desk-label">
+                            Batch shipments ({heldOrder.order.bulk.shipments.length}) · {heldOrder.order.bulk.deliveryMode}
+                          </p>
+                          <ul>
+                            {heldOrder.order.bulk.shipments.map((sh) => (
+                              <li key={sh.shipmentId} className={s.shipmentRow}>
+                                <div>
+                                  <strong>{sh.recipientLabel}</strong> · {sh.ticketCount} {sh.ticketCount === 1 ? "stub" : "stubs"} ·{" "}
+                                  <span className={ui.num}>{sh.status}</span>
+                                  {sh.mockTrackingCode ? ` · ${sh.mockTrackingCode}` : ""}
+                                  {sh.lastError ? <div className={ui.err}>{sh.lastError}</div> : null}
+                                </div>
+                                {sh.status === "failed" ? (
+                                  <PaperButton
+                                    type="button"
+                                    disabled={recoveringShipment === sh.shipmentId}
+                                    onClick={() => void retryShipment(sh.shipmentId)}
+                                  >
+                                    {recoveringShipment === sh.shipmentId ? "Retrying…" : "Retry shipment"}
+                                  </PaperButton>
+                                ) : null}
+                              </li>
+                            ))}
+                          </ul>
+                          {recoveryError ? <p className={ui.err}>{recoveryError}</p> : null}
+                        </div>
+                      ) : null}
                       {heldOrder?.code ? (
                         <>
                           <p className={ui.muted}>This order is saved on this device only. The server didn&apos;t take it.</p>
@@ -691,8 +1043,8 @@ export default function OrganizerClient() {
                   ) : (
                     <>
                       <ProgressNote state={orderProgress.state} labels={{ sending: "Placing the sandbox order" }} />
-                      <Stamp block price={formatMoney(total)} onClick={startRun} disabled={!gate.ok || orderProgress.busy}>
-                        {orderProgress.busy ? "Placing" : `${verb} all ${n}`}
+                      <Stamp block price={formatMoney(total)} onClick={startRun} disabled={!canPlaceBulk}>
+                        {orderProgress.busy ? "Placing" : `${verb} all ${effectiveQty}`}
                       </Stamp>
                     </>
                   )}

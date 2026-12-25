@@ -2,7 +2,7 @@ import "server-only";
 // The storage interface. Routes and auth only talk to this, so Postgres can replace SQLite later by
 // implementing it. Ordinary methods are async. A backend that supports a final
 // synchronous provider fence must additionally implement the optional owned snapshot below.
-import type { Order, OrderPayment } from "@/customer/pages/commerce";
+import type { Order, OrderPayment, OrderShipment } from "@/customer/pages/commerce";
 import type { Stub } from "@/customer/studio/types";
 import type { StoredEvent, TicketstubEvent } from "./events";
 
@@ -269,6 +269,13 @@ export interface Storage {
    * Returns the order before and after, so a caller acts only on a transition it caused (a receipt sends once).
    */
   updateOrderPayment(id: string, apply: (order: Order) => OrderPayment | null): Promise<{ before: Order; after: Order } | null>;
+  /** Recovers one failed shipment on an owner's bulk order without altering already-succeeded shipments. */
+  recoverOrderShipment(
+    orderId: string,
+    accountId: string,
+    shipmentId: string,
+    apply: (shipment: OrderShipment) => OrderShipment | null,
+  ): Promise<Order | null>;
 
   // shares
   /** The same owner and stub id always get the same token; the snapshot is replaced each time. */

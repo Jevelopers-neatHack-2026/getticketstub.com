@@ -19,8 +19,9 @@ import {
   type VariantStatus,
 } from "@/customer/pages/capabilities";
 import { storageFailure } from "@/customer/flows/events";
+import type { BulkOrderSummary, OrderShipment } from "./bulk-orders";
 
-export { CAPABILITY_VERSION, type PrintSize, type VariantStatus };
+export { CAPABILITY_VERSION, type PrintSize, type VariantStatus, type BulkOrderSummary, type OrderShipment };
 
 export const ORDERS_KEY = "ticketstub.orders.v1";
 export const CART_KEY = "ticketstub.cart.v1";
@@ -148,6 +149,8 @@ export interface Order {
   quoteId?: string; // the quote the order was priced from, when there is one
   method: "apple-pay" | "google-pay" | "card" | "gift-print" | "organizer-print";
   email?: string;
+  /** Sandbox/mock bulk shipment breakdown when placed as an organizer batch order (#67). */
+  bulk?: BulkOrderSummary;
   /** Set by the server when the order is paid through a provider. Absent on sandbox orders, which charge nothing. */
   payment?: OrderPayment;
 }

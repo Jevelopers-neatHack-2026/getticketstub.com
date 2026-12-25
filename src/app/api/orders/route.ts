@@ -1,9 +1,18 @@
 import { createHash, randomBytes } from "node:crypto";
-import type { Order } from "@/customer/pages/commerce";
+import type { BulkOrderSummary, Order, OrderShipment } from "@/customer/pages/commerce";
+import {
+  MAX_BULK_TICKETS,
+  estimateLabelFor,
+  quoteBulkShipmentShipping,
+  splitParcels,
+  validateShippingAddress,
+  type DeliveryMode,
+} from "@/customer/pages/bulk-orders";
+import { unitPriceMinor } from "@/customer/pages/prices";
 import { CAPABILITY_VERSION, orderGate, runtimeMode, variantFor } from "@/customer/pages/capabilities";
 import { accountOf, getRequestContext, requireCapability } from "@/server/context";
 import { recordEvent } from "@/server/event-log";
-import { HttpError, appOrigin, checkOrigin, configuredOrigin, clientIp, isObject, json, limit, readJson, route } from "@/server/http";
+import { HttpError, appOrigin, checkOrigin, configuredOrigin, clientIp, isObject, json, limit, notFound, readJson, route } from "@/server/http";
 import { getStorage, requireStorage } from "@/server/index";
 import { refOf } from "@/server/events";
 import { sendReceipt } from "@/server/receipt";
@@ -57,7 +66,103 @@ function parseOrder(v: unknown): Omit<Order, "id" | "mode" | "createdAt"> {
   };
   if (typeof v.quoteId === "string" && v.quoteId.length <= 200) out.quoteId = v.quoteId;
   if (v.email !== undefined && v.email !== "") out.email = parseEmail(v.email);
+  if (v.bulk !== undefined) {
+    out.bulk = parseBulkSummary(v.bulk, out.lines, out.totalMinor, out.method);
+  }
   return out;
+}
+
+function parseBulkSummary(
+  raw: unknown,
+  lines: Order["lines"],
+  orderTotalMinor: number,
+  method: Order["method"],
+): BulkOrderSummary {
+  if (method !== "organizer-print") throw bad("Bulk shipments are only supported for organizer orders.");
+  if (!isObject(raw)) throw bad("Invalid bulk order details.");
+  if (raw.deliveryMode !== "shared" && raw.deliveryMode !== "participant") throw bad("Invalid delivery mode.");
+  const deliveryMode = raw.deliveryMode as DeliveryMode;
+  if (!Array.isArray(raw.shipments) || raw.shipments.length < 1 || raw.shipments.length > 200) {
+    throw bad("Bulk orders require between 1 and 200 shipments.");
+  }
+  if (lines.length !== 1) throw bad("Organizer bulk orders expect a single batch line.");
+  const line = lines[0];
+  const physical = line.material !== "digital";
+  const unitMinor = unitPriceMinor(line.material, line.finish);
+  const live = runtimeMode({ TICKETSTUB_RUNTIME_MODE: process.env.TICKETSTUB_RUNTIME_MODE }) === "live";
+  const shipments: OrderShipment[] = [];
+  let sumTickets = 0;
+  let sumProd = 0;
+  let sumShip = 0;
+
+  for (const item of raw.shipments) {
+    if (!isObject(item)) throw bad("Invalid shipment entry.");
+    if (typeof item.shipmentId !== "string" || !/^[\w-]{1,64}$/.test(item.shipmentId)) throw bad("Invalid shipment id.");
+    if (!Array.isArray(item.participantRowIds) || item.participantRowIds.length < 1 || item.participantRowIds.length > 200 || !item.participantRowIds.every((id) => typeof id === "string" && id.length > 0 && id.length <= 64)) {
+      throw bad("Shipment participant rows are not valid.");
+    }
+    const ticketCount = minor(item.ticketCount, "Shipment ticket count");
+    if (ticketCount < 1 || ticketCount > MAX_BULK_TICKETS) throw bad("Shipment ticket count is out of bounds.");
+    sumTickets += ticketCount;
+
+    let destination = { line1: "Digital delivery", city: "Online", region: "", postalCode: "00000", country: "US" };
+    let country: "US" | "CA" | "GB" | "DE" | "FR" | "NL" | "AU" = "US";
+    if (physical) {
+      const checked = validateShippingAddress(item.destination as Record<string, unknown>);
+      if (!checked.ok) throw new HttpError(422, "invalid_address", checked.message);
+      destination = checked.normalized;
+      country = checked.country;
+    }
+
+    const parcelBreakdown = physical ? splitParcels(ticketCount) : [];
+    const parcelCount = physical ? parcelBreakdown.length : 0;
+    const productionMinor = unitMinor * ticketCount;
+    const shippingMinor = quoteBulkShipmentShipping(line.material, country, parcelCount);
+    const totalMinor = productionMinor + shippingMinor;
+
+    if (item.productionMinor !== productionMinor || item.shippingMinor !== shippingMinor || item.totalMinor !== totalMinor) {
+      throw new HttpError(422, "amount_mismatch", "The shipment quote changed. Refresh to see the current breakdown.");
+    }
+    sumProd += productionMinor;
+    sumShip += shippingMinor;
+
+    const failedSim = !live && item.status === "failed";
+    shipments.push({
+      shipmentId: item.shipmentId,
+      participantRowIds: item.participantRowIds as string[],
+      recipientLabel: parseText(item.recipientLabel, 120, "Recipient label"),
+      destination,
+      ticketCount,
+      parcelCount,
+      productionMinor,
+      shippingMinor,
+      totalMinor,
+      estimateLabel: estimateLabelFor(line.material, country),
+      status: failedSim ? "failed" : "sandbox_mock",
+      ...(failedSim
+        ? { lastError: typeof item.lastError === "string" && item.lastError.trim() ? item.lastError.trim().slice(0, 200) : "Mock carrier failure (retry available)" }
+        : { mockTrackingCode: `SBX-${createHash("sha256").update(item.shipmentId).digest("hex").slice(0, 8).toUpperCase()}` }),
+    });
+  }
+
+  if (sumTickets > MAX_BULK_TICKETS) throw bad(`Batch exceeds the ${MAX_BULK_TICKETS}-ticket limit.`);
+  if (raw.totalTickets !== sumTickets || raw.productionMinor !== sumProd || raw.shippingMinor !== sumShip || raw.totalMinor !== sumProd + sumShip || sumProd + sumShip !== orderTotalMinor) {
+    throw new HttpError(422, "amount_mismatch", "The batch total does not reconcile with its shipments.");
+  }
+  const totalParticipants = minor(raw.totalParticipants, "Participant count");
+  const excludedParticipants = raw.excludedParticipants === undefined ? 0 : minor(raw.excludedParticipants, "Excluded count");
+  if (totalParticipants < 1 || totalParticipants > 200 || excludedParticipants > 200) throw bad("Participant counts are out of bounds.");
+
+  return {
+    deliveryMode,
+    totalParticipants,
+    excludedParticipants,
+    totalTickets: sumTickets,
+    productionMinor: sumProd,
+    shippingMinor: sumShip,
+    totalMinor: sumProd + sumShip,
+    shipments,
+  };
 }
 
 /** Where the provider sends the buyer back. A live charge is only ever sent to APP_URL, never to a host the request names. */
@@ -89,7 +194,7 @@ export const POST = route(async (req: Request) => {
   requireStorage();
   checkOrigin(req);
   limit(`orders:ip:${clientIp(req)}`, 30, 15 * 60_000);
-  const body = await readJson(req, 64 * 1024);
+  const body = await readJson(req, 128 * 1024);
   if (!isObject(body)) throw bad("Send { order }.");
   let parsed: ReturnType<typeof parseOrder>;
   try {
@@ -159,4 +264,29 @@ export const GET = route(async (req: Request) => {
   requireCapability(ctx, "order.read");
   const account = await accountOf(ctx);
   return json({ orders: await getStorage().listOrders(account.id, account.email) });
+});
+
+export const PATCH = route(async (req: Request) => {
+  requireStorage();
+  checkOrigin(req);
+  limit(`orders-recover:ip:${clientIp(req)}`, 60, 15 * 60_000);
+  const ctx = await getRequestContext(req);
+  requireCapability(ctx, "order.read");
+  const account = await accountOf(ctx);
+  const body = await readJson(req, 2048);
+  if (!isObject(body) || typeof body.orderId !== "string" || !/^[\w-]{4,64}$/.test(body.orderId) || typeof body.recoverShipmentId !== "string" || !/^[\w-]{1,64}$/.test(body.recoverShipmentId)) {
+    throw bad("Send { orderId, recoverShipmentId }.");
+  }
+  const updated = await getStorage().recoverOrderShipment(body.orderId, account.id, body.recoverShipmentId, (sh) => {
+    if (sh.status !== "failed") return null;
+    const recovered: OrderShipment = {
+      ...sh,
+      status: "sandbox_mock",
+      mockTrackingCode: `SBX-${createHash("sha256").update(`${body.orderId}:${sh.shipmentId}`).digest("hex").slice(0, 8).toUpperCase()}`,
+    };
+    delete recovered.lastError;
+    return recovered;
+  });
+  if (!updated) throw notFound();
+  return json({ order: updated });
 });
