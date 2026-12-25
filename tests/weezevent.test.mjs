@@ -142,10 +142,41 @@ test("preserves Paris local calendar date for 00:00-02:00 CEST (+00:00 prior UTC
   assert.equal(event.facts.find((f) => f.id === "date")?.source, "Weezevent");
 });
 
+test("late-night Paris UTC midnight-crossing fixture preserves Europe/Paris local date (#193)", async () => {
+  setTransport(async () => new Response(fixture("late-night-paris.synthetic.html"), { status: 200 }));
+  const res = await POST(request("https://my.weezevent.com/nuit-electronique-paris"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.title, "Nuit Électronique - Paris 2026");
+  // 2026-07-11T22:30:00+00:00 is 2026-07-12 00:30 CEST in Europe/Paris.
+  assert.equal(event.dateISO, "2026-07-12");
+  assert.equal(event.venue, "La Machine du Moulin Rouge");
+  assert.equal(event.city, "Paris");
+  assert.equal(event.facts.find((f) => f.id === "date")?.source, "Weezevent");
+});
+
 test("returns 404 not_found for unknown Weezevent minisite slugs", async () => {
   setTransport(async () => new Response("Not Found", { status: 404 }));
   const res = await POST(request("https://my.weezevent.com/unknown-slug-404"));
   assert.equal(res.status, 404);
   const body = await res.json();
   assert.equal(body.error.code, "not_found");
+});
+
+test("Weezevent 404 yields not_found and 403 challenge attributes fallback provider to weezevent", async () => {
+  setTransport(async () => new Response("Not Found", { status: 404 }));
+  const r404 = await POST(request("https://my.weezevent.com/missing-event"));
+  assert.equal(r404.status, 404);
+  assert.equal((await r404.json()).error.code, "not_found");
+
+  setTransport(async (u) => {
+    pageCalls.push(u.href);
+    return new Response("<title>Just a moment...</title>", { status: 403, headers: { "cf-mitigated": "challenge" } });
+  });
+  const cfRes = await POST(request("https://my.weezevent.com/REIMS2026"));
+  assert.equal(cfRes.status, 422);
+  const cfBody = await cfRes.json();
+  assert.equal(cfBody.error.code, "access_restricted");
+  assert.equal(cfBody.fallback.provider, "weezevent");
+  assert.equal(pageCalls.length, 1);
 });

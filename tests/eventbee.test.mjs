@@ -143,9 +143,30 @@ test("online-only Eventbee fixture suppresses weather lookup", async () => {
   assert.equal(weatherCalls.length, 0);
 });
 
-test("Eventbee promotion pages are refused without fetching", async () => {
+test("Eventbee promotion pages are refused without fetching, saved promo HTML never yields a stub, and 404/403 give honest errors", async () => {
   const res = await POST(request("https://www.eventbee.com/sell-tickets-online-in-USA-100-promotion"));
   assert.equal(res.status, 422);
   assert.equal((await res.json()).error.code, "unsupported_url");
   assert.equal(pageCalls.length, 0);
+
+  setTransport(async () => new Response(fixture("usa-promotion.html")));
+  const promoRes = await POST(request("https://www.eventbee.com/event?eid=279423392"));
+  assert.equal(promoRes.status, 422);
+  assert.equal((await promoRes.json()).error.code, "unreadable_link");
+
+  setTransport(async () => new Response(fixture("not-found-404.synthetic.html"), { status: 404 }));
+  const r404 = await POST(request("https://www.eventbee.com/event?eid=000000000"));
+  assert.equal(r404.status, 404);
+  assert.equal((await r404.json()).error.code, "not_found");
+
+  setTransport(async (u) => {
+    pageCalls.push(u.href);
+    return new Response("<title>Just a moment...</title>", { status: 403, headers: { "cf-mitigated": "challenge" } });
+  });
+  const cfRes = await POST(request("https://www.eventbee.com/event?eid=279423392"));
+  assert.equal(cfRes.status, 422);
+  const cfBody = await cfRes.json();
+  assert.equal(cfBody.error.code, "access_restricted");
+  assert.equal(cfBody.fallback.provider, "eventbee");
+  assert.equal(pageCalls.length, 1);
 });

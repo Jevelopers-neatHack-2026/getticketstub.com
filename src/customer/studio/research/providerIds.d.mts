@@ -44,6 +44,10 @@ export declare const RESTRICTED_PROVIDER_IDS: readonly [
   "trybooking",
   "quicket",
   "peatix",
+  "ticketino",
+  "fatsoma",
+  "weezevent",
+  "district",
 ];
 
 export type RestrictedProviderId = (typeof RESTRICTED_PROVIDER_IDS)[number];

@@ -117,6 +117,11 @@ export function ticketmelonEvent(html: string, link: TicketmelonEventLink): Tick
     ...(kept ? { kept: true } : {}),
   });
 
+  const ogUrl = metaTag(html, "og:url");
+  if (ogUrl && parseTicketmelonUrl(ogUrl)?.kind === "not_event") {
+    return { kind: "not_event", message: TICKETMELON_NOT_EVENT_MESSAGE };
+  }
+
   const analysis = analyzeJsonLdEvents(html, link.url);
   if (analysis.kind === "multi_event") {
     return { kind: "not_event", message: TICKETMELON_NOT_EVENT_MESSAGE };

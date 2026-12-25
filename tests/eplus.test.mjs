@@ -133,14 +133,46 @@ test("sanitized live -P0030001 capture maps Tokyo local dates and Chiba city", a
   assert.deepEqual(event.facts.find((f) => f.id === "date")?.alternatives, ["2027-01-10", "2027-01-11"]);
 });
 
-test("eplus catalogue /sf/event is refused without fetching and 404 yields not_found", async () => {
+test("sanitized live Denjiro capture maps Tokyo local dates and two performance choices", async () => {
+  setTransport(async () => new Response(fixture("denjiro-0228060001.html")));
+  const res = await POST(request("https://eplus.jp/sf/detail/0228060001"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.title, "でんじろう先生のドキドキわくわくサイエンスショー 2027");
+  assert.equal(event.dateISO, "2027-02-21");
+  assert.equal(event.venue, "東京エレクトロンホール宮城");
+  assert.equal(event.city, "宮城県");
+  assert.deepEqual(event.facts.find((f) => f.id === "performance")?.alternatives, [
+    "2027-02-21 13:30",
+    "2027-02-21 16:00",
+  ]);
+  assert.ok(event.facts.filter((f) => f.id !== "weather").every((f) => f.source === "eplus" && f.provenance === "live"));
+});
+
+test("eplus catalogue /sf/event is refused without fetching, saved catalogue HTML never yields a stub, and 404/403 return expected codes", async () => {
   let res = await POST(request("https://eplus.jp/sf/event"));
   assert.equal(res.status, 422);
   assert.equal((await res.json()).error.code, "unsupported_url");
   assert.equal(pageCalls.length, 0);
 
+  setTransport(async () => new Response(fixture("sf-event-catalogue.html")));
+  res = await POST(request("https://eplus.jp/sf/detail/0000000001"));
+  assert.equal(res.status, 422);
+  assert.equal((await res.json()).error.code, "unreadable_link");
+
   setTransport(async () => new Response("Not Found", { status: 404 }));
   res = await POST(request("https://eplus.jp/sf/detail/0817100001-P0030063"));
   assert.equal(res.status, 404);
   assert.equal((await res.json()).error.code, "not_found");
+
+  setTransport(async (u) => {
+    pageCalls.push(u.href);
+    return new Response("<title>Access Denied</title>", { status: 403 });
+  });
+  res = await POST(request("https://eplus.jp/sf/detail/0228060001"));
+  assert.equal(res.status, 422);
+  const body = await res.json();
+  assert.equal(body.error.code, "access_restricted");
+  assert.equal(body.fallback.provider, "eplus");
+  assert.equal(pageCalls.length, 1);
 });

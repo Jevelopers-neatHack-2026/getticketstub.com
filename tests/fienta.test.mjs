@@ -147,13 +147,18 @@ test("online-only Fienta event suppresses weather lookup and pending weather fac
   assert.equal(weatherCalls.length, 0);
 });
 
-test("Fienta home and organiser pages are refused without fetching and never yield a stub", async () => {
+test("Fienta home and organiser pages are refused without fetching and saved home HTML never yields a stub", async () => {
   for (const url of ["https://fienta.com/", "https://fienta.com/o/3147", "https://fienta.com/help/fienta/about-us"]) {
     const res = await POST(request(url));
     assert.equal(res.status, 422, url);
     assert.equal((await res.json()).error.code, "unsupported_url", url);
   }
   assert.equal(pageCalls.length, 0);
+
+  setTransport(async () => new Response(fixture("home.html")));
+  const homeHtmlRes = await POST(request("https://fienta.com/some-home-redirect"));
+  assert.equal(homeHtmlRes.status, 422);
+  assert.equal((await homeHtmlRes.json()).error.code, "unsupported_url");
 });
 
 test("redirect from slug to organiser page /o/{id} is refused before fetching target", async () => {

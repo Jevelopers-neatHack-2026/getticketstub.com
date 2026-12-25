@@ -152,7 +152,13 @@ test("handles CloudFront 403 block honestly without retries and refuses /us/ / /
   assert.equal(pageCalls.length, 1);
   const body = await cfRes.json();
   assert.equal(body.error.code, "access_restricted");
+  assert.equal(body.fallback.provider, "peatix");
   assert.match(body.error.message, /Peatix/i);
+
+  setTransport(async () => new Response(fixture("home.synthetic.html"), { status: 200 }));
+  const homeRes = await POST(request("https://peatix.com/event/5555556"));
+  assert.equal(homeRes.status, 422);
+  assert.equal((await homeRes.json()).error.code, "unsupported_url");
 });
 
 test("normalizes trailing-dot Peatix FQDNs so group and home pages are refused pre-fetch", async () => {

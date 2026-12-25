@@ -40,7 +40,8 @@ process.env.TICKETSTUB_DB = join(scratch, "ops.sqlite");
 process.env.TICKETSTUB_FILES = join(scratch, "files");
 delete process.env.TICKETSTUB_OPS_TELEMETRY;
 
-const { OPS_SCHEMA, sanitizeOpsEvent, sanitizeOpsFields, outcomeOf } = await import("../src/server/observability/schema.ts");
+const { OPS_SCHEMA, OPS_SPEC, sanitizeOpsEvent, sanitizeOpsFields, outcomeOf } = await import("../src/server/observability/schema.ts");
+const { EVENT_SPEC } = await import("../src/server/events.ts");
 const { memoryCollector, setOpsSink, activeSink, logSink } = await import("../src/server/observability/sink.ts");
 const { observeRoute, opsStats, resetOpsStats, annotate } = await import("../src/server/observability/measure.ts");
 const { HttpError } = await import("../src/server/http.ts");
@@ -589,4 +590,31 @@ test("a handler that throws is measured with its HTTP status and rethrown untouc
   await assert.rejects(observeRoute("art", async () => { throw new Error(`raw ${SEED}`); })(req({})));
   assert.deepEqual([only("api_request").fields.status, only("api_request").fields.code], [500, "internal"]);
   assertClean();
+});
+
+test("luma source is allowed in EVENT_SPEC, OPS_SPEC, and research source_fetch telemetry (#142)", async () => {
+  assert.ok(EVENT_SPEC.research_started.source.includes("luma"));
+  assert.ok(OPS_SPEC.source_fetch.source.includes("luma"));
+  const lumaOps = sanitizeOpsEvent({
+    name: "source_fetch",
+    operationId: "op_AAAAAAAAAAAAAAAA",
+    environment: "test",
+    mode: "live",
+    fields: { source: "luma", outcome: "ok", upstreamStatus: 200, durationMs: 15 },
+  });
+  assert.equal(lumaOps?.dropped, 0);
+  assert.equal(lumaOps?.event.fields.source, "luma");
+
+  configure("research");
+  process.env.TICKETSTUB_RESEARCH_PROVIDER = "anthropic";
+  delete process.env.ANTHROPIC_API_KEY;
+  globalThis.fetch = async (url) => {
+    if (String(url).startsWith("https://luma.com/")) {
+      return new Response(readFileSync(new URL("../fixtures/research/luma/in-person.synthetic.html", import.meta.url), "utf8"));
+    }
+    return response({ results: [] });
+  };
+  const res = await research.POST(req({ url: "https://luma.com/synth-jam" }));
+  assert.equal(res.status, 200);
+  assert.ok(named("source_fetch").some((e) => e.fields.source === "luma" && e.fields.outcome === "ok"));
 });

@@ -127,7 +127,7 @@ test("sanitized live 2027 capture maps Faith No More en Parque Cerrillos", async
   assert.ok(event.facts.filter((f) => f.id !== "weather").every((f) => f.source === "Punto Ticket"));
 });
 
-test("calendar and category pages are refused without fetching, and null/missing Event JSON-LD never creates a stub", async () => {
+test("calendar and category pages are refused without fetching, saved calendar/category/null-LD HTML never creates a stub", async () => {
   for (const url of ["https://www.puntoticket.com/todos?direct=true", "https://www.puntoticket.com/teatro", "https://www.puntoticket.com/musica"]) {
     const res = await POST(request(url));
     assert.equal(res.status, 422, url);
@@ -135,11 +135,13 @@ test("calendar and category pages are refused without fetching, and null/missing
   }
   assert.equal(pageCalls.length, 0);
 
-  // Page with literal <script type="application/ld+json">null</script> on an unknown slug returns unreadable_link, never a title stub.
-  setTransport(async () => new Response(fixture("the-gathering-2026-null-ld.html")));
-  const res = await POST(request("https://www.puntoticket.com/the-gathering-2026"));
-  assert.equal(res.status, 422);
-  assert.equal((await res.json()).error.code, "unreadable_link");
+  // Saved calendar, category, and literal null JSON-LD pages return unreadable_link, never a title stub.
+  for (const name of ["todos-calendar.html", "teatro.synthetic.html", "the-gathering-2026-null-ld.html"]) {
+    setTransport(async () => new Response(fixture(name)));
+    const res = await POST(request("https://www.puntoticket.com/the-gathering-2026"));
+    assert.equal(res.status, 422, name);
+    assert.equal((await res.json()).error.code, "unreadable_link", name);
+  }
 });
 
 test("Punto Ticket 404 returns not_found and 403 challenge returns access_restricted for puntoticket", async () => {

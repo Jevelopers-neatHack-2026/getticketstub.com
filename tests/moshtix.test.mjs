@@ -138,9 +138,14 @@ test("sanitized live NZ Festival capture parses with source Moshtix and New Zeal
   assert.equal(event.facts.find((f) => f.id === "country")?.value, "New Zealand");
 });
 
-test("Moshtix home page is refused without fetching and never yields a stub", async () => {
+test("Moshtix home page is refused without fetching and saved home HTML never yields a stub", async () => {
   const res = await POST(request("https://www.moshtix.com.au/v2/"));
   assert.equal(res.status, 422);
   assert.equal((await res.json()).error.code, "unsupported_url");
   assert.equal(pageCalls.length, 0);
+
+  setTransport(async () => new Response(fixture("au-home.html")));
+  const homeHtmlRes = await POST(request("https://www.moshtix.com.au/v2/event/home-only/999999"));
+  assert.equal(homeHtmlRes.status, 422);
+  assert.equal((await homeHtmlRes.json()).error.code, "unreadable_link");
 });

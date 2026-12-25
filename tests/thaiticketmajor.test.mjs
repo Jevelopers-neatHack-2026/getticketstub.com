@@ -123,11 +123,21 @@ test("Buddhist-era year 2569 in page text never produces a year 2569 date", asyn
   assert.equal((await res.json()).error.code, "unreadable_link");
 });
 
-test("booking search is refused without fetching and 403 Access Denied yields access_restricted with thaiticketmajor fallback", async () => {
+test("booking search is refused without fetching, saved search HTML never yields a stub, and 404/403 yield expected codes", async () => {
   let res = await POST(request("https://booking.thaiticketmajor.com/search/?q=Bangkok"));
   assert.equal(res.status, 422);
   assert.equal((await res.json()).error.code, "unsupported_url");
   assert.equal(pageCalls.length, 0);
+
+  setTransport(async () => new Response(fixture("booking-search.synthetic.html")));
+  res = await POST(request("https://www.thaiticketmajor.com/concert/search-shell.html"));
+  assert.equal(res.status, 422);
+  assert.equal((await res.json()).error.code, "unreadable_link");
+
+  setTransport(async () => new Response("Not Found", { status: 404 }));
+  res = await POST(request("https://www.thaiticketmajor.com/concert/missing-show.html"));
+  assert.equal(res.status, 404);
+  assert.equal((await res.json()).error.code, "not_found");
 
   setTransport(async (u) => {
     pageCalls.push(u.href);

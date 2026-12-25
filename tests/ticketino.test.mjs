@@ -12,8 +12,10 @@ registerHooks({
     if (specifier === 'next/server') return nextResolve('next/server.js', context);
     if (specifier === 'server-only') return { url: 'data:text/javascript,export{}', shortCircuit: true };
     if (specifier.startsWith('@/')) {
-      const file = fileURLToPath(new URL(`../src/${specifier.slice(2)}.ts`, import.meta.url));
-      if (existsSync(file)) return { url: pathToFileURL(file).href, shortCircuit: true };
+      const base = fileURLToPath(new URL(`../src/${specifier.slice(2)}`, import.meta.url));
+      for (const candidate of [`${base}.ts`, `${base}/index.ts`, `${base}.mjs`, base]) {
+        if (existsSync(candidate)) return { url: pathToFileURL(candidate).href, shortCircuit: true };
+      }
     }
     if (specifier.startsWith('.') && context.parentURL) {
       const url = new URL(`${specifier}.ts`, context.parentURL);
@@ -35,6 +37,7 @@ delete process.env.ANTHROPIC_API_KEY;
 delete process.env.OPENAI_API_KEY;
 delete process.env.TICKETMASTER_API_KEY;
 const { parseTicketinoUrl, ticketinoEvent } = await import('../src/customer/studio/research/ticketino.ts');
+const { parseBatchPaste } = await import('../src/customer/start/make.ts');
 const { findJsonLdEvents } = await import('../src/customer/studio/research/jsonLd.ts');
 const { POST } = await import('../src/app/api/research/route.ts');
 const { setTransport, INTAKE_LIMITS } = await import('../src/server/intake-url.ts');
@@ -198,4 +201,27 @@ for (const [name, path] of [
   assert.equal(response.status, 422);
   assert.equal((await response.json()).error.code, 'unsupported_url');
   assert.equal(pageCalls.length, 0);
+});
+
+test('deduplicates language and slug variants of the same numeric TICKETINO event in bulk paste (#141 / #180)', () => {
+  const pasted = parseBatchPaste([
+    'https://ticketino.com/de/Event/Zurich-Wine-Festival/217466?utm_source=ig',
+    'https://www.ticketino.com/fr/Event/Zurich-Wine-Festival-2026/217466',
+  ].join('\n'));
+  assert.equal(pasted.validCount, 1);
+  assert.equal(pasted.duplicateCount, 1);
+  assert.equal(pasted.rows[0].dedupeKey, 'ticketino:event:217466');
+});
+
+test('TICKETINO 403 challenge attributes manual fallback to ticketino without retrying', async () => {
+  setTransport(async (requested) => {
+    pageCalls.push(requested.href);
+    return new Response('<title>Just a moment...</title>', { status: 403, headers: { 'cf-mitigated': 'challenge' } });
+  });
+  const response = await POST(request('https://www.ticketino.com/de/Event/Zurich-Wine-Festival/217466'));
+  assert.equal(response.status, 422);
+  const body = await response.json();
+  assert.equal(body.error.code, 'access_restricted');
+  assert.equal(body.fallback.provider, 'ticketino');
+  assert.equal(pageCalls.length, 1);
 });

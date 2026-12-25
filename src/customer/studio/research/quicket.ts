@@ -1,6 +1,7 @@
 import {
   analyzeTailHtml,
   coercePublicHttpUrl,
+  extractMeta,
   extractTailOpenGraphEvent,
   mapTailSchemaEvent,
   titleFromSlug,
@@ -93,7 +94,12 @@ export function parseQuicketUrl(input: string | URL): QuicketUrlMatch | undefine
 
 /** Extracts Quicket event data in SAST (`Africa/Johannesburg`) while refusing organiser/listing pages. */
 export function quicketEvent(html: string, link: QuicketEventLink): TailExtractOutcome {
-  if (/<title[^>]*>[^<]*Quicket\s*-\s*Find and Sell Tickets/i.test(html) || /\/organisers\//i.test(link.url)) {
+  const ogUrl = extractMeta(html, "og:url");
+  if (
+    /<title[^>]*>[^<]*Quicket\s*-\s*Find and Sell Tickets/i.test(html) ||
+    /\/organisers\//i.test(link.url) ||
+    (ogUrl && parseQuicketUrl(ogUrl)?.kind === "not_event")
+  ) {
     return { kind: "not_event", message: QUICKET_NOT_EVENT_MESSAGE };
   }
 
