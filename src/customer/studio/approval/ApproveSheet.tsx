@@ -13,7 +13,8 @@ import { StubView } from "../stub/StubView";
 import { validateOwnAssetsForOutput } from "../assets/assets";
 import { FIELD_LABELS, resolveFieldTypography } from "../stub/fonts";
 import { stubSizeLabel } from "../stub/sizes";
-import { useFactFit, useTypographyFit } from "../facts/fitProof";
+import { summarizeFactFitWarnings } from "../facts/fit";
+import { useStubLayoutFit, useTypographyFit } from "../facts/fitProof";
 import { blockerMessage, requiredBlockers } from "../facts/corrections";
 import { TYPOGRAPHY_FIELDS, currentVersion, type Stub } from "../types";
 import { versionHash } from "../versions/versions";
@@ -38,9 +39,10 @@ const asSource = (a: ApprovalInfo): ChangeSource => ({ id: a.approval.id, status
 
 /** The sheet's body. It exists only while the sheet is open, so every opening starts from a fresh read of the history. */
 function Review({ stub, onClose, onApproved }: Omit<Props, "open">) {
-  const factFit = useFactFit(stub);
+  const layoutFit = useStubLayoutFit(stub);
+  const layoutSummary = layoutFit ? summarizeFactFitWarnings(layoutFit.facts, layoutFit.backPlan, layoutFit.clipped) : null;
   const typoFit = useTypographyFit(stub);
-  const factFitBlocked = !factFit || factFit.some((f) => f.state === "blocked");
+  const factFitBlocked = !layoutFit || layoutFit.facts.some((f) => f.state !== "visible");
   const typoFitBlocked = !typoFit || typoFit.approvalBlocked;
   const factBlockers = requiredBlockers(stub);
   const blockerNote = blockerMessage(factBlockers);
@@ -219,7 +221,16 @@ function Review({ stub, onClose, onApproved }: Omit<Props, "open">) {
       </p>
       <div className={styles.actions}>
         {blockerNote && <p role="status">{blockerNote}</p>}
-        {factFitBlocked && <p role="status">Check Facts before approving: selected facts must fit completely on the local proof.</p>}
+        {factFitBlocked && (
+          <p role="status">
+            {layoutSummary?.blockingMessage ?? "Checking selected facts against both faces before approval…"}
+          </p>
+        )}
+        {layoutSummary?.advisoryMessages.map((msg, i) => (
+          <p key={`layout-adv-${i}`} role="status">
+            {msg}
+          </p>
+        ))}
         {typoFit?.recordedFallbacks.map((fb) => (
           <p key={`${fb.field}-${fb.fallbackId}`} role="status">
             Fallback active for {FIELD_LABELS[fb.field]}: {fb.fallbackName}.

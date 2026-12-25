@@ -362,6 +362,8 @@ button.chip:focus-visible {
   font-weight: 600;
   letter-spacing: -0.02em;
   font-variation-settings: "SOFT" 40, "opsz" 72;
+  overflow-wrap: anywhere;
+  /* Guarded by data-clip-guard="title" in measureContentClipping so 2-line clamping never hides text silently. */
   -webkit-line-clamp: 2;
   line-clamp: 2;
 }
@@ -935,6 +937,10 @@ button.chip:focus-visible {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.backList li[data-fact-row] {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .backIdx {
   font-variant-numeric: tabular-nums;
   opacity: 0.5;
@@ -967,6 +973,8 @@ button.chip:focus-visible {
   font-style: italic;
   font-size: calc(3.9 * var(--u));
   line-height: 1.3;
+  overflow-wrap: anywhere;
+  /* Guarded by data-clip-guard="note" in measureContentClipping so 3-line clamping never hides text silently. */
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;

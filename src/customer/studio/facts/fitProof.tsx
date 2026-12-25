@@ -14,7 +14,15 @@ import {
   type TypographyFinding,
 } from "../stub/fonts";
 import { includedExtraFacts } from "./inclusion";
-import { measureFactFit, type FactFit } from "./fit";
+import {
+  combineStubFactFit,
+  measureContentClipping,
+  measureFactFit,
+  planBackFacts,
+  summarizeFactFitWarnings,
+  type FactFit,
+  type StubLayoutFit,
+} from "./fit";
 
 function readBrowserFontStates(stub: Stub): Partial<Record<string, FontLoadState>> {
   const states: Partial<Record<string, FontLoadState>> = {};
@@ -80,9 +88,9 @@ function measureDomTypographyOverflow(figure: HTMLElement, stub: Stub): Typograp
 }
 
 /** Local browser proof only; not canonical print preflight or a supplier eligibility grant. */
-export async function checkFactFit(stub: Stub): Promise<FactFit[]> {
+export async function checkStubLayoutFit(stub: Stub): Promise<StubLayoutFit> {
   const requested = includedExtraFacts(stub);
-  if (!requested.length) return [];
+  const backPlan = planBackFacts(stub);
   const host = document.createElement("div");
   host.style.cssText = "position:fixed;left:0;top:0;z-index:-1;clip-path:inset(100%);pointer-events:none;--stub-max:2000px;";
   host.setAttribute("aria-hidden", "true");
@@ -92,13 +100,24 @@ export async function checkFactFit(stub: Stub): Promise<FactFit[]> {
   try {
     flushSync(() => root.render(<><StubView stub={stub} size="lg" still="front" /><StubView stub={stub} size="lg" still="back" /></>));
     await document.fonts.ready;
-    const figures = Array.from(host.children) as HTMLElement[];
-    const reports = figures.map((figure) => measureFactFit(figure, requested));
-    return requested.map((f, i) => ({ id: factKey(f), label: f.label, state: reports.some((r) => r[i].state === "visible") ? "visible" : "blocked" }));
+    const [frontEl, backEl] = Array.from(host.children) as [HTMLElement | undefined, HTMLElement | undefined];
+    const frontFit = frontEl && requested.length ? measureFactFit(frontEl, requested, { face: "front", backPlan }) : [];
+    const backFit = backEl && requested.length ? measureFactFit(backEl, requested, { face: "back", backPlan }) : [];
+    const facts = requested.length ? combineStubFactFit(requested, frontFit, backFit, backPlan) : [];
+    const clipped = [
+      ...(frontEl ? measureContentClipping(frontEl) : []),
+      ...(backEl ? measureContentClipping(backEl) : []),
+    ];
+    return { facts, backPlan, clipped };
   } finally {
     root.unmount();
     host.remove();
   }
+}
+
+export async function checkFactFit(stub: Stub): Promise<FactFit[]> {
+  if (!includedExtraFacts(stub).length) return [];
+  return (await checkStubLayoutFit(stub)).facts;
 }
 
 /** Local browser typography proof: combines font availability, script/glyph coverage, and rendered field overflow. */
@@ -123,16 +142,36 @@ export async function checkTypographyFit(stub: Stub): Promise<StubTypographyInsp
   }
 }
 
-export function useFactFit(stub: Stub): FactFit[] | null {
-  const [checked, setChecked] = useState<{ stub: Stub; result: FactFit[] } | null>(null);
+export function useStubLayoutFit(stub: Stub): StubLayoutFit | null {
+  const [checked, setChecked] = useState<{ stub: Stub; result: StubLayoutFit } | null>(null);
   useEffect(() => {
     let live = true;
-    void checkFactFit(stub).then((result) => { if (live) setChecked({ stub, result }); }, () => {
-      if (live) setChecked({ stub, result: includedExtraFacts(stub).map((f) => ({ id: factKey(f), label: f.label, state: "blocked" })) });
-    });
-    return () => { live = false; };
+    void checkStubLayoutFit(stub).then(
+      (result) => {
+        if (live) setChecked({ stub, result });
+      },
+      () => {
+        if (!live) return;
+        const backPlan = planBackFacts(stub);
+        const facts: FactFit[] = includedExtraFacts(stub).map((f) => ({
+          id: factKey(f),
+          label: f.label,
+          state: "blocked",
+          visibleOn: "none",
+          reasons: ["front_overflow"],
+        }));
+        setChecked({ stub, result: { facts, backPlan, clipped: [] } });
+      },
+    );
+    return () => {
+      live = false;
+    };
   }, [stub]);
   return checked?.stub === stub ? checked.result : null;
+}
+
+export function useFactFit(stub: Stub): FactFit[] | null {
+  return useStubLayoutFit(stub)?.facts ?? null;
 }
 
 export function useTypographyFit(stub: Stub): StubTypographyInspection | null {
@@ -148,10 +187,25 @@ export function useTypographyFit(stub: Stub): StubTypographyInspection | null {
 }
 
 export function FactFitNotice({ stub }: { stub: Stub }) {
-  const report = useFactFit(stub);
-  const blocked = report?.filter((f) => f.state === "blocked");
-  if (!includedExtraFacts(stub).length) return null;
-  return <p role="status">{!report ? "Checking selected facts against both faces…" : blocked?.length ? `These facts do not fit completely: ${blocked.map((f) => f.label).join("; ")}. Remove some facts or choose another style before approval or export.` : "Selected extra facts fit on at least one face of the local proof."}</p>;
+  const report = useStubLayoutFit(stub);
+  const hasExtra = includedExtraFacts(stub).length > 0;
+  if (!report) {
+    return hasExtra ? <p role="status">Checking selected facts against both faces…</p> : null;
+  }
+  const summary = summarizeFactFitWarnings(report.facts, report.backPlan, report.clipped);
+  if (!hasExtra && !summary.advisoryMessages.length) return null;
+  return (
+    <div role="status">
+      {summary.blockingMessage ? (
+        <p>{summary.blockingMessage}</p>
+      ) : hasExtra ? (
+        <p>Selected extra facts fit on at least one face of the local proof.</p>
+      ) : null}
+      {summary.advisoryMessages.map((msg, i) => (
+        <p key={i}>{msg}</p>
+      ))}
+    </div>
+  );
 }
 
 export function TypographyFitNotice({ stub }: { stub: Stub }) {
