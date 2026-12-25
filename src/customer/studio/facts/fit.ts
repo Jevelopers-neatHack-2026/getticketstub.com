@@ -1,26 +1,297 @@
+import { activeCorrection } from "./corrections";
 import { factKey } from "./identity";
-import type { Fact } from "../types";
+import { includedExtraFacts } from "./inclusion";
+import { EDITION_META } from "../stub/editions";
+import { currentVersion, type Fact, type Stub, type StubOrientation } from "../types";
 
-export interface FactFit { id: string; label: string; state: "visible" | "blocked" }
+export type BackOccupiedBy = "setlist" | "score" | "cast" | "programme";
+export type FactPlacement = "front" | "back" | "both" | "none";
+export type FactExclusionReason =
+  | "front_overflow"
+  | "back_overflow"
+  | "back_capacity"
+  | "back_occupied"
+  | "open_meteo_credit";
 
-/** Check actual laid-out text against every clipping ancestor. DOM presence alone is insufficient. */
-export function measureFactFit(root: HTMLElement, requested: Fact[]): FactFit[] {
+export interface BackFactExclusion {
+  id: string;
+  label: string;
+  reason: "back_capacity" | "back_occupied" | "open_meteo_credit";
+  occupiedBy?: BackOccupiedBy;
+}
+
+export interface BackFactPlan {
+  orientation: StubOrientation;
+  capacity: number;
+  occupiedBy: BackOccupiedBy | null;
+  credited: boolean;
+  /** Facts rendered on the back face in source order. */
+  listed: Fact[];
+  /** Requested extra facts excluded from the back face, with explicit reasons. */
+  excluded: BackFactExclusion[];
+}
+
+export interface ContentClip {
+  field: "title" | "subtitle" | "meta" | "note" | "back_item";
+  text: string;
+}
+
+export interface FactFit {
+  id: string;
+  label: string;
+  state: "visible" | "excluded" | "blocked";
+  visibleOn: FactPlacement;
+  reasons: FactExclusionReason[];
+  detail?: string;
+}
+
+export interface StubLayoutFit {
+  facts: FactFit[];
+  backPlan: BackFactPlan;
+  clipped: ContentClip[];
+}
+
+export interface FactFitSummary {
+  blockedOrExcluded: FactFit[];
+  movedToBack: FactFit[];
+  backExcludedOnly: BackFactExclusion[];
+  clipped: ContentClip[];
+  blockingMessage: string | null;
+  advisoryMessages: string[];
+}
+
+// Open-Meteo weather is CC BY 4.0: wherever it shows, on screen or in print, its credit sits next to it (#48).
+// "live" matters: demo and pending weather also name Open-Meteo as their source. A value the person typed over the
+// research is theirs, not Open-Meteo's. Public projections carry no correction history, so there it stays credited.
+export const isFromOpenMeteo = (stub: Stub) => (f: Fact): boolean =>
+  f.id === "weather" &&
+  f.provenance === "live" &&
+  f.source.startsWith("Open-Meteo") &&
+  activeCorrection(stub, factKey(f))?.kind !== "correct";
+
+export function backListOccupiedBy(stub: Pick<Stub, "event">): BackOccupiedBy | null {
+  const e = stub.event;
+  if (e.type === "concert" && e.setlist?.length) return "setlist";
+  if (e.type === "game" && e.score) return "score";
+  if (e.type === "show" && e.cast?.length) return "cast";
+  if (e.programme?.length) return "programme";
+  return null;
+}
+
+export function planBackFacts(stub: Stub): BackFactPlan {
+  const edition = currentVersion(stub)?.edition ?? "researched";
+  const orientation = stub.personal.stubSize?.orientation ?? EDITION_META[edition].orientation;
+  const capacity = orientation === "landscape" ? 7 : 9;
+  const requested = includedExtraFacts(stub);
+  const occupiedBy = backListOccupiedBy(stub);
+
+  if (occupiedBy) {
+    return {
+      orientation,
+      capacity,
+      occupiedBy,
+      credited: false,
+      listed: [],
+      excluded: requested.map((f) => ({
+        id: factKey(f),
+        label: f.label,
+        reason: "back_occupied",
+        occupiedBy,
+      })),
+    };
+  }
+
+  const om = isFromOpenMeteo(stub);
+  const credited = requested.slice(0, capacity - 1).some(om);
+  const lastIsOm = Boolean(requested[capacity - 1] && om(requested[capacity - 1]));
+  const limit = credited || lastIsOm ? capacity - 1 : capacity;
+  const listed = requested.slice(0, limit);
+  const excluded: BackFactExclusion[] = requested.slice(limit).map((f, idx) => {
+    const originalIndex = limit + idx;
+    const isCreditSlot = originalIndex === capacity - 1 && (credited || lastIsOm);
+    return {
+      id: factKey(f),
+      label: f.label,
+      reason: isCreditSlot ? "open_meteo_credit" : "back_capacity",
+    };
+  });
+
+  return { orientation, capacity, occupiedBy: null, credited, listed, excluded };
+}
+
+function isElementVisibleInAncestors(el: HTMLElement, root: HTMLElement): boolean {
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  const rects = Array.from(range.getClientRects());
+  if (!rects.length || rects.some((r) => !r.width || !r.height)) return false;
+  for (let parent: HTMLElement | null = el; parent; parent = parent.parentElement) {
+    const style = getComputedStyle(parent);
+    if (style.display === "none" || style.visibility === "hidden") return false;
+    const bound = parent.getBoundingClientRect();
+    const clipX = parent === root || parent.hasAttribute("data-safe-area") || /hidden|clip|scroll|auto/.test(style.overflowX);
+    const clipY = parent === root || parent.hasAttribute("data-safe-area") || /hidden|clip|scroll|auto/.test(style.overflowY);
+    if (rects.some((r) => (clipX && (r.left < bound.left - 1 || r.right > bound.right + 1)) || (clipY && (r.top < bound.top - 1 || r.bottom > bound.bottom + 1)))) {
+      return false;
+    }
+    if (parent === root) break;
+  }
+  return true;
+}
+
+/** Check actual laid-out text against every clipping ancestor and safe area. DOM presence alone is insufficient. */
+export function measureFactFit(
+  root: HTMLElement,
+  requested: Fact[],
+  opts?: { face?: "front" | "back"; backPlan?: BackFactPlan },
+): FactFit[] {
   const copies = Array.from(root.querySelectorAll<HTMLElement>("[data-fact-id]"));
-  return requested.map((fact) => ({ id: factKey(fact), label: fact.label, state: copies.some((el) => {
-    if (el.dataset.factId !== factKey(fact)) return false;
-    const range = document.createRange();
-    range.selectNodeContents(el);
-    const rects = Array.from(range.getClientRects());
-    if (!rects.length || rects.some((r) => !r.width || !r.height)) return false;
-    for (let parent: HTMLElement | null = el; parent; parent = parent.parentElement) {
-      const style = getComputedStyle(parent);
-      if (style.display === "none" || style.visibility === "hidden") return false;
-      const bound = parent.getBoundingClientRect();
-      const clipX = parent === root || /hidden|clip|scroll|auto/.test(style.overflowX);
-      const clipY = parent === root || /hidden|clip|scroll|auto/.test(style.overflowY);
-      if (rects.some((r) => (clipX && (r.left < bound.left - 1 || r.right > bound.right + 1)) || (clipY && (r.top < bound.top - 1 || r.bottom > bound.bottom + 1)))) return false;
+  const face = opts?.face ?? "front";
+  const excludedById = new Map((opts?.backPlan?.excluded ?? []).map((e) => [e.id, e]));
+
+  return requested.map((fact) => {
+    const id = factKey(fact);
+    const visible = copies.some((el) => el.dataset.factId === id && isElementVisibleInAncestors(el, root));
+    if (visible) {
+      return { id, label: fact.label, state: "visible", visibleOn: face, reasons: [] };
+    }
+    if (face === "back") {
+      const ex = excludedById.get(id);
+      if (ex) {
+        return { id, label: fact.label, state: "excluded", visibleOn: "none", reasons: [ex.reason] };
+      }
+      return { id, label: fact.label, state: "blocked", visibleOn: "none", reasons: ["back_overflow"] };
+    }
+    return { id, label: fact.label, state: "blocked", visibleOn: "none", reasons: ["front_overflow"] };
+  });
+}
+
+function isHiddenInAncestors(el: HTMLElement, root: HTMLElement): boolean {
+  for (let parent: HTMLElement | null = el; parent; parent = parent.parentElement) {
+    const ps = getComputedStyle(parent);
+    if (ps.display === "none" || ps.visibility === "hidden") return true;
+    if (parent === root) break;
+  }
+  return false;
+}
+
+/** Detect line-clamp, ellipsis, or safe-area clipping on guarded stub content elements. */
+export function measureContentClipping(root: HTMLElement): ContentClip[] {
+  const guarded = Array.from(root.querySelectorAll<HTMLElement>("[data-clip-guard]"));
+  const clips: ContentClip[] = [];
+  for (const el of guarded) {
+    const field = el.dataset.clipGuard as ContentClip["field"] | undefined;
+    if (!field || !el.getClientRects().length || isHiddenInAncestors(el, root)) continue;
+    const style = getComputedStyle(el);
+    if (style.display === "inline") continue;
+    const boxClipped = el.scrollHeight > el.clientHeight + 2 || el.scrollWidth > el.clientWidth + 2;
+    const rect = el.getBoundingClientRect();
+    let areaOverflow = false;
+    for (let parent: HTMLElement | null = el.parentElement; parent; parent = parent.parentElement) {
+      if (parent === root || parent.hasAttribute("data-safe-area")) {
+        const bound = parent.getBoundingClientRect();
+        if (rect.top < bound.top - 1 || rect.bottom > bound.bottom + 1 || rect.left < bound.left - 1 || rect.right > bound.right + 1) {
+          areaOverflow = true;
+          break;
+        }
+      }
       if (parent === root) break;
     }
-    return true;
-  }) ? "visible" : "blocked" }));
+    if (boxClipped || areaOverflow) {
+      clips.push({ field, text: (el.textContent ?? "").trim().slice(0, 60) });
+    }
+  }
+  const progEl = root.querySelector<HTMLElement>("[data-programme-overflow]");
+  if (progEl && progEl.getClientRects().length && !isHiddenInAncestors(progEl, root)) {
+    clips.push({ field: "back_item", text: `${progEl.dataset.programmeOverflow} programme item(s) omitted` });
+  }
+  return clips;
+}
+
+function formatExclusionReason(reason: FactExclusionReason, backPlan: BackFactPlan): string {
+  switch (reason) {
+    case "front_overflow":
+      return "overflows the front";
+    case "back_overflow":
+      return "overflows the back";
+    case "back_capacity":
+      return `exceeds ${backPlan.capacity}-row back capacity`;
+    case "back_occupied":
+      return `back occupied by ${backPlan.occupiedBy ?? "event content"}`;
+    case "open_meteo_credit":
+      return "Open-Meteo credit takes the last back row";
+  }
+}
+
+export function combineStubFactFit(
+  requested: Fact[],
+  frontFit: FactFit[],
+  backFit: FactFit[],
+  backPlan: BackFactPlan,
+): FactFit[] {
+  const excludedById = new Map(backPlan.excluded.map((e) => [e.id, e]));
+  return requested.map((fact, i) => {
+    const id = factKey(fact);
+    const onFront = frontFit[i]?.state === "visible";
+    const onBack = backFit[i]?.state === "visible";
+    const visibleOn: FactPlacement = onFront && onBack ? "both" : onFront ? "front" : onBack ? "back" : "none";
+    const reasons: FactExclusionReason[] = [];
+    if (!onFront) reasons.push("front_overflow");
+    if (!onBack) {
+      const ex = excludedById.get(id);
+      reasons.push(ex ? ex.reason : "back_overflow");
+    }
+    const state: FactFit["state"] =
+      visibleOn !== "none" ? "visible" : excludedById.has(id) ? "excluded" : "blocked";
+    const detail =
+      reasons.length > 0 ? reasons.map((r) => formatExclusionReason(r, backPlan)).join(" and ") : undefined;
+    return { id, label: fact.label, state, visibleOn, reasons, ...(detail ? { detail } : {}) };
+  });
+}
+
+const CLIP_FIELD_LABELS: Record<ContentClip["field"], string> = {
+  title: "title",
+  subtitle: "subtitle",
+  meta: "venue/date line",
+  note: "personal note",
+  back_item: "back list item",
+};
+
+export function summarizeFactFitWarnings(
+  fit: FactFit[],
+  backPlan: BackFactPlan,
+  clipped: ContentClip[] = [],
+): FactFitSummary {
+  const blockedOrExcluded = fit.filter((f) => f.state !== "visible");
+  const movedToBack = fit.filter((f) => f.visibleOn === "back");
+  const frontVisibleIds = new Set(fit.filter((f) => f.visibleOn === "front" || f.visibleOn === "both").map((f) => f.id));
+  const backExcludedOnly = backPlan.excluded.filter((e) => frontVisibleIds.has(e.id));
+
+  const blockingMessage = blockedOrExcluded.length
+    ? `These facts do not fit completely: ${blockedOrExcluded
+        .map((f) => (f.detail ? `${f.label} (${f.detail})` : f.label))
+        .join("; ")}. Remove some facts, choose another style or size, or free the back before approval or export.`
+    : null;
+
+  const advisoryMessages: string[] = [];
+  if (movedToBack.length) {
+    advisoryMessages.push(`Shown on the back (front full): ${movedToBack.map((f) => f.label).join("; ")}.`);
+  }
+  if (backExcludedOnly.length) {
+    const first = backExcludedOnly[0];
+    const reasonText =
+      first.reason === "back_occupied"
+        ? `back is occupied by ${first.occupiedBy ?? "event content"}`
+        : first.reason === "open_meteo_credit"
+          ? "Open-Meteo credit reserves a back row"
+          : `back ${backPlan.capacity}-row limit reached`;
+    advisoryMessages.push(
+      `Excluded from the back (${reasonText}): ${backExcludedOnly.map((e) => e.label).join("; ")} (visible on front).`,
+    );
+  }
+  if (clipped.length) {
+    const fields = [...new Set(clipped.map((c) => CLIP_FIELD_LABELS[c.field]))];
+    advisoryMessages.push(`Text clipped on the stub preview (${fields.join(", ")}). Shorten the text or adjust typography/style.`);
+  }
+
+  return { blockedOrExcluded, movedToBack, backExcludedOnly, clipped, blockingMessage, advisoryMessages };
 }
