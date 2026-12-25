@@ -1,47 +1,99 @@
 "use client";
-import { factKey, resolveFact } from "../facts/identity";
 // Research agent chat. Opens only when the person taps Ask or types to the margin notes. Narrates facts
-// with a source mark, lets the person keep or fix them, and turns a request into typed actions
-// (ticketstub.agent-action/1) the owner applies one at a time or all at once. Applying runs the same edit paths the
-// editor's own controls use, and what actually happened goes back to the agent for a follow-up. The planner is rule-based
-// unless the server has a model; the mark legend says which one it is.
+// with a source mark, lets the person add or remove extra facts with shared FactInclusion semantics (#93),
+// persists conversation/draft/proposals/pending questions per project across sheet close and page reload (GT-04.4),
+// validates creative control schemas strictly before rendering safe Apply / Regenerate controls (GT-04.1..3),
+// and turns chat requests into typed actions (ticketstub.agent-action/1) applied only when the owner taps Apply.
 
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import type { Fact, Provenance, Stub } from "../types";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { Edition, Finish, Provenance, Stub, TypographyField } from "../types";
 import { failureCopy, planAgent } from "../research/client";
 import { MarkLegend, PaperButton, SourceMark, Tag, Tags } from "@/customer/desk/Desk";
 import { haptic, play } from "@/customer/studio/feedback";
-import { activeCorrection, applyCorrection, isIsoDate, requiredBlockers } from "../facts/corrections";
+import { factKey, resolveFact } from "../facts/identity";
+import { activeCorrection, applyCorrection, blockerMessage, isIsoDate, requiredBlockers } from "../facts/corrections";
+import { includedExtraFacts, isFactIncluded } from "../facts/inclusion";
+import { FactInclusion } from "../facts/FactsReview";
+import {
+  setEdition,
+  setFieldFontFamily,
+  setFieldFontSize,
+  setFinish,
+  setFont,
+  setHidden,
+  setTitleColour,
+  toggleFoil,
+  toggleProjectFact,
+} from "../editor/ops";
+import {
+  NOTE_MAX_LENGTH,
+  controlSchemaRejectionCopy,
+  defaultControlDraft,
+  parseControlSchema,
+  studioControlSchema,
+  validateControl,
+  validateControlDraft,
+  type ControlDraft,
+  type ValidatedControlSchema,
+} from "../creative/controls";
+import type { Control, ControlSchema, ControlValue } from "../creative/contracts";
 import { clock, errorCode, flow, since } from "@/customer/flows/events";
 import { announce } from "@/customer/a11y/announce";
 import { MESSAGE_CODES } from "@/customer/feedback-messages/messages";
+import { useAccount } from "@/customer/account/useAccount";
+import { WALL_CHANGED, stubPresence } from "../store";
+import { WALL_SYNCED } from "@/customer/account/sync";
 import { AGENT_SCHEMA, describeAction, summarize } from "./protocol";
 import type { Action, ActionResult, PendingQuestion, ResultStatus } from "./protocol";
 import { applyToStub, proceduralArt, withArt } from "./apply";
+import {
+  CHAT_SESSION_CLEAR_EVENT,
+  chatSessionStorageKey,
+  clearChatSession,
+  isSessionEmpty,
+  loadChatSession,
+  reconcileChatSessionsForAccount,
+  saveChatSession,
+  type ChatMessage,
+  type ItemState,
+  type PlanItem,
+  type PersistedItemState,
+} from "./chat-session";
 import type { GenerationController } from "../generation/operations";
 import { remixProducer } from "../generation/producers";
 import styles from "./AgentChat.module.css";
-
-type Msg =
-  | { id: string; role: "agent"; kind: "facts" }
-  | { id: string; role: "agent"; kind: "text"; text: string; provenance?: Provenance; by: "simulated" | "live"; items?: PlanItem[] }
-  | { id: string; role: "user"; text: string };
-
-/** One proposed action in the chat: applied only when the owner taps Apply. */
-interface PlanItem {
-  key: string;
-  action: Action;
-}
-type ItemState = { status: "applying" | ResultStatus; code?: string };
 
 const SUGGESTIONS = ["Make it moodier", "Add the weather", "Use my photo"] as const;
 const SUGGESTION_KIND = { "Make it moodier": "moodier", "Add the weather": "weather", "Use my photo": "photo" } as const satisfies Record<(typeof SUGGESTIONS)[number], string>;
 
 const rid = () => Math.random().toString(36).slice(2, 10);
+const safeScopeId = (s: string) => s.replace(/[^A-Za-z0-9_:.+-]/g, "-").replace(/^[^A-Za-z0-9_-]/, "p").slice(0, 120) || "project";
 
 function shortDate(iso: string): string {
   const d = new Date(`${iso}T12:00:00Z`);
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+}
+
+/** Build the default local creative-controls/1.1 schema for the current stub without crashing on legacy duplicate fact IDs. */
+function buildLocalControlSchema(stub: Stub): ControlSchema {
+  const projectId = safeScopeId(stub.id);
+  const designId = safeScopeId(stub.currentVersionId);
+  const scope = { tenantId: "studio-local", projectId };
+  const briefId = `brief-${projectId}`;
+  const versions = { brief: "PENDING_brief_version", design: designId, composition: "PENDING_composition_version" };
+  const safeStub: Stub = {
+    ...stub,
+    personal: {
+      ...stub.personal,
+      note: stub.personal.note ? stub.personal.note.replace(/[<>]/g, "").slice(0, NOTE_MAX_LENGTH) : stub.personal.note,
+    },
+  };
+  try {
+    return studioControlSchema(scope, briefId, versions, safeStub);
+  } catch {
+    // Legacy stubs with duplicate source fact IDs omit ambiguous fact controls instead of inventing IDs.
+    return studioControlSchema(scope, briefId, versions);
+  }
 }
 
 /** Downscale a photo so it fits local storage. */
@@ -69,7 +121,28 @@ function readPhoto(file: File, max = 1200): Promise<string> {
   });
 }
 
-export function AgentChat(props: {
+function sameValue(a: ControlValue | undefined, b: ControlValue | undefined): boolean {
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((v, i) => v === b[i]);
+  return a === b;
+}
+
+function formatControlSummary(c: Control, val: ControlValue): string {
+  if (typeof val === "boolean") return `${c.label}: ${val ? "On" : "Off"}`;
+  if (Array.isArray(val)) return `${c.label}: ${val.length} selected`;
+  const opt = c.options?.find((o) => o.value === val);
+  return `${c.label}: ${opt ? opt.label : String(val)}`;
+}
+
+function toPersistedItems(items: Record<string, ItemState>): Record<string, PersistedItemState> {
+  const out: Record<string, PersistedItemState> = {};
+  for (const [k, v] of Object.entries(items)) {
+    if (v.status === "applying") continue;
+    out[k] = v.code ? { status: v.status, code: v.code } : { status: v.status };
+  }
+  return out;
+}
+
+export interface AgentChatProps {
   stub: Stub;
   onChange: (s: Stub) => void;
   /** The editor's art-generation controller: an action asks it for art and learns what became of it. */
@@ -78,39 +151,229 @@ export function AgentChat(props: {
   onShowBack?: () => void;
   /** A line typed into a margin note: sent as the first message. */
   initial?: string;
-}) {
+  /** Optional external/untrusted creative control schema; strictly validated via parseControlSchema before rendering. */
+  controlSchema?: unknown;
+  /** Optional shared fact inclusion toggle handler; defaults to toggleProjectFact. */
+  onToggleFact?: (projectId: string, factId: string) => void;
+}
+
+/** Keyed by project/stub ID so switching projects always cleanly isolates and reloads per-project session state. */
+export function AgentChat(props: AgentChatProps) {
+  return <AgentChatSession key={props.stub.id} {...props} />;
+}
+
+function AgentChatSession(props: AgentChatProps) {
   const { stub } = props;
+  const { status: accountStatus, account } = useAccount();
+  const accountScope: string | null | undefined =
+    accountStatus === "in" ? (account?.id ?? null) : accountStatus === "out" ? null : undefined;
   const inputId = useId();
-  const [messages, setMessages] = useState<Msg[]>(() => [{ id: "facts", role: "agent", kind: "facts" }]);
-  const [draft, setDraft] = useState("");
+  const controlsRegionId = useId();
+
+  const [initialSession] = useState(() => loadChatSession(stub.id, { accountId: accountScope }));
+  const [messages, setMessages] = useState<ChatMessage[]>(() => initialSession.messages);
+  const [draft, setDraft] = useState<string>(() => initialSession.draft);
   const [busy, setBusy] = useState<string | undefined>();
+  const [items, setItems] = useState<Record<string, ItemState>>(() => initialSession.items);
+  const [pending, setPending] = useState<PendingQuestion | undefined>(() => initialSession.pending);
+  const [lastResults, setLastResults] = useState<ActionResult[]>(() => initialSession.lastResults);
+  const [controlDraft, setControlDraft] = useState<ControlDraft>(() => initialSession.controlDraft ?? {});
+  const [sessionControlSchema, setSessionControlSchema] = useState<unknown>(() => initialSession.controlSchema);
+  const [sessionAccountId, setSessionAccountId] = useState<string | undefined>(() => initialSession.accountId);
+  const [controlsOpen, setControlsOpen] = useState(false);
+  const [controlError, setControlError] = useState<string | null>(null);
+
   const listRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const sentInitial = useRef(false);
-  const [items, setItems] = useState<Record<string, ItemState>>({});
-  const itemsRef = useRef<Record<string, ItemState>>({});
-  // what the last follow-up reported: context for the next message
-  const lastResults = useRef<ActionResult[]>([]);
-  // the question the agent is waiting on: sent with the next message, cleared once it is answered or the topic changes
-  const pendingRef = useRef<PendingQuestion | undefined>(undefined);
+  const mountedRef = useRef(false);
+  const prevMsgCountRef = useRef(messages.length);
+  const itemsRef = useRef<Record<string, ItemState>>(initialSession.items);
+  const lastResultsRef = useRef<ActionResult[]>(initialSession.lastResults);
+  const pendingRef = useRef<PendingQuestion | undefined>(initialSession.pending);
+  const applyingControlsRef = useRef(false);
+  const prevAccountRef = useRef<string | null | undefined>(accountScope);
+  const skipPersistRef = useRef(false);
+  const hadContentRef = useRef(!isSessionEmpty(initialSession));
 
-  // Latest stub/onChange for async handlers.
+  // Latest stub/callbacks for async handlers.
   const stubRef = useRef(stub);
   const onChangeRef = useRef(props.onChange);
   const onShowBackRef = useRef(props.onShowBack);
+  const onToggleFactRef = useRef(props.onToggleFact);
   useLayoutEffect(() => {
     stubRef.current = stub;
     onChangeRef.current = props.onChange;
     onShowBackRef.current = props.onShowBack;
+    onToggleFactRef.current = props.onToggleFact;
+    itemsRef.current = items;
+    lastResultsRef.current = lastResults;
+    pendingRef.current = pending;
   });
 
+  const resetLocalState = useCallback((clearStored: boolean) => {
+    skipPersistRef.current = true;
+    hadContentRef.current = false;
+    if (clearStored) clearChatSession(stubRef.current.id);
+    itemsRef.current = {};
+    lastResultsRef.current = [];
+    pendingRef.current = undefined;
+    setMessages([{ id: "facts", role: "agent", kind: "facts" }]);
+    setDraft("");
+    setItems({});
+    setPending(undefined);
+    setLastResults([]);
+    setControlDraft({});
+    setSessionControlSchema(undefined);
+    setSessionAccountId(undefined);
+    setControlError(null);
+    setBusy(undefined);
+  }, []);
+
+  // Persist per-project conversation, unsent draft, action item states, pending question, and local control draft.
+  useEffect(() => {
+    if (skipPersistRef.current) {
+      skipPersistRef.current = false;
+      return;
+    }
+    const effectiveAccount = accountScope ?? sessionAccountId;
+    const nextState = {
+      projectId: stub.id,
+      messages,
+      draft,
+      items: toPersistedItems(items),
+      ...(pending ? { pending } : {}),
+      lastResults,
+      ...(Object.keys(controlDraft).length ? { controlDraft } : {}),
+      ...(sessionControlSchema !== undefined ? { controlSchema: sessionControlSchema } : {}),
+      ...(effectiveAccount ? { accountId: effectiveAccount } : {}),
+      updatedAt: Date.now(),
+    };
+    if (isSessionEmpty(nextState)) {
+      if (hadContentRef.current && accountScope !== undefined) {
+        hadContentRef.current = false;
+        clearChatSession(stub.id);
+      }
+      return;
+    }
+    hadContentRef.current = true;
+    saveChatSession(nextState);
+  }, [stub.id, messages, draft, items, pending, lastResults, controlDraft, sessionControlSchema, accountScope, sessionAccountId]);
+
+  // Enforce account boundaries: hydrate signed-in account's saved session once auth resolves,
+  // and clear/reset immediately on sign-out or account switch.
+  useEffect(() => {
+    if (accountScope === undefined) return;
+    const prev = prevAccountRef.current;
+    prevAccountRef.current = accountScope;
+    reconcileChatSessionsForAccount(accountScope);
+    const ownerMismatch = sessionAccountId !== undefined && sessionAccountId !== accountScope;
+    const signedOutOrSwitched = prev !== undefined && prev !== null && prev !== accountScope;
+    if (ownerMismatch || signedOutOrSwitched) {
+      const t = window.setTimeout(() => resetLocalState(true), 0);
+      return () => window.clearTimeout(t);
+    }
+    if (prev === undefined && accountScope !== null && !hadContentRef.current) {
+      const hydrated = loadChatSession(stub.id, { accountId: accountScope });
+      if (!isSessionEmpty(hydrated)) {
+        const t = window.setTimeout(() => {
+          skipPersistRef.current = true;
+          hadContentRef.current = true;
+          itemsRef.current = hydrated.items;
+          lastResultsRef.current = hydrated.lastResults;
+          pendingRef.current = hydrated.pending;
+          setMessages(hydrated.messages);
+          setDraft(hydrated.draft);
+          setItems(hydrated.items);
+          setPending(hydrated.pending);
+          setLastResults(hydrated.lastResults);
+          setControlDraft(hydrated.controlDraft ?? {});
+          setSessionControlSchema(hydrated.controlSchema);
+          setSessionAccountId(hydrated.accountId);
+        }, 0);
+        return () => window.clearTimeout(t);
+      }
+    }
+  }, [accountScope, sessionAccountId, stub.id, resetLocalState]);
+
+  // Reset if browser storage is cleared, this session key is removed externally, or this project is deleted from the wall.
+  useEffect(() => {
+    const myKey = chatSessionStorageKey(stub.id);
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === null || (e.key === myKey && e.newValue === null)) {
+        resetLocalState(false);
+      }
+    };
+    const onWall = () => {
+      if (stubPresence(stub.id) === "absent") resetLocalState(true);
+    };
+    const onClear = () => resetLocalState(true);
+    window.addEventListener("storage", onStorage);
+    window.addEventListener(WALL_CHANGED, onWall);
+    window.addEventListener(WALL_SYNCED, onWall);
+    window.addEventListener(CHAT_SESSION_CLEAR_EVENT, onClear);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener(WALL_CHANGED, onWall);
+      window.removeEventListener(WALL_SYNCED, onWall);
+      window.removeEventListener(CHAT_SESSION_CLEAR_EVENT, onClear);
+    };
+  }, [stub.id, resetLocalState]);
+
+  // Jump immediately on mount if restored history exists; smooth-scroll only on newly appended messages or busy updates.
   useEffect(() => {
     const el = listRef.current;
-    if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    if (!el) return;
+    if (!mountedRef.current) {
+      mountedRef.current = true;
+      prevMsgCountRef.current = messages.length;
+      if (messages.length > 1) el.scrollTop = el.scrollHeight;
+      return;
+    }
+    if (messages.length > prevMsgCountRef.current || busy) {
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    }
+    prevMsgCountRef.current = messages.length;
   }, [messages, busy]);
 
+  // Strict runtime validation of the active control schema (GT-04.1).
+  const rawControlSchema: unknown = useMemo(
+    () => (props.controlSchema !== undefined ? props.controlSchema : sessionControlSchema !== undefined ? sessionControlSchema : buildLocalControlSchema(stub)),
+    [props.controlSchema, sessionControlSchema, stub],
+  );
+  const parsedControls = useMemo(() => parseControlSchema(rawControlSchema), [rawControlSchema]);
+  const validSchema: ValidatedControlSchema | null = parsedControls.ok ? parsedControls.schema : null;
+
+  const baseControlDraft = useMemo(
+    () => (validSchema ? defaultControlDraft(validSchema) : {}),
+    [validSchema],
+  );
+  const mergedControlDraft = useMemo<ControlDraft>(() => {
+    if (!validSchema) return {};
+    const out: ControlDraft = { ...baseControlDraft };
+    for (const c of validSchema.controls) {
+      // Never apply a stale local draft override over an organizer/policy locked control.
+      if (!c.locked && Object.prototype.hasOwnProperty.call(controlDraft, c.id)) {
+        out[c.id] = controlDraft[c.id];
+      }
+    }
+    return out;
+  }, [validSchema, baseControlDraft, controlDraft]);
+
+  const draftValidation = useMemo(
+    () => (validSchema ? validateControlDraft(validSchema, mergedControlDraft) : null),
+    [validSchema, mergedControlDraft],
+  );
+  const hasDraftChanges = useMemo(() => {
+    if (!validSchema) return false;
+    return validSchema.controls.some((c) => !sameValue(mergedControlDraft[c.id], c.default_value));
+  }, [validSchema, mergedControlDraft]);
+
   const say = (text: string, by: "simulated" | "live" = "simulated", provenance?: Provenance, plan?: Action[]) =>
-    setMessages((m) => [...m, { id: rid(), role: "agent", kind: "text", text, by, provenance, ...(plan?.length ? { items: plan.map((action) => ({ key: rid(), action })) } : {}) }]);
+    setMessages((m) => [
+      ...m,
+      { id: rid(), role: "agent", kind: "text", text, by, provenance, ...(plan?.length ? { items: plan.map((action) => ({ key: rid(), action })) } : {}) },
+    ]);
   const setItem = (key: string, state: ItemState) => {
     itemsRef.current = { ...itemsRef.current, [key]: state };
     setItems(itemsRef.current);
@@ -122,14 +385,14 @@ export function AgentChat(props: {
     onChangeRef.current(next);
   };
 
-  const updateFact = (ref: string, patch: Partial<Fact>) => {
-    const s = stubRef.current;
-    const target = resolveFact(s.event.facts, ref);
-    if (!target) return;
-    const facts = s.event.facts.map(f => f === target ? { ...f, ...patch } : f);
-    const event = { ...s.event, facts };
-    if (target?.id === "date" && patch.value && /^\d{4}-\d{2}-\d{2}$/.test(patch.value)) event.dateISO = patch.value;
-    commit({ ...s, event });
+  const toggleFact = (projectId: string, factId: string) => {
+    if (onToggleFactRef.current) {
+      onToggleFactRef.current(projectId, factId);
+      return;
+    }
+    const current = stubRef.current;
+    const next = toggleProjectFact(current, projectId, factId);
+    if (next !== current) commit(next);
   };
 
   const pickAlternative = (ref: string, alt: string) => {
@@ -206,7 +469,9 @@ export function AgentChat(props: {
       });
       // the first typed question this reply asks becomes the pending one; anything else clears it
       const q = res.actions.find((a): a is Extract<Action, { type: "ask_user" }> => a.type === "ask_user" && !!a.field);
-      pendingRef.current = q?.field ? { field: q.field, question: q.question, ...(q.options?.length ? { options: q.options } : {}) } : undefined;
+      const nextPending = q?.field ? { field: q.field, question: q.question, ...(q.options?.length ? { options: q.options } : {}) } : undefined;
+      pendingRef.current = nextPending;
+      setPending(nextPending);
       if (message !== undefined) flow("agent_message", { intent: res.actions.some((a) => a.type !== "ask_user") ? "action" : "question", result: res.provenance === "live" ? "live" : "rules" });
       say(res.reply, res.provenance === "live" ? "live" : "simulated", undefined, res.actions);
     } catch (error) {
@@ -230,10 +495,201 @@ export function AgentChat(props: {
       results.push(r);
     }
     setBusy(undefined);
-    lastResults.current = results;
+    lastResultsRef.current = results;
+    setLastResults(results);
     announce(`${results.filter((r) => r.status === "applied").length} of ${results.length} changes applied.`);
     await turn(undefined, results);
   };
+
+  /** Apply validated local control draft changes cleanly (GT-04.1..3): composition edits stay composition revisions, artwork edits create a new DesignVersion. */
+  const applyControls = async () => {
+    if (busy || applyingControlsRef.current) return;
+    const rechecked = parseControlSchema(rawControlSchema);
+    if (!rechecked.ok) {
+      setControlError(controlSchemaRejectionCopy(rechecked.code));
+      return;
+    }
+    const checkedDraft = validateControlDraft(rechecked.schema, mergedControlDraft);
+    if (!checkedDraft.ok) {
+      setControlError(checkedDraft.message);
+      return;
+    }
+    applyingControlsRef.current = true;
+    setControlError(null);
+    try {
+      let next = stubRef.current;
+      const appliedLabels: string[] = [];
+      let artVibeChange: string | undefined;
+      let artSeedChange: number | undefined;
+      let hasArtworkChange = false;
+
+      for (const { control, value } of checkedDraft.changes) {
+        if (control.route === "artwork.edit") {
+          hasArtworkChange = true;
+          if (control.id === "art_vibe" && typeof value === "string") artVibeChange = value;
+          else if (control.id === "art_seed" && typeof value === "number") artSeedChange = value;
+          appliedLabels.push(formatControlSummary(control, value));
+          continue;
+        }
+        switch (control.id) {
+          case "edition":
+            next = setEdition(next, value as Edition);
+            break;
+          case "title_font":
+            next = setFont(next, value as 0 | 1 | 2 | 3);
+            break;
+          case "title_font_family":
+          case "subtitle_font_family":
+          case "meta_font_family":
+          case "facts_font_family": {
+            const field = control.id.replace("_font_family", "") as TypographyField;
+            next = setFieldFontFamily(next, field, value as string);
+            break;
+          }
+          case "title_size_pt":
+          case "subtitle_size_pt":
+          case "meta_size_pt":
+          case "facts_size_pt": {
+            const field = control.id.replace("_size_pt", "") as TypographyField;
+            next = setFieldFontSize(next, field, value as number);
+            break;
+          }
+          case "title_colour":
+            next = setTitleColour(next, value as string);
+            break;
+          case "foil_title":
+            if (next.personal.foilTitle !== value) next = toggleFoil(next);
+            break;
+          case "finish":
+            next = setFinish(next, value as Finish);
+            break;
+          case "kept_facts": {
+            const desired = new Set(value as string[]);
+            for (const f of next.event.facts) {
+              const shouldInclude = desired.has(f.id);
+              if (isFactIncluded(next, f) !== shouldInclude) {
+                next = toggleProjectFact(next, next.id, factKey(f));
+              }
+            }
+            break;
+          }
+          case "hidden_facts": {
+            const desired = new Set(value as string[]);
+            for (const opt of control.options ?? []) {
+              const id = String(opt.value);
+              const wantHidden = desired.has(id);
+              const target = id === "subtitle" ? "subtitle" : (() => {
+                const match = next.event.facts.find((f) => f.id === id);
+                return match ? factKey(match) : id;
+              })();
+              const currentlyHidden = next.personal.hiddenFields.includes(target) || next.personal.hiddenFields.includes(id);
+              if (currentlyHidden !== wantHidden) next = setHidden(next, target, wantHidden);
+            }
+            break;
+          }
+          case "note":
+            next = { ...next, personal: { ...next.personal, note: value as string } };
+            break;
+          default:
+            break;
+        }
+        appliedLabels.push(formatControlSummary(control, value));
+      }
+
+      if (next !== stubRef.current) commit(next);
+
+      if (hasArtworkChange) {
+        const blockers = requiredBlockers(stubRef.current);
+        if (blockers.length > 0) {
+          const msg = blockerMessage(blockers) ?? "Confirm the required facts before editing artwork.";
+          setControlError(msg);
+          say(msg);
+          return;
+        }
+        if (artSeedChange !== undefined && artVibeChange === undefined) {
+          commit(withArt(stubRef.current, { kind: "procedural", seed: artSeedChange, vibe: (mergedControlDraft.art_vibe as string) || undefined, provenance: "simulated" }));
+        } else {
+          const vibe = artVibeChange || undefined;
+          setBusy("Updating artwork…");
+          try {
+            const { started, op } = await props.generation.start({
+              via: "agent",
+              vibe,
+              fallback: "offer",
+              run: remixProducer("agent", vibe, "custom"),
+            });
+            if (!started) {
+              setControlError("Another artwork update is already running.");
+              return;
+            }
+            if (op.phase === "failed") {
+              setControlError(op.message || "Could not update the artwork.");
+              say("Could not update the artwork right now. Your current design version is unchanged.");
+              return;
+            }
+          } finally {
+            setBusy(undefined);
+          }
+        }
+      }
+
+      setControlDraft({});
+      play("success", { emphasis: "subtle" });
+      const summary = appliedLabels.join(", ");
+      announce(`Applied ${appliedLabels.length} design control ${appliedLabels.length === 1 ? "change" : "changes"}.`);
+      say(`Applied design controls (${summary}). Nothing was approved or purchased.`);
+    } finally {
+      applyingControlsRef.current = false;
+    }
+  };
+
+  /** Explicit Regenerate operation (GT-04.2 / GT-04.3): always creates a new immutable DesignVersion, never fires on keystroke. */
+  const regenerateArt = async () => {
+    if (busy || applyingControlsRef.current) return;
+    const blockers = requiredBlockers(stubRef.current);
+    if (blockers.length > 0) {
+      const msg = blockerMessage(blockers) ?? "Confirm the required facts before regenerating artwork.";
+      setControlError(msg);
+      say(msg);
+      return;
+    }
+    const rawVibe = mergedControlDraft.art_vibe;
+    const vibe = typeof rawVibe === "string" && rawVibe.trim() ? rawVibe.trim() : undefined;
+    applyingControlsRef.current = true;
+    setControlError(null);
+    setBusy("Regenerating the art…");
+    try {
+      const { started, op } = await props.generation.start({
+        via: "agent",
+        vibe,
+        fallback: "offer",
+        run: remixProducer("agent", vibe, "custom"),
+      });
+      if (!started) {
+        setControlError("Artwork generation is already running.");
+        return;
+      }
+      if (op.phase === "applied") {
+        play("remix", { emphasis: "subtle" });
+        announce("Artwork regenerated as a new design version.");
+        say(vibe ? `Regenerated the artwork with the ${vibe} vibe as a new design version.` : "Regenerated the artwork as a new design version.");
+      } else if (op.phase === "ready") {
+        say("A new artwork preview is ready for review. Your current version stays active until you apply it.");
+      } else {
+        const msg = op.message || "Could not regenerate the art right now. Your current version is unchanged.";
+        setControlError(msg);
+        say(msg);
+      }
+    } catch (e) {
+      const msg = failureCopy(e, "Could not regenerate the art right now. Your current version is unchanged.");
+      setControlError(msg);
+      say(msg);
+    } finally {
+      setBusy(undefined);
+      applyingControlsRef.current = false;
+    }
+  };
+
   const addWeather = () => {
     const facts = stubRef.current.event.facts;
     const i = facts.findIndex((f) => f.id === "weather");
@@ -243,7 +699,9 @@ export function AgentChat(props: {
       say("No weather for this date yet. It stays pending until we can confirm it.", "simulated", "pending");
       return;
     }
-    updateFact(factKey(facts[i]), { kept: true });
+    if (!isFactIncluded(stubRef.current, f)) {
+      toggleFact(stubRef.current.id, factKey(f));
+    }
     flow("agent_message", { intent: "weather", result: "rules" });
     say(`Added the weather: ${f.label}. Source: ${f.source}.`, "simulated", f.provenance);
   };
@@ -273,17 +731,20 @@ export function AgentChat(props: {
     const answering = pendingRef.current?.options?.some((o) => o.toLowerCase() === t);
     if (!answering && /\bweather\b|\brain\b|\btemperature\b/.test(t) && !/\bmood|remix|art\b/.test(t)) {
       pendingRef.current = undefined;
+      setPending(undefined);
       return addWeather();
     }
     if (!answering && /\bphoto\b|\bpicture\b|\bimage of mine\b/.test(t)) {
       pendingRef.current = undefined;
+      setPending(undefined);
       flow("agent_message", { intent: "photo", result: "rules" });
       say("Choose a photo to add to your stub.");
       fileRef.current?.click();
       return;
     }
-    return turn(text.slice(0, 400), lastResults.current);
+    return turn(text.slice(0, 400), lastResultsRef.current);
   };
+
   useEffect(() => {
     if (sentInitial.current || !props.initial) return;
     sentInitial.current = true;
@@ -293,10 +754,16 @@ export function AgentChat(props: {
 
   const state = summarize(stub);
   const facts = stub.event.facts;
-  const keptCount = facts.filter((f) => f.kept).length;
+  const extraIncludedCount = includedExtraFacts(stub).length;
+  const blockers = requiredBlockers(stub);
 
   const live = messages.some((m) => m.role === "agent" && m.kind === "text" && m.by === "live");
   const marks: (Provenance | "sandbox")[] = [...new Set<Provenance | "sandbox">([...facts.map((f) => f.provenance), live ? "live" : "simulated"])];
+
+  const setDraftValue = (controlId: string, value: ControlValue) => {
+    setControlError(null);
+    setControlDraft((prev) => ({ ...prev, [controlId]: value }));
+  };
 
   return (
     <div className={styles.root}>
@@ -314,22 +781,25 @@ export function AgentChat(props: {
               <div key={m.id} className={`${styles.msg} ${styles.agent}`}>
                 <p>
                   {facts.length
-                    ? `Found ${facts.length} ${facts.length === 1 ? "fact" : "facts"} for ${stub.event.title}. Keep the ones you want printed on your stub.`
+                    ? `Found ${facts.length} ${facts.length === 1 ? "fact" : "facts"} for ${stub.event.title}. Choose which extra facts appear on your stub.`
                     : `No facts found for ${stub.event.title} yet.`}
                 </p>
                 <ul className={styles.facts}>
                   {facts.map((f) => {
                     const unsure = f.confidence < 0.8 && f.provenance !== "pending" && !activeCorrection(stub, factKey(f));
+                    const missing = f.provenance === "pending" || !f.value.trim();
                     return (
                       <li key={factKey(f)} className={styles.fact} data-unsure={unsure || undefined}>
-                        <div className={styles.factRow}>
+                        <div className={styles.factRow} style={{ flexWrap: "wrap" }}>
                           <span className={styles.factLabel}>
                             {f.label}
                             <SourceMark p={f.provenance} />
                           </span>
-                          <Tag pressed={!!f.kept} disabled={f.provenance === "pending"} onClick={() => updateFact(factKey(f), { kept: !f.kept })}>
-                            {f.kept ? "Kept" : "Keep on stub"}
-                          </Tag>
+                          {missing ? (
+                            <span className={styles.meta}>Not known yet</span>
+                          ) : (
+                            <FactInclusion stub={stub} fact={f} onToggleFact={toggleFact} />
+                          )}
                         </div>
                         <div className={styles.meta}>
                           {f.sourceUrl ? (
@@ -366,7 +836,9 @@ export function AgentChat(props: {
                   })}
                 </ul>
                 <div className={styles.meta}>
-                  <span>{keptCount} kept</span>
+                  <span>
+                    {extraIncludedCount} {extraIncludedCount === 1 ? "extra fact" : "extra facts"} selected
+                  </span>
                 </div>
               </div>
             );
@@ -429,6 +901,265 @@ export function AgentChat(props: {
       </div>
 
       <div className={styles.foot}>
+        {!parsedControls.ok ? (
+          <div
+            role="status"
+            data-control-schema-state="rejected"
+            data-rejection-code={parsedControls.code}
+            style={{
+              display: "grid",
+              gap: "8px",
+              padding: "10px 12px",
+              borderRadius: "4px",
+              background: "var(--desk-paper-raised)",
+              boxShadow: "inset 0 0 0 1px var(--desk-rule-strong)",
+              fontSize: "0.88rem",
+            }}
+          >
+            <p style={{ margin: 0 }}>{controlSchemaRejectionCopy(parsedControls.code)}</p>
+            {sessionControlSchema !== undefined && props.controlSchema === undefined ? (
+              <div>
+                <PaperButton
+                  type="button"
+                  data-controls-schema-reset
+                  onClick={() => {
+                    setSessionControlSchema(undefined);
+                    setControlDraft({});
+                    setControlError(null);
+                  }}
+                >
+                  Reset controls
+                </PaperButton>
+              </div>
+            ) : null}
+          </div>
+        ) : (
+          <div style={{ display: "grid", gap: "8px" }}>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center", justifyContent: "space-between" }}>
+              <PaperButton
+                type="button"
+                aria-expanded={controlsOpen}
+                aria-controls={controlsRegionId}
+                data-controls-toggle
+                onClick={() => setControlsOpen((o) => !o)}
+              >
+                {controlsOpen ? "Hide design controls" : "Design controls"}
+              </PaperButton>
+              {hasDraftChanges ? <span className={styles.meta}>Unsaved control draft</span> : null}
+            </div>
+            {controlsOpen && validSchema ? (
+              <section
+                id={controlsRegionId}
+                aria-label="Design controls"
+                data-control-schema-state="valid"
+                data-schema-version={validSchema.schema_version}
+                style={{
+                  display: "grid",
+                  gap: "10px",
+                  padding: "10px 12px",
+                  borderRadius: "4px",
+                  background: "var(--desk-paper-raised)",
+                  boxShadow: "inset 0 0 0 1px var(--desk-rule)",
+                  maxHeight: "260px",
+                  overflowY: "auto",
+                  minWidth: 0,
+                }}
+              >
+                <p className={styles.meta} style={{ margin: 0 }}>
+                  Adjust controls below, then press Apply controls. Nothing is approved or purchased here.
+                </p>
+                {validSchema.controls.map((c) => {
+                  const fieldId = `${controlsRegionId}-${c.id}`;
+                  const value = mergedControlDraft[c.id];
+                  const check = validateControl(validSchema.controls, c.id, value);
+                  const invalid = !c.locked && !check.ok;
+                  return (
+                    <div key={c.id} data-control-id={c.id} data-control-kind={c.kind} data-control-route={c.route} style={{ display: "grid", gap: "4px", minWidth: 0 }}>
+                      {c.kind === "select" ? (
+                        <>
+                          <label htmlFor={fieldId} className="desk-label">
+                            {c.label}
+                            {c.locked ? " (Locked)" : ""}
+                          </label>
+                          <select
+                            id={fieldId}
+                            disabled={c.locked || !!busy}
+                            value={String(value ?? "")}
+                            onChange={(e) => {
+                              const nextVal = c.value_type === "integer" ? Number(e.target.value) : e.target.value;
+                              setDraftValue(c.id, nextVal);
+                            }}
+                            style={{
+                              minHeight: "44px",
+                              width: "100%",
+                              boxSizing: "border-box",
+                              padding: "0 10px",
+                              borderRadius: "6px",
+                              border: "1px solid var(--desk-rule-strong)",
+                              background: "var(--desk-paper-sunk)",
+                              color: "var(--desk-ink)",
+                              font: "var(--type-body)",
+                            }}
+                          >
+                            {(c.options ?? []).map((opt) => (
+                              <option key={String(opt.value)} value={String(opt.value)}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </>
+                      ) : c.kind === "toggle" ? (
+                        <label
+                          htmlFor={fieldId}
+                          style={{ display: "inline-flex", alignItems: "center", gap: "8px", minHeight: "44px", cursor: c.locked ? "not-allowed" : "pointer" }}
+                        >
+                          <input
+                            id={fieldId}
+                            type="checkbox"
+                            disabled={c.locked || !!busy}
+                            checked={Boolean(value)}
+                            onChange={(e) => setDraftValue(c.id, e.target.checked)}
+                            style={{ width: "20px", height: "20px", flex: "none" }}
+                          />
+                          <span className="desk-label">
+                            {c.label}
+                            {c.locked ? " (Locked)" : ""} · {Boolean(value) ? "Enabled" : "Off"}
+                          </span>
+                        </label>
+                      ) : c.kind === "range" ? (
+                        <>
+                          <label htmlFor={fieldId} className="desk-label">
+                            {c.label}
+                            {c.locked ? " (Locked)" : ""}
+                          </label>
+                          <input
+                            id={fieldId}
+                            type="number"
+                            className={styles.input}
+                            disabled={c.locked || !!busy}
+                            min={c.min}
+                            max={c.max}
+                            step={1}
+                            value={typeof value === "number" ? value : ""}
+                            onChange={(e) => {
+                              const n = Number(e.target.value);
+                              if (e.target.value !== "" && Number.isFinite(n)) setDraftValue(c.id, Math.trunc(n));
+                            }}
+                          />
+                        </>
+                      ) : c.kind === "text" ? (
+                        <>
+                          <label htmlFor={fieldId} className="desk-label">
+                            {c.label}
+                            {c.locked ? " (Locked)" : ""}
+                          </label>
+                          <input
+                            id={fieldId}
+                            type="text"
+                            className={styles.input}
+                            disabled={c.locked || !!busy}
+                            maxLength={c.max_length}
+                            value={typeof value === "string" ? value : ""}
+                            onChange={(e) => setDraftValue(c.id, e.target.value)}
+                            autoComplete="off"
+                          />
+                        </>
+                      ) : (
+                        <>
+                          <span id={fieldId} className="desk-label">
+                            {c.label}
+                            {c.locked ? " (Locked)" : ""}
+                          </span>
+                          <div role="group" aria-labelledby={fieldId} style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                            {(c.options ?? []).length === 0 ? (
+                              <span className={styles.meta}>No options available</span>
+                            ) : (
+                              (c.options ?? []).map((opt) => {
+                                const list = Array.isArray(value) ? value : [];
+                                const id = String(opt.value);
+                                const selected = list.includes(id);
+                                return (
+                                  <label
+                                    key={id}
+                                    style={{
+                                      display: "inline-flex",
+                                      alignItems: "center",
+                                      gap: "6px",
+                                      minHeight: "44px",
+                                      padding: "0 10px",
+                                      borderRadius: "6px",
+                                      background: "var(--desk-paper-sunk)",
+                                      boxShadow: "inset 0 0 0 1px var(--desk-rule)",
+                                      cursor: c.locked ? "not-allowed" : "pointer",
+                                    }}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={selected}
+                                      disabled={c.locked || !!busy}
+                                      onChange={() => {
+                                        const nextList = selected ? list.filter((x) => x !== id) : [...list, id];
+                                        setDraftValue(c.id, nextList);
+                                      }}
+                                      style={{ width: "18px", height: "18px", flex: "none" }}
+                                    />
+                                    <span>{opt.label}</span>
+                                  </label>
+                                );
+                              })
+                            )}
+                          </div>
+                        </>
+                      )}
+                      {invalid ? (
+                        <span role="alert" className={styles.meta}>
+                          {check.message}
+                        </span>
+                      ) : null}
+                    </div>
+                  );
+                })}
+                {controlError ? (
+                  <p role="alert" className={styles.meta} style={{ margin: 0 }}>
+                    {controlError}
+                  </p>
+                ) : null}
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
+                  <PaperButton
+                    type="button"
+                    data-controls-apply
+                    disabled={!!busy || !hasDraftChanges || !draftValidation?.ok}
+                    onClick={() => void applyControls()}
+                  >
+                    Apply controls
+                  </PaperButton>
+                  <PaperButton
+                    type="button"
+                    data-controls-regenerate
+                    disabled={!!busy || blockers.length > 0}
+                    onClick={() => void regenerateArt()}
+                  >
+                    Regenerate art
+                  </PaperButton>
+                  {hasDraftChanges ? (
+                    <PaperButton
+                      type="button"
+                      data-controls-reset
+                      disabled={!!busy}
+                      onClick={() => {
+                        setControlDraft({});
+                        setControlError(null);
+                      }}
+                    >
+                      Reset draft
+                    </PaperButton>
+                  ) : null}
+                </div>
+              </section>
+            ) : null}
+          </div>
+        )}
+
         <Tags label="Suggestions">
           {SUGGESTIONS.map((s) => (
             <Tag
