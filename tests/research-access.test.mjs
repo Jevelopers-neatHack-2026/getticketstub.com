@@ -50,15 +50,23 @@ beforeEach(() => {
   globalThis.fetch = async () => { throw new Error('Unexpected upstream request'); };
 });
 afterEach(() => { globalThis.fetch = originalFetch; setOpsSink(undefined); });
-const request = (body) => new Request('http://localhost/api/research', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+let ipSeq = 0;
+const request = (body) => {
+  ipSeq++;
+  return new Request('http://localhost/api/research', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-real-ip': `198.51.${Math.floor(ipSeq / 250)}.${(ipSeq % 250) + 1}` },
+    body: JSON.stringify(body),
+  });
+};
 const manual = { title: 'Our night', dateISO: '2024-10-12', venue: 'The Hall', city: '' };
 
 test('provider recognition uses exact roots and subdomain boundaries', () => {
-  for (const [host, id] of [['axs.com','axs'],['www.seatgeek.com','seatgeek'],['stubhub.com','stubhub'],['ra.co','ra'],['www.residentadvisor.net','ra'],['eventim.de','eventim'],['seetickets.us','see_tickets'],['shotgun.live','shotgun'],['etix.com','etix'],['www.tixr.com','tixr'],['www.skiddle.com','skiddle'],['www.zeffy.com','zeffy'],['www.ticketsource.co.uk','ticketsource'],['www.ticketsource.us','ticketsource'],['www.ticketsource.eu','ticketsource']]) {
+  for (const [host, id] of [['axs.com','axs'],['www.seatgeek.com','seatgeek'],['stubhub.com','stubhub_na'],['www.stubhub.ca','stubhub_na'],['www.viagogo.com','stubhub_na'],['www.viagogo.co.uk','stubhub_na'],['stubhub.co.uk','stubhub_intl'],['www.stubhub.ie','stubhub_intl'],['www.stubhub.de','stubhub_intl'],['www.stubhub.mx','stubhub_intl'],['ra.co','ra'],['www.residentadvisor.net','ra'],['eventim.de','eventim'],['seetickets.us','see_tickets'],['shotgun.live','shotgun'],['etix.com','etix'],['www.tixr.com','tixr'],['www.skiddle.com','skiddle'],['www.zeffy.com','zeffy'],['www.ticketsource.co.uk','ticketsource'],['www.ticketsource.us','ticketsource'],['www.ticketsource.eu','ticketsource']]) {
     assert.equal(providerForUrl(new URL(`https://${host}/`))?.id, id);
     assert.equal(providerForUrl(new URL(`https://${host}.evil.example/`)), undefined);
   }
-  for (const host of ['evilra.co','ra.co.evil.com','unverified.ra.co','www.de.ra.co','de.ra.co.evil.com','ja.ra.co.evil.com','notaxs.com','notzeffy.com','ticketsource.com.evil.example']) assert.equal(providerForUrl(new URL(`https://${host}/`)), undefined);
+  for (const host of ['evilra.co','ra.co.evil.com','unverified.ra.co','www.de.ra.co','de.ra.co.evil.com','ja.ra.co.evil.com','notaxs.com','notzeffy.com','ticketsource.com.evil.example','stubhub.com.au','www.stubhub.com.au','support.stubhub.ie','support.stubhub.com','evil.stubhub.com']) assert.equal(providerForUrl(new URL(`https://${host}/`)), undefined);
 });
 test('RA numeric event paths are recognised, non-events are not', () => {
   for (const path of ['/events/2200000','/events/2200000/?ref=x']) assert.ok(isRestrictedEvent(new URL(`https://ra.co${path}`)));
@@ -105,13 +113,68 @@ test('verified locale fallbacks preserve the event destination but drop tracking
 });
 for (const fixture of fixtures.cases) test(`${fixture.name} never reaches parsing or retry`, async () => {
   setTransport(async()=>{calls++;return new Response(fixture.body,{status:fixture.status,headers:fixture.headers});});
-  const res=await POST(request({url:'https://www.stubhub.com/our-night-tickets/event/42/?secret=value'}));
+  const res=await POST(request({url:'https://www.seatgeek.com/our-night-tickets/tickets/42?secret=value'}));
   const body=await res.json();
   assert.equal(res.status,422); assert.equal(body.error.code,'access_restricted');
-  assert.equal(body.fallback.provider,'stubhub'); assert.equal(body.fallback.title,'our night tickets');
+  assert.equal(body.fallback.provider,'seatgeek'); assert.equal(body.fallback.title,'');
   assert.equal(calls,1); assert.equal(sink.events.filter(e=>e.name==='source_parse').length,0);
   assert.ok(sink.events.some(e=>e.name==='source_fetch'&&e.fields.outcome==='access_restricted'));
   assert.ok(!JSON.stringify(sink.events).includes('our-night'));
+});
+
+test('StubHub NA / viagogo and StubHub International are disjoint, short-circuit pre-fetch, and exclude .com.au', async () => {
+  const naCases = [
+    ['https://www.stubhub.com/our-night-tickets/event/42/?secret=value', 'our night tickets'],
+    ['https://www.stubhub.ca/jazz-fest-tickets/event/100', 'jazz fest tickets'],
+    ['https://www.viagogo.com/Concert-Tickets/Rock-and-Pop/Indie-Band-Tickets/E-123456?utm=1', 'Indie Band Tickets'],
+    ['https://www.viagogo.co.uk/Sports-Tickets/Football/Arsenal-Tickets/E-999', 'Arsenal Tickets'],
+  ];
+  for (const [url, title] of naCases) {
+    const res = await POST(request({ url }));
+    assert.equal(res.status, 422, url);
+    const body = await res.json();
+    assert.equal(body.error.code, 'access_restricted', url);
+    assert.equal(body.fallback.provider, 'stubhub_na', url);
+    assert.equal(body.fallback.title, title, url);
+    assert.ok(!body.fallback.url.includes('secret') && !body.fallback.url.includes('utm'));
+  }
+
+  const intlHosts = [
+    'stubhub.ie', 'stubhub.co.uk', 'stubhub.es', 'stubhub.dk', 'stubhub.fi', 'stubhub.gr',
+    'stubhub.fr', 'stubhub.it', 'stubhub.pt', 'stubhub.pl', 'stubhub.se', 'stubhub.nl',
+    'stubhub.lu', 'stubhub.cz', 'stubhub.be', 'stubhub.co.at', 'stubhub.de', 'stubhub.mx',
+  ];
+  for (const host of intlHosts) {
+    const res = await POST(request({ url: `https://www.${host}/city-derby-tickets/event/555` }));
+    assert.equal(res.status, 422, host);
+    const body = await res.json();
+    assert.equal(body.error.code, 'access_restricted', host);
+    assert.equal(body.fallback.provider, 'stubhub_intl', host);
+    assert.equal(body.fallback.title, 'city derby tickets', host);
+  }
+  for (const langUrl of [
+    'https://www.stubhub.lu/de/summer-show/event/123',
+    'https://www.stubhub.be/fr/concert-nuit/billets/456',
+    'https://www.stubhub.es/concierto-madrid/entradas/789',
+  ]) {
+    const res = await POST(request({ url: langUrl }));
+    assert.equal(res.status, 422, langUrl);
+    assert.equal((await res.json()).fallback.provider, 'stubhub_intl', langUrl);
+  }
+
+  for (const nonEventUrl of [
+    'https://www.stubhub.com/',
+    'https://www.stubhub.com/performer/1234',
+    'https://www.viagogo.com/Concert-Tickets',
+    'https://www.stubhub.co.uk/',
+    'https://www.stubhub.de/search?q=berlin',
+    'https://www.stubhub.lu/de',
+  ]) {
+    const res = await POST(request({ url: nonEventUrl }));
+    assert.equal(res.status, 422, nonEventUrl);
+    assert.equal((await res.json()).error.code, 'unsupported_url', nonEventUrl);
+  }
+  assert.equal(calls, 0);
 });
 
 test('AXS, Shotgun, Etix, and Tixr event links short-circuit before fetch and prefill slugs while non-events refuse', async () => {

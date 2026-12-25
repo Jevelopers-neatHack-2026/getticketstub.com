@@ -11,6 +11,29 @@ export interface RestrictedProviderSpec {
   nonEventMessage?: string;
 }
 
+const STUBHUB_INTL_DOMAINS = [
+  "stubhub.ie",
+  "stubhub.co.uk",
+  "stubhub.es",
+  "stubhub.dk",
+  "stubhub.fi",
+  "stubhub.gr",
+  "stubhub.fr",
+  "stubhub.it",
+  "stubhub.pt",
+  "stubhub.pl",
+  "stubhub.se",
+  "stubhub.nl",
+  "stubhub.lu",
+  "stubhub.cz",
+  "stubhub.be",
+  "stubhub.co.at",
+  "stubhub.de",
+  "stubhub.mx",
+] as const;
+
+const STUBHUB_INTL_HOSTS = STUBHUB_INTL_DOMAINS.flatMap((d) => [d, `www.${d}`]);
+
 export const PROVIDERS: readonly RestrictedProviderSpec[] = [
   {
     id: "axs",
@@ -21,7 +44,22 @@ export const PROVIDERS: readonly RestrictedProviderSpec[] = [
     nonEventMessage: "Use an AXS event link, not a listing, venue, or artist page.",
   },
   { id: "seatgeek", label: "SeatGeek", hosts: ["seatgeek.com", "seatgeek.ca"], subdomains: true },
-  { id: "stubhub", label: "StubHub", hosts: ["stubhub.com", "stubhub.ca", "stubhub.co.uk", "stubhub.ie", "viagogo.com"], subdomains: true },
+  {
+    id: "stubhub_na",
+    label: "StubHub",
+    hosts: ["stubhub.com", "www.stubhub.com", "stubhub.ca", "www.stubhub.ca", "viagogo.com", "www.viagogo.com", "viagogo.co.uk", "www.viagogo.co.uk"],
+    subdomains: false,
+    eventMatch: (url) => /^\/(?:[^/]+\/)?event\/\d+\/?$/.test(url.pathname) || /^\/(?:[^/]+\/)*E-\d+\/?$/.test(url.pathname),
+    nonEventMessage: "Use a StubHub or viagogo event link, not a performer, venue, or search page.",
+  },
+  {
+    id: "stubhub_intl",
+    label: "StubHub International",
+    hosts: STUBHUB_INTL_HOSTS,
+    subdomains: false,
+    eventMatch: (url) => /^\/(?:(?:de|fr)\/)?(?:[^/]+\/)?(?:event|entradas|billets|biglietti)\/\d+\/?$/i.test(url.pathname),
+    nonEventMessage: "Use a StubHub International event link, not a performer, venue, or search page.",
+  },
   {
     id: "ra",
     label: "Resident Advisor",
@@ -119,7 +157,15 @@ export function manualFallback(url: URL): ManualFallback {
   }
   let slug = "";
   if (provider === "axs") slug = url.pathname.match(/\/events\/\d+\/([^/]+)/)?.[1] ?? "";
-  if (provider === "stubhub") slug = url.pathname.match(/^\/([^/]+)\/event\/\d+/)?.[1] ?? "";
+  if (provider === "stubhub_na") {
+    slug =
+      url.pathname.match(/^\/([^/]+)\/event\/\d+/)?.[1] ??
+      url.pathname.match(/\/([^/]+)\/E-\d+\/?$/)?.[1] ??
+      "";
+  }
+  if (provider === "stubhub_intl") {
+    slug = url.pathname.match(/^\/(?:(?:de|fr)\/)?([^/]+)\/(?:event|entradas|billets|biglietti)\/\d+/i)?.[1] ?? "";
+  }
   if (provider === "shotgun") slug = url.pathname.match(/^\/(?:[a-z]{2}\/)?events\/([^/]+)\/?$/)?.[1] ?? "";
   if (provider === "etix") slug = url.pathname.match(/^\/ticket\/p\/\d+\/([^/]+)/)?.[1] ?? "";
   if (provider === "tixr") slug = url.pathname.match(/^\/groups\/[^/]+\/events\/([^/]+?)(?:-\d+)?\/?$/)?.[1] ?? "";

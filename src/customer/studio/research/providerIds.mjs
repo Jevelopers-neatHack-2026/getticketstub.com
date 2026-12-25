@@ -5,7 +5,8 @@
 export const RESTRICTED_PROVIDER_IDS = Object.freeze([
   "axs",
   "seatgeek",
-  "stubhub",
+  "stubhub_na",
+  "stubhub_intl",
   "ra",
   "eventim",
   "see_tickets",

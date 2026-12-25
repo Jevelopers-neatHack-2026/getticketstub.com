@@ -1,7 +1,8 @@
 export declare const RESTRICTED_PROVIDER_IDS: readonly [
   "axs",
   "seatgeek",
-  "stubhub",
+  "stubhub_na",
+  "stubhub_intl",
   "ra",
   "eventim",
   "see_tickets",

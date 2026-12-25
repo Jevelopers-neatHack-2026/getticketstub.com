@@ -3,7 +3,9 @@
   "cases": [
     { "name": "Cloudflare 403", "status": 403, "headers": { "cf-mitigated": "challenge" }, "body": "<title>Just a moment...</title>" },
     { "name": "DataDome 403", "status": 403, "headers": { "x-datadome": "protected" }, "body": "<title>Verification Required</title>" },
+    { "name": "StubHub NA DataDome 403", "status": 403, "headers": { "x-datadome": "protected" }, "body": "<title>stubhub.com</title>" },
     { "name": "Akamai 403", "status": 403, "headers": {}, "body": "<title>Access Denied</title><p>Unusual traffic. Reference #18.</p>" },
+    { "name": "StubHub International Akamai 403", "status": 403, "headers": {}, "body": "<title>Access Denied</title><p>You don't have permission to access this resource. Reference #18.abc</p>" },
     { "name": "AWS WAF 202", "status": 202, "headers": { "x-amzn-waf-action": "challenge" }, "body": "<title>Human verification</title>" },
     { "name": "Vercel 429", "status": 429, "headers": {}, "body": "<title>Vercel Security Checkpoint</title>" },
     { "name": "Vercel mitigated header 429", "status": 429, "headers": { "x-vercel-mitigated": "challenge" }, "body": "<html></html>" },
