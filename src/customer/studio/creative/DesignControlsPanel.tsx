@@ -1,0 +1,599 @@
+"use client";
+import { useEffect, useId, useMemo, useState } from "react";
+import { PaperButton, TearLink } from "@/customer/desk/Desk";
+import { announce } from "@/customer/a11y/announce";
+import { play } from "@/customer/studio/feedback";
+import { vibeOf } from "@/customer/flows/events";
+import type { Stub } from "../types";
+import { currentVersion } from "../types";
+import { blockerMessage, requiredBlockers } from "../facts/corrections";
+import type { GenerationController } from "../generation/operations";
+import { useGenerationOp } from "../generation/useGeneration";
+import { remixProducer } from "../generation/producers";
+import {
+  activeFollowUpQuestions,
+  applyControlDraftToStub,
+  buildControlApplySubmission,
+  buildDefaultControlDraft,
+  canonicalJson,
+  studioControlSchema,
+  validateControlDraft,
+  validateControlSchema,
+  validateDesignControlEnvelope,
+  validateDesignControlSchema,
+  type ControlDraft,
+  type ValidatedControlSchema,
+} from "./controls";
+import type { Control, ControlValue } from "./contracts";
+import styles from "./DesignControlsPanel.module.css";
+
+interface Props {
+  stub: Stub;
+  onChange: (s: Stub) => void;
+  generation: GenerationController;
+  /** Optional external/untrusted ControlSchema (validated fail-closed before rendering). */
+  schemaOverride?: unknown;
+  /** Optional external DesignControlSchema wrapper (verified against the inner schema & hash). */
+  envelopeOverride?: unknown;
+  onApplied?: (summary: string) => void;
+  onDone?: () => void;
+}
+
+interface StoredDraftState {
+  versionId: string;
+  draft: ControlDraft;
+  baselineJson?: string;
+}
+
+const storageKeyFor = (stubId: string) => `ticketstub.design-controls.draft.v1.${stubId}`;
+
+function readStoredDraft(stubId: string): StoredDraftState | null {
+  try {
+    const raw = window.sessionStorage.getItem(storageKeyFor(stubId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      typeof (parsed as StoredDraftState).versionId === "string" &&
+      (parsed as StoredDraftState).draft &&
+      typeof (parsed as StoredDraftState).draft.selections === "object" &&
+      typeof (parsed as StoredDraftState).draft.answers === "object"
+    ) {
+      return parsed as StoredDraftState;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredDraft(stubId: string, state: StoredDraftState | null): void {
+  try {
+    if (!state) window.sessionStorage.removeItem(storageKeyFor(stubId));
+    else window.sessionStorage.setItem(storageKeyFor(stubId), JSON.stringify(state));
+  } catch {
+    /* sessionStorage unavailable */
+  }
+}
+
+export function DesignControlsPanel({
+  stub,
+  onChange,
+  generation,
+  schemaOverride,
+  envelopeOverride,
+  onApplied,
+  onDone,
+}: Props) {
+  const baseId = useId();
+  const curVersion = currentVersion(stub);
+  const [overrideCleared, setOverrideCleared] = useState(false);
+  const usingOverride = schemaOverride !== undefined && !overrideCleared;
+  const usingEnvelopeOverride = envelopeOverride !== undefined && !overrideCleared;
+
+  const rawSchema = useMemo(() => {
+    if (usingOverride) return schemaOverride;
+    return studioControlSchema(
+      { tenantId: "ticketstub-studio", projectId: stub.id },
+      `brief-${stub.id}`,
+      { brief: "brief-local-1", design: curVersion.id, composition: `comp-${stub.versions.length}` },
+      stub,
+    );
+  }, [usingOverride, schemaOverride, stub, curVersion.id]);
+
+  const schemaCheck = useMemo(() => {
+    return validateControlSchema(rawSchema, { requireStudioAllowlist: !usingOverride });
+  }, [rawSchema, usingOverride]);
+
+  const syncEnvelopeCheck = useMemo(() => {
+    if (!usingEnvelopeOverride) return null;
+    return validateDesignControlEnvelope(envelopeOverride);
+  }, [usingEnvelopeOverride, envelopeOverride]);
+
+  const [asyncEnvelopeMismatch, setAsyncEnvelopeMismatch] = useState<{ key: string; message: string } | null>(null);
+  const envelopeKey = useMemo(
+    () => (usingEnvelopeOverride && schemaCheck.ok ? `${canonicalJson(envelopeOverride)}|${canonicalJson(schemaCheck.schema)}` : ""),
+    [usingEnvelopeOverride, envelopeOverride, schemaCheck],
+  );
+
+  useEffect(() => {
+    if (!envelopeKey || !usingEnvelopeOverride) return;
+    let active = true;
+    void validateDesignControlSchema(envelopeOverride, rawSchema, {
+      requireStudioAllowlist: !usingOverride,
+    }).then((res) => {
+      if (!active || res.ok) return;
+      setAsyncEnvelopeMismatch({ key: envelopeKey, message: `${res.code}: ${res.message}` });
+    });
+    return () => {
+      active = false;
+    };
+  }, [envelopeKey, usingEnvelopeOverride, envelopeOverride, rawSchema, usingOverride]);
+
+  const envelopeError =
+    syncEnvelopeCheck && !syncEnvelopeCheck.ok
+      ? `${syncEnvelopeCheck.code}: ${syncEnvelopeCheck.message}`
+      : asyncEnvelopeMismatch && asyncEnvelopeMismatch.key === envelopeKey
+        ? asyncEnvelopeMismatch.message
+        : null;
+
+  const validSchema: ValidatedControlSchema | null = schemaCheck.ok && !envelopeError ? schemaCheck.schema : null;
+  const defaultDraft = useMemo(
+    () => (validSchema ? buildDefaultControlDraft(validSchema) : { selections: {}, answers: {} }),
+    [validSchema],
+  );
+  const defaultDraftJson = useMemo(() => canonicalJson(defaultDraft), [defaultDraft]);
+
+  const [draftState, setDraftState] = useState<StoredDraftState | null>(() => {
+    if (typeof window === "undefined") return null;
+    return readStoredDraft(stub.id);
+  });
+
+  const hasUncommittedOnOtherVersion =
+    !!draftState &&
+    draftState.versionId !== curVersion.id &&
+    canonicalJson(draftState.draft) !== (draftState.baselineJson ?? defaultDraftJson);
+
+  const staleNotice = hasUncommittedOnOtherVersion
+    ? `Draft edits were saved on version ${draftState.versionId}, which differs from current version ${curVersion.id}. Review or discard the stale draft before applying.`
+    : null;
+
+  const activeDraft: ControlDraft =
+    draftState && draftState.versionId === curVersion.id ? draftState.draft : defaultDraft;
+
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [applyError, setApplyError] = useState<string | null>(null);
+  const [applying, setApplying] = useState(false);
+
+  const op = useGenerationOp(generation, stub.id);
+  const genBusy = op?.phase === "pending";
+  const busy = applying || genBusy;
+
+  const draftCheck = useMemo(() => {
+    if (!validSchema) return null;
+    return validateControlDraft(validSchema, activeDraft);
+  }, [validSchema, activeDraft]);
+
+  const isDirty = useMemo(() => {
+    if (!validSchema) return false;
+    return canonicalJson(activeDraft) !== defaultDraftJson;
+  }, [validSchema, activeDraft, defaultDraftJson]);
+
+  const blockers = requiredBlockers(stub);
+  const blockedNote = blockerMessage(blockers);
+
+  if (!schemaCheck.ok || envelopeError || !validSchema) {
+    const reason = !schemaCheck.ok ? `${schemaCheck.code}: ${schemaCheck.message}` : envelopeError ?? "Invalid control schema.";
+    return (
+      <section className={styles.panel} aria-label="Design controls" data-testid="design-controls-error">
+        <div className={`${styles.banner} ${styles.bannerError}`} role="alert">
+          <strong>Design controls unavailable (fail-closed)</strong>
+          <span>{reason}</span>
+          {(schemaOverride !== undefined || envelopeOverride !== undefined) && !overrideCleared ? (
+            <div>
+              <PaperButton
+                type="button"
+                onClick={() => {
+                  setOverrideCleared(true);
+                  setAsyncEnvelopeMismatch(null);
+                  setApplyError(null);
+                }}
+              >
+                Restore studio controls
+              </PaperButton>
+            </div>
+          ) : null}
+        </div>
+      </section>
+    );
+  }
+
+  const updateSelection = (controlId: string, value: ControlValue) => {
+    setApplyError(null);
+    setStatusMessage(null);
+    const nextDraft: ControlDraft = {
+      selections: { ...activeDraft.selections, [controlId]: value },
+      answers: { ...activeDraft.answers },
+    };
+    const nextState: StoredDraftState = {
+      versionId: curVersion.id,
+      draft: nextDraft,
+      baselineJson: defaultDraftJson,
+    };
+    setDraftState(nextState);
+    writeStoredDraft(stub.id, nextState);
+  };
+
+  const updateAnswer = (questionId: string, value: string) => {
+    setApplyError(null);
+    setStatusMessage(null);
+    const nextDraft: ControlDraft = {
+      selections: { ...activeDraft.selections },
+      answers: { ...activeDraft.answers, [questionId]: value },
+    };
+    const nextState: StoredDraftState = {
+      versionId: curVersion.id,
+      draft: nextDraft,
+      baselineJson: defaultDraftJson,
+    };
+    setDraftState(nextState);
+    writeStoredDraft(stub.id, nextState);
+  };
+
+  const resetDraft = () => {
+    setDraftState(null);
+    setApplyError(null);
+    setStatusMessage("Draft reset to current stub settings.");
+    writeStoredDraft(stub.id, null);
+  };
+
+  const handleApply = async () => {
+    if (busy || staleNotice) return;
+    setApplying(true);
+    setApplyError(null);
+    setStatusMessage(null);
+    try {
+      const actionId = `apply-${Date.now().toString(36)}`;
+      const built = await buildControlApplySubmission(validSchema, activeDraft, {
+        actionId,
+        requireStudioAllowlist: !usingOverride,
+      });
+      if (!built.ok) {
+        setApplyError(`${built.code}: ${built.message}`);
+        return;
+      }
+      const applied = applyControlDraftToStub(stub, validSchema, activeDraft, {
+        allowArtworkUpdates: !generation,
+      });
+      if (!applied.ok) {
+        setApplyError(`${applied.code}: ${applied.message}`);
+        return;
+      }
+
+      if (applied.compositionChanges.length > 0) {
+        onChange(applied.stub);
+      }
+
+      let artNote = "";
+      if (applied.needsArtworkDispatch && generation) {
+        if (requiredBlockers(applied.stub).length > 0) {
+          setApplyError("review_required: Resolve required event facts before regenerating artwork.");
+          return;
+        }
+        const vibeChange = applied.artworkChanges.find((c) => c.controlId === "art_vibe");
+        const vibe = vibeChange ? ((vibeChange.value as string) || undefined) : currentVersion(applied.stub).art.vibe;
+        const { started, op: genOp } = await generation.start({
+          via: "sheet",
+          vibe,
+          fallback: "apply",
+          run: remixProducer("sheet", vibe, vibeOf(vibe)),
+        });
+        if (!started && genOp.phase === "pending") {
+          setApplyError("An artwork generation is already in progress.");
+          return;
+        }
+        artNote = genOp.phase === "applied" ? " Artwork updated as a new version." : ` Artwork status: ${genOp.phase}.`;
+      }
+
+      play("success", { emphasis: "subtle" });
+      writeStoredDraft(stub.id, null);
+      setDraftState(null);
+      const summary = `Applied ${applied.compositionChanges.length + applied.artworkChanges.length} design control change(s).${artNote} Prior approval (if any) is dirtied; Apply never approves or purchases.`;
+      setStatusMessage(summary);
+      announce(summary);
+      onApplied?.(summary);
+      onDone?.();
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  const handleRegenerate = async () => {
+    if (!generation || busy || blockers.length > 0) return;
+    setApplyError(null);
+    const vibeSel = activeDraft.selections.art_vibe;
+    const vibe = typeof vibeSel === "string" && vibeSel ? vibeSel : curVersion.art.vibe;
+    play("remix");
+    const { started, op: genOp } = await generation.start({
+      via: "sheet",
+      vibe,
+      fallback: "apply",
+      run: remixProducer("sheet", vibe, vibeOf(vibe)),
+    });
+    if (!started) {
+      setApplyError("An artwork generation is already running.");
+      return;
+    }
+    setStatusMessage(genOp.message);
+  };
+
+  const activeQuestions = activeFollowUpQuestions(validSchema, activeDraft);
+  const fieldErrors = draftCheck && !draftCheck.ok ? draftCheck.fieldErrors : {};
+  const canApply = !!draftCheck?.ok && !busy && !staleNotice;
+
+  const renderControl = (c: Control) => {
+    const cid = `${baseId}-${c.id}`;
+    const value = activeDraft.selections[c.id] ?? c.default_value;
+    const err = fieldErrors[c.id];
+    const disabled = c.locked || busy;
+
+    return (
+      <div key={c.id} className={styles.control} data-control-id={c.id} data-locked={c.locked ? "true" : "false"}>
+        <div className={styles.controlHead}>
+          {c.kind === "multi_select" ? (
+            <span className={styles.label}>{c.label}</span>
+          ) : (
+            <label htmlFor={cid} className={styles.label}>
+              {c.label}
+            </label>
+          )}
+          <span className={styles.badge}>
+            {c.locked ? "Locked" : c.route === "artwork.edit" ? "New version" : "Composition"}
+          </span>
+        </div>
+
+        {c.kind === "select" ? (
+          <select
+            id={cid}
+            className={styles.select}
+            disabled={disabled}
+            value={String(value)}
+            aria-invalid={err ? "true" : undefined}
+            onChange={(e) => {
+              const raw = e.target.value;
+              updateSelection(c.id, c.value_type === "integer" ? Number(raw) : raw);
+            }}
+          >
+            {(c.options ?? []).map((o) => (
+              <option key={String(o.value)} value={String(o.value)}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        ) : null}
+
+        {c.kind === "toggle" ? (
+          <label className={styles.checkRow}>
+            <input
+              id={cid}
+              type="checkbox"
+              className={styles.checkbox}
+              disabled={disabled}
+              checked={Boolean(value)}
+              onChange={(e) => updateSelection(c.id, e.target.checked)}
+            />
+            <span>{Boolean(value) ? "On" : "Off"}</span>
+          </label>
+        ) : null}
+
+        {c.kind === "text" ? (
+          <input
+            id={cid}
+            type="text"
+            className={styles.input}
+            disabled={disabled}
+            maxLength={c.max_length}
+            value={typeof value === "string" ? value : ""}
+            aria-invalid={err ? "true" : undefined}
+            onChange={(e) => updateSelection(c.id, e.target.value)}
+          />
+        ) : null}
+
+        {c.kind === "range" ? (
+          <div className={styles.rangeRow}>
+            <input
+              id={cid}
+              type="range"
+              className={styles.range}
+              disabled={disabled}
+              min={c.min}
+              max={c.max}
+              value={typeof value === "number" ? value : Number(c.default_value)}
+              onChange={(e) => updateSelection(c.id, Number(e.target.value))}
+            />
+            <input
+              type="number"
+              aria-label={`${c.label} value`}
+              className={styles.rangeNum}
+              disabled={disabled}
+              min={c.min}
+              max={c.max}
+              value={typeof value === "number" ? value : Number(c.default_value)}
+              aria-invalid={err ? "true" : undefined}
+              onChange={(e) => {
+                const n = Number(e.target.value);
+                updateSelection(c.id, Number.isFinite(n) ? Math.trunc(n) : 0);
+              }}
+            />
+          </div>
+        ) : null}
+
+        {c.kind === "multi_select" ? (
+          <fieldset className={styles.fieldset} disabled={disabled}>
+            <legend className="visually-hidden">{c.label}</legend>
+            {(c.options ?? []).length === 0 ? (
+              <span className={styles.meta}>No selectable items on this stub.</span>
+            ) : (
+              (c.options ?? []).map((o) => {
+                const list = Array.isArray(value) ? value : [];
+                const val = String(o.value);
+                const checked = list.includes(val);
+                return (
+                  <label key={val} className={styles.checkRow}>
+                    <input
+                      type="checkbox"
+                      className={styles.checkbox}
+                      checked={checked}
+                      onChange={(e) => {
+                        const next = e.target.checked ? [...list, val] : list.filter((x) => x !== val);
+                        updateSelection(c.id, next);
+                      }}
+                    />
+                    <span>{o.label}</span>
+                  </label>
+                );
+              })
+            )}
+          </fieldset>
+        ) : null}
+
+        {err ? (
+          <span className={styles.fieldError} role="alert">
+            {err}
+          </span>
+        ) : null}
+      </div>
+    );
+  };
+
+  return (
+    <section className={styles.panel} aria-label="Declarative design controls" data-testid="design-controls-panel">
+      <div className={styles.headerRow}>
+        <span className={styles.meta}>
+          Schema {validSchema.schema_version} · Version {curVersion.id}
+        </span>
+        <span className={styles.meta}>{isDirty ? "Draft edits pending" : "Matches stub"}</span>
+      </div>
+
+      <div className={styles.banner}>
+        <span>
+          Draft edits stay local until you apply them. Applying never approves artwork or authorizes a purchase.
+        </span>
+      </div>
+
+      {staleNotice ? (
+        <div className={`${styles.banner} ${styles.bannerError}`} role="alert" data-testid="design-controls-stale-notice">
+          <span>{staleNotice}</span>
+          <div>
+            <PaperButton type="button" onClick={resetDraft}>
+              Discard stale draft
+            </PaperButton>
+          </div>
+        </div>
+      ) : null}
+
+      <div className={styles.list}>{validSchema.controls.map(renderControl)}</div>
+
+      {activeQuestions.map((q) => {
+        const qid = `${baseId}-q-${q.id}`;
+        const ans = activeDraft.answers[q.id] ?? q.default_value;
+        const qErr = fieldErrors[q.id];
+        return (
+          <div key={q.id} className={styles.control} data-question-id={q.id}>
+            <div className={styles.controlHead}>
+              <label htmlFor={qid} className={styles.label}>
+                {q.label}
+              </label>
+              <span className={styles.badge}>{q.locked ? "Locked" : "Follow-up"}</span>
+            </div>
+            <select
+              id={qid}
+              className={styles.select}
+              disabled={q.locked || busy}
+              value={ans}
+              onChange={(e) => updateAnswer(q.id, e.target.value)}
+            >
+              {q.options.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+            {qErr ? (
+              <span className={styles.fieldError} role="alert">
+                {qErr}
+              </span>
+            ) : null}
+          </div>
+        );
+      })}
+
+      {applyError ? (
+        <div className={`${styles.banner} ${styles.bannerError}`} role="alert">
+          {applyError}
+        </div>
+      ) : null}
+
+      {statusMessage ? (
+        <div className={styles.banner} role="status">
+          {statusMessage}
+        </div>
+      ) : null}
+
+      {blockedNote ? (
+        <div className={styles.banner} role="status">
+          {blockedNote}
+        </div>
+      ) : null}
+
+      {op ? (
+        <div className={styles.banner} role="status" data-generation-phase={op.phase}>
+          <span>
+            Generation ({op.phase}): {op.message}
+          </span>
+          <div className={styles.actions}>
+            {op.phase === "pending" ? (
+              <PaperButton type="button" onClick={() => generation.cancel(op.runId)}>
+                Cancel generation
+              </PaperButton>
+            ) : null}
+            {op.phase === "ready" ? (
+              <>
+                <PaperButton type="button" onClick={() => generation.apply(op.runId)}>
+                  Apply ready art
+                </PaperButton>
+                <TearLink type="button" onClick={() => generation.discard(op.runId)}>
+                  Discard ready art
+                </TearLink>
+              </>
+            ) : null}
+            {(op.phase === "failed" || op.phase === "canceled" || op.phase === "interrupted") && generation.canRetry(op.runId) ? (
+              <PaperButton type="button" onClick={() => void generation.retry(op.runId)?.catch(() => undefined)}>
+                Retry generation
+              </PaperButton>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      <div className={styles.actions}>
+        <PaperButton type="button" disabled={!canApply} onClick={() => void handleApply()}>
+          {applying ? "Applying…" : "Apply design changes"}
+        </PaperButton>
+        {generation ? (
+          <PaperButton
+            type="button"
+            disabled={busy || blockers.length > 0}
+            onClick={() => void handleRegenerate()}
+          >
+            {genBusy ? "Regenerating…" : "Regenerate art"}
+          </PaperButton>
+        ) : null}
+        <TearLink type="button" disabled={!isDirty || busy} onClick={resetDraft}>
+          Reset draft
+        </TearLink>
+      </div>
+    </section>
+  );
+}

@@ -41,6 +41,7 @@ process.env.TICKETSTUB_FILES = join(scratch, "files");
 delete process.env.TICKETSTUB_OPS_TELEMETRY;
 
 const P = await import("../src/customer/studio/agent/protocol.ts");
+const { validateAgentActionAgainstControls, studioControlSchema } = await import("../src/customer/studio/creative/controls.ts");
 const { planDemo, findDate, INSTRUCTION, namesOtherField } = await import("../src/customer/studio/agent/planner.ts");
 const { applyToStub } = await import("../src/customer/studio/agent/apply.ts");
 const { PALE_HOURS, newStub } = await import("../src/customer/studio/fixtures.ts");
@@ -770,4 +771,30 @@ test("a pending date answer that is date-like but unresolvable keeps the date as
     assert.deepEqual(plan.actions.map((a) => a.type), ["remix_art", "show_back", "ask_user"], msg);
     assert.equal(plan.actions[2].field, "date");
   }
+});
+
+test("declarative control schema binding rejects locked, disallowed, or malformed control mutations from agent actions", () => {
+  const s = stub();
+  const baseSchema = studioControlSchema(
+    { tenantId: "t1", projectId: s.id },
+    `brief-${s.id}`,
+    { brief: "b1", design: currentVersion(s).id, composition: "c1" },
+    s,
+  );
+  // Lock edition & finish in the declarative control schema
+  const lockedSchema = {
+    ...baseSchema,
+    controls: baseSchema.controls.map((c) => (c.id === "edition" || c.id === "finish" ? { ...c, locked: true } : c)),
+  };
+  assert.equal(validateAgentActionAgainstControls(s, { type: "set_style", edition: "letterpress" }, baseSchema).ok, true);
+  assert.equal(validateAgentActionAgainstControls(s, { type: "set_style", edition: "letterpress" }, lockedSchema).code, "locked");
+  assert.equal(validateAgentActionAgainstControls(s, { type: "set_finish", finish: "holo" }, lockedSchema).code, "locked");
+  assert.equal(validateAgentActionAgainstControls(s, { type: "set_text", field: "note", value: "<script>alert(1)</script>" }, baseSchema).code, "invalid_value");
+
+  // Tampered schema (unsupported version or unknown privileged control) fails closed
+  assert.equal(validateAgentActionAgainstControls(s, { type: "set_style", edition: "letterpress" }, { ...baseSchema, schema_version: "creative-controls/9.9" }).code, "unsupported_version");
+  assert.equal(
+    validateAgentActionAgainstControls(s, { type: "set_style", edition: "letterpress" }, { ...baseSchema, approval: true }).code,
+    "validation",
+  );
 });
