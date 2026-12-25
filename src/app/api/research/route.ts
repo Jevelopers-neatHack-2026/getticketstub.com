@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { recordEvent } from "@/server/event-log";
-import { clientIp, errorJson, errorResponse, HttpError, limit, readJson, route } from "@/server/http";
+import { clientIp, errorJson, errorResponse, foreignOrigin, HttpError, limit, readJson, route } from "@/server/http";
 import { generateText, ProviderError, providerFailure } from "@/server/ai/providers";
 import { HARBOUR_GAME, NEATHACK, PALE_HOURS } from "@/customer/studio/fixtures";
 import type { EventData, EventType, Fact } from "@/customer/studio/types";
@@ -568,6 +568,11 @@ const RESEARCH_PER_IP = 120;
 
 export const POST = route(observeRoute("research", async (req: Request) => {
   const startedAt = Date.now();
+  // Guests research events too, so a missing Origin passes (matching /api/art and /api/agent); a foreign or invalid Origin fails closed.
+  if (foreignOrigin(req)) {
+    annotate({ code: "bad_origin" });
+    return errorResponse(new HttpError(403, "bad_origin", "This request didn't come from TicketStub."));
+  }
   try {
     limit(`research:ip:${clientIp(req)}`, RESEARCH_PER_IP, RESEARCH_WINDOW);
   } catch (e) {

@@ -40,7 +40,7 @@ The session cookie is `ts_session`: random 256-bit value, HTTP-only, `SameSite=L
 
 Security checks are route-specific. The HTTP API reference is the definitive list for the audited source snapshot. These rules are important when reading individual handlers:
 
-- `checkOrigin` rejects missing or foreign `Origin` values on routes that call it. `/api/art` and `/api/agent` use a foreign-origin check that allows a missing `Origin`; `/api/research` has no `Origin` check in this source snapshot.
+- `checkOrigin` rejects missing or foreign `Origin` values on routes that call it. `/api/art`, `/api/agent`, and `/api/research` use `foreignOrigin` (backed by `checkOrigin`) to reject any present foreign or invalid `Origin` and fail closed when `APP_URL` is missing or invalid for non-loopback requests carrying an `Origin`, while permitting requests with no `Origin` header.
 - The allowed origin is route-specific only in whether a check runs; when it runs, it compares against the exact trusted origin. Public deployments must configure a valid, credential-free HTTPS `APP_URL` for that environment. `Host` and forwarded-host/protocol headers never establish authority; with `APP_URL` blank, only a loopback request URL is trusted. Invalid nonempty configuration does not fall back. See the [HTTP origin boundaries](../operations/http-boundaries.md) and the deployment setup below.
 - Order-authorization consumer routes use a timestamped HMAC request with `ORDER_AUTH_CONSUMER_KEY`, not the user's session cookie or an `Origin` check. Payment webhook routes use their provider-specific signature verification over the raw body.
 - `requireCapability` is used only where the handler needs a capability. It returns a concealed 404 for invisible projects and missing `admin.*`, a 401 when an account is required but the caller has none, and a 403 for an insufficient signed-in role. Public-link routes and some auth, status, research, and signed-consumer routes follow their own rules.
@@ -148,7 +148,7 @@ Artwork files are content-addressed and served only to an owning account/guest s
 This implementation has important boundaries:
 
 - Rate limits are process-local rather than distributed. They do not provide a multi-instance global quota.
-- The `/api/research` handler currently lacks an origin check, caller capability check, and route-level limiter. Treat this as actual source behavior, not a blanket application guarantee.
+- The `/api/research` handler enforces a foreign-origin check (`foreignOrigin`, backed by `checkOrigin` when an `Origin` header is present) and a process-local per-IP limiter (`120` requests per `15` minutes), but still allows requests without an `Origin` header, performs no caller capability check, and uses a process-local rather than distributed rate limiter. Treat this as actual source behavior, not a blanket application guarantee.
 - `/api/art` has no explicit route-level JSON byte cap. Its per-account/device/IP generation allowances control generation, not request-body size.
 - A public deployment with a missing or invalid `APP_URL` cannot satisfy routes that use `checkOrigin`; link-generation paths that need `appOrigin` also refuse untrusted authority. This is a configuration boundary, not proof that the deployed host has the correct value. Only the dated host checklist can confirm environment settings.
 - A context or approval token is only as current as the verifier check and its expiry. Consumers must not assume a five-minute token is a durable permission for a later external action.
