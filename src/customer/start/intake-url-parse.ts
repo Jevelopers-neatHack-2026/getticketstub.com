@@ -1,3 +1,7 @@
+import { parseLumaUrl } from "@/customer/studio/research/luma";
+import { parseEventbriteUrl } from "@/customer/studio/research/eventbrite";
+import { parseDiceUrl } from "@/customer/studio/research/dice";
+
 // Client-safe URL intake parsing, validation and normalization equivalent to src/server/intake-url.ts.
 // Must contain no server-only or Node built-in imports so browser intake screens can validate before dispatch.
 
@@ -176,8 +180,15 @@ export function parseIntakeUrlClient(input: string): UrlCheck {
   return checkUrlClient(url);
 }
 
-/** Canonical deduplication key: normalized scheme/host/port, fragment dropped, trailing slash stripped. */
+/** Canonical deduplication key: platform canonical URL when known, else normalized scheme/host/port/path/query. */
 export function normalizeIntakeUrlKey(url: URL): string {
+  const luma = parseLumaUrl(url);
+  if (luma?.kind === "event") return luma.url;
+  const eb = parseEventbriteUrl(url);
+  if (eb?.kind === "event") return eb.url;
+  const dice = parseDiceUrl(url);
+  if (dice?.kind === "event" && !dice.shortLink) return dice.url;
+
   const u = new URL(url.href);
   u.hash = "";
   const host = u.hostname.toLowerCase();
