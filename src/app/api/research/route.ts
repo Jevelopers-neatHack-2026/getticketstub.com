@@ -7,7 +7,7 @@ import type { EventData, EventType, Fact } from "@/customer/studio/types";
 import { uniqueFacts } from "@/customer/studio/facts/identity";
 import { isFrontGateHost, isFrontGateServiceHost, isFrontGateShortHost, isTicketWebHost, isTicketWebNonEvent, isUniverseHost, lookupTicketmaster, parseTicketmasterUrl, stripTrackingParams, type TicketmasterUrl, type TmLookupMiss, type TmLookupOk } from "@/customer/studio/research/ticketmaster";
 import { buildEventIntelligencePackage } from "@/customer/studio/research/ticketmasterPackage";
-import { BlockedDestinationError, fetchPublic, INTAKE_LIMITS, parseIntakeUrl, readCapped, UNSUPPORTED_FIELDS, type IntakeRejection } from "@/server/intake-url";
+import { BlockedDestinationError, fetchPublic, INTAKE_LIMITS, PageTooLargeError, parseIntakeUrl, readCapped, UNSUPPORTED_FIELDS, type IntakeRejection } from "@/server/intake-url";
 import { annotate, fetchFailure, observeRoute, providerObserver, recordParse, sourceTimer, type SourceName, type SourceOutcome } from "@/server/observability/measure";
 import { AccessRestrictedError, isAccessChallenge, isRestrictedEvent, isWaitingRoomHost, manualFallback, providerForUrl, restrictedMessageFor, restrictedNonEventRefusal } from "@/customer/studio/research/access";
 import { eventFromManual, readManualDetails } from "@/customer/studio/research/manual";
@@ -140,8 +140,12 @@ async function fetchPage(url: string, adapter?: MatchedEventAdapter): Promise<st
     }
     let text: string;
     try {
-      text = await readCapped(res, INTAKE_LIMITS.pageBytes);
+      text = await readCapped(res, INTAKE_LIMITS.pageBytes, { throwOnExceed: Boolean(adapter?.failOnOversize) });
     } catch (error) {
+      if (error instanceof PageTooLargeError) {
+        done("http_error", res.status);
+        throw error;
+      }
       done(fetchFailure(error));
       if (attempt === 0 && !restrictedHost && fetchFailure(error) === "network_error") continue;
       throw error;
@@ -488,11 +492,25 @@ async function resolveFrontGateShortLink(url: URL): Promise<URL | undefined> {
   }
 }
 
-async function restricted(req: Request, url: URL, opts: { tmMeta?: TicketmasterMeta; suggestedTitle?: string } = {}) {
-  const fallback = manualFallback(url, opts.suggestedTitle);
+function adapterFallback(url: URL, adapter?: MatchedEventAdapter, suggestedTitle?: string) {
+  const fallback = manualFallback(url, suggestedTitle);
+  if (!fallback.title && adapter?.fallbackTitle) fallback.title = adapter.fallbackTitle;
+  return fallback;
+}
+
+async function restricted(
+  req: Request,
+  url: URL,
+  opts: { tmMeta?: TicketmasterMeta; suggestedTitle?: string; adapter?: MatchedEventAdapter } = {},
+) {
+  const fallback = adapterFallback(url, opts.adapter, opts.suggestedTitle);
   annotate({ code: "access_restricted", provider: fallback.provider, fallback: "manual" });
   await recordEvent(req, "intake_rejected", { code: "access_restricted", provider: fallback.provider });
-  return errorJson(422, "access_restricted", restrictedMessageFor(fallback.provider), {
+  const message =
+    fallback.provider === "unknown" && opts.adapter?.fallbackMessage
+      ? opts.adapter.fallbackMessage
+      : restrictedMessageFor(fallback.provider);
+  return errorJson(422, "access_restricted", message, {
     fallback,
     ...(opts.tmMeta ? { ticketmaster: opts.tmMeta } : {}),
   });
@@ -782,11 +800,22 @@ export const POST = route(observeRoute("research", async (req: Request) => {
     return NextResponse.json(withTm(event));
   } catch (error) {
     if (error instanceof AdapterRedirectNotEventError) return intakeRefusal(req, 422, "unsupported_url", error.message);
-    if (error instanceof AccessRestrictedError) return restricted(req, url, { tmMeta });
+    if (error instanceof PageTooLargeError) {
+      const fallback = adapterFallback(url, adapter);
+      annotate({ code: "too_large", fallback: "manual" });
+      await recordEvent(req, "intake_rejected", { code: "too_large" });
+      return errorJson(
+        422,
+        "too_large",
+        `${adapter?.sourceName ?? "This"} event page is too large to read automatically. Enter the event details manually.`,
+        { fallback },
+      );
+    }
+    if (error instanceof AccessRestrictedError) return restricted(req, url, { tmMeta, adapter });
     if (error instanceof AdapterHttpStatusError) {
       if (error.status === 404) {
         if (adapter?.privateOn404Message) {
-          const fallback = manualFallback(url);
+          const fallback = adapterFallback(url, adapter);
           annotate({ code: "access_restricted", provider: fallback.provider, fallback: "manual" });
           await recordEvent(req, "intake_rejected", { code: "access_restricted", provider: fallback.provider });
           return errorJson(422, "access_restricted", adapter.privateOn404Message, { fallback });
@@ -794,9 +823,11 @@ export const POST = route(observeRoute("research", async (req: Request) => {
         return intakeRefusal(req, 404, "not_found", `We couldn't find that ${error.sourceName} event. Check the link or copy a fresh one from the event page.`);
       }
       if (error.status === 403 || error.status === 429) {
+        const fallback = adapterFallback(url, adapter);
         annotate({ code: "access_restricted", fallback: "manual" });
         await recordEvent(req, "intake_rejected", { code: "access_restricted", provider: "unknown" });
-        return errorJson(422, "access_restricted", `${error.sourceName} didn't let us read this page right now. Try again in a moment or enter the event details manually.`);
+        const message = adapter?.fallbackMessage ?? `${error.sourceName} didn't let us read this page right now. Try again in a moment or enter the event details manually.`;
+        return errorJson(422, "access_restricted", message, { fallback });
       }
       annotate({ code: "unreadable_link" });
       await recordEvent(req, "intake_rejected", { code: "unreadable_link" });

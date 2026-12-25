@@ -11,6 +11,9 @@ import { PARTIFUL_PRIVATE_MESSAGE, partifulEvent, parsePartifulUrl } from "../pa
 import { ticketTailorEvent, parseTicketTailorUrl } from "../tickettailor";
 import { humanitixEvent, parseHumanitixUrl } from "../humanitix";
 import { titoEvent, parseTitoUrl } from "../tito";
+import { BANDSINTOWN_BLOCKED_MESSAGE, bandsintownEvent, parseBandsintownUrl } from "../bandsintown";
+import { songkickEvent, parseSongkickUrl } from "../songkick";
+import { feverEvent, parseFeverUrl } from "../fever";
 
 export type AdapterExtractResult =
   | { kind: "ok"; event: EventData; dateConfidence?: number }
@@ -24,6 +27,9 @@ export interface MatchedEventAdapter {
   url: string;
   sourceName: string;
   privateOn404Message?: string;
+  failOnOversize?: boolean;
+  fallbackTitle?: string;
+  fallbackMessage?: string;
   destinationAllowed?: (url: URL) => boolean;
   /** Optional custom refusal when an internal redirect lands on a non-event page for the same provider. */
   redirectNotEventMessage?: (url: URL) => string | undefined;
@@ -352,6 +358,93 @@ const titoAdapter: ResearchAdapter = {
   },
 };
 
+const bandsintownAdapter: ResearchAdapter = {
+  id: "bandsintown",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseBandsintownUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") {
+      return { kind: "not_event", message: parsed.message };
+    }
+    return {
+      kind: "event",
+      adapter: {
+        id: "bandsintown",
+        url: parsed.url,
+        sourceName: "Bandsintown",
+        fallbackTitle: parsed.fallbackTitle || undefined,
+        fallbackMessage: BANDSINTOWN_BLOCKED_MESSAGE,
+        destinationAllowed: (destination) => {
+          const next = parseBandsintownUrl(destination);
+          return next?.kind === "event" && (next.id === parsed.id || destination.pathname.toLowerCase().startsWith("/z/"));
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseBandsintownUrl(destination);
+          return next && next.kind !== "event" ? next.message : undefined;
+        },
+        extract: (html) => bandsintownEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const songkickAdapter: ResearchAdapter = {
+  id: "songkick",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseSongkickUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") {
+      return { kind: "not_event", message: parsed.message };
+    }
+    return {
+      kind: "event",
+      adapter: {
+        id: "songkick",
+        url: parsed.url,
+        sourceName: "Songkick",
+        destinationAllowed: (destination) => {
+          const next = parseSongkickUrl(destination);
+          return next?.kind === "event" && next.canonicalId === parsed.canonicalId;
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseSongkickUrl(destination);
+          return next && next.kind !== "event" ? next.message : undefined;
+        },
+        extract: (html) => songkickEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const feverAdapter: ResearchAdapter = {
+  id: "fever",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseFeverUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") {
+      return { kind: "not_event", message: parsed.message };
+    }
+    return {
+      kind: "event",
+      adapter: {
+        id: "fever",
+        url: parsed.url,
+        sourceName: "Fever",
+        failOnOversize: true,
+        destinationAllowed: (destination) => {
+          const next = parseFeverUrl(destination);
+          return next?.kind === "event" && next.id.toLowerCase() === parsed.id.toLowerCase();
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseFeverUrl(destination);
+          return next && next.kind !== "event" ? next.message : undefined;
+        },
+        extract: (html) => feverEvent(html, parsed),
+      },
+    };
+  },
+};
+
 export const RESEARCH_ADAPTERS: readonly ResearchAdapter[] = [
   ticketinoAdapter,
   showpassAdapter,
@@ -364,6 +457,9 @@ export const RESEARCH_ADAPTERS: readonly ResearchAdapter[] = [
   ticketTailorAdapter,
   humanitixAdapter,
   titoAdapter,
+  bandsintownAdapter,
+  songkickAdapter,
+  feverAdapter,
 ];
 
 /** Match the first dedicated platform adapter for a public URL, if any. */

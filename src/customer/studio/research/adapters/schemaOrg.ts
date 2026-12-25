@@ -5,6 +5,93 @@ import { cleanEventName } from "../names";
 
 export type Json = Record<string, unknown>;
 
+/** Parses an arbitrary string or URL into a clean public HTTP(S) URL without credentials or non-standard ports. */
+export function coerceHttpUrl(input: string | URL): URL | undefined {
+  let url: URL;
+  try {
+    url = input instanceof URL ? new URL(input.href) : new URL(/^[a-z][a-z0-9+.-]*:/i.test(input) ? input : `https://${input}`);
+  } catch {
+    return undefined;
+  }
+  if (!/^https?:$/.test(url.protocol) || url.username || url.password || (url.port && url.port !== "80" && url.port !== "443")) {
+    return undefined;
+  }
+  return url;
+}
+
+/** Converts a hyphenated event URL slug into a readable fallback title (preserving "at" connectors). */
+export function formatSlugTitle(slug: string): string {
+  const cleaned = slug
+    .trim()
+    .replace(/[-_]+at[-_]+/gi, " at ")
+    .replace(/[-_]+/g, " ")
+    .replace(/[\x00-\x1f\x7f]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return "";
+  return cleaned
+    .split(" ")
+    .map((word, index) => {
+      if (index > 0 && (word.toLowerCase() === "at" || word.toLowerCase() === "in" || word.toLowerCase() === "vs")) {
+        return word.toLowerCase();
+      }
+      return word.charAt(0).toUpperCase() + word.slice(1);
+    })
+    .join(" ")
+    .slice(0, 200);
+}
+
+const SUPPORTED_TICKETER_MATCHERS: ReadonlyArray<{ label: string; test: (host: string, path: string) => boolean }> = [
+  { label: "Ticketmaster", test: (h, p) => /(?:^|\.)ticketmaster\.[a-z.]{2,}$/i.test(h) && /\/event\b|\/e\//i.test(p) },
+  { label: "Live Nation", test: (h, p) => /(?:^|\.)livenation\.[a-z.]{2,}$/i.test(h) && /\/event\b/i.test(p) },
+  { label: "Eventbrite", test: (h, p) => /(?:^|\.)eventbrite\.[a-z.]{2,}$/i.test(h) && /^\/e\//i.test(p) },
+  { label: "DICE", test: (h, p) => (h === "dice.fm" || h === "www.dice.fm" || h === "link.dice.fm") && p.length > 1 },
+  { label: "Luma", test: (h, p) => (h === "luma.com" || h === "www.luma.com" || h === "lu.ma" || h === "www.lu.ma") && p.length > 1 },
+  { label: "Ticket Tailor", test: (h, p) => ((h === "tickettailor.com" || h === "www.tickettailor.com") && /^\/events\//i.test(p)) || h === "buytickets.at" || h === "www.buytickets.at" },
+  { label: "Humanitix", test: (h, p) => h === "events.humanitix.com" && p.length > 1 },
+  { label: "Tito", test: (h, p) => h === "ti.to" && /^\/[^/]+\/[^/]+/.test(p) },
+  { label: "Fever", test: (h, p) => (h === "feverup.com" || h === "www.feverup.com") && /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?m\//i.test(p) },
+];
+
+/** Extracts the first outbound link to an already-supported primary ticketer from JSON-LD offers/sameAs or page anchors. */
+export function extractSupportedTicketerHandoff(
+  html: string,
+  node: Json | undefined,
+  selfRootDomain: string,
+): { label: string; url: string } | undefined {
+  const candidates: string[] = [];
+  if (node) {
+    const pushVal = (v: unknown) => {
+      if (typeof v === "string") candidates.push(v);
+      else if (Array.isArray(v)) v.forEach(pushVal);
+      else if (v && typeof v === "object" && typeof (v as Json).url === "string") candidates.push((v as Json).url as string);
+    };
+    pushVal(node.offers);
+    pushVal(node.sameAs);
+    pushVal(node.url);
+  }
+  const activeHtml = html.replace(/<!--[\s\S]*?(?:-->|$)/g, "");
+  for (const m of activeHtml.matchAll(/href=["'](https?:\/\/[^"'\s<>]+)["']/gi)) {
+    candidates.push(decodeHtmlEntities(m[1]));
+    if (candidates.length > 80) break;
+  }
+
+  const root = selfRootDomain.toLowerCase();
+  for (const raw of candidates) {
+    const url = coerceHttpUrl(raw);
+    if (!url) continue;
+    const host = url.hostname.toLowerCase();
+    if (host === root || host.endsWith(`.${root}`)) continue;
+    const matcher = SUPPORTED_TICKETER_MATCHERS.find((m) => m.test(host, url.pathname));
+    if (!matcher) continue;
+    const clean = new URL(url.href);
+    clean.search = "";
+    clean.hash = "";
+    return { label: matcher.label, url: clean.href };
+  }
+  return undefined;
+}
+
 export const CURRENCY_SYMBOL: Record<string, string> = {
   USD: "$",
   GBP: "£",

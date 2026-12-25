@@ -97,3 +97,16 @@ Registered in `src/customer/studio/research/adapters/index.ts` alongside `ticket
   - Recognizes `ti.to/{account}/{event}` and drops `/with/{ticket}` + query strings; refuses `ti.to/{account}`, `/home`, and checkout/registration sub-paths pre-fetch as well as `Events for ...` account pages post-fetch.
   - Live verification (2026-12-24): `{account}.tito.page` (`scipy.tito.page`, `scipy2026.tito.page`) returned HTTP 404 (optional Pro custom domains are disabled for standard `ti.to` events and remain unmapped).
   - Extracts conference title, `.tito-event-homepage--basic-info-cal` date/date-range (via `guessDateRangeFromText`), and `.tito-event-homepage--basic-info-location` city/venue at documented `0.75` confidence (`scipy2026.html` and `black-is-tech.html` live captures 2026-12-24).
+
+## Dedicated Adapters — Wave P-B2 Batch B4 (#166 Bandsintown, #167 Songkick, #174 Fever)
+
+- **Bandsintown (#166 — `bandsintown.ts`, `fixtures/research/bandsintown/`):**
+  - Recognizes `bandsintown.com` and `www.bandsintown.com` (`/e/{id}-{slug}`, `/e/{id}`, and `/z/{slug}`); refuses artist (`/a/...`), venue (`/v/...`), and city (`/c/...`) pages pre-fetch.
+  - Maps readable `MusicEvent` JSON-LD with `Bandsintown` provenance, lineup, venue, city, date, and surfaces a primary supported ticketer link (`ticketer` fact for Ticketmaster, Live Nation, Eventbrite, DICE, etc.) when present. When Cloudflare or `403`/`429` blocks reading, returns `access_restricted` with a Bandsintown message and a slug-prefilled `fallback.title` without retrying or bypassing challenges.
+  - Unverified short link: `bnds.us` remains unmapped until live short-link resolution is separately verified.
+- **Songkick (#167 — `songkick.ts`, `fixtures/research/songkick/`):**
+  - Recognizes `songkick.com` and `www.songkick.com` `/concerts/{id}-{slug}` and `/festivals/{id}-{slug}` (including `/festivals/{slug}/id/{edition}`), canonicalizing concert links to `https://www.songkick.com/concerts/{id}`.
+  - Refuses artist, gigography, venue calendar (`/venues/{id}/calendar`), user calendar, and metro pages pre-fetch, rejects multi-event calendars post-fetch, maps `MusicEvent`/`Festival` JSON-LD, and extracts outbound supported ticketer hand-off links (`ticketer` fact).
+- **Fever (#174 — `fever.ts`, `fixtures/research/fever/`):**
+  - Recognizes `feverup.com` / `www.feverup.com` `/m/{id}` and `/{lang}/m/{id}`, canonicalized locally to `https://feverup.com/m/{id}` (`#141` dedupe); refuses city (`/{lang}/{city}`), category, search, and root pages pre-fetch.
+  - Rejects `ItemList` city pages, gift-card `Product`-only listings (`861005` capture 2026-12-24), and ambiguous multi-date `subEvent` schedules. Pages exceeding `INTAKE_LIMITS.pageBytes` throw typed `PageTooLargeError` -> HTTP `422` (`too_large`) + manual fallback without raising the global byte cap.
