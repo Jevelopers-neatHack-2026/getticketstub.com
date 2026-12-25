@@ -38,6 +38,7 @@ import { FinishSheet, TearStage } from "./TearFlow";
 import { useIsClient, useMediaQuery } from "./useClient";
 import { useCamera } from "./useCamera";
 import { usePinchLook } from "./usePinchLook";
+import { useRegisterWebMcpProject } from "../webmcp/context";
 import styles from "./Editor.module.css";
 
 const HINT_KEY = "ticketstub.hint.swipe.v1";
@@ -120,6 +121,7 @@ export function Editor({ id }: { id: string }) {
 function EditorLoaded({ id }: { id: string }) {
   const router = useRouter();
   const [stub, setStub] = useState<Stub | null>(() => getStub(id) ?? null);
+  useRegisterWebMcpProject(stub);
   const status = stub ? "ready" : "missing";
   // The studio opened (or found nothing): once per stub visit, after mount, never per render or Strict Mode re-run.
   const opened = useRef(false);
