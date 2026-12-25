@@ -50,7 +50,7 @@ delete process.env.TICKETMASTER_API_KEY;
 
 const { POST } = await import("../src/app/api/research/route.ts");
 const { setTransport } = await import("../src/server/intake-url.ts");
-const { parseTicketCoUrl } = await import("../src/customer/studio/research/ticketco.ts");
+const { parseTicketCoUrl, ticketcoEvent, TICKETCO_MULTI_EVENT_MESSAGE } = await import("../src/customer/studio/research/ticketco.ts");
 
 const fixture = (name) => readFileSync(new URL(`../fixtures/research/ticketco/${name}`, import.meta.url), "utf8");
 const request = (url) =>
@@ -183,4 +183,34 @@ test("iterates all <h3> headings via matchAll so an earlier <h3> cannot mask the
   assert.equal(event.title, "Winter Jazz Night");
   assert.equal(event.dateISO, "2026-12-25");
   assert.equal(event.city, "Oslo");
+});
+
+test("18-node listing fixture is rejected by ticketcoEvent(), and 404/403 return not_found and access_restricted", async () => {
+  const listingHtml = fixture("../generic/ticketco-listing.html");
+  const link = parseTicketCoUrl("https://streetfood-arendal.ticketco.events/no/en/e/listing_test");
+  assert.deepEqual(ticketcoEvent(listingHtml, link), {
+    kind: "not_event",
+    message: TICKETCO_MULTI_EVENT_MESSAGE,
+  });
+
+  setTransport(async () => new Response(listingHtml));
+  const listRes = await POST(request("https://streetfood-arendal.ticketco.events/no/en/e/listing_test"));
+  assert.equal(listRes.status, 422);
+  assert.equal((await listRes.json()).error.code, "unsupported_url");
+
+  setTransport(async () => new Response("Not Found", { status: 404 }));
+  const r404 = await POST(request("https://streetfood-arendal.ticketco.events/no/en/e/missing_show"));
+  assert.equal(r404.status, 404);
+  assert.equal((await r404.json()).error.code, "not_found");
+
+  setTransport(async (u) => {
+    pageCalls.push(u.href);
+    return new Response("<title>Just a moment...</title>", { status: 403, headers: { "cf-mitigated": "challenge" } });
+  });
+  const cfRes = await POST(request("https://streetfood-arendal.ticketco.events/no/en/e/acdc_salute__sin_city_konsert"));
+  assert.equal(cfRes.status, 422);
+  const cfBody = await cfRes.json();
+  assert.equal(cfBody.error.code, "access_restricted");
+  assert.equal(cfBody.fallback.provider, "ticketco");
+  assert.equal(pageCalls.length, 1);
 });

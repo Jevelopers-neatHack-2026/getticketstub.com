@@ -133,7 +133,7 @@ test("sanitized live Ticketbud UUID event capture parses Morrow, GA event", asyn
   assert.ok(event.facts.filter((f) => f.id !== "weather").every((f) => f.source === "Ticketbud"));
 });
 
-test("Ticketbud 404 yields not_found and search/org home are refused without fetching", async () => {
+test("Ticketbud 404 yields not_found and search/org home URLs and saved HTML fixtures never yield stubs", async () => {
   for (const url of ["https://ticketbud.com/events/search", "https://milwaukeekrampusnacht.ticketbud.com/"]) {
     const res = await POST(request(url));
     assert.equal(res.status, 422, url);
@@ -141,7 +141,14 @@ test("Ticketbud 404 yields not_found and search/org home are refused without fet
   }
   assert.equal(pageCalls.length, 0);
 
-  setTransport(async () => new Response("page not found (404) | Ticketbud", { status: 404 }));
+  for (const name of ["events-search.html", "organizer-home.synthetic.html"]) {
+    setTransport(async () => new Response(fixture(name)));
+    const res = await POST(request("https://milwaukeekrampusnacht.ticketbud.com/non-event-html"));
+    assert.equal(res.status, 422, name);
+    assert.equal((await res.json()).error.code, "unreadable_link", name);
+  }
+
+  setTransport(async () => new Response(fixture("not-found-404.synthetic.html"), { status: 404 }));
   const res = await POST(request("https://jasperparklodge.ticketbud.com/symphony-under-the-stars-2026"));
   assert.equal(res.status, 404);
   assert.equal((await res.json()).error.code, "not_found");

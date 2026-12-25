@@ -335,6 +335,22 @@ export const PROVIDERS: readonly RestrictedProviderSpec[] = [
   { id: "trybooking", label: "TryBooking", hosts: ["trybooking.com", "www.trybooking.com", "trybooking.co.nz", "www.trybooking.co.nz", "trybooking.co.uk", "www.trybooking.co.uk"], subdomains: false, attributionOnly: true },
   { id: "quicket", label: "Quicket", hosts: ["quicket.co.za", "www.quicket.co.za", "quicket.com", "www.quicket.com", "qkt.io", "www.qkt.io"], subdomains: false, attributionOnly: true },
   { id: "peatix", label: "Peatix", hosts: ["peatix.com", "www.peatix.com"], subdomains: false, attributionOnly: true },
+  { id: "ticketino", label: "TICKETINO", hosts: ["ticketino.com", "www.ticketino.com"], subdomains: false, attributionOnly: true },
+  { id: "fatsoma", label: "Fatsoma", hosts: ["fatsoma.com", "www.fatsoma.com"], subdomains: false, attributionOnly: true },
+  {
+    id: "weezevent",
+    label: "Weezevent",
+    hosts: ["my.weezevent.com", "weezevent.com", "www.weezevent.com"],
+    subdomains: false,
+    attributionOnly: true,
+  },
+  {
+    id: "district",
+    label: "District",
+    hosts: ["district.in", "www.district.in", "district.ae", "www.district.ae"],
+    subdomains: false,
+    attributionOnly: true,
+  },
 ];
 
 export type { ProviderId };

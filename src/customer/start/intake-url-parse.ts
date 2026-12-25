@@ -36,6 +36,7 @@ import { parseTicketpassUrl } from "@/customer/studio/research/ticketpass";
 import { parseSisticUrl } from "@/customer/studio/research/sistic";
 import { parseSymplaUrl } from "@/customer/studio/research/sympla";
 import { parseShowpassUrl } from "@/customer/studio/research/showpass";
+import { parseTicketinoUrl } from "@/customer/studio/research/ticketino";
 import { parseTicketPiaUrl } from "@/customer/studio/research/ticketpia";
 import { parseTicketmelonUrl } from "@/customer/studio/research/ticketmelon";
 
@@ -299,6 +300,8 @@ export function normalizeIntakeUrlKey(url: URL): string {
   if (ticketpia?.kind === "event") return ticketpia.canonicalUrl;
   const ticketmelon = parseTicketmelonUrl(url);
   if (ticketmelon?.kind === "event") return ticketmelon.url;
+  const ticketino = parseTicketinoUrl(url);
+  if (ticketino?.kind === "event") return ticketino.canonicalId;
 
   const u = new URL(url.href);
   u.hash = "";

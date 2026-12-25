@@ -134,4 +134,15 @@ test("refuses Fatsoma home and /discover pre-fetch and rejects home HTML without
   setTransport(async () => new Response(fixture("home.capture-shape.html"), { status: 200 }));
   const homeRes = await POST(request("https://www.fatsoma.com/e/00000000/home-fallback"));
   assert.equal(homeRes.status, 422);
+
+  setTransport(async (u) => {
+    pageCalls.push(u.href);
+    return new Response("<title>Just a moment...</title>", { status: 403, headers: { "cf-mitigated": "challenge" } });
+  });
+  const cfRes = await POST(request("https://www.fatsoma.com/e/7724m810/project-halloween"));
+  assert.equal(cfRes.status, 422);
+  const cfBody = await cfRes.json();
+  assert.equal(cfBody.error.code, "access_restricted");
+  assert.equal(cfBody.fallback.provider, "fatsoma");
+  assert.equal(pageCalls.length, 1);
 });

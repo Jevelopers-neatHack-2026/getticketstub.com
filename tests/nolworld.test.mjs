@@ -119,11 +119,16 @@ test("sanitized live PLAVE fixture maps normalized title, 2026-09-12 with 13th d
   assert.ok(event.facts.filter((f) => f.id !== "weather").every((f) => f.source === "NOL World" && f.provenance === "live"));
 });
 
-test("NOL World home page is refused without fetching and 403/404 respect access_restricted/not_found", async () => {
+test("NOL World home page is refused without fetching, saved home HTML never yields a stub, and 403/404 respect access_restricted/not_found", async () => {
   let res = await POST(request("https://world.nol.com/"));
   assert.equal(res.status, 422);
   assert.equal((await res.json()).error.code, "unsupported_url");
   assert.equal(pageCalls.length, 0);
+
+  setTransport(async () => new Response(fixture("home.html")));
+  res = await POST(request("https://world.nol.com/en/ticket/products/26008189"));
+  assert.equal(res.status, 422);
+  assert.equal((await res.json()).error.code, "unreadable_link");
 
   setTransport(async () => new Response("Not found", { status: 404 }));
   res = await POST(request("https://world.nol.com/en/ticket/products/99999999"));

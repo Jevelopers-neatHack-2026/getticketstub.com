@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
 import { registerHooks } from "node:module";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -52,6 +53,9 @@ const { parseLumaUrl } = await import("../src/customer/studio/research/luma.ts")
 const { parseBatchPaste } = await import("../src/customer/start/make.ts");
 const { POST } = await import("../src/app/api/research/route.ts");
 const { INTAKE_LIMITS, setTransport } = await import("../src/server/intake-url.ts");
+const { EVENT_SPEC } = await import("../src/server/events.ts");
+const { OPS_SPEC } = await import("../src/server/observability/schema.ts");
+const { memoryCollector, setOpsSink } = await import("../src/server/observability/sink.ts");
 
 const fixture = (name) => readFileSync(new URL(`../fixtures/research/luma/${name}`, import.meta.url), "utf8");
 const request = (url) =>
@@ -265,4 +269,26 @@ test("enforces useful Luma failures, zero-fetch for /join/ and short links, no U
   const demo = await POST(request("https://luma.com/private-demo-test"));
   assert.equal(demo.status, 422);
   assert.equal((await demo.json()).error.code, "demo_only");
+});
+
+test("records luma in research_started and source_fetch observability telemetry (#142)", async () => {
+  assert.ok(EVENT_SPEC.research_started.source.includes("luma"));
+  assert.ok(OPS_SPEC.source_fetch.source.includes("luma"));
+  const sink = memoryCollector();
+  setOpsSink(sink);
+  try {
+    setTransport(async () => new Response(fixture("online-neathack.html")));
+    const res = await POST(request("https://luma.com/s5blr882"));
+    assert.equal(res.status, 200);
+    assert.ok(sink.events.some((e) => e.name === "source_fetch" && e.fields.source === "luma" && e.fields.outcome === "ok"));
+    const db = new DatabaseSync(join(scratch, "test.sqlite"), { readOnly: true });
+    try {
+      const row = db.prepare("SELECT COUNT(*) AS n FROM events WHERE type = 'research_started' AND json_extract(fields, '$.source') = 'luma'").get();
+      assert.ok(Number(row?.n) >= 1);
+    } finally {
+      db.close();
+    }
+  } finally {
+    setOpsSink(undefined);
+  }
 });

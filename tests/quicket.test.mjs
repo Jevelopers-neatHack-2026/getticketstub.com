@@ -135,12 +135,18 @@ test("maps readable SAST fixture, resolves qkt.io safely, refuses organisers wit
   assert.equal(pageCalls.length, 2, "qkt.io redirect hop + 1 challenged GET, zero retries");
   const cfBody = await cfRes.json();
   assert.equal(cfBody.error.code, "access_restricted");
+  assert.equal(cfBody.fallback.provider, "quicket");
   assert.doesNotMatch(cfBody.fallback?.title ?? "", /Just a moment/i);
 
   pageCalls = [];
   const orgRes = await POST(request("https://www.quicket.co.za/organisers/7361-quicket"));
   assert.equal(orgRes.status, 422);
   assert.deepEqual(pageCalls, []);
+
+  setTransport(async () => new Response(fixture("organiser-7361.synthetic.html"), { status: 200 }));
+  const orgHtmlRes = await POST(request("https://www.quicket.co.za/events/7361-quicket"));
+  assert.equal(orgHtmlRes.status, 422);
+  assert.equal((await orgHtmlRes.json()).error.code, "unsupported_url");
 });
 
 test("normalizes trailing-dot Quicket FQDNs so organiser and listing URLs are refused pre-fetch", async () => {

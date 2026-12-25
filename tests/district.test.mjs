@@ -154,9 +154,27 @@ test("refuses movies/dining/listings pre-fetch, rejects non-event HTML, and retu
   const listingRes = await POST(request("https://www.district.ae/events/listing-only-buy-tickets"));
   assert.equal(listingRes.status, 422);
 
-  setTransport(async () => new Response("Not Found", { status: 404 }));
+  for (const nonEventFixture of ["home.synthetic.html", "movie.synthetic.html", "dining.synthetic.html"]) {
+    setTransport(async () => new Response(fixture(nonEventFixture), { status: 200 }));
+    const res = await POST(request("https://www.district.in/events/non-event-fallback-buy-tickets"));
+    assert.equal(res.status, 422, nonEventFixture);
+    assert.equal((await res.json()).error.code, "unreadable_link", nonEventFixture);
+  }
+
+  setTransport(async () => new Response(fixture("not-found-404.synthetic.html"), { status: 404 }));
   const res404 = await POST(request("https://www.district.ae/events/missing-show-buy-tickets"));
   assert.equal(res404.status, 404);
   const body404 = await res404.json();
   assert.equal(body404.error.code, "not_found");
+
+  setTransport(async (u) => {
+    pageCalls.push(u.href);
+    return new Response("<title>Just a moment...</title>", { status: 403, headers: { "cf-mitigated": "challenge" } });
+  });
+  const cfRes = await POST(request("https://www.district.in/events/shreya-ghoshal-the-unstoppable-india-tour-delhi-buy-tickets"));
+  assert.equal(cfRes.status, 422);
+  const cfBody = await cfRes.json();
+  assert.equal(cfBody.error.code, "access_restricted");
+  assert.equal(cfBody.fallback.provider, "district");
+  assert.equal(pageCalls.length, 1);
 });

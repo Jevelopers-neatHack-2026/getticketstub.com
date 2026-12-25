@@ -98,16 +98,15 @@ test("recognizes SISTIC /events/{code} across both hosts and refuses /, /events,
   }
 });
 
-test("Westlife fixture keeps full title 'Westlife - A Gala Evening' with source SISTIC and no guessed date", async () => {
+test("Westlife dateless fixture keeps full title 'Westlife - A Gala Evening' in SISTIC manual fallback with no guessed date", async () => {
   setTransport(async () => new Response(fixture("westlife.synthetic.html")));
-  const res = await POST(request("https://www.sistic.com.sg/events/westlife0226"));
-  assert.equal(res.status, 200);
-  const event = await res.json();
-  assert.equal(event.title, "Westlife - A Gala Evening");
-  assert.equal(event.dateISO, undefined);
-  const dateFact = event.facts.find((f) => f.id === "date");
-  assert.equal(dateFact?.source, "SISTIC");
-  assert.equal(dateFact?.provenance, "pending");
+  const res = await POST(request("https://www.sistic.com.sg/events/westlife0226?utm=1"));
+  assert.equal(res.status, 422);
+  const body = await res.json();
+  assert.equal(body.error.code, "access_restricted");
+  assert.equal(body.fallback.provider, "sistic");
+  assert.equal(body.fallback.title, "Westlife - A Gala Evening");
+  assert.equal(body.fallback.url, "https://www.sistic.com.sg/events/westlife0226");
 });
 
 test("homepage, /events listing, and unknown-code 200 shells never yield a stub", async () => {
@@ -118,10 +117,23 @@ test("homepage, /events listing, and unknown-code 200 shells never yield a stub"
   }
   assert.equal(pageCalls.length, 0);
 
-  for (const name of ["home-shell.synthetic.html", "unknown-code.synthetic.html"]) {
+  for (const name of ["home-shell.synthetic.html", "events-listing.synthetic.html", "unknown-code.synthetic.html"]) {
     setTransport(async () => new Response(fixture(name)));
     const res = await POST(request("https://www.sistic.com.sg/events/zzzz-not-real-9999"));
     assert.equal(res.status, 404, name);
     assert.equal((await res.json()).error.code, "not_found", name);
   }
+});
+
+test("SISTIC 403 challenge attributes manual fallback to sistic without retrying", async () => {
+  setTransport(async (u) => {
+    pageCalls.push(u.href);
+    return new Response("<title>Just a moment...</title>", { status: 403, headers: { "cf-mitigated": "challenge" } });
+  });
+  const res = await POST(request("https://www.sistic.com.sg/events/westlife0226"));
+  assert.equal(res.status, 422);
+  const body = await res.json();
+  assert.equal(body.error.code, "access_restricted");
+  assert.equal(body.fallback.provider, "sistic");
+  assert.equal(pageCalls.length, 1);
 });

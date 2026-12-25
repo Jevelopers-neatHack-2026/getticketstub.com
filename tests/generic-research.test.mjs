@@ -182,6 +182,7 @@ for (const [file, url, expected] of [
   ["songkick.synthetic.html", "https://www.songkick.com/concerts/12345-fontaines-dc", { title: "Fontaines D.C.", dateISO: "2026-11-23", venue: "Alexandra Palace", city: "London" }],
   ["../fatsoma/manchester-halloween.capture.html", "https://www.fatsoma.com/e/7724m810/project-halloween", { title: "PROJECT HALLOWEEN presents SEBS SOLD OUT Manchester's Biggest Halloween Event! 10,000 People!", dateISO: "2026-10-29", venue: "Mayfield Depot Home Of The Warehouse Project", city: "Manchester" }],
   ["../weezevent/reims2026.capture.html", "https://my.weezevent.com/REIMS2026", { title: "BROC' LAND GEEK - REIMS 2026", dateISO: "2026-09-27", venue: "HALLE DU BOULINGRIN", city: "Reims" }],
+  ["../ticketino/ch.synthetic.html", "https://www.ticketino.com/de/Event/Zurich-Wine-Festival/217466", { title: "Zurich Wine Festival 2026", dateISO: "2026-10-15", venue: "Papiersaal Zürich", city: "Zurich" }],
   ["../district/shreya-ghoshal.capture.html", "https://www.district.in/events/shreya-ghoshal-the-unstoppable-india-tour-delhi-buy-tickets", { title: "Shreya Ghoshal - The Unstoppable India Tour", dateISO: "2027-02-14", venue: "Indira Gandhi Arena", city: "New Delhi" }],
   ["../fienta/boston.synthetic.html", "https://fienta.com/boston-arimissioon", { title: "Health3-2-1 Business Mission to Boston", dateISO: "2026-10-18", venue: undefined, city: "Boston" }],
   ["../puntoticket/santander-arena.synthetic.html", "https://www.puntoticket.com/the-gathering-2026", { title: "The Gathering en Santander Arena", dateISO: "2026-10-17", venue: "Santander Arena", city: "Santiago" }],
@@ -200,6 +201,29 @@ for (const [file, url, expected] of [
   assert.equal(event.dateISO, expected.dateISO);
   assert.equal(event.venue, expected.venue);
   assert.equal(event.city, expected.city);
+});
+
+test("entity-encoded JSON-LD script type parses on generic page path (#151 / #180)", async () => {
+  setTransport(async () => new Response(fixture("../ticketino/ch.synthetic.html")));
+  const res = await POST(request("https://example.com/entity-encoded-event"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.title, "Zurich Wine Festival 2026");
+  assert.equal(event.dateISO, "2026-10-15");
+  assert.equal(event.venue, "Papiersaal Zürich");
+  assert.equal(event.city, "Zurich");
+});
+
+test("saved platform home-page fixtures never yield stubs (#151 / #185 / #190 / #193)", async () => {
+  for (const [file, url] of [
+    ["../moshtix/au-home.html", "https://www.moshtix.com.au/v2/event/home-only/999"],
+    ["../fatsoma/home.capture-shape.html", "https://www.fatsoma.com/e/00000000/home-only"],
+    ["../weezevent/corporate-home.capture-shape.html", "https://my.weezevent.com/corporate-home"],
+  ]) {
+    setTransport(async () => new Response(fixture(file)));
+    const res = await POST(request(url));
+    assert.equal(res.status, 422, file);
+  }
 });
 
 test("shared providerIds list drives access registry and telemetry schemas", () => {

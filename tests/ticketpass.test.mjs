@@ -110,7 +110,7 @@ test("synthetic UK event fixture maps Europe/London date, venue, and Brighton wi
   assert.ok(event.facts.filter((f) => f.id !== "weather").every((f) => f.source === "Ticketpass" && f.provenance === "live"));
 });
 
-test("Ticketpass home and /create-event are refused without fetching, and JS-shell events yield manual fallback", async () => {
+test("Ticketpass home and /create-event are refused without fetching, saved home/JS-shell HTML yield manual fallback, and 404 gives not_found", async () => {
   for (const url of ["https://ticketpass.org/", "https://ticketpass.org/create-event", "https://ticketpass.org/event-search"]) {
     const res = await POST(request(url));
     assert.equal(res.status, 422, url);
@@ -118,10 +118,18 @@ test("Ticketpass home and /create-event are refused without fetching, and JS-she
   }
   assert.equal(pageCalls.length, 0);
 
-  setTransport(async () => new Response(fixture("js-shell.synthetic.html")));
-  const res = await POST(request("https://ticketpass.org/event/client-only-show"));
-  assert.equal(res.status, 422);
-  const body = await res.json();
-  assert.equal(body.error.code, "access_restricted");
-  assert.equal(body.fallback.provider, "ticketpass");
+  for (const name of ["js-shell.synthetic.html", "home.html"]) {
+    setTransport(async () => new Response(fixture(name)));
+    const res = await POST(request("https://ticketpass.org/event/client-only-show"));
+    assert.equal(res.status, 422, name);
+    const body = await res.json();
+    assert.equal(body.error.code, "access_restricted", name);
+    assert.equal(body.fallback.provider, "ticketpass", name);
+    assert.ok(!JSON.stringify(body).includes("Ethical Ticketing"), name);
+  }
+
+  setTransport(async () => new Response("Not Found", { status: 404 }));
+  const r404 = await POST(request("https://ticketpass.org/event/missing-show"));
+  assert.equal(r404.status, 404);
+  assert.equal((await r404.json()).error.code, "not_found");
 });

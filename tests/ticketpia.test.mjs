@@ -116,11 +116,28 @@ test("sanitized live Ticket Pia bundle capture extracts Schema.org Microdata dat
   assert.ok(event.facts.filter((f) => f.id !== "weather").every((f) => f.source === "Ticket Pia" && f.provenance === "live"));
 });
 
-test("Ticket Pia home is refused without fetching and title-only bundle preserves Japanese title in manual fallback", async () => {
+test("Ticket Pia home is refused without fetching, saved home HTML never yields a stub, and 404/403 + title-only fallback work cleanly", async () => {
   let res = await POST(request("https://t.pia.jp/en/"));
   assert.equal(res.status, 422);
   assert.equal((await res.json()).error.code, "unsupported_url");
   assert.equal(pageCalls.length, 0);
+
+  setTransport(async () => new Response(fixture("home.html")));
+  res = await POST(request("https://t.pia.jp/en/pia/event/event.do?eventBundleCd=b0000000"));
+  assert.equal(res.status, 422);
+  assert.equal((await res.json()).error.code, "unsupported_url");
+
+  setTransport(async () => new Response("Not Found", { status: 404 }));
+  res = await POST(request("https://t.pia.jp/en/pia/event/event.do?eventBundleCd=b0000000"));
+  assert.equal(res.status, 404);
+  assert.equal((await res.json()).error.code, "not_found");
+
+  setTransport(async () => new Response("<title>Access Denied</title>", { status: 403 }));
+  res = await POST(request("https://t.pia.jp/en/pia/event/event.do?eventBundleCd=b2451557"));
+  assert.equal(res.status, 422);
+  const cfBody = await res.json();
+  assert.equal(cfBody.error.code, "access_restricted");
+  assert.equal(cfBody.fallback.provider, "ticketpia");
 
   setTransport(async () => new Response(fixture("title-only.synthetic.html")));
   res = await POST(request("https://t.pia.jp/en/pia/event/event.do?eventBundleCd=b2451557&utm_source=private"));

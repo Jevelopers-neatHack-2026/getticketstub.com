@@ -85,6 +85,7 @@ export type SisticExtractResult =
   | { kind: "ok"; event: EventData; dateConfidence?: number }
   | { kind: "not_event"; message: string }
   | { kind: "not_found"; message?: string }
+  | { kind: "access_restricted"; message: string; suggestedTitle?: string }
   | undefined;
 
 /** Extract SISTIC event details, keeping full titles (no ` - ` split) and refusing empty/generic shells as not_found. */
@@ -139,24 +140,8 @@ export function sisticEvent(html: string, link: SisticEventLink): SisticExtractR
   // Keep full title (e.g. "Westlife - A Gala Evening") without splitting on " - ", and never invent a date.
   const title = cleanEventName(rawTitle);
   return {
-    kind: "ok",
-    dateConfidence: 0,
-    event: {
-      type: inferType([], title),
-      title,
-      sourceUrl: link.url,
-      dateISO: undefined,
-      facts: [
-        {
-          id: "date",
-          label: "Date: pending",
-          value: "pending",
-          source: "SISTIC",
-          sourceUrl: link.url,
-          confidence: 0.2,
-          provenance: "pending",
-        },
-      ],
-    },
+    kind: "access_restricted",
+    suggestedTitle: title,
+    message: "SISTIC event pages don't include event dates or venues in the link preview. Enter the event details to make your stub.",
   };
 }

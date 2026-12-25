@@ -100,7 +100,7 @@ async function fetchPage(url: string, adapter?: MatchedEventAdapter): Promise<st
   // Event sites sometimes reset a connection or return a transient 5xx. Retry once so a brief
   // upstream wobble does not turn into an unreadable-link response; timeouts, 4xx, and known blocked hosts stay final.
   for (let attempt = 0; attempt < 2; attempt++) {
-    const done = sourceTimer("event_page");
+    const done = sourceTimer(adapter?.id === "luma" ? "luma" : "event_page");
     let waitingRoomRedirect = false;
     let res: Response;
     try {
@@ -745,7 +745,9 @@ export const POST = route(observeRoute("research", async (req: Request) => {
   };
 
   if (!tmLink) {
-    await recordEvent(req, "research_started", { source: isTicketWebHost(url.hostname) ? "ticketweb" : "link" });
+    await recordEvent(req, "research_started", {
+      source: adapter?.id === "luma" ? "luma" : isTicketWebHost(url.hostname) ? "ticketweb" : "link",
+    });
   }
   try {
     const html = await fetchPage(url.toString(), adapter);

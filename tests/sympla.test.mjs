@@ -151,4 +151,18 @@ test("Sympla listings are refused without fetching and bileto JS shell falls bac
   const body = await res.json();
   assert.equal(body.error.code, "access_restricted");
   assert.equal(body.fallback.provider, "sympla");
+
+  setTransport(async () => new Response(fixture("home.html")));
+  const homeRes = await POST(request("https://www.sympla.com.br/evento/home-only/116304"));
+  assert.equal(homeRes.status, 422);
+  const homeBody = await homeRes.json();
+  assert.equal(homeBody.error.code, "access_restricted");
+  assert.equal(homeBody.fallback.provider, "sympla");
+  assert.equal(homeBody.fallback.title, "");
+  assert.ok(!JSON.stringify(homeBody).includes("Ingressos"));
+
+  setTransport(async () => new Response(fixture("city-listing.synthetic.html")));
+  const listingRes = await POST(request("https://www.sympla.com.br/evento/city-listing/116305"));
+  assert.equal(listingRes.status, 422);
+  assert.equal((await listingRes.json()).error.code, "unsupported_url");
 });

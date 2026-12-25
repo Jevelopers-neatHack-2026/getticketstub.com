@@ -119,21 +119,37 @@ test("Bangkok and Singapore structured fixtures map local dates, venue, and city
   assert.equal(event.city, "Singapore");
 });
 
-test("live SSR shells without date never invent a date from '2026' and organiser pages are refused without fetching", async () => {
+test("live SSR shells without date never invent a date from '2026', organiser pages are refused, and 404 yields not_found", async () => {
   let res = await POST(request("https://www.ticketmelon.com/holdingonrecords"));
   assert.equal(res.status, 422);
   assert.equal((await res.json()).error.code, "unsupported_url");
   assert.equal(pageCalls.length, 0);
 
-  setTransport(async () => new Response(fixture("speed-bangkok.html")));
-  res = await POST(request("https://www.ticketmelon.com/holdingonrecords/speedliveinbangkok"));
+  setTransport(async () => new Response(fixture("organizer-home.synthetic.html")));
+  res = await POST(request("https://www.ticketmelon.com/holdingonrecords/org-home-redirect"));
   assert.equal(res.status, 422);
-  const body = await res.json();
-  assert.equal(body.error.code, "access_restricted");
-  assert.equal(body.fallback.provider, "ticketmelon");
-  assert.equal(body.fallback.title, "SPEED Live in Bangkok 2026");
+  assert.equal((await res.json()).error.code, "unsupported_url");
+
+  for (const [file, url, expectedTitle] of [
+    ["speed-bangkok.html", "https://www.ticketmelon.com/holdingonrecords/speedliveinbangkok", "SPEED Live in Bangkok 2026"],
+    ["bodyslam-sg.html", "https://www.ticketmelon.com/badboyent/BodyslamSG2026", "Bodyslam Live in Singapore 2026"],
+  ]) {
+    setTransport(async () => new Response(fixture(file)));
+    res = await POST(request(url));
+    assert.equal(res.status, 422, file);
+    const body = await res.json();
+    assert.equal(body.error.code, "access_restricted", file);
+    assert.equal(body.fallback.provider, "ticketmelon", file);
+    assert.equal(body.fallback.title, expectedTitle, file);
+  }
+
+  setTransport(async () => new Response("Not Found", { status: 404 }));
+  res = await POST(request("https://www.ticketmelon.com/holdingonrecords/missing-show"));
+  assert.equal(res.status, 404);
+  assert.equal((await res.json()).error.code, "not_found");
 
   // Queue-it redirect stops on the first fetch without retrying and returns access_restricted for ticketmelon.
+  pageCalls = [];
   setTransport(async (u) => {
     pageCalls.push(u.href);
     return new Response(null, { status: 302, headers: { location: "https://queue.ticketmelon.com/?c=ticketmelon&e=test" } });

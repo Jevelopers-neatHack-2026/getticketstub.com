@@ -125,12 +125,14 @@ test("home, search, and legacy redirect to home shell never yield 'Oztix · Buil
   assert.equal((await res.json()).error.code, "unsupported_url");
   assert.equal(pageCalls.length, 1);
 
-  // Direct JS shell response on an event path returns access_restricted manual fallback, never a false stub.
-  setTransport(async () => new Response(fixture("legacy-redirect-shell.html")));
-  res = await POST(request("https://www.oztix.com.au/events/some-js-shell-event"));
-  assert.equal(res.status, 422);
-  const body = await res.json();
-  assert.equal(body.error.code, "access_restricted");
-  assert.equal(body.fallback.provider, "oztix");
-  assert.ok(!JSON.stringify(body).includes("Built on partnerships"));
+  // Direct JS shell / home / search responses on an event path return access_restricted manual fallback, never a false stub.
+  for (const name of ["legacy-redirect-shell.html", "home-shell.html", "search.synthetic.html"]) {
+    setTransport(async () => new Response(fixture(name)));
+    res = await POST(request("https://www.oztix.com.au/events/some-js-shell-event"));
+    assert.equal(res.status, 422, name);
+    const body = await res.json();
+    assert.equal(body.error.code, "access_restricted", name);
+    assert.equal(body.fallback.provider, "oztix", name);
+    assert.ok(!JSON.stringify(body).includes("Built on partnerships"), name);
+  }
 });
