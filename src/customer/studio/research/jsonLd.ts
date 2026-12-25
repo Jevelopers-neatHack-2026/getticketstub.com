@@ -81,6 +81,19 @@ export function findJsonLdEvents(html: string): Json[] {
   return nodes.filter((node) => hasSchemaType(node, EVENT_TYPES));
 }
 
+/** Index all JSON-LD nodes carrying `@id` so cross-referenced `@graph` entities (e.g. Organizer) can be resolved. */
+export function findJsonLdById(html: string): Map<string, Json> {
+  const nodes: Json[] = [];
+  for (const block of parseJsonLdBlocks(html)) collectNodes(block, nodes);
+  const byId = new Map<string, Json>();
+  for (const node of nodes) {
+    if (typeof node["@id"] === "string" && node["@id"].trim()) {
+      byId.set(node["@id"].trim(), node);
+    }
+  }
+  return byId;
+}
+
 function normalizePathUrl(raw: string, base: string): string | undefined {
   try {
     const u = new URL(raw, base);

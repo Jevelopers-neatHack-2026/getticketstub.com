@@ -1,0 +1,146 @@
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, test } from "node:test";
+import { registerHooks } from "node:module";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import ts from "typescript";
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "next/server") return nextResolve("next/server.js", context);
+    if (specifier === "server-only") return { url: "data:text/javascript,export{}", shortCircuit: true };
+    if (specifier.startsWith("@/")) {
+      const base = fileURLToPath(new URL(`../src/${specifier.slice(2)}`, import.meta.url));
+      for (const candidate of [`${base}.ts`, `${base}/index.ts`, `${base}.mjs`, base]) {
+        if (existsSync(candidate)) return { url: pathToFileURL(candidate).href, shortCircuit: true };
+      }
+    }
+    if (specifier.startsWith(".") && context.parentURL) {
+      for (const suffix of [".ts", "/index.ts", ""]) {
+        const url = new URL(`${specifier}${suffix}`, context.parentURL);
+        if (existsSync(fileURLToPath(url))) return { url: url.href, shortCircuit: true };
+      }
+    }
+    return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (url.endsWith(".ts")) {
+      return {
+        format: "module",
+        shortCircuit: true,
+        source: ts.transpileModule(readFileSync(fileURLToPath(url), "utf8"), {
+          compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+        }).outputText,
+      };
+    }
+    return nextLoad(url, context);
+  },
+});
+
+const scratch = mkdtempSync(join(tmpdir(), "ticketstub-moshtix-"));
+process.env.TICKETSTUB_DB = join(scratch, "test.sqlite");
+process.env.TICKETSTUB_FILES = join(scratch, "files");
+process.env.TICKETSTUB_RUNTIME_MODE = "live";
+process.env.TICKETSTUB_RESEARCH_PROVIDER = "anthropic";
+delete process.env.ANTHROPIC_API_KEY;
+delete process.env.OPENAI_API_KEY;
+delete process.env.TICKETMASTER_API_KEY;
+
+const { POST } = await import("../src/app/api/research/route.ts");
+const { setTransport } = await import("../src/server/intake-url.ts");
+const { parseMoshtixUrl } = await import("../src/customer/studio/research/moshtix.ts");
+
+const fixture = (name) => readFileSync(new URL(`../fixtures/research/moshtix/${name}`, import.meta.url), "utf8");
+const request = (url) =>
+  new Request("http://localhost/api/research", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ url }),
+  });
+
+const oldFetch = globalThis.fetch;
+let pageCalls;
+
+beforeEach(() => {
+  pageCalls = [];
+  process.env.TICKETSTUB_RUNTIME_MODE = "live";
+  setTransport(async (u) => {
+    pageCalls.push(u.href);
+    throw new Error("Unexpected page request");
+  });
+  globalThis.fetch = async (u) => {
+    assert.match(String(u), /^https:\/\/(?:customer-)?geocoding-api\.open-meteo\.com\//);
+    return Response.json({ results: [] });
+  };
+});
+
+afterEach(() => {
+  globalThis.fetch = oldFetch;
+  setTransport();
+});
+
+test("recognizes AU and NZ Moshtix event URLs and refuses home, search, news, and lookalikes", () => {
+  const au = parseMoshtixUrl("https://moshtix.com.au/v2/event/australian-folk-music-awards-2026/196961?autoredirect=true");
+  assert.equal(au?.kind, "event");
+  assert.equal(au.url, "https://www.moshtix.com.au/v2/event/australian-folk-music-awards-2026/196961");
+
+  const nz = parseMoshtixUrl("https://www.moshtix.co.nz/v2/event/auckland-folk-festival-2027/199233");
+  assert.equal(nz?.kind, "event");
+  assert.equal(nz.tld, "co.nz");
+
+  for (const path of ["/", "/v2/", "/v2/search?q=folk", "/v2/venue/123", "/v2/news/moshtix-join-the-ticketmaster-family/10456", "/v2/event/a/0"]) {
+    assert.equal(parseMoshtixUrl(`https://www.moshtix.com.au${path}`)?.kind, "not_event", path);
+  }
+  for (const url of [
+    "https://moshtix.com.au.evil.example/v2/event/a/1",
+    "https://notmoshtix.com.au/v2/event/a/1",
+    "https://moshtix.com/v2/event/a/1",
+  ]) {
+    assert.equal(parseMoshtixUrl(url), undefined, url);
+  }
+});
+
+test("sanitized live AU capture maps title, 2026-10-21, Brunswick Ballroom, Melbourne with source Moshtix", async () => {
+  setTransport(async () => new Response(fixture("au-folk-awards.html")));
+  const res = await POST(request("https://www.moshtix.com.au/v2/event/australian-folk-music-awards-2026/196961"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.title, "AUSTRALIAN FOLK MUSIC AWARDS 2026");
+  assert.equal(event.dateISO, "2026-10-21");
+  assert.equal(event.venue, "Brunswick Ballroom");
+  assert.equal(event.city, "Melbourne");
+  assert.ok(event.facts.filter((f) => f.id !== "weather").every((f) => f.source === "Moshtix" && f.provenance === "live"));
+});
+
+test("multi-node fixture selects the node matching requested event ID even when not first", async () => {
+  setTransport(async () => new Response(fixture("multi-node-reordered.synthetic.html")));
+  const res = await POST(request("https://www.moshtix.com.au/v2/event/australian-folk-music-awards-2026/196961"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.title, "AUSTRALIAN FOLK MUSIC AWARDS 2026");
+  assert.equal(event.dateISO, "2026-10-21");
+  assert.equal(event.venue, "Brunswick Ballroom");
+  assert.equal(event.city, "Melbourne");
+});
+
+test("sanitized live NZ Festival capture parses with source Moshtix and New Zealand country", async () => {
+  setTransport(async () => new Response(fixture("nz-auckland-folk.html")));
+  const res = await POST(request("https://www.moshtix.co.nz/v2/event/auckland-folk-festival-2027/199233"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.type, "concert");
+  assert.equal(event.title, "Auckland Folk Festival 2027");
+  assert.equal(event.dateISO, "2027-01-29");
+  assert.equal(event.venue, "Kumeu Showgrounds");
+  assert.equal(event.city, "Kumeu");
+  assert.equal(event.facts.find((f) => f.id === "country")?.value, "New Zealand");
+});
+
+test("Moshtix home page is refused without fetching and never yields a stub", async () => {
+  const res = await POST(request("https://www.moshtix.com.au/v2/"));
+  assert.equal(res.status, 422);
+  assert.equal((await res.json()).error.code, "unsupported_url");
+  assert.equal(pageCalls.length, 0);
+});

@@ -322,8 +322,18 @@ export async function fetchPublic(start: string | URL, init: RequestInit = {}, d
   }
 }
 
+export class PageTooLargeError extends Error {
+  constructor(readonly limitBytes: number) {
+    super(`Event page exceeded ${limitBytes} bytes.`);
+  }
+}
+
 /** Reads at most `max` bytes of text, so a huge body cannot be pulled into memory first. */
-export async function readCapped(res: Response, max: number = INTAKE_LIMITS.pageBytes): Promise<string> {
+export async function readCapped(
+  res: Response,
+  max: number = INTAKE_LIMITS.pageBytes,
+  opts: { throwOnExceed?: boolean } = {},
+): Promise<string> {
   if (!res.body) return "";
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -334,7 +344,15 @@ export async function readCapped(res: Response, max: number = INTAKE_LIMITS.page
     chunks.push(value);
     total += value.byteLength;
   }
+  let exceeded = total > max;
+  if (!exceeded && opts.throwOnExceed && total === max) {
+    const extra = await reader.read();
+    if (!extra.done && extra.value && extra.value.byteLength > 0) exceeded = true;
+  }
   await reader.cancel().catch(() => undefined);
+  if (exceeded && opts.throwOnExceed) {
+    throw new PageTooLargeError(max);
+  }
   const bytes = new Uint8Array(Math.min(total, max));
   let at = 0;
   for (const c of chunks) {

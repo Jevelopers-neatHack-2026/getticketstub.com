@@ -11,6 +11,8 @@ export interface RestrictedProviderSpec {
   shortCircuit?: boolean;
   /** When set, matching URLs short-circuit before fetching and non-matching URLs are refused. */
   eventMatch?: (url: URL) => boolean;
+  /** True when registered only for `access_restricted` provider attribution on an open schema.org adapter. */
+  attributionOnly?: boolean;
   nonEventMessage?: string | ((url: URL) => string);
   restrictedMessage?: string;
 }
@@ -310,6 +312,14 @@ export const PROVIDERS: readonly RestrictedProviderSpec[] = [
     nonEventMessage: "Use a FrontGate Tickets event or festival storefront link, not a listing or service page.",
     restrictedMessage: "We couldn't find this FrontGate Tickets event automatically. Enter the event details to make your stub.",
   },
+  { id: "fienta", label: "Fienta", hosts: ["fienta.com", "www.fienta.com"], subdomains: false, attributionOnly: true },
+  { id: "puntoticket", label: "Punto Ticket", hosts: ["puntoticket.com", "www.puntoticket.com"], subdomains: false, attributionOnly: true },
+  { id: "ticketbud", label: "Ticketbud", hosts: ["ticketbud.com"], subdomains: true, attributionOnly: true },
+  { id: "eventbee", label: "Eventbee", hosts: ["eventbee.com", "www.eventbee.com"], subdomains: false, attributionOnly: true },
+  { id: "moshtix", label: "Moshtix", hosts: ["moshtix.com.au", "www.moshtix.com.au", "moshtix.co.nz", "www.moshtix.co.nz"], subdomains: false, attributionOnly: true },
+  { id: "nolworld", label: "NOL World", hosts: ["world.nol.com"], subdomains: false, attributionOnly: true },
+  { id: "eplus", label: "eplus", hosts: ["eplus.jp", "www.eplus.jp"], subdomains: false, attributionOnly: true },
+  { id: "thaiticketmajor", label: "ThaiTicketMajor", hosts: ["thaiticketmajor.com", "www.thaiticketmajor.com", "booking.thaiticketmajor.com"], subdomains: false, attributionOnly: true },
 ];
 
 export type { ProviderId };

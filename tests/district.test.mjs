@@ -1,0 +1,162 @@
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, test } from "node:test";
+import { registerHooks } from "node:module";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import ts from "typescript";
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "next/server") return nextResolve("next/server.js", context);
+    if (specifier === "server-only") return { url: "data:text/javascript,export{}", shortCircuit: true };
+    if (specifier.startsWith("@/")) {
+      const base = fileURLToPath(new URL(`../src/${specifier.slice(2)}`, import.meta.url));
+      for (const candidate of [`${base}.ts`, `${base}/index.ts`, `${base}.mjs`, base]) {
+        if (existsSync(candidate)) return { url: pathToFileURL(candidate).href, shortCircuit: true };
+      }
+    }
+    if (specifier.startsWith(".") && context.parentURL) {
+      for (const suffix of [".ts", "/index.ts", ""]) {
+        const url = new URL(`${specifier}${suffix}`, context.parentURL);
+        if (existsSync(fileURLToPath(url))) return { url: url.href, shortCircuit: true };
+      }
+    }
+    return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (url.endsWith(".ts")) {
+      return {
+        format: "module",
+        shortCircuit: true,
+        source: ts.transpileModule(readFileSync(fileURLToPath(url), "utf8"), {
+          compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+        }).outputText,
+      };
+    }
+    return nextLoad(url, context);
+  },
+});
+
+const scratch = mkdtempSync(join(tmpdir(), "ticketstub-district-"));
+process.env.TICKETSTUB_DB = join(scratch, "test.sqlite");
+process.env.TICKETSTUB_FILES = join(scratch, "files");
+process.env.TICKETSTUB_RUNTIME_MODE = "live";
+delete process.env.ANTHROPIC_API_KEY;
+delete process.env.OPENAI_API_KEY;
+delete process.env.TICKETMASTER_API_KEY;
+
+const { parseDistrictUrl } = await import("../src/customer/studio/research/district.ts");
+const { parseBatchPaste } = await import("../src/customer/start/make.ts");
+const { POST } = await import("../src/app/api/research/route.ts");
+const { setTransport } = await import("../src/server/intake-url.ts");
+
+const fixture = (name) => readFileSync(new URL(`../fixtures/research/district/${name}`, import.meta.url), "utf8");
+const request = (url) =>
+  new Request("http://localhost/api/research", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ url }),
+  });
+
+const oldFetch = globalThis.fetch;
+let pageCalls;
+
+beforeEach(() => {
+  pageCalls = [];
+  process.env.TICKETSTUB_RUNTIME_MODE = "live";
+  setTransport(async (url) => {
+    pageCalls.push(url.href);
+    throw new Error("Unexpected page request");
+  });
+  globalThis.fetch = async (url) => {
+    assert.match(String(url), /^https:\/\/(?:customer-)?geocoding-api\.open-meteo\.com\//);
+    return Response.json({ results: [] });
+  };
+});
+
+afterEach(() => {
+  globalThis.fetch = oldFetch;
+  setTransport();
+});
+
+test("recognizes District -buy-tickets URLs on .in and .ae and refuses home/listings/categories/venue-guide/movies/dining", () => {
+  const inEv = parseDistrictUrl("https://district.in/events/shreya-ghoshal-the-unstoppable-india-tour-delhi-buy-tickets?ref=app");
+  assert.equal(inEv?.kind, "event");
+  assert.equal(inEv.url, "https://www.district.in/events/shreya-ghoshal-the-unstoppable-india-tour-delhi-buy-tickets");
+
+  const aeEv = parseDistrictUrl("https://www.district.ae/events/al-rafaelo-live-at-troy-dubai-buy-tickets");
+  assert.equal(aeEv?.kind, "event");
+  assert.equal(aeEv.region, "ae");
+
+  for (const nonEvent of [
+    "https://www.district.in/",
+    "https://www.district.ae/events/",
+    "https://www.district.in/events/comedy",
+    "https://www.district.in/events/indira-gandhi-arena/venue-guide",
+    "https://www.district.in/movies/some-film-tickets",
+    "https://www.district.in/dining/restaurant-name",
+  ]) {
+    assert.equal(parseDistrictUrl(nonEvent)?.kind, "not_event", nonEvent);
+  }
+  assert.equal(parseDistrictUrl("https://district.evil.example/events/show-buy-tickets"), undefined);
+});
+
+test("deduplicates bare and www district.in links in bulk paste (#141)", () => {
+  const pasted = parseBatchPaste([
+    "https://district.in/events/shreya-ghoshal-the-unstoppable-india-tour-delhi-buy-tickets",
+    "https://www.district.in/events/shreya-ghoshal-the-unstoppable-india-tour-delhi-buy-tickets?src=web",
+  ].join("\n"));
+  assert.equal(pasted.validCount, 1);
+  assert.equal(pasted.duplicateCount, 1);
+});
+
+test("maps India and UAE 2026-12-24 captures plus late-night GST local date crossing, stripping '| City' suffix", async () => {
+  setTransport(async () => new Response(fixture("shreya-ghoshal.capture.html"), { status: 200 }));
+  const inRes = await POST(request("https://www.district.in/events/shreya-ghoshal-the-unstoppable-india-tour-delhi-buy-tickets"));
+  assert.equal(inRes.status, 200);
+  const shreya = await inRes.json();
+  assert.equal(shreya.title, "Shreya Ghoshal - The Unstoppable India Tour");
+  assert.equal(shreya.dateISO, "2027-02-14");
+  assert.equal(shreya.venue, "Indira Gandhi Arena");
+  assert.equal(shreya.city, "New Delhi");
+  assert.equal(shreya.facts.find((f) => f.id === "date")?.source, "District");
+
+  setTransport(async () => new Response(fixture("al-rafaelo-dubai.capture.html"), { status: 200 }));
+  const aeRes = await POST(request("https://www.district.ae/events/al-rafaelo-live-at-troy-dubai-buy-tickets"));
+  assert.equal(aeRes.status, 200);
+  const dubai = await aeRes.json();
+  assert.equal(dubai.title, "Al Rafaelo - Live at Troy Dubai");
+  assert.equal(dubai.dateISO, "2026-10-17");
+  assert.equal(dubai.venue, "TROY Dubai");
+  assert.equal(dubai.city, "Dubai");
+
+  setTransport(async () => new Response(fixture("late-night-gst.synthetic.html"), { status: 200 }));
+  const gstRes = await POST(request("https://www.district.ae/events/late-set-dubai-buy-tickets"));
+  assert.equal(gstRes.status, 200);
+  const late = await gstRes.json();
+  assert.equal(late.dateISO, "2026-11-02", "21:30Z is 01:30 GST next morning");
+});
+
+test("refuses movies/dining/listings pre-fetch, rejects non-event HTML, and returns 404 not_found on missing event", async () => {
+  for (const blocked of [
+    "https://www.district.in/movies/some-movie",
+    "https://www.district.in/dining/some-bistro",
+    "https://www.district.ae/events/",
+  ]) {
+    const res = await POST(request(blocked));
+    assert.equal(res.status, 422, blocked);
+  }
+  assert.deepEqual(pageCalls, []);
+
+  setTransport(async () => new Response(fixture("events-listing.capture-shape.html"), { status: 200 }));
+  const listingRes = await POST(request("https://www.district.ae/events/listing-only-buy-tickets"));
+  assert.equal(listingRes.status, 422);
+
+  setTransport(async () => new Response("Not Found", { status: 404 }));
+  const res404 = await POST(request("https://www.district.ae/events/missing-show-buy-tickets"));
+  assert.equal(res404.status, 404);
+  const body404 = await res404.json();
+  assert.equal(body404.error.code, "not_found");
+});

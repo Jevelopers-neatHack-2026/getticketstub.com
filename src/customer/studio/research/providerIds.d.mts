@@ -21,6 +21,14 @@ export declare const RESTRICTED_PROVIDER_IDS: readonly [
   "kktix",
   "universe",
   "frontgate",
+  "fienta",
+  "puntoticket",
+  "ticketbud",
+  "eventbee",
+  "moshtix",
+  "nolworld",
+  "eplus",
+  "thaiticketmajor",
 ];
 
 export type RestrictedProviderId = (typeof RESTRICTED_PROVIDER_IDS)[number];

@@ -2,12 +2,52 @@ import type { EventData } from "../../types";
 import { findJsonLdEvents } from "../jsonLd";
 import { parseShowpassUrl, showpassEvent } from "../showpass";
 import { parseTicketinoUrl, ticketinoEvent } from "../ticketino";
+import { lumaEvent, parseLumaUrl } from "../luma";
+import { eventbriteEvent, parseEventbriteUrl } from "../eventbrite";
+import { diceEvent, parseDiceUrl } from "../dice";
+import { meetupEvent, parseMeetupUrl } from "../meetup";
+import { poshEvent, parsePoshUrl } from "../posh";
+import { PARTIFUL_PRIVATE_MESSAGE, partifulEvent, parsePartifulUrl } from "../partiful";
+import { ticketTailorEvent, parseTicketTailorUrl } from "../tickettailor";
+import { humanitixEvent, parseHumanitixUrl } from "../humanitix";
+import { titoEvent, parseTitoUrl } from "../tito";
+import { BANDSINTOWN_BLOCKED_MESSAGE, bandsintownEvent, parseBandsintownUrl } from "../bandsintown";
+import { songkickEvent, parseSongkickUrl } from "../songkick";
+import { feverEvent, parseFeverUrl } from "../fever";
+import { TICKETLEAP_404_MESSAGE, TICKETLEAP_JS_ONLY_MESSAGE, ticketLeapEvent, parseTicketLeapUrl } from "../ticketleap";
+import { leapEvent, parseLeapUrl } from "../leap";
+import { fatsomaEvent, parseFatsomaUrl } from "../fatsoma";
+import { weezeventEvent, parseWeezeventUrl } from "../weezevent";
+import { districtEvent, parseDistrictUrl } from "../district";
+import { fientaEvent, parseFientaUrl } from "../fienta";
+import { parsePuntoticketUrl, puntoticketEvent } from "../puntoticket";
+import { parseTicketbudUrl, ticketbudEvent } from "../ticketbud";
+import { eventbeeEvent, parseEventbeeUrl } from "../eventbee";
+import { moshtixEvent, parseMoshtixUrl } from "../moshtix";
+import { nolworldEvent, parseNolWorldUrl } from "../nolworld";
+import { eplusEvent, parseEplusUrl } from "../eplus";
+import { parseThaiTicketMajorUrl, thaiticketmajorEvent } from "../thaiticketmajor";
+
+export type AdapterExtractResult =
+  | { kind: "ok"; event: EventData; dateConfidence?: number }
+  | { kind: "not_event"; message: string }
+  | { kind: "private_manual"; message: string }
+  | { kind: "fallback_title" }
+  | undefined;
 
 export interface MatchedEventAdapter {
   id: string;
   url: string;
+  sourceName: string;
+  privateOn404Message?: string;
+  notFoundMessage?: string;
+  failOnOversize?: boolean;
+  fallbackTitle?: string;
+  fallbackMessage?: string;
   destinationAllowed?: (url: URL) => boolean;
-  extract: (html: string, url: string) => EventData | undefined;
+  /** Optional custom refusal when an internal redirect lands on a non-event page for the same provider. */
+  redirectNotEventMessage?: (url: URL) => string | undefined;
+  extract: (html: string, url: string) => AdapterExtractResult;
 }
 
 export type AdapterMatch =
@@ -35,11 +75,15 @@ const ticketinoAdapter: ResearchAdapter = {
       adapter: {
         id: "ticketino",
         url: parsed.url,
+        sourceName: "TICKETINO",
         destinationAllowed: (destination) => {
           const next = parseTicketinoUrl(destination);
           return next?.kind === "event" && next.id === parsed.id;
         },
-        extract: (html) => ticketinoEvent(findJsonLdEvents(html), parsed),
+        extract: (html) => {
+          const event = ticketinoEvent(findJsonLdEvents(html), parsed);
+          return event ? { kind: "ok", event } : undefined;
+        },
       },
     };
   },
@@ -61,17 +105,737 @@ const showpassAdapter: ResearchAdapter = {
       adapter: {
         id: "showpass",
         url: parsed.url,
+        sourceName: "Showpass",
         destinationAllowed: (destination) => {
           const next = parseShowpassUrl(destination);
           return next?.kind === "event" && next.canonicalId === parsed.canonicalId;
         },
-        extract: (html) => showpassEvent(html, parsed),
+        extract: (html) => {
+          const event = showpassEvent(html, parsed);
+          return event ? { kind: "ok", event } : undefined;
+        },
       },
     };
   },
 };
 
-export const RESEARCH_ADAPTERS: readonly ResearchAdapter[] = [ticketinoAdapter, showpassAdapter];
+const lumaAdapter: ResearchAdapter = {
+  id: "luma",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseLumaUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") {
+      return { kind: "not_event", message: parsed.message };
+    }
+    return {
+      kind: "event",
+      adapter: {
+        id: "luma",
+        url: parsed.url,
+        sourceName: "Luma",
+        destinationAllowed: (destination) => {
+          const next = parseLumaUrl(destination);
+          return next?.kind === "event";
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseLumaUrl(destination);
+          return next && next.kind !== "event" ? next.message : undefined;
+        },
+        extract: (html) => lumaEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const eventbriteAdapter: ResearchAdapter = {
+  id: "eventbrite",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseEventbriteUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") {
+      return { kind: "not_event", message: parsed.message };
+    }
+    return {
+      kind: "event",
+      adapter: {
+        id: "eventbrite",
+        url: parsed.url,
+        sourceName: "Eventbrite",
+        destinationAllowed: (destination) => {
+          const next = parseEventbriteUrl(destination);
+          return next?.kind === "event" && next.id === parsed.id;
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseEventbriteUrl(destination);
+          return next && next.kind !== "event" ? next.message : undefined;
+        },
+        extract: (html) => eventbriteEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const diceAdapter: ResearchAdapter = {
+  id: "dice",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseDiceUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") {
+      return { kind: "not_event", message: parsed.message };
+    }
+    return {
+      kind: "event",
+      adapter: {
+        id: "dice",
+        url: parsed.url,
+        sourceName: "DICE",
+        destinationAllowed: (destination) => {
+          const next = parseDiceUrl(destination);
+          return next?.kind === "event";
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseDiceUrl(destination);
+          return next && next.kind !== "event" ? next.message : undefined;
+        },
+        extract: (html) => diceEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const meetupAdapter: ResearchAdapter = {
+  id: "meetup",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseMeetupUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") {
+      return { kind: "not_event", message: parsed.message };
+    }
+    return {
+      kind: "event",
+      adapter: {
+        id: "meetup",
+        url: parsed.url,
+        sourceName: "Meetup",
+        destinationAllowed: (destination) => {
+          const next = parseMeetupUrl(destination);
+          return next?.kind === "event" && next.id === parsed.id;
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseMeetupUrl(destination);
+          return next && next.kind !== "event" ? next.message : undefined;
+        },
+        extract: (html) => meetupEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const poshAdapter: ResearchAdapter = {
+  id: "posh",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parsePoshUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") {
+      return { kind: "not_event", message: parsed.message };
+    }
+    return {
+      kind: "event",
+      adapter: {
+        id: "posh",
+        url: parsed.url,
+        sourceName: "Posh",
+        destinationAllowed: (destination) => {
+          const next = parsePoshUrl(destination);
+          return next?.kind === "event";
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parsePoshUrl(destination);
+          return next && next.kind !== "event" ? next.message : undefined;
+        },
+        extract: (html) => poshEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const partifulAdapter: ResearchAdapter = {
+  id: "partiful",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parsePartifulUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") {
+      return { kind: "not_event", message: parsed.message };
+    }
+    return {
+      kind: "event",
+      adapter: {
+        id: "partiful",
+        url: parsed.url,
+        sourceName: "Partiful",
+        privateOn404Message: PARTIFUL_PRIVATE_MESSAGE,
+        destinationAllowed: (destination) => {
+          const next = parsePartifulUrl(destination);
+          return next?.kind === "event" && next.id === parsed.id;
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parsePartifulUrl(destination);
+          return next && next.kind !== "event" ? next.message : undefined;
+        },
+        extract: (html) => partifulEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const ticketTailorAdapter: ResearchAdapter = {
+  id: "tickettailor",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseTicketTailorUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") {
+      return { kind: "not_event", message: parsed.message };
+    }
+    return {
+      kind: "event",
+      adapter: {
+        id: "tickettailor",
+        url: parsed.url,
+        sourceName: "Ticket Tailor",
+        destinationAllowed: (destination) => {
+          const next = parseTicketTailorUrl(destination);
+          return next?.kind === "event" && next.id === parsed.id;
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseTicketTailorUrl(destination);
+          return next && next.kind !== "event" ? next.message : undefined;
+        },
+        extract: (html) => ticketTailorEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const humanitixAdapter: ResearchAdapter = {
+  id: "humanitix",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseHumanitixUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") {
+      return { kind: "not_event", message: parsed.message };
+    }
+    return {
+      kind: "event",
+      adapter: {
+        id: "humanitix",
+        url: parsed.url,
+        sourceName: "Humanitix",
+        destinationAllowed: (destination) => {
+          const next = parseHumanitixUrl(destination);
+          return next?.kind === "event" && next.slug.toLowerCase() === parsed.slug.toLowerCase();
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseHumanitixUrl(destination);
+          return next && next.kind !== "event" ? next.message : undefined;
+        },
+        extract: (html) => humanitixEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const titoAdapter: ResearchAdapter = {
+  id: "tito",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseTitoUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") {
+      return { kind: "not_event", message: parsed.message };
+    }
+    return {
+      kind: "event",
+      adapter: {
+        id: "tito",
+        url: parsed.url,
+        sourceName: "Tito",
+        destinationAllowed: (destination) => {
+          const next = parseTitoUrl(destination);
+          return next?.kind === "event" && next.canonicalId === parsed.canonicalId;
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseTitoUrl(destination);
+          return next && next.kind !== "event" ? next.message : undefined;
+        },
+        extract: (html) => titoEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const bandsintownAdapter: ResearchAdapter = {
+  id: "bandsintown",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseBandsintownUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") {
+      return { kind: "not_event", message: parsed.message };
+    }
+    return {
+      kind: "event",
+      adapter: {
+        id: "bandsintown",
+        url: parsed.url,
+        sourceName: "Bandsintown",
+        fallbackTitle: parsed.fallbackTitle || undefined,
+        fallbackMessage: BANDSINTOWN_BLOCKED_MESSAGE,
+        destinationAllowed: (destination) => {
+          const next = parseBandsintownUrl(destination);
+          return next?.kind === "event" && (next.id === parsed.id || destination.pathname.toLowerCase().startsWith("/z/"));
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseBandsintownUrl(destination);
+          return next && next.kind !== "event" ? next.message : undefined;
+        },
+        extract: (html) => bandsintownEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const songkickAdapter: ResearchAdapter = {
+  id: "songkick",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseSongkickUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") {
+      return { kind: "not_event", message: parsed.message };
+    }
+    return {
+      kind: "event",
+      adapter: {
+        id: "songkick",
+        url: parsed.url,
+        sourceName: "Songkick",
+        destinationAllowed: (destination) => {
+          const next = parseSongkickUrl(destination);
+          return next?.kind === "event" && next.canonicalId === parsed.canonicalId;
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseSongkickUrl(destination);
+          return next && next.kind !== "event" ? next.message : undefined;
+        },
+        extract: (html) => songkickEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const feverAdapter: ResearchAdapter = {
+  id: "fever",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseFeverUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") {
+      return { kind: "not_event", message: parsed.message };
+    }
+    return {
+      kind: "event",
+      adapter: {
+        id: "fever",
+        url: parsed.url,
+        sourceName: "Fever",
+        failOnOversize: true,
+        destinationAllowed: (destination) => {
+          const next = parseFeverUrl(destination);
+          return next?.kind === "event" && next.id.toLowerCase() === parsed.id.toLowerCase();
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseFeverUrl(destination);
+          return next && next.kind !== "event" ? next.message : undefined;
+        },
+        extract: (html) => feverEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const ticketLeapAdapter: ResearchAdapter = {
+  id: "ticketleap",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseTicketLeapUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") {
+      return { kind: "not_event", message: parsed.message };
+    }
+    return {
+      kind: "event",
+      adapter: {
+        id: "ticketleap",
+        url: parsed.url,
+        sourceName: "TicketLeap",
+        notFoundMessage: TICKETLEAP_404_MESSAGE,
+        fallbackTitle: parsed.fallbackTitle || undefined,
+        fallbackMessage: TICKETLEAP_JS_ONLY_MESSAGE,
+        // Allow 301 `/tickets/{missing}` -> `/events/{missing}` -> 404 on the buyer hosts so missing listings report 404 not_found.
+        destinationAllowed: (destination) => {
+          const host = destination.hostname.toLowerCase();
+          return host === "events.ticketleap.com" || host === "www.ticketleap.events";
+        },
+        extract: (html) => ticketLeapEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const leapAdapter: ResearchAdapter = {
+  id: "leap",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseLeapUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") {
+      return { kind: "not_event", message: parsed.message };
+    }
+    return {
+      kind: "event",
+      adapter: {
+        id: "leap",
+        url: parsed.url,
+        sourceName: "Leap Events",
+        destinationAllowed: (destination) => {
+          const next = parseLeapUrl(destination);
+          return next?.kind === "event" && next.slug.toLowerCase() === parsed.slug.toLowerCase();
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseLeapUrl(destination);
+          return next && next.kind !== "event" ? next.message : undefined;
+        },
+        extract: (html) => leapEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const fatsomaAdapter: ResearchAdapter = {
+  id: "fatsoma",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseFatsomaUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") {
+      return { kind: "not_event", message: parsed.message };
+    }
+    return {
+      kind: "event",
+      adapter: {
+        id: "fatsoma",
+        url: parsed.url,
+        sourceName: "Fatsoma",
+        destinationAllowed: (destination) => {
+          const next = parseFatsomaUrl(destination);
+          return next?.kind === "event" && next.code === parsed.code;
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseFatsomaUrl(destination);
+          return next && next.kind !== "event" ? next.message : undefined;
+        },
+        extract: (html) => fatsomaEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const weezeventAdapter: ResearchAdapter = {
+  id: "weezevent",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseWeezeventUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") {
+      return { kind: "not_event", message: parsed.message };
+    }
+    return {
+      kind: "event",
+      adapter: {
+        id: "weezevent",
+        url: parsed.url,
+        sourceName: "Weezevent",
+        destinationAllowed: (destination) => {
+          const next = parseWeezeventUrl(destination);
+          return next?.kind === "event" && next.canonicalId === parsed.canonicalId;
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseWeezeventUrl(destination);
+          return next && next.kind !== "event" ? next.message : undefined;
+        },
+        extract: (html) => weezeventEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const districtAdapter: ResearchAdapter = {
+  id: "district",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseDistrictUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") {
+      return { kind: "not_event", message: parsed.message };
+    }
+    return {
+      kind: "event",
+      adapter: {
+        id: "district",
+        url: parsed.url,
+        sourceName: "District",
+        destinationAllowed: (destination) => {
+          const next = parseDistrictUrl(destination);
+          return next?.kind === "event" && next.canonicalId === parsed.canonicalId;
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseDistrictUrl(destination);
+          return next && next.kind !== "event" ? next.message : undefined;
+        },
+        extract: (html) => districtEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const fientaAdapter: ResearchAdapter = {
+  id: "fienta",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseFientaUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind === "not_event") return parsed;
+    return {
+      kind: "event",
+      adapter: {
+        id: "fienta",
+        url: parsed.url,
+        sourceName: "Fienta",
+        destinationAllowed: (destination) => {
+          const next = parseFientaUrl(destination);
+          return next?.kind === "event";
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseFientaUrl(destination);
+          return next?.kind === "not_event" ? next.message : undefined;
+        },
+        extract: (html) => fientaEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const puntoticketAdapter: ResearchAdapter = {
+  id: "puntoticket",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parsePuntoticketUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind === "not_event") return parsed;
+    return {
+      kind: "event",
+      adapter: {
+        id: "puntoticket",
+        url: parsed.url,
+        sourceName: "Punto Ticket",
+        destinationAllowed: (destination) => {
+          const next = parsePuntoticketUrl(destination);
+          return next?.kind === "event";
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parsePuntoticketUrl(destination);
+          return next?.kind === "not_event" ? next.message : undefined;
+        },
+        extract: (html) => puntoticketEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const ticketbudAdapter: ResearchAdapter = {
+  id: "ticketbud",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseTicketbudUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind === "not_event") return parsed;
+    return {
+      kind: "event",
+      adapter: {
+        id: "ticketbud",
+        url: parsed.url,
+        sourceName: "Ticketbud",
+        destinationAllowed: (destination) => {
+          const next = parseTicketbudUrl(destination);
+          return next?.kind === "event";
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseTicketbudUrl(destination);
+          return next?.kind === "not_event" ? next.message : undefined;
+        },
+        extract: (html) => ticketbudEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const eventbeeAdapter: ResearchAdapter = {
+  id: "eventbee",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseEventbeeUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind === "not_event") return parsed;
+    return {
+      kind: "event",
+      adapter: {
+        id: "eventbee",
+        url: parsed.url,
+        sourceName: "Eventbee",
+        destinationAllowed: (destination) => {
+          const next = parseEventbeeUrl(destination);
+          return next?.kind === "event" && next.eid === parsed.eid;
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseEventbeeUrl(destination);
+          return next?.kind === "not_event" ? next.message : undefined;
+        },
+        extract: (html) => eventbeeEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const moshtixAdapter: ResearchAdapter = {
+  id: "moshtix",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseMoshtixUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind === "not_event") return parsed;
+    return {
+      kind: "event",
+      adapter: {
+        id: "moshtix",
+        url: parsed.url,
+        sourceName: "Moshtix",
+        destinationAllowed: (destination) => {
+          const next = parseMoshtixUrl(destination);
+          return next?.kind === "event" && next.id === parsed.id && next.tld === parsed.tld;
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseMoshtixUrl(destination);
+          return next?.kind === "not_event" ? next.message : undefined;
+        },
+        extract: (html) => moshtixEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const nolworldAdapter: ResearchAdapter = {
+  id: "nolworld",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseNolWorldUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind === "not_event") return parsed;
+    return {
+      kind: "event",
+      adapter: {
+        id: "nolworld",
+        url: parsed.url,
+        sourceName: "NOL World",
+        destinationAllowed: (destination) => {
+          const next = parseNolWorldUrl(destination);
+          return next?.kind === "event" && next.productId === parsed.productId;
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseNolWorldUrl(destination);
+          return next?.kind === "not_event" ? next.message : undefined;
+        },
+        extract: (html) => nolworldEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const eplusAdapter: ResearchAdapter = {
+  id: "eplus",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseEplusUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind === "not_event") return parsed;
+    return {
+      kind: "event",
+      adapter: {
+        id: "eplus",
+        url: parsed.url,
+        sourceName: "eplus",
+        destinationAllowed: (destination) => {
+          const next = parseEplusUrl(destination);
+          return next?.kind === "event" && next.code === parsed.code;
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseEplusUrl(destination);
+          return next?.kind === "not_event" ? next.message : undefined;
+        },
+        extract: (html) => eplusEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const thaiticketmajorAdapter: ResearchAdapter = {
+  id: "thaiticketmajor",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseThaiTicketMajorUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind === "not_event") return parsed;
+    return {
+      kind: "event",
+      adapter: {
+        id: "thaiticketmajor",
+        url: parsed.url,
+        sourceName: "ThaiTicketMajor",
+        destinationAllowed: (destination) => {
+          const next = parseThaiTicketMajorUrl(destination);
+          return next?.kind === "event" && next.slug.toLowerCase() === parsed.slug.toLowerCase();
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseThaiTicketMajorUrl(destination);
+          return next?.kind === "not_event" ? next.message : undefined;
+        },
+        extract: (html) => thaiticketmajorEvent(html, parsed),
+      },
+    };
+  },
+};
+
+export const RESEARCH_ADAPTERS: readonly ResearchAdapter[] = [
+  ticketinoAdapter,
+  showpassAdapter,
+  lumaAdapter,
+  eventbriteAdapter,
+  diceAdapter,
+  meetupAdapter,
+  poshAdapter,
+  partifulAdapter,
+  ticketTailorAdapter,
+  humanitixAdapter,
+  titoAdapter,
+  bandsintownAdapter,
+  songkickAdapter,
+  feverAdapter,
+  ticketLeapAdapter,
+  leapAdapter,
+  fatsomaAdapter,
+  weezeventAdapter,
+  districtAdapter,
+  fientaAdapter,
+  puntoticketAdapter,
+  ticketbudAdapter,
+  eventbeeAdapter,
+  moshtixAdapter,
+  nolworldAdapter,
+  eplusAdapter,
+  thaiticketmajorAdapter,
+];
 
 /** Match the first dedicated platform adapter for a public URL, if any. */
 export function matchResearchAdapter(url: URL): AdapterMatch | undefined {

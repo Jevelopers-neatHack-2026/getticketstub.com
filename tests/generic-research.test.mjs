@@ -179,6 +179,16 @@ for (const [file, url, expected] of [
   ["fever.synthetic.html", "https://feverup.com/m/123456", { title: "Candlelight: A Tribute to Coldplay", dateISO: "2026-11-14", venue: "St. Ann & the Holy Trinity Church", city: "Brooklyn" }],
   ["vividseats.synthetic.html", "https://www.vividseats.com/arsenal-tickets/production/12345", { title: "Arsenal vs Chelsea", dateISO: "2026-11-22", venue: "Emirates Stadium", city: "London" }],
   ["songkick.synthetic.html", "https://www.songkick.com/concerts/12345-fontaines-dc", { title: "Fontaines D.C.", dateISO: "2026-11-23", venue: "Alexandra Palace", city: "London" }],
+  ["../fatsoma/manchester-halloween.capture.html", "https://www.fatsoma.com/e/7724m810/project-halloween", { title: "PROJECT HALLOWEEN presents SEBS SOLD OUT Manchester's Biggest Halloween Event! 10,000 People!", dateISO: "2026-10-29", venue: "Mayfield Depot Home Of The Warehouse Project", city: "Manchester" }],
+  ["../district/shreya-ghoshal.capture.html", "https://www.district.in/events/shreya-ghoshal-the-unstoppable-india-tour-delhi-buy-tickets", { title: "Shreya Ghoshal - The Unstoppable India Tour", dateISO: "2027-02-14", venue: "Indira Gandhi Arena", city: "New Delhi" }],
+  ["../fienta/boston.synthetic.html", "https://fienta.com/boston-arimissioon", { title: "Health3-2-1 Business Mission to Boston", dateISO: "2026-10-18", venue: undefined, city: "Boston" }],
+  ["../puntoticket/santander-arena.synthetic.html", "https://www.puntoticket.com/the-gathering-2026", { title: "The Gathering en Santander Arena", dateISO: "2026-10-17", venue: "Santander Arena", city: "Santiago" }],
+  ["../ticketbud/milwaukee-krampusnacht.synthetic.html", "https://milwaukeekrampusnacht.ticketbud.com/milwaukee-krampusnacht-2026", { title: "Milwaukee Krampusnacht 2026", dateISO: "2026-12-05", venue: "Brewery District", city: "Milwaukee" }],
+  ["../eventbee/blood-bite.html", "https://www.eventbee.com/v/blood-bite-a-vampire-masquerade/event?eid=279423392", { title: "Blood & Bite: A Vampire Masquerade", dateISO: "2026-10-17", venue: "The Mothership", city: "Troy" }],
+  ["../moshtix/au-folk-awards.html", "https://www.moshtix.com.au/v2/event/australian-folk-music-awards-2026/196961", { title: "AUSTRALIAN FOLK MUSIC AWARDS 2026", dateISO: "2026-10-21", venue: "Brunswick Ballroom", city: "Melbourne" }],
+  ["../nolworld/plave-incheon.html", "https://world.nol.com/en/ticket/places/26000643/products/26008189", { title: "2026 PLAVE World Tour [KEEP IT MANIC] in Incheon", dateISO: "2026-09-12", venue: "Incheon Munhak Main Stadium", city: "Incheon" }],
+  ["../eplus/four-performances.synthetic.html", "https://eplus.jp/sf/detail/0228060001", { title: "米村でんじろう でんじろう先生のドキドキわくわくサイエンスショーPart2", dateISO: "2026-10-25", venue: "ザ･ヒロサワ･シティ会館 大ホール", city: "筑西市" }],
+  ["../thaiticketmajor/bigbang-bangkok.synthetic.html", "https://www.thaiticketmajor.com/concert/bigbang-2026-2027-world-tour-xx-cosmos-in-bangkok.html", { title: "BIGBANG 2026-2027 WORLD TOUR < XX : COSMOS > IN BANGKOK", dateISO: "2026-11-07", venue: "ราชมังคลากีฬาสถาน", city: "Bangkok" }],
 ]) test(`platform regression fixture ${file} parses offline`, async () => {
   setTransport(async () => new Response(fixture(file)));
   const res = await POST(request(url));

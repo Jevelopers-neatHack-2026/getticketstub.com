@@ -7,7 +7,7 @@ import type { EventData, EventType, Fact } from "@/customer/studio/types";
 import { uniqueFacts } from "@/customer/studio/facts/identity";
 import { isFrontGateHost, isFrontGateServiceHost, isFrontGateShortHost, isTicketWebHost, isTicketWebNonEvent, isUniverseHost, lookupTicketmaster, parseTicketmasterUrl, stripTrackingParams, type TicketmasterUrl, type TmLookupMiss, type TmLookupOk } from "@/customer/studio/research/ticketmaster";
 import { buildEventIntelligencePackage } from "@/customer/studio/research/ticketmasterPackage";
-import { BlockedDestinationError, fetchPublic, INTAKE_LIMITS, parseIntakeUrl, readCapped, UNSUPPORTED_FIELDS, type IntakeRejection } from "@/server/intake-url";
+import { BlockedDestinationError, fetchPublic, INTAKE_LIMITS, PageTooLargeError, parseIntakeUrl, readCapped, UNSUPPORTED_FIELDS, type IntakeRejection } from "@/server/intake-url";
 import { annotate, fetchFailure, observeRoute, providerObserver, recordParse, sourceTimer, type SourceName, type SourceOutcome } from "@/server/observability/measure";
 import { AccessRestrictedError, isAccessChallenge, isRestrictedEvent, isWaitingRoomHost, manualFallback, providerForUrl, restrictedMessageFor, restrictedNonEventRefusal } from "@/customer/studio/research/access";
 import { eventFromManual, readManualDetails } from "@/customer/studio/research/manual";
@@ -75,8 +75,28 @@ function searchFixtures(query: string): EventData[] {
 
 // ---------- Page fetch + parse ----------
 
-async function fetchPage(url: string, destinationAllowed?: (url: URL) => boolean): Promise<string> {
-  const restrictedHost = Boolean(providerForUrl(new URL(url)));
+class AdapterRedirectNotEventError extends Error {
+  constructor(message: string) {
+    super(message);
+  }
+}
+
+class AdapterHttpStatusError extends Error {
+  constructor(readonly status: number, readonly sourceName: string) {
+    super(`HTTP ${status}`);
+  }
+}
+
+async function fetchPage(url: string, adapter?: MatchedEventAdapter): Promise<string> {
+  const providerSpec = providerForUrl(new URL(url));
+  const restrictedHost = Boolean(providerSpec && !providerSpec.attributionOnly);
+  const destinationAllowed = adapter
+    ? (dest: URL) => {
+        const msg = adapter.redirectNotEventMessage?.(dest);
+        if (msg) throw new AdapterRedirectNotEventError(msg);
+        return adapter.destinationAllowed ? adapter.destinationAllowed(dest) : true;
+      }
+    : undefined;
   // Event sites sometimes reset a connection or return a transient 5xx. Retry once so a brief
   // upstream wobble does not turn into an unreadable-link response; timeouts, 4xx, and known blocked hosts stay final.
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -102,8 +122,8 @@ async function fetchPage(url: string, destinationAllowed?: (url: URL) => boolean
         throw new AccessRestrictedError();
       }
       const outcome = fetchFailure(error);
-      done(outcome);
-      if (error instanceof BlockedDestinationError) throw error; // a refused destination is never retried
+      done(error instanceof AdapterRedirectNotEventError ? "no_match" : outcome);
+      if (error instanceof AdapterRedirectNotEventError || error instanceof BlockedDestinationError) throw error; // a refused destination is never retried
       if (attempt === 0 && !restrictedHost && outcome === "network_error") continue;
       throw error;
     }
@@ -116,12 +136,17 @@ async function fetchPage(url: string, destinationAllowed?: (url: URL) => boolean
       done("http_error", res.status);
       await res.body?.cancel().catch(() => {});
       if (attempt === 0 && !restrictedHost) continue;
+      if (adapter) throw new AdapterHttpStatusError(res.status, adapter.sourceName);
       throw new Error(`HTTP ${res.status}`);
     }
     let text: string;
     try {
-      text = await readCapped(res, INTAKE_LIMITS.pageBytes);
+      text = await readCapped(res, INTAKE_LIMITS.pageBytes, { throwOnExceed: Boolean(adapter?.failOnOversize) });
     } catch (error) {
+      if (error instanceof PageTooLargeError) {
+        done("http_error", res.status);
+        throw error;
+      }
       done(fetchFailure(error));
       if (attempt === 0 && !restrictedHost && fetchFailure(error) === "network_error") continue;
       throw error;
@@ -132,6 +157,7 @@ async function fetchPage(url: string, destinationAllowed?: (url: URL) => boolean
     }
     if (!res.ok) {
       done("http_error", res.status);
+      if (adapter) throw new AdapterHttpStatusError(res.status, adapter.sourceName);
       throw new Error(`HTTP ${res.status}`);
     }
     done("ok", res.status);
@@ -218,14 +244,20 @@ function shortDate(iso: string): string {
 
 type ExtractResult =
   | { kind: "ok"; parser: "schema_org" | "title"; event: EventData; text: string; dateConfidence: number }
+  | { kind: "not_event"; message: string }
+  | { kind: "private_manual"; message: string }
   | { kind: "multi_event" }
   | undefined;
 
 function extract(html: string, url: string, adapter?: MatchedEventAdapter): ExtractResult {
   const text = pageText(html);
   if (adapter) {
-    const event = adapter.extract(html, url);
-    return event ? { kind: "ok", parser: "schema_org", event, text, dateConfidence: 0.9 } : undefined;
+    const res = adapter.extract(html, url);
+    if (!res) return undefined;
+    if (res.kind === "not_event") return { kind: "not_event", message: res.message };
+    if (res.kind === "private_manual") return { kind: "private_manual", message: res.message };
+    if (res.kind === "ok") return { kind: "ok", parser: "schema_org", event: res.event, text, dateConfidence: res.dateConfidence ?? 0.9 };
+    // "fallback_title": continue into the standard low-confidence title parser below.
   }
   const analysis = analyzeJsonLdEvents(html, url);
   if (analysis.kind === "multi_event") return { kind: "multi_event" };
@@ -461,11 +493,25 @@ async function resolveFrontGateShortLink(url: URL): Promise<URL | undefined> {
   }
 }
 
-async function restricted(req: Request, url: URL, opts: { tmMeta?: TicketmasterMeta; suggestedTitle?: string } = {}) {
-  const fallback = manualFallback(url, opts.suggestedTitle);
+function adapterFallback(url: URL, adapter?: MatchedEventAdapter, suggestedTitle?: string) {
+  const fallback = manualFallback(url, suggestedTitle);
+  if (!fallback.title && adapter?.fallbackTitle) fallback.title = adapter.fallbackTitle;
+  return fallback;
+}
+
+async function restricted(
+  req: Request,
+  url: URL,
+  opts: { tmMeta?: TicketmasterMeta; suggestedTitle?: string; adapter?: MatchedEventAdapter } = {},
+) {
+  const fallback = adapterFallback(url, opts.adapter, opts.suggestedTitle);
   annotate({ code: "access_restricted", provider: fallback.provider, fallback: "manual" });
   await recordEvent(req, "intake_rejected", { code: "access_restricted", provider: fallback.provider });
-  return errorJson(422, "access_restricted", restrictedMessageFor(fallback.provider), {
+  const message =
+    fallback.provider === "unknown" && opts.adapter?.fallbackMessage
+      ? opts.adapter.fallbackMessage
+      : restrictedMessageFor(fallback.provider);
+  return errorJson(422, "access_restricted", message, {
     fallback,
     ...(opts.tmMeta ? { ticketmaster: opts.tmMeta } : {}),
   });
@@ -650,8 +696,8 @@ export const POST = route(observeRoute("research", async (req: Request) => {
   }
   const withTm = <T extends object>(e: T): T | (T & { ticketmaster: TicketmasterMeta }) => (tmMeta ? { ...e, ticketmaster: tmMeta } : e);
 
-  // Demo keywords / known demo URLs return the fixture with its provenance as set.
-  const fixture = tmLink ? undefined : matchFixture(raw);
+  // Demo keywords / known demo URLs return the fixture unless a live platform adapter handles this URL.
+  const fixture = tmLink || (live && adapter) ? undefined : matchFixture(raw);
   if (fixture) {
     await recordEvent(req, "research_started", { source: "fixture", facts: fixture.facts.length });
     const e = clone(fixture);
@@ -697,8 +743,19 @@ export const POST = route(observeRoute("research", async (req: Request) => {
     await recordEvent(req, "research_started", { source: isTicketWebHost(url.hostname) ? "ticketweb" : "link" });
   }
   try {
-    const html = await fetchPage(url.toString(), adapter?.destinationAllowed);
+    const html = await fetchPage(url.toString(), adapter);
     const ex = extract(html, url.toString(), adapter);
+    if (ex?.kind === "not_event") {
+      recordParse({ parser: "none", facts: 0, date: false });
+      return intakeRefusal(req, 422, "unsupported_url", ex.message);
+    }
+    if (ex?.kind === "private_manual") {
+      recordParse({ parser: "none", facts: 0, date: false });
+      const fallback = adapterFallback(url, adapter);
+      annotate({ code: "access_restricted", provider: fallback.provider, fallback: "manual" });
+      await recordEvent(req, "intake_rejected", { code: "access_restricted", provider: fallback.provider });
+      return errorJson(422, "access_restricted", ex.message, { fallback });
+    }
     if (ex?.kind === "multi_event") {
       recordParse({ parser: "none", facts: 0, date: false });
       return intakeRefusal(req, 422, "unsupported_url", "This page lists several events. Open one and copy its link.");
@@ -722,31 +779,83 @@ export const POST = route(observeRoute("research", async (req: Request) => {
     if (!event.dateISO) {
       event.facts.push({ id: "date", label: "Date: pending", value: "pending", source: "event page", sourceUrl: url.toString(), confidence: 0.2, provenance: "pending" });
     }
+    const isOnlineOnly = event.facts.some((f) => f.id === "attendance" && f.value === "Online");
     const tasks: Promise<unknown>[] = [];
-    if (event.city && event.dateISO) {
-      tasks.push(
-        weatherFact(event.city, event.dateISO, ex.dateConfidence)
-          .then((f) => f && event.facts.push(f))
-          .catch(() => undefined),
-      );
-    } else {
-      event.facts.push({ id: "weather", label: "Weather: pending", value: "Needs a city and a date", source: "Open-Meteo", confidence: 0.2, provenance: "pending" });
+    if (!isOnlineOnly) {
+      if (event.city && event.dateISO) {
+        tasks.push(
+          weatherFact(event.city, event.dateISO, ex.dateConfidence)
+            .then((f) => f && event.facts.push(f))
+            .catch(() => undefined),
+        );
+      } else {
+        event.facts.push({ id: "weather", label: "Weather: pending", value: "Needs a city and a date", source: "Open-Meteo", confidence: 0.2, provenance: "pending" });
+      }
     }
     tasks.push(llmFacts(event, ex.text, url.toString(), req.signal).then((fs) => event.facts.push(...fs)));
     await Promise.all(tasks);
-    if (!event.facts.some((f) => f.id === "weather")) {
+    if (!isOnlineOnly && !event.facts.some((f) => f.id === "weather")) {
       event.facts.push({ id: "weather", label: "Weather: pending", value: "Weather lookup unavailable", source: "Open-Meteo", confidence: 0.2, provenance: "pending" });
     }
     annotate({ facts: event.facts.length });
     return NextResponse.json(withTm(event));
   } catch (error) {
-    if (error instanceof AccessRestrictedError) return restricted(req, url, { tmMeta });
+    if (error instanceof AdapterRedirectNotEventError) return intakeRefusal(req, 422, "unsupported_url", error.message);
+    if (error instanceof PageTooLargeError) {
+      const fallback = adapterFallback(url, adapter);
+      annotate({ code: "too_large", fallback: "manual" });
+      await recordEvent(req, "intake_rejected", { code: "too_large" });
+      return errorJson(
+        422,
+        "too_large",
+        `${adapter?.sourceName ?? "This"} event page is too large to read automatically. Enter the event details manually.`,
+        { fallback },
+      );
+    }
+    if (error instanceof AccessRestrictedError) return restricted(req, url, { tmMeta, adapter });
+    if (error instanceof AdapterHttpStatusError) {
+      if (error.status === 404) {
+        if (adapter?.privateOn404Message) {
+          const fallback = adapterFallback(url, adapter);
+          annotate({ code: "access_restricted", provider: fallback.provider, fallback: "manual" });
+          await recordEvent(req, "intake_rejected", { code: "access_restricted", provider: fallback.provider });
+          return errorJson(422, "access_restricted", adapter.privateOn404Message, { fallback });
+        }
+        return intakeRefusal(
+          req,
+          404,
+          "not_found",
+          adapter?.notFoundMessage ?? `We couldn't find that ${error.sourceName} event. Check the link or copy a fresh one from the event page.`,
+        );
+      }
+      if (error.status === 403 || error.status === 429) {
+        if (providerForUrl(url)) return restricted(req, url, { tmMeta, adapter });
+        const fallback = adapterFallback(url, adapter);
+        annotate({ code: "access_restricted", fallback: "manual" });
+        await recordEvent(req, "intake_rejected", { code: "access_restricted", provider: "unknown" });
+        const message = adapter?.fallbackMessage ?? `${error.sourceName} didn't let us read this page right now. Try again in a moment or enter the event details manually.`;
+        return errorJson(422, "access_restricted", message, { fallback });
+      }
+      annotate({ code: "unreadable_link" });
+      await recordEvent(req, "intake_rejected", { code: "unreadable_link" });
+      return errorJson(422, "unreadable_link", `${error.sourceName} is temporarily unavailable. Try again in a moment.`);
+    }
     if (tmLink?.platform === "universe" || tmLink?.platform === "frontgate") return restricted(req, url, { tmMeta });
-    if (providerForUrl(url) && ["network_error", "timeout"].includes(fetchFailure(error))) return restricted(req, url);
+    const errorHost = providerForUrl(url);
+    if (errorHost && !errorHost.attributionOnly && ["network_error", "timeout"].includes(fetchFailure(error))) return restricted(req, url);
     const failure = providerFailure(error);
     if (failure) return providerEnvelope(failure);
     // A redirect or resolved address that left the public web is refused, not papered over with a slug guess.
-    if (error instanceof BlockedDestinationError && error.reason !== "dns_failed") return intakeRefusal(req, 422, "unsupported_url", URL_REFUSAL.blocked_destination);
+    if (error instanceof BlockedDestinationError && error.reason !== "dns_failed") {
+      return intakeRefusal(
+        req,
+        422,
+        "unsupported_url",
+        error.reason === "too_many_redirects"
+          ? "That link redirected too many times before reaching the event page. Copy the final event page link instead."
+          : URL_REFUSAL.blocked_destination,
+      );
+    }
     return tmFallback();
   }
 }));
