@@ -4,6 +4,9 @@ import { parseTicketSpiceUrl } from "@/customer/studio/research/ticketspice";
 import { parseEventCreateUrl } from "@/customer/studio/research/eventcreate";
 import { parseSimpleTixUrl } from "@/customer/studio/research/simpletix";
 import { parseOnTheStageUrl } from "@/customer/studio/research/onthestage";
+import { parseTryBookingUrl } from "@/customer/studio/research/trybooking";
+import { parseQuicketUrl } from "@/customer/studio/research/quicket";
+import { parsePeatixUrl } from "@/customer/studio/research/peatix";
 
 // Client-safe URL intake parsing, validation and normalization equivalent to src/server/intake-url.ts.
 // Must contain no server-only or Node built-in imports so browser intake screens can validate before dispatch.
@@ -195,6 +198,12 @@ export function normalizeIntakeUrlKey(url: URL): string {
   if (simpleTix?.kind === "event") return simpleTix.url;
   const onTheStage = parseOnTheStageUrl(url);
   if (onTheStage?.kind === "event") return onTheStage.canonicalUrl;
+  const tryBooking = parseTryBookingUrl(url);
+  if (tryBooking?.kind === "event") return tryBooking.url;
+  const quicket = parseQuicketUrl(url);
+  if (quicket?.kind === "event" && !quicket.shortLink) return quicket.canonicalUrl;
+  const peatix = parsePeatixUrl(url);
+  if (peatix?.kind === "event") return peatix.url;
 
   const u = new URL(url.href);
   u.hash = "";

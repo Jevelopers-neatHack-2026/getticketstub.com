@@ -31,6 +31,9 @@ import { parseTicketSpiceUrl, ticketSpiceEvent } from "../ticketspice";
 import { parseEventCreateUrl, eventCreateEvent } from "../eventcreate";
 import { parseSimpleTixUrl, simpleTixEvent } from "../simpletix";
 import { parseOnTheStageUrl, onTheStageEvent } from "../onthestage";
+import { parseTryBookingUrl, tryBookingEvent } from "../trybooking";
+import { parseQuicketUrl, quicketEvent, QUICKET_BLOCKED_MESSAGE } from "../quicket";
+import { parsePeatixUrl, peatixEvent, PEATIX_BLOCKED_MESSAGE } from "../peatix";
 
 export type AdapterExtractResult =
   | { kind: "ok"; event: EventData; dateConfidence?: number }
@@ -919,6 +922,87 @@ const onTheStageAdapter: ResearchAdapter = {
   },
 };
 
+const tryBookingAdapter: ResearchAdapter = {
+  id: "trybooking",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseTryBookingUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") return { kind: "not_event", message: parsed.message };
+    return {
+      kind: "event",
+      adapter: {
+        id: "trybooking",
+        url: parsed.url,
+        sourceName: "TryBooking",
+        destinationAllowed: (dest) => {
+          const next = parseTryBookingUrl(dest);
+          return next?.kind === "event" && next.id === parsed.id;
+        },
+        redirectNotEventMessage: (dest) => {
+          const next = parseTryBookingUrl(dest);
+          return next && next.kind !== "event" ? next.message : undefined;
+        },
+        extract: (html) => tryBookingEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const quicketAdapter: ResearchAdapter = {
+  id: "quicket",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseQuicketUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") return { kind: "not_event", message: parsed.message };
+    return {
+      kind: "event",
+      adapter: {
+        id: "quicket",
+        url: parsed.url,
+        sourceName: "Quicket",
+        fallbackTitle: parsed.fallbackTitle || undefined,
+        fallbackMessage: QUICKET_BLOCKED_MESSAGE,
+        destinationAllowed: (dest) => {
+          const next = parseQuicketUrl(dest);
+          return next?.kind === "event" && (parsed.shortLink || next.id === parsed.id);
+        },
+        redirectNotEventMessage: (dest) => {
+          const next = parseQuicketUrl(dest);
+          return next && next.kind !== "event" ? next.message : undefined;
+        },
+        extract: (html) => quicketEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const peatixAdapter: ResearchAdapter = {
+  id: "peatix",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parsePeatixUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") return { kind: "not_event", message: parsed.message };
+    return {
+      kind: "event",
+      adapter: {
+        id: "peatix",
+        url: parsed.url,
+        sourceName: "Peatix",
+        fallbackMessage: PEATIX_BLOCKED_MESSAGE,
+        destinationAllowed: (dest) => {
+          const next = parsePeatixUrl(dest);
+          return next?.kind === "event" && next.id === parsed.id;
+        },
+        redirectNotEventMessage: (dest) => {
+          const next = parsePeatixUrl(dest);
+          return next && next.kind !== "event" ? next.message : undefined;
+        },
+        extract: (html) => peatixEvent(html, parsed),
+      },
+    };
+  },
+};
+
 export const RESEARCH_ADAPTERS: readonly ResearchAdapter[] = [
   ticketinoAdapter,
   showpassAdapter,
@@ -951,6 +1035,9 @@ export const RESEARCH_ADAPTERS: readonly ResearchAdapter[] = [
   eventCreateAdapter,
   simpleTixAdapter,
   onTheStageAdapter,
+  tryBookingAdapter,
+  quicketAdapter,
+  peatixAdapter,
 ];
 
 /** Match the first dedicated platform adapter for a public URL, if any. */

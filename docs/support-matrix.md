@@ -145,3 +145,15 @@ Registered in `src/customer/studio/research/adapters/index.ts` alongside `ticket
 - **On The Stage (#171 — `onthestage.ts`, `fixtures/research/onthestage/`):**
   - Recognizes `onthestage.com`, `www.onthestage.com`, `onthestage.tickets`, and `www.onthestage.tickets` `/show/{org}/{show}` (locally canonicalized -> `https://www.onthestage.com/show/{org}/{show}` within the 3-hop redirect cap).
   - Prompts for performance selection on multi-performance `subEvent`/`Event` pages when `?date=YYYY-MM-DD` is absent, and resolves the matching performance date when selected.
+
+## Tail Platform Adapters — Wave P-C2 Batch C4b (#175 TryBooking, #177 Quicket, #187 Peatix)
+
+- **TryBooking (#175 — `trybooking.ts`, `fixtures/research/trybooking/`):**
+  - Recognizes `trybooking.com`, `www.trybooking.com`, `.co.nz`, and `.co.uk` event codes and `/events/landing?eid=` / `/book/event?eid=` forms, canonicalizing locally to `https://www.trybooking.com/...`, `.../nz/...`, or `.../uk/...`.
+  - Refuses country landing pages (`/`, `/au`, `/nz`, `/uk`), search, and organiser pages pre-fetch and `Organization`/`WebSite` landing HTML post-fetch; converts UTC dates into AU (`Australia/Sydney`/`Melbourne`), NZ (`Pacific/Auckland`), and UK (`Europe/London`) local dates.
+- **Quicket (#177 — `quicket.ts`, `fixtures/research/quicket/`):**
+  - Recognizes `quicket.co.za`, `www.quicket.co.za`, `quicket.com`, `www.quicket.com` `/events/{id}-{slug}`, and `qkt.io/{code}` short links, canonicalizing mirror event links locally to `https://www.quicket.co.za/events/{id}`.
+  - Live probe 2026-12-24 observed Cloudflare 403 (`cf-mitigated: challenge`) across `quicket.co.za` and `qkt.io` redirects; returns `access_restricted` manual fallback with slug-prefilled title without retrying, maps readable fixtures in SAST (`Africa/Johannesburg`), and refuses `/organisers/...` pre-fetch and post-fetch.
+- **Peatix (#187 — `peatix.ts`, `fixtures/research/peatix/`):**
+  - Recognizes `peatix.com` / `www.peatix.com` `/event/{id}` and `/event/{id}/view` (canonicalized locally to `https://peatix.com/event/{id}`); refuses `/group/{id}`, `/us/`, `/jp/`, `/sg/`, and `/search` pre-fetch.
+  - Live probe 2026-12-24 observed CloudFront 403 on `peatix.com/`; returns `access_restricted` manual fallback on 403 without retrying, maps US/Japan (`Asia/Tokyo`, Japanese titles preserved)/Singapore (`Asia/Singapore`) fixtures with local dates, and suppresses weather lookups on online-only Peatix events.
