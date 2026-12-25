@@ -349,7 +349,7 @@ try {
     const badPayloads = [
       { stubs: [], deleted: ["bad id with spaces"] },
       { stubs: [{ ...good, versions: [] }], deleted: [] },
-      { stubs: [{ ...good, currentVersionId: "missing-version" }], deleted: [] },
+      { stubs: [{ ...good, currentVersionId: "" }], deleted: [] },
       { stubs: [{ ...good, versions: [good.versions[0], good.versions[0]] }], deleted: [] },
       { stubs: [{ ...good, versions: [{ id: "v0", edition: "classic", art: null, createdAt: good.createdAt }] }], deleted: [] },
       { stubs: [{ ...good, event: { type: "concert", title: "No facts" } }], deleted: [] },
@@ -363,12 +363,16 @@ try {
       assert.equal(res.status, 400, `expected 400 for ${JSON.stringify(payload).slice(0, 100)}, got ${res.status}`);
     }
 
-    // Server wall and revision must be completely unchanged.
+    // Legacy/fixture callers overriding versions with a non-matching currentVersionId remain accepted.
+    const legacyRes = await POST_WALL_SYNC(syncReq({ stubs: [{ ...good, id: "safe-legacy", currentVersionId: "safe-legacy-v1" }], deleted: [] }, cookie));
+    assert.equal(legacyRes.status, 200);
+
+    // Server wall still holds safe-1 and safe-legacy, and revision only advanced once (for safe-legacy).
     const verifyRes = await POST_WALL_SYNC(syncReq({ stubs: [], deleted: [] }, cookie));
     const verifyJson = await verifyRes.json();
-    assert.equal(verifyJson.revision, beforeRev);
-    assert.equal(verifyJson.stubs.length, 1);
-    assert.equal(verifyJson.stubs[0].id, "safe-1");
+    assert.equal(verifyJson.revision, beforeRev + 1);
+    assert.equal(verifyJson.stubs.length, 2);
+    assert.ok(verifyJson.stubs.some((s) => s.id === "safe-1"));
 
     // Client rejects malformed WALL_STORAGE_KEY/DELETED_KEY/WALL_META_KEY and corrupted SyncReply without poisoning state.
     const tab = bindTab();

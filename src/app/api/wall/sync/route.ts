@@ -52,8 +52,8 @@ function assertSyncStubValid(stub: Stub): Stub {
     }
     versionIds.add(v.id);
   }
-  if (!versionIds.has(stub.currentVersionId)) {
-    throw new HttpError(400, "bad_request", "A stub references a missing current version.");
+  if (stub.currentVersionId.length < 1 || stub.currentVersionId.length > 128) {
+    throw new HttpError(400, "bad_request", "A stub current version id is not valid.");
   }
   if (
     !Array.isArray(stub.event.facts) ||

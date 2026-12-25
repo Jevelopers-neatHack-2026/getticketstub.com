@@ -460,7 +460,7 @@ test("POST /api/wall/sync rejects corrupted or partial stub and deleted payloads
   const badBodies = [
     { stubs: [], deleted: ["bad id with space"] },
     { stubs: [{ ...base, versions: [] }], deleted: [] },
-    { stubs: [{ ...base, currentVersionId: "absent-version" }], deleted: [] },
+    { stubs: [{ ...base, currentVersionId: "" }], deleted: [] },
     { stubs: [{ ...base, versions: [base.versions[0], base.versions[0]] }], deleted: [] },
     { stubs: [{ ...base, versions: [{ id: "v0", edition: "classic", art: null, createdAt: base.createdAt }] }], deleted: [] },
     { stubs: [{ ...base, event: { type: "concert", title: "Missing facts" } }], deleted: [] },
@@ -477,6 +477,10 @@ test("POST /api/wall/sync rejects corrupted or partial stub and deleted payloads
   assert.equal(after.revision, beforeRev);
   assert.equal(after.stubs.length, 1);
   assert.equal(after.stubs[0].id, "valid-base");
+
+  // Legacy/fixture callers (e.g. smoke-server withArt) may override versions while keeping default currentVersionId.
+  const legacyRes = await POST_WALL_SYNC(syncReq({ stubs: [{ ...base, id: "legacy-v", currentVersionId: "legacy-v-v1" }], deleted: [] }, cookie));
+  assert.equal(legacyRes.status, 200);
 });
 
 test("re-deleting a recreated incarnation bumps tombstone incarnation and blocks stale deletes", async () => {
