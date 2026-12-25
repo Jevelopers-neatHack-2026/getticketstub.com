@@ -21,5 +21,6 @@ export const POST = route(async (req: Request) => {
   const ctx = await getRequestContext(req, { kind: "stub", id: body.stubId });
   const created = await createPhoneHandoff(ctx, body.stubId, provider);
   await recordEvent(req, "wallet_handoff_created", { provider }, { project: body.stubId, ctx });
+  await recordEvent(req, "handoff_completed", { channel: "wallet", outcome: "created" }, { project: body.stubId, ctx });
   return json(created);
 });

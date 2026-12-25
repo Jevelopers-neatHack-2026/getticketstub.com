@@ -6,6 +6,7 @@ import { useCallback, useEffect, useId, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, ApiError, type ApprovalInfo } from "@/customer/account/api";
 import { messageFor } from "@/customer/feedback-messages/messages";
+import { reportEvent } from "@/customer/feedback-messages/report";
 import { PaperButton, PaperSheet, SourceMark, Stamp, type MarkKind } from "@/customer/desk/Desk";
 import { SIZE_COPY, TIER_SIZES, type PrintSize } from "@/customer/pages/capabilities";
 import { StubView } from "../stub/StubView";
@@ -46,7 +47,20 @@ function Review({ stub, onClose, onApproved }: Omit<Props, "open">) {
   useEffect(() => {
     let alive = true;
     api.approvals(stubId).then(
-      (all) => alive && setHistory(all),
+      (all) => {
+        if (!alive) return;
+        setHistory(all);
+        for (const item of all) {
+          if (item.status === "stale" || item.status === "expired") {
+            reportEvent(
+              "approval_invalidated",
+              { purpose: item.approval.purpose, approval: item.approval.id, stale: item.status === "stale", expired: item.status === "expired" },
+              stubId,
+              { idempotencyKey: `approval_inv:${item.approval.id}:${item.status}` },
+            );
+          }
+        }
+      },
       () => alive && setHistory("failed"),
     );
     return () => {

@@ -21,6 +21,7 @@ export const POST = route(async (req: Request) => {
   const project = expect.project?.id;
   if (result.ok) {
     await recordEvent(req, "authorization_claimed", { authorization: refOf(result.claim.authorizationId), replayed: result.replayed }, { account, project });
+    await recordEvent(req, "handoff_completed", { channel: "order_authorization", outcome: result.replayed ? "replayed" : "created" }, { account, project, idempotencyKey: `handoff_claim:${result.claim.authorizationId}` });
     return json({ ok: true, status: "claimed", replayed: result.replayed, ...result.claim });
   }
   const reason = ORDER_AUTH_FAILURES.includes(result.reason) ? result.reason : "unknown";

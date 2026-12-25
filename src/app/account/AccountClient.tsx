@@ -13,6 +13,7 @@ import type { Order } from "@/customer/pages/commerce";
 import { PageShell } from "@/customer/pages/ui";
 import { useMounted } from "@/customer/pages/useMounted";
 import { errorCode, flow } from "@/customer/flows/events";
+import { ProjectHistory } from "./ProjectHistory";
 import s from "./account.module.css";
 
 const dateOf = (iso: string) => {
@@ -29,8 +30,9 @@ export default function AccountClient() {
   const [ordersCode, setOrdersCode] = useState("unknown");
   const [attempt, setAttempt] = useState(0);
   const [sheet, setSheet] = useState<"email" | "delete" | null>(null);
-  // /account?email=changed|taken is where the emailed confirmation link lands
+  // /account?email=changed|taken is where the emailed confirmation link lands; ?project= selects project history
   const [note] = useState(() => (typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("email")));
+  const [initialProject] = useState(() => (typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("project")));
 
   useEffect(() => {
     if (status !== "in") return;
@@ -162,6 +164,10 @@ export default function AccountClient() {
           )}
           {Array.isArray(orders) && orders.length > 0 ? <MarkLegend marks={["sandbox"]} /> : null}
         </section>
+
+        <Rule kind="perf" />
+
+        <ProjectHistory orders={orders} initialProject={initialProject} />
 
         <Rule kind="perf" />
 

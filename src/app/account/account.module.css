@@ -107,3 +107,97 @@
   display: grid;
   gap: 16px;
 }
+.historyHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  width: 100%;
+}
+.historyTools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.costNote {
+  margin: 0;
+  padding: 8px 12px;
+  border-left: 2px solid var(--desk-rule-strong);
+  font: var(--type-ui);
+  color: var(--desk-ink-soft);
+}
+.projectPicker {
+  display: grid;
+  gap: 6px;
+  width: 100%;
+}
+.projectSelect {
+  width: 100%;
+  max-width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--desk-rule-strong);
+  border-radius: 4px;
+  background: var(--desk-paper);
+  color: var(--desk-ink);
+  font: var(--type-body);
+}
+.projectSelect:focus-visible {
+  outline: 2px solid var(--desk-ink);
+  outline-offset: 2px;
+}
+.historyNotice {
+  display: grid;
+  gap: 6px;
+  width: 100%;
+  padding: 12px;
+  border: 1px dashed var(--desk-rule-strong);
+}
+.historyWrap {
+  display: grid;
+  gap: 10px;
+  width: 100%;
+}
+.historyList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  width: 100%;
+}
+.historyItem {
+  display: grid;
+  gap: 4px;
+  padding: 10px 0;
+  border-bottom: 1px dashed var(--desk-rule-strong);
+  min-width: 0;
+}
+.historyRow {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  font: var(--type-ui);
+}
+.historyType {
+  font-weight: 600;
+  color: var(--desk-ink);
+}
+.historyMeta {
+  margin: 0;
+  font: var(--type-ui);
+  color: var(--desk-ink-soft);
+  overflow-wrap: anywhere;
+}
+.historyFields {
+  margin: 0;
+  font: var(--type-body);
+  color: var(--desk-ink);
+  overflow-wrap: anywhere;
+}
+.historyGuidance {
+  margin: 0;
+  font: var(--type-ui);
+  color: var(--desk-ink-soft);
+}

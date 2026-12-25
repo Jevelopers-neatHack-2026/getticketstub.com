@@ -14,6 +14,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { RESEARCH_PROVIDER_IDS } from "../customer/studio/research/providerIds.mjs";
 
 export const EVENT_SCHEMA = "ticketstub.event/1";
+export const EVENT_TAXONOMY_VERSION = "1.1";
 export const EVENT_RETENTION_DAYS = 90;
 export const EVENT_RETENTION_MS = EVENT_RETENTION_DAYS * 24 * 3600_000;
 
@@ -21,13 +22,17 @@ type Kind = "ref" | "code" | "count" | "ts" | "flag" | readonly string[];
 
 /** The taxonomy: every event type and the fields it may carry. */
 export const EVENT_SPEC = {
-  intake_submitted: { source: ["link", "search", "manual"] },
+  intake_validated: { source: ["link", "search", "manual"], valid: "flag", code: "code", durationMs: "count" },
+  intake_submitted: { source: ["link", "search", "manual"], durationMs: "count" },
   intake_rejected: { code: "code", provider: RESEARCH_PROVIDER_IDS },
-  research_started: { source: ["fixture", "link", "ticketmaster"], facts: "count" },
+  research_started: { source: ["fixture", "link", "ticketmaster"], facts: "count", durationMs: "count" },
+  research_reviewed: { facts: "count", kept: "count", corrected: "count", durationMs: "count" },
   fact_corrected: { fact: "ref", versions: "count" },
-  art_requested: { first: "flag" },
-  art_ready: { provider: ["procedural", "image", "simulated", "live"] },
-  art_failed: { code: "code" },
+  art_requested: { first: "flag", durationMs: "count" },
+  art_regenerated: { via: ["sheet", "agent", "photo", "retry"], fallback: "flag", versions: "count", durationMs: "count" },
+  art_applied: { version: "ref", via: ["manual", "auto", "photo", "fallback"], versions: "count", durationMs: "count" },
+  art_ready: { provider: ["procedural", "image", "simulated", "live"], durationMs: "count" },
+  art_failed: { code: "code", durationMs: "count" },
   art_limit: { retryAt: "ts" },
   agent_plan: { source: ["rules", "live"], outcome: ["ok", "repaired", "invalid_plan"], actions: "count" },
   agent_action: { action: ["set_fact", "set_style", "set_material", "set_finish", "set_text", "remix_art", "show_back", "ask_user"], result: ["applied", "failed", "rejected"], code: "code" },
@@ -36,15 +41,18 @@ export const EVENT_SPEC = {
   share_revoked: { revoked: "flag" },
   approval_issued: { purpose: ["print.compose", "artifact.download"], approval: "ref", reissued: "flag" },
   approval_revoked: { approval: "ref", already: "flag" },
+  approval_invalidated: { purpose: ["print.compose", "artifact.download"], approval: "ref", stale: "flag", expired: "flag" },
+  artifact_downloaded: { side: ["front", "back", "story"], context: ["editor", "lamp", "memory"], method: ["download", "share", "tab", "failed"], code: "code", durationMs: "count" },
+  handoff_completed: { channel: ["checkout", "order_authorization", "wallet", "prodigi", "harness"], outcome: ["created", "replayed", "failed", "blocked"], code: "code", durationMs: "count" },
   order_authorized: { provider: ["sandbox", "prodigi"], authorization: "ref", reissued: "flag" },
   authorization_claimed: { authorization: "ref", replayed: "flag" },
   authorization_revoked: { authorization: "ref", already: "flag" },
   authorization_refused: { op: ["claim", "revalidate"], reason: "code" },
   gift_created: { share: "ref", messageChars: "count" },
-  order_placed: { order: "ref", lines: "count", totalMinor: "count" },
+  order_placed: { order: "ref", lines: "count", totalMinor: "count", durationMs: "count" },
   order_blocked: { code: "code" },
-  checkout_started: { order: "ref", lines: "count", totalMinor: "count", provider: "code" },
-  order_paid: { order: "ref", totalMinor: "count", provider: "code" },
+  checkout_started: { order: "ref", lines: "count", totalMinor: "count", provider: "code", durationMs: "count" },
+  order_paid: { order: "ref", totalMinor: "count", provider: "code", durationMs: "count" },
   payment_needs_review: { order: "ref", provider: "code", reason: ["amount", "currency", "late"] },
   signin_link_sent: { reason: ["save", "checkout", "claim"], delivery: ["mail", "sandbox"] },
   signed_in: { fresh: "flag" },
@@ -57,8 +65,16 @@ export const EVENT_SPEC = {
 
 export type EventType = keyof typeof EVENT_SPEC;
 export const EVENT_TYPES = Object.keys(EVENT_SPEC) as EventType[];
-/** The two types the browser may report (the server has no other way to see them). */
-export const CLIENT_EVENT_TYPES: readonly EventType[] = ["version_selected", "fact_corrected"];
+/** The browser-observable event types (the server cannot see client-only editor/download transitions directly). */
+export const CLIENT_EVENT_TYPES: readonly EventType[] = [
+  "version_selected",
+  "fact_corrected",
+  "research_reviewed",
+  "art_regenerated",
+  "art_applied",
+  "approval_invalidated",
+  "artifact_downloaded",
+];
 
 export type EventValue = string | number | boolean;
 
@@ -82,6 +98,8 @@ export interface StoredEvent extends TicketstubEvent {
   /** Append order, assigned by storage. */
   seq: number;
   tenantRef?: string;
+  /** Internal hashed idempotency key; never returned by API reads. */
+  dedupKey?: string;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -90,6 +108,24 @@ export interface StoredEvent extends TicketstubEvent {
 
 /** An id as a 16-hex hash: stable, so an owner can look their project up, but the id itself never leaves. */
 export const refOf = (id: string): string => createHash("sha256").update(`ticketstub.event/1:${id}`).digest("hex").slice(0, 16);
+
+const DEDUP_INPUT = /^[A-Za-z0-9_.:-]{8,128}$/;
+
+/** Hashes a caller-supplied idempotency key scoped to tenant/actor, project, and event type. */
+export function sanitizeDedupKey(
+  raw: unknown,
+  scope: { tenantRef?: string; actorRef?: string; projectRef?: string; type: EventType },
+): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!DEDUP_INPUT.test(trimmed)) return undefined;
+  const principal = scope.tenantRef ?? scope.actorRef ?? "anon";
+  const project = scope.projectRef ?? "-";
+  return createHash("sha256")
+    .update(`ticketstub.event.dedup/1:${principal}:${project}:${scope.type}:${trimmed}`)
+    .digest("hex")
+    .slice(0, 32);
+}
 
 const REQUEST_ID = /^[A-Za-z0-9_.-]{8,64}$/;
 export const newRequestId = (): string => `req_${randomBytes(9).toString("base64url")}`;
@@ -180,12 +216,17 @@ export function sanitizeEvent(input: EventInput): TicketstubEvent | null {
 const RING_MAX = 200;
 const g = globalThis as unknown as { __ticketstubEventRing?: StoredEvent[]; __ticketstubEventSeq?: number };
 
-export function pushRing(ev: TicketstubEvent, tenantRef?: string): void {
+export function pushRing(ev: TicketstubEvent, tenantRef?: string, dedupKey?: string): boolean {
   const ring = (g.__ticketstubEventRing ??= []);
+  if (dedupKey && ring.some((e) => e.dedupKey === dedupKey)) return false;
   const seq = (g.__ticketstubEventSeq = (g.__ticketstubEventSeq ?? 0) - 1); // negative: never collides with stored seq
-  ring.push({ ...ev, seq, ...(tenantRef ? { tenantRef } : {}) });
+  ring.push({ ...ev, seq, ...(tenantRef ? { tenantRef } : {}), ...(dedupKey ? { dedupKey } : {}) });
   if (ring.length > RING_MAX) ring.splice(0, ring.length - RING_MAX);
+  return true;
 }
+
+export const hasRingDedupKey = (dedupKey: string): boolean =>
+  (g.__ticketstubEventRing ?? []).some((e) => e.dedupKey === dedupKey);
 
 export const ringEvents = (): StoredEvent[] => [...(g.__ticketstubEventRing ?? [])];
 

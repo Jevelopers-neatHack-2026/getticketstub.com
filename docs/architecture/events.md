@@ -7,9 +7,9 @@ timestamps. Never a URL or query string, a prompt, an email, a name, a note, a p
 sanitizer are in `src/server/events.ts`; an event can only be built through `sanitizeEvent`, which keeps the fields a
 type names (`EVENT_SPEC`) and drops everything else.
 
-Types: `intake_submitted`, `intake_rejected`, `research_started`, `fact_corrected`, `art_requested`, `art_ready`,
-`art_failed`, `art_limit`, `version_selected`, `share_created`, `share_revoked`, `gift_created`, `order_placed`,
-`order_blocked`, `checkout_started`, `order_paid`, `payment_needs_review`, `signin_link_sent`, `signed_in`, `claim_redeemed`, `storage_unavailable`, `approval_issued`, `approval_revoked`, `order_authorized`, `authorization_claimed`, `authorization_revoked`, `authorization_refused`.
+Types: `intake_validated`, `intake_submitted`, `intake_rejected`, `research_started`, `research_reviewed`, `fact_corrected`, `art_requested`, `art_regenerated`, `art_applied`, `art_ready`, `art_failed`, `art_limit`, `version_selected`, `share_created`, `share_revoked`, `gift_created`, `order_placed`, `order_blocked`, `checkout_started`, `order_paid`, `payment_needs_review`, `signin_link_sent`, `signed_in`, `claim_redeemed`, `storage_unavailable`, `approval_issued`, `approval_revoked`, `approval_invalidated`, `artifact_downloaded`, `handoff_completed`, `order_authorized`, `authorization_claimed`, `authorization_revoked`, `authorization_refused`, `wallet_pass_prepared`, `wallet_pass_revoked`, `wallet_handoff_created`.
+
+Accepted actions can carry an `idempotencyKey` (hashed into `dedup_key`, scoped to actor/project/type) so retries deduplicate cleanly against both SQLite and the in-memory ring.
 
 Every event carries `schema`, `type`, `at`, `requestId` (the correlation id), `actor` (`account | guest | anonymous`),
 `actorRef`, `projectRef`, `mode` (`sandbox | live`) and `fields`. Ids are stored as `refOf(id)`: a 16-hex hash.
@@ -29,10 +29,15 @@ Hashes remain after an account is deleted until they age out; they cannot be tur
 ## Reading
 
 - `GET /api/events?project=stub:<id>` (or `event:<id>`): the owner's (a stub's owner, an organizer event's captain)
-  history of that project. Anyone else gets the same 404 as for a project that does not exist.
+  history of that project. Anyone else gets the same 404 as for a project that does not exist. Rendered in the
+  account UI under `/account#acct-history` (`src/app/account/ProjectHistory.tsx`), with mode marks, explicit
+  `Not applicable` cost-read projection status, and denied/unavailable/redacted states.
 - `GET /api/events?scope=all`: all events, newest first, under the `admin.view` capability. Anyone else gets a 404.
-- `POST /api/events`: the browser reports `version_selected` and `fact_corrected` (the server cannot see them). Use
-  `reportEvent()` from `src/customer/feedback-messages/report.ts`.
+- `POST /api/events`: the browser reports client-only transitions (`version_selected`, `fact_corrected`,
+  `research_reviewed`, `art_regenerated`, `art_applied`, `approval_invalidated`, `artifact_downloaded`), with
+  optional `idempotencyKey` deduplication. Use `reportEvent()` from `src/customer/feedback-messages/report.ts`.
+- Verification alias: `npm run verify:product -- --suite observability --mode fixture --evidence-dir <dir>` runs
+  `smoke-server.mjs`, `check-messages.mjs`, and `check-observability.mjs`.
 
 ## Harness hand-off
 

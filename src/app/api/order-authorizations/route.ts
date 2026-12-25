@@ -58,6 +58,17 @@ export const POST = route(async (req: Request) => {
     destination: { ref: dest.ref, digest: dest.digest },
     idempotencyKey,
   });
-  await recordEvent(req, "order_authorized", { provider, authorization: refOf(view.authorization.id), reissued: !created }, { project: body.stubId, ctx });
+  await recordEvent(
+    req,
+    "order_authorized",
+    { provider, authorization: refOf(view.authorization.id), reissued: !created },
+    { project: body.stubId, ctx, idempotencyKey: `order_auth:${view.authorization.id}` },
+  );
+  await recordEvent(
+    req,
+    "handoff_completed",
+    { channel: "order_authorization", outcome: created ? "created" : "replayed" },
+    { project: body.stubId, ctx, idempotencyKey: `handoff_oa:${view.authorization.id}` },
+  );
   return json({ ...view, created });
 });

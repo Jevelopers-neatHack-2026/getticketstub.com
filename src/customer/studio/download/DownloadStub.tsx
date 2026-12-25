@@ -4,6 +4,9 @@
 import { useState } from "react";
 import { PaperButton, TearLink } from "@/customer/desk/Desk";
 import { ProgressNote, useProgress } from "@/customer/feedback-messages/progress";
+import { reportEvent } from "@/customer/feedback-messages/report";
+import { isOnServer } from "@/customer/account/sync";
+import { getAccountState } from "@/customer/account/useAccount";
 import { flow, errorCode } from "@/customer/flows/events";
 import { play } from "../feedback";
 import type { Stub } from "../types";
@@ -36,16 +39,24 @@ export function DownloadStub({ stub, context, children, hint = true }: Props) {
   async function download(side: StubSide) {
     setLast(side);
     setDone("");
+    const startedAt = Date.now();
     const delivery = await run(async () => {
       let blob: Blob;
       try {
         blob = await renderStubPng(stub, side);
       } catch (e) {
-        flow("stub_download", { side, context, method: "none", result: "failed", error_code: errorCode(e) });
+        const code = errorCode(e);
+        flow("stub_download", { side, context, method: "none", result: "failed", error_code: code });
+        if (getAccountState().status === "in" && isOnServer(stub.id)) {
+          reportEvent("artifact_downloaded", { side, context, method: "failed", code, durationMs: Math.max(0, Date.now() - startedAt) }, stub.id);
+        }
         throw e;
       }
       const method = await deliverPng(blob, stubFileName(stub, side));
       flow("stub_download", { side, context, method, result: "generated" });
+      if (method !== "cancelled" && getAccountState().status === "in" && isOnServer(stub.id)) {
+        reportEvent("artifact_downloaded", { side, context, method, durationMs: Math.max(0, Date.now() - startedAt) }, stub.id);
+      }
       setDone(DONE[method]);
       return method;
     });

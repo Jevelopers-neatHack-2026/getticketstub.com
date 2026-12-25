@@ -150,6 +150,7 @@ export function buildTree({ keys, stubs, cartCount, path, unsaved, staff }: Tree
   const orgKids: RouteNode[] = [{ key: "guests", label: "Guest claims", href: "/organizer/claim" }];
   const acctKids: RouteNode[] = [
     ...(has("account") ? [{ key: "orders", label: "Orders", href: "/account#acct-orders", anchor: true }] : []),
+    ...(has("account") ? [{ key: "history", label: "History", href: "/account#acct-history", anchor: true }] : []),
     { key: "help", label: "Help", href: "/help" },
     { key: "privacy", label: "Privacy", href: "/privacy" },
     { key: "terms", label: "Terms", href: "/terms" },
