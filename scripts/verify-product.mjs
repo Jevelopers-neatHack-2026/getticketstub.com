@@ -1,5 +1,5 @@
 // One entry point for the product checks, with evidence.
-//   npm run verify:product -- --suite <foundation|access|approval|order-auth|finance-context|research|creative|review|capabilities|messages|a11y|pay-signin|agent|download|production|degraded|mail-off|backup-drill> --mode fixture --evidence-dir <dir>
+//   npm run verify:product -- --suite <foundation|access|approval|order-auth|finance-context|research|creative|review|capabilities|messages|a11y|pay-signin|agent|download|facts|generation|generation-entrypoints|generation-account-delete|production|degraded|mail-off|backup-drill> --mode fixture --evidence-dir <dir>
 // (`accessibility` is an alias of `a11y`: GT-11 names the suite that way.)
 // `all` runs every declared leaf suite serially and retains each fresh result.
 // It does not replace the correlated integration journey or verify:release.
@@ -62,6 +62,10 @@ const SUITES = {
   // The exact stub download (#16): the real Download button in headless Chrome, the PNG against the on-screen stub (needs Chrome or Edge, or CHROME_PATH).
   download: { server: true, needs: [".next/BUILD_ID", "scripts/check-download.mjs", "scripts/lib/cdp.mjs"], run: (ctx) => script("scripts/check-download.mjs", [ctx.base, evidenceDir]) },
   facts: { server: true, needs: [".next/BUILD_ID", "scripts/check-facts.mjs", "scripts/lib/cdp.mjs", "tests/analytics-hooks.mjs"], run: (ctx) => script("scripts/check-facts.mjs", [ctx.base, evidenceDir]) },
+  // GT-GEN-STATUS / GT-GEN-SAFE (#97/#98): generation lifecycle, entry points, 200% zoom/text-enlargement, and account deletion races.
+  generation: { server: true, needs: [".next/BUILD_ID", "scripts/check-generation.mjs", "scripts/lib/cdp.mjs", "node_modules/axe-core/axe.min.js"], run: (ctx) => script("scripts/check-generation.mjs", [ctx.base, evidenceDir]) },
+  "generation-entrypoints": { server: true, needs: [".next/BUILD_ID", "scripts/check-generation-entrypoints.mjs", "scripts/lib/cdp.mjs"], run: (ctx) => script("scripts/check-generation-entrypoints.mjs", [ctx.base, evidenceDir], { GEN_FIXTURE_DIR: join(tmp, "gen-entrypoints") }) },
+  "generation-account-delete": { server: false, needs: [".next/BUILD_ID", "scripts/check-generation-account-delete.mjs", "scripts/lib/cdp.mjs"], run: () => script("scripts/check-generation-account-delete.mjs", [evidenceDir]) },
   production: { server: true, needs: [".next/BUILD_ID", "scripts/smoke-production.mjs"], run: (ctx) => script("scripts/smoke-production.mjs", [], { SMOKE_BASE_URL: ctx.base }) },
   // Storage that cannot be written: the server starts with TICKETSTUB_DB under a file, so every OS refuses it.
   degraded: { server: true, unwritableStorage: true, needs: [".next/BUILD_ID", "scripts/smoke-production.mjs"], run: degraded },

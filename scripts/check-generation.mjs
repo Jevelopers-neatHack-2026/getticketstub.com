@@ -6,7 +6,9 @@
 //  - the pending status stays beside the artwork after the sheet closes, reopens without a second request, shows no percentage/ETA;
 //  - a changed edition is never switched silently: the result waits for an explicit Apply;
 //  - Stop ignores a late result (and says it does not cancel the provider); failure keeps the draft and Try again is a new request;
-//  - a reload while pending reads "interrupted", not resumed; axe finds no serious or critical violation with the status shown.
+//  - a reload while pending reads "interrupted", not resumed; axe finds no serious or critical violation with the status shown;
+//  - status and recovery controls remain visible without horizontal overflow at 200% zoom, 200% text enlargement, and 320 px;
+//  - reduced motion suppresses looping indicator animations, and keyboard Tab/Enter keeps focus inside the status controls.
 import { createRequire } from "node:module";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -215,10 +217,114 @@ async function scenarios(browser, label, vp) {
   await page.close();
 }
 
+async function zoomAndAccessibilityChecks(browser) {
+  const layoutMeasure = () => `(() => {
+    const s = document.querySelector('[aria-label="Art generation status"]');
+    if (!s) return { present: false };
+    s.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const sr = s.getBoundingClientRect();
+    const btns = [...s.querySelectorAll("button")].filter((b) => b.offsetParent !== null).map((b) => {
+      const br = b.getBoundingClientRect();
+      return { text: b.textContent.trim(), w: Math.round(br.width), h: Math.round(br.height), left: Math.round(br.left), right: Math.round(br.right), top: Math.round(br.top), bottom: Math.round(br.bottom) };
+    });
+    const mat = document.querySelector('[data-cam-body]')?.getBoundingClientRect() ?? null;
+    return {
+      present: true,
+      scrollW: document.documentElement.scrollWidth,
+      clientW: document.documentElement.clientWidth,
+      innerW: innerWidth,
+      innerH: innerHeight,
+      rect: { left: Math.round(sr.left), right: Math.round(sr.right), top: Math.round(sr.top), bottom: Math.round(sr.bottom), w: Math.round(sr.width), h: Math.round(sr.height) },
+      btns,
+      matH: mat ? Math.round(mat.height) : null,
+    };
+  })()`;
+
+  for (const [label, vp, text200] of [
+    ["desktop-200-text", { width: 1280, height: 900, mobile: false }, true],
+    ["mobile-200-text", { width: 390, height: 844, dpr: 2, mobile: true }, true],
+    ["zoom-200", { width: 640, height: 700, dpr: 2, mobile: true }, false],
+    ["narrow-320", { width: 320, height: 568, mobile: true }, false],
+  ]) {
+    const tag = (n) => `[${label}] ${n}`;
+    const page = await open(browser, label, vp);
+    if (text200) await page.eval(`document.documentElement.style.fontSize = "200%"; 0`);
+    await startRemix(page);
+    await closeSheet(page);
+    await sleep(300);
+    const pending = await page.eval(layoutMeasure());
+    const pendingOk = pending.present
+      && pending.scrollW <= pending.clientW + 1
+      && pending.rect.w > 0 && pending.rect.h > 0
+      && pending.rect.left >= -1 && pending.rect.right <= pending.innerW + 1
+      && pending.rect.top >= -1 && pending.rect.bottom <= pending.innerH + 1
+      && pending.btns.length === 1
+      && pending.btns.every((b) => b.w > 0 && b.h > 0 && b.left >= -1 && b.right <= pending.innerW + 1 && b.top >= -1 && b.bottom <= pending.innerH + 1);
+    check(tag("pending status and Stop control fit without horizontal overflow or clipping"), pendingOk, JSON.stringify(pending));
+    if (label === "desktop-200-text") {
+      check(tag("desktop cutting mat stays visible beside 200% text status"), (pending.matH ?? 0) >= 120, `matH=${pending.matH}`);
+    }
+    await shot(page, `${label}-pending`);
+
+    await page.key("ArrowRight");
+    await sleep(400);
+    await settle(page, 0, "ok", label);
+    await sleep(600);
+    const ready = await page.eval(layoutMeasure());
+    const readyOk = ready.present
+      && ready.scrollW <= ready.clientW + 1
+      && ready.rect.left >= -1 && ready.rect.right <= ready.innerW + 1
+      && ready.rect.top >= -1 && ready.rect.bottom <= ready.innerH + 1
+      && ready.btns.length === 2
+      && ready.btns.every((b) => b.w > 0 && b.h > 0 && b.left >= -1 && b.right <= ready.innerW + 1 && b.top >= -1 && b.bottom <= ready.innerH + 1);
+    check(tag("ready status with Apply and Discard fits without horizontal overflow or clipping"), readyOk, JSON.stringify(ready));
+    await shot(page, `${label}-ready`);
+    await page.close();
+  }
+
+  for (const [label, vp] of [
+    ["desktop-reduced-motion-kb", { width: 1280, height: 900, mobile: false, reducedMotion: true }],
+    ["mobile-reduced-motion-kb", { width: 390, height: 844, dpr: 2, mobile: true, reducedMotion: true }],
+  ]) {
+    const tag = (n) => `[${label}] ${n}`;
+    const page = await open(browser, label, vp);
+    await startRemix(page);
+    await closeSheet(page);
+    await sleep(300);
+    const running = await page.eval(`(() => { const s = document.querySelector('[aria-label="Art generation status"]'); if (!s) return ["missing"]; return document.getAnimations().filter((a) => { const t = a.effect?.getComputedTiming(); const target = a.effect?.target; return target && s.contains(target) && a.playState === "running" && t && (t.iterations === Infinity || t.activeDuration > 300); }).map((a) => a.animationName || "anim"); })()`);
+    check(tag("reduced motion: no looping animation runs in GenerationStatus"), running.length === 0, JSON.stringify(running));
+
+    await page.eval(`((document.querySelector('[role="group"][aria-label^="Cutting mat"]') ?? [...document.querySelectorAll("button")].find((b) => b.offsetParent !== null && b.textContent.trim() === "Remix") ?? document.body).focus()); 0`);
+    let foundStop = false;
+    for (let i = 0; i < 40; i++) {
+      await page.key("Tab");
+      if (await page.eval(`(() => { const e = document.activeElement; return !!e && !!e.closest('[aria-label="Art generation status"]') && e.textContent.trim() === "Stop and ignore the result"; })()`)) {
+        foundStop = true;
+        break;
+      }
+    }
+    const stopRing = await page.eval(`(() => { const e = document.activeElement; if (!e) return false; const cs = getComputedStyle(e); return (parseFloat(cs.outlineWidth) > 0 && cs.outlineStyle !== "none") || cs.boxShadow !== "none"; })()`);
+    check(tag("keyboard: Stop button is reachable by Tab with a focus indicator"), foundStop && stopRing, `found=${foundStop} ring=${stopRing}`);
+    await page.key("Enter");
+    await sleep(300);
+    const afterStop = await page.eval(`(() => { const s = document.querySelector('[aria-label="Art generation status"]'); const e = document.activeElement; return { phase: s?.getAttribute("data-phase"), focused: e?.textContent?.trim() || null, inside: !!(s && e && s.contains(e)) }; })()`);
+    check(tag("keyboard: Enter on Stop transitions to canceled and keeps focus inside status"), afterStop.phase === "canceled" && afterStop.inside && afterStop.focused === "Try again", JSON.stringify(afterStop));
+    await page.key("Enter");
+    await sleep(400);
+    check(tag("keyboard: Enter on Try again dispatches a new request"), (await calls(page)) === 2, `calls=${await calls(page)}`);
+    await settle(page, 1, "fail");
+    await sleep(500);
+    const afterFail = await page.eval(`(() => { const s = document.querySelector('[aria-label="Art generation status"]'); const e = document.activeElement; return { phase: s?.getAttribute("data-phase"), focused: e?.textContent?.trim() || null, inside: !!(s && e && s.contains(e)) }; })()`);
+    check(tag("keyboard: failure retains live focus inside status controls"), afterFail.phase === "failed" && afterFail.inside && (afterFail.focused === "Try again" || afterFail.focused === "Dismiss"), JSON.stringify(afterFail));
+    await page.close();
+  }
+}
+
 const browser = await launchBrowser();
 try {
   await scenarios(browser, "desktop", { width: 1280, height: 900 });
   await scenarios(browser, "mobile", { width: 390, height: 844, dpr: 2 });
+  await zoomAndAccessibilityChecks(browser);
 } finally {
   await browser.close();
 }

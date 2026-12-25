@@ -1,7 +1,7 @@
 "use client";
 // Artwork-adjacent, persistent generation status. It reads the editor-owned controller, so it survives any panel closing,
 // and says only what is known: no percentage, no ETA, no promise about the provider.
-import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type MouseEvent } from "react";
 import { PaperButton } from "@/customer/desk/Desk";
 import type { GenerationController } from "./operations";
 import { useGenerationOp } from "./useGeneration";
@@ -35,10 +35,19 @@ export function GenerationStatus({ controller, stubId, onOpenRemix }: { controll
     const intent = focusHandoff.current;
     focusHandoff.current = null;
     intent?.finish(root.current?.querySelector<HTMLButtonElement>("button:not(:disabled)") ?? root.current);
+    const active = root.current?.ownerDocument.activeElement;
+    if (active instanceof HTMLButtonElement && root.current?.contains(active)) {
+      focusHandoff.current = captureFocusHandoff(active);
+    }
   }, [op]);
   useEffect(() => () => focusHandoff.current?.cancel(), []);
   if (!op) return null;
   const { runId, phase } = op;
+  const trackFocus = (event: FocusEvent<HTMLElement>) => {
+    if (!(event.target instanceof HTMLButtonElement)) return;
+    focusHandoff.current?.cancel();
+    focusHandoff.current = captureFocusHandoff(event.target);
+  };
   const act = (event: MouseEvent<HTMLButtonElement>, action: () => unknown) => {
     focusHandoff.current?.cancel();
     focusHandoff.current = captureFocusHandoff(event.currentTarget);
@@ -56,7 +65,7 @@ export function GenerationStatus({ controller, stubId, onOpenRemix }: { controll
     else onOpenRemix();
   };
   return (
-    <section ref={root} tabIndex={-1} className={styles.status} data-phase={phase} data-run={runId} aria-label="Art generation status" aria-busy={phase === "pending"}>
+    <section ref={root} tabIndex={-1} className={styles.status} data-phase={phase} data-run={runId} aria-label="Art generation status" aria-busy={phase === "pending"} onFocusCapture={trackFocus}>
       <p className={styles.title}>{phase === "interrupted" && op.code === "ready_unavailable" ? "Preview unavailable" : phase === "pending" && op.via === "photo" ? "Adding your photo…" : TITLES[phase]}</p>
       {phase === "pending" && <div className={styles.bar} aria-hidden="true" />}
       <p className={styles.text}>

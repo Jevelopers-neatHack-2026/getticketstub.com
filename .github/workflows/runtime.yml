@@ -76,3 +76,29 @@ jobs:
           name: node22-product-evidence
           path: /tmp/ticketstub-product-evidence
           if-no-files-found: warn
+
+  verify-generation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Select pinned npm
+        run: npm install --global npm@11.16.0
+      - run: npm ci
+      - run: npm run build
+      - name: Verify generation lifecycle, entrypoints and account-delete suites in Chrome (offline)
+        run: |
+          for suite in generation generation-entrypoints generation-account-delete; do
+            npm run verify:product -- --suite "$suite" --mode fixture --evidence-dir /tmp/ticketstub-generation-evidence
+          done
+      - name: Retain generation verification evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: node22-generation-evidence
+          path: /tmp/ticketstub-generation-evidence
+          if-no-files-found: warn
