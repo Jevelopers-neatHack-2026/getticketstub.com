@@ -53,6 +53,17 @@ export interface SyncReply {
   stubs: Stub[];
   deleted: string[];
   now: number;
+  revision?: number;
+  incarnations?: Record<string, number>;
+}
+
+export class SyncConflictError extends ApiError {
+  constructor(
+    message: string,
+    public readonly current: SyncReply,
+  ) {
+    super("conflict", message, 409);
+  }
 }
 export interface ClaimInfo {
   stub: Stub;
@@ -149,7 +160,57 @@ export const api = {
   },
   link: (email: string, reason: LinkReason, returnTo?: string) => call<{ ok: true; sandbox?: true; devLink?: string }>("POST", "/api/auth/link", { email, reason, returnTo }),
   signOut: () => call<{ ok: true }>("POST", "/api/auth/signout", {}),
-  sync: (stubs: Stub[], deleted: string[]) => call<SyncReply>("POST", "/api/wall/sync", { stubs, deleted }),
+  sync: async (
+    stubs: Stub[],
+    deleted: string[],
+    opts?: { expectedRevision?: number; incarnations?: Record<string, number> },
+  ): Promise<SyncReply> => {
+    const payload = {
+      stubs,
+      deleted,
+      ...(opts?.expectedRevision !== undefined ? { expectedRevision: opts.expectedRevision } : {}),
+      ...(opts?.incarnations && Object.keys(opts.incarnations).length > 0 ? { incarnations: opts.incarnations } : {}),
+    };
+    let res: Response;
+    try {
+      res = await fetch("/api/wall/sync", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      throw new ApiError("network", "We couldn't reach the server.");
+    }
+    let data: unknown = null;
+    try {
+      data = await res.json();
+    } catch {
+      /* not JSON */
+    }
+    if (res.status === 409 && data !== null && typeof data === "object") {
+      const conflict = data as Partial<SyncReply> & { error?: { message?: string } };
+      if (Array.isArray(conflict.stubs) && Array.isArray(conflict.deleted)) {
+        throw new SyncConflictError(
+          conflict.error?.message ?? "Your wall changed in another tab or device.",
+          {
+            stubs: conflict.stubs,
+            deleted: conflict.deleted,
+            now: typeof conflict.now === "number" ? conflict.now : Date.now(),
+            ...(typeof conflict.revision === "number" ? { revision: conflict.revision } : {}),
+            ...(conflict.incarnations ? { incarnations: conflict.incarnations } : {}),
+          },
+        );
+      }
+    }
+    if (!res.ok) {
+      const err = (data as { error?: { code?: string; message?: string } } | null)?.error;
+      if (err?.code === SAVING_OFF_CODE) markSavingOff();
+      throw new ApiError(err?.code ?? "unavailable", err?.message ?? "Something went wrong.", res.status);
+    }
+    if (data === null || typeof data !== "object") throw new ApiError("unavailable", "The server sent something we didn't expect.", res.status);
+    return data as SyncReply;
+  },
   setPublic: (isPublic: boolean) => call<{ token: string | null }>("PUT", "/api/wall/public", { isPublic }),
   /** "Stop sharing" the public page: private, and the old link dies for good. */
   stopSharingWall: () => call<{ token: string | null }>("PUT", "/api/wall/public", { isPublic: false, rotate: true }),

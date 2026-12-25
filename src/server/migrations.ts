@@ -286,6 +286,12 @@ const MIGRATIONS: string[] = [
   CREATE INDEX wallet_handoffs_stub ON wallet_handoffs (tenant, stub_id);
   CREATE INDEX wallet_handoffs_expires ON wallet_handoffs (expires_at);
   `,
+  `
+  -- Wall sync CAS revision and per-stub incarnation fence (GT-02).
+  ALTER TABLE accounts ADD COLUMN wall_revision INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE wall_stubs ADD COLUMN incarnation INTEGER NOT NULL DEFAULT 1;
+  ALTER TABLE wall_stubs ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 export function migrate(db: DatabaseSync): void {
