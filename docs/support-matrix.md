@@ -71,3 +71,16 @@ Registered in `src/customer/studio/research/adapters/index.ts` alongside `ticket
   - Resolves UTC (`Z`) timestamps to event-local dates using explicit/region/city IANA timezones (`America/Los_Angeles`, `America/New_York`, etc.), falling back to ambiguous-day confirmation (`alternatives`) when timezone is unknown.
   - **Privacy redaction:** `streetAddress` and street-like `location.name` values are omitted from facts and stub fields by default; city/region and non-address venue names are kept.
   - **Unverified private-invite note & terms gate:** Private/invite-only and `404` responses return Partiful's `"This Partiful invite is private. Ask the host for the details or enter them yourself."` message with a manual-details fallback; live private/invite-only behavior remains unverified without host-provided private links. Partiful stays excluded from FAQ advertising pending owner review of `https://partiful.com/terms`.
+
+## Dedicated Schema.org & Header Adapters (Batch B3: #160 Ticket Tailor, #161 Humanitix, #163 Tito)
+
+- **Ticket Tailor (#160 — `tickettailor.ts`, `fixtures/research/tickettailor/`):**
+  - Recognizes `tickettailor.com`, `www.tickettailor.com`, `buytickets.at`, and `www.buytickets.at`; locally canonicalizes `buytickets.at/{org}/{id}` (live 301 verified 2026-12-24) -> `https://www.tickettailor.com/events/{org}/{id}` so `#141` deduplication shares one canonical key and redirects stay within `INTAKE_LIMITS.redirects`.
+  - Refuses `/events/{org}` and `buytickets.at/{org}` organiser pages with `"This is the organiser's page. Pick an event and copy its link."` rather than creating `"Buy tickets"` stubs. Resolves `@graph` organizer `@id` references (`minetymusic.html` live capture 2026-12-24).
+- **Humanitix (#161 — `humanitix.ts`, `fixtures/research/humanitix/`):**
+  - Recognizes `events.humanitix.com/{slug}` and `/{slug}/tickets` (canonicalized to `/{slug}`), refusing country landing pages (`humanitix.com/us`, `.com.au`, `.co.nz`, `.co.uk`, etc.) pre-fetch.
+  - Resolves UTC timestamps into event-local calendar dates (or marks timezone-ambiguous UTC dates for confirmation with adjacent-day `alternatives`), suppresses weather geocoding on `VirtualLocation`/`Online` events, and maps in-person `Place`/host/offers (`ernest-aines.html` live capture 2026-12-24).
+- **Tito (#163 — `tito.ts`, `fixtures/research/tito/`):**
+  - Recognizes `ti.to/{account}/{event}` and drops `/with/{ticket}` + query strings; refuses `ti.to/{account}`, `/home`, and checkout/registration sub-paths pre-fetch as well as `Events for ...` account pages post-fetch.
+  - Live verification (2026-12-24): `{account}.tito.page` (`scipy.tito.page`, `scipy2026.tito.page`) returned HTTP 404 (optional Pro custom domains are disabled for standard `ti.to` events and remain unmapped).
+  - Extracts conference title, `.tito-event-homepage--basic-info-cal` date/date-range (via `guessDateRangeFromText`), and `.tito-event-homepage--basic-info-location` city/venue at documented `0.75` confidence (`scipy2026.html` and `black-is-tech.html` live captures 2026-12-24).

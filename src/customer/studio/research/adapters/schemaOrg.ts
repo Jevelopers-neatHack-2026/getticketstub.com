@@ -89,13 +89,15 @@ export function detectAttendance(node: Json, locationName?: string, addressText?
   return "offline";
 }
 
-export function extractOrganizerNames(node: Json): string[] {
+export function extractOrganizerNames(node: Json, byId?: Map<string, Json>): string[] {
   const raw = node.organizer;
   const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
   const out: string[] = [];
   const seen = new Set<string>();
   for (const item of list) {
-    const name = typeof item === "string" ? cleanStr(item) : cleanStr((item as Json | null)?.name);
+    const obj = item && typeof item === "object" ? (item as Json) : undefined;
+    const resolved = obj && !obj.name && typeof obj["@id"] === "string" && byId ? byId.get(obj["@id"].trim()) : undefined;
+    const name = typeof item === "string" ? cleanStr(item) : cleanStr((resolved ?? obj)?.name);
     if (!name) continue;
     const key = name.toLowerCase();
     if (!seen.has(key)) {
@@ -231,6 +233,7 @@ export interface SchemaOrgMapOptions {
   redactStreetAddress?: boolean;
   includeRegionInCity?: boolean;
   pastEvent?: boolean;
+  entitiesById?: Map<string, Json>;
 }
 
 const STREET_LIKE_RE = /^\d{1,6}\s+[A-Za-z0-9]|\b(?:street|st\.?|avenue|ave\.?|road|rd\.?|boulevard|blvd\.?|drive|dr\.?|lane|ln\.?|way|court|ct\.?|place|pl\.?|apt|apartment|suite|ste|unit|#\s*\d+)\b/i;
@@ -341,7 +344,7 @@ export function mapSchemaOrgEvent(node: Json, opts: SchemaOrgMapOptions): EventD
   }
   if (country && attendance !== "online") facts.push(makeFact("country", country));
 
-  const organizers = extractOrganizerNames(node);
+  const organizers = extractOrganizerNames(node, opts.entitiesById);
   if (organizers.length > 0) {
     facts.push(makeFact("organizer", `Hosted by ${organizers[0]}`, organizers.join(", ")));
   }

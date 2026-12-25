@@ -7,6 +7,9 @@ import { diceEvent, parseDiceUrl } from "../dice";
 import { meetupEvent, parseMeetupUrl } from "../meetup";
 import { poshEvent, parsePoshUrl } from "../posh";
 import { PARTIFUL_PRIVATE_MESSAGE, partifulEvent, parsePartifulUrl } from "../partiful";
+import { ticketTailorEvent, parseTicketTailorUrl } from "../tickettailor";
+import { humanitixEvent, parseHumanitixUrl } from "../humanitix";
+import { titoEvent, parseTitoUrl } from "../tito";
 
 export type AdapterExtractResult =
   | { kind: "ok"; event: EventData; dateConfidence?: number }
@@ -234,6 +237,90 @@ const partifulAdapter: ResearchAdapter = {
   },
 };
 
+const ticketTailorAdapter: ResearchAdapter = {
+  id: "tickettailor",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseTicketTailorUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") {
+      return { kind: "not_event", message: parsed.message };
+    }
+    return {
+      kind: "event",
+      adapter: {
+        id: "tickettailor",
+        url: parsed.url,
+        sourceName: "Ticket Tailor",
+        destinationAllowed: (destination) => {
+          const next = parseTicketTailorUrl(destination);
+          return next?.kind === "event" && next.id === parsed.id;
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseTicketTailorUrl(destination);
+          return next && next.kind !== "event" ? next.message : undefined;
+        },
+        extract: (html) => ticketTailorEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const humanitixAdapter: ResearchAdapter = {
+  id: "humanitix",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseHumanitixUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") {
+      return { kind: "not_event", message: parsed.message };
+    }
+    return {
+      kind: "event",
+      adapter: {
+        id: "humanitix",
+        url: parsed.url,
+        sourceName: "Humanitix",
+        destinationAllowed: (destination) => {
+          const next = parseHumanitixUrl(destination);
+          return next?.kind === "event" && next.slug.toLowerCase() === parsed.slug.toLowerCase();
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseHumanitixUrl(destination);
+          return next && next.kind !== "event" ? next.message : undefined;
+        },
+        extract: (html) => humanitixEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const titoAdapter: ResearchAdapter = {
+  id: "tito",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseTitoUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") {
+      return { kind: "not_event", message: parsed.message };
+    }
+    return {
+      kind: "event",
+      adapter: {
+        id: "tito",
+        url: parsed.url,
+        sourceName: "Tito",
+        destinationAllowed: (destination) => {
+          const next = parseTitoUrl(destination);
+          return next?.kind === "event" && next.canonicalId === parsed.canonicalId;
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseTitoUrl(destination);
+          return next && next.kind !== "event" ? next.message : undefined;
+        },
+        extract: (html) => titoEvent(html, parsed),
+      },
+    };
+  },
+};
+
 export const RESEARCH_ADAPTERS: readonly ResearchAdapter[] = [
   ticketinoAdapter,
   lumaAdapter,
@@ -242,6 +329,9 @@ export const RESEARCH_ADAPTERS: readonly ResearchAdapter[] = [
   meetupAdapter,
   poshAdapter,
   partifulAdapter,
+  ticketTailorAdapter,
+  humanitixAdapter,
+  titoAdapter,
 ];
 
 /** Match the first dedicated platform adapter for a public URL, if any. */
