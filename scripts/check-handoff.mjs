@@ -15,7 +15,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromePath, launchBrowser } from "./lib/cdp.mjs";
 import { DownloadReceipts } from "./lib/download-receipts.mjs";
@@ -149,10 +149,11 @@ async function stopFixtureServer(srv) {
 let server = null;
 let browser = null;
 let downloadScratch = null;
+const detectedChrome = chromePath();
 const evidence = {
   suite: "handoff",
   mode: "fixture",
-  chrome: chromePath(),
+  chrome: detectedChrome ? basename(detectedChrome) : null,
   viewports: [],
   blockedBrowserRequests: 0,
   blockedServerRequests: 0,

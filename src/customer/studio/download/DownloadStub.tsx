@@ -10,7 +10,7 @@ import { isOnServer } from "@/customer/account/sync";
 import { getAccountState } from "@/customer/account/useAccount";
 import { flow, errorCode } from "@/customer/flows/events";
 import { play } from "../feedback";
-import type { Stub } from "../types";
+import { currentVersion, type Stub } from "../types";
 import { deliverPng, renderStubPng, stubFileName, type Delivery, type StubSide } from "./exportStub";
 import s from "./DownloadStub.module.css";
 
@@ -150,6 +150,61 @@ export function formatShortDigest(sha256: string): string {
   return `${normalized.slice(0, 12)}…${normalized.slice(-8)}`;
 }
 
+function compactAssetRef(src: string | undefined): string {
+  if (!src) return "";
+  return src.startsWith("data:") ? `data:${src.length}:${src.slice(0, 32)}:${src.slice(-32)}` : src;
+}
+
+function utf8Bytes(text: string): Uint8Array {
+  if (typeof TextEncoder !== "undefined") return new TextEncoder().encode(text);
+  const out = new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i++) out[i] = text.charCodeAt(i) & 0xff;
+  return out;
+}
+
+/**
+ * Deterministic fingerprint of every stub field rendered into the exported PNG so any in-studio
+ * edit (facts, title, foil, note, typography, size, version, photos, ownAssets) clears prior
+ * verified SHA-256 readouts immediately, even when React state edits do not bump `stub.updatedAt`.
+ */
+export function exportContentKey(stub: Stub): string {
+  const v = currentVersion(stub);
+  const snapshot = {
+    id: stub.id,
+    currentVersionId: stub.currentVersionId,
+    updatedAt: stub.updatedAt ?? 0,
+    material: stub.material,
+    finish: stub.finish,
+    version: v
+      ? {
+          id: v.id,
+          edition: v.edition,
+          art: {
+            kind: v.art.kind,
+            src: compactAssetRef(v.art.src),
+            seed: v.art.seed,
+            vibe: v.art.vibe ?? "",
+            provenance: v.art.provenance,
+            assetId: v.art.assetId ?? "",
+            assetVersion: v.art.assetVersion ?? 0,
+            unavailable: Boolean(v.art.unavailable),
+          },
+        }
+      : null,
+    event: stub.event,
+    personal: stub.personal,
+    photos: (stub.photos ?? []).map((p) => compactAssetRef(p)),
+    ownAssets: (stub.ownAssets ?? []).map((a) => ({
+      id: a.id,
+      version: a.version,
+      assetHash: a.assetHash,
+      status: a.status,
+      src: compactAssetRef(a.src),
+    })),
+  };
+  return `${stub.id}:${stub.currentVersionId}:${sha256Fallback(utf8Bytes(JSON.stringify(snapshot))).slice(0, 24)}`;
+}
+
 /**
  * Computes SHA-256 hex digest using Web Crypto `crypto.subtle.digest('SHA-256', ...)` when available,
  * falling back to pure-JS FIPS 180-4 SHA-256 in non-secure contexts where `crypto.subtle` is absent.
@@ -249,7 +304,7 @@ export function DownloadStub({ stub, context, children, hint = true, expectedSha
   const [verifiedEntry, setVerifiedEntry] = useState<{ key: string; digest: VerifiedExportDigest } | null>(null);
   const [digestErrorEntry, setDigestErrorEntry] = useState<{ key: string; message: string } | null>(null);
   const exportSeq = useRef(0);
-  const stubExportKey = `${stub.id}:${stub.currentVersionId}:${stub.updatedAt ?? 0}:${stub.material}:${stub.finish}`;
+  const stubExportKey = exportContentKey(stub);
   const verified = verifiedEntry?.key === stubExportKey ? verifiedEntry.digest : null;
   const digestError = digestErrorEntry?.key === stubExportKey ? digestErrorEntry.message : "";
 

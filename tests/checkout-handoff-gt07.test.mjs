@@ -188,6 +188,7 @@ function loadDownloadModule({
       errorCode: (e) => e?.code ?? "unknown",
     },
     "../feedback": { play() {} },
+    "../types": types,
     "./exportStub": {
       renderStubPng: renderStubPngImpl ?? (async () => new Blob([SAMPLE_PNG], { type: "image/png" })),
       deliverPng: deliverPngImpl ?? (async (blob, filename) => { deliveries.push({ blob, filename }); return "download"; }),
@@ -203,6 +204,7 @@ function loadDownloadModule({
     Uint32Array: globalThis.Uint32Array,
     DataView: globalThis.DataView,
     ArrayBuffer: globalThis.ArrayBuffer,
+    TextEncoder: globalThis.TextEncoder,
   });
   return {
     exported,
@@ -641,13 +643,38 @@ test("DownloadStub surfaces verified SHA-256 on success and blocks delivery on d
   assert.match(textOf(statusLine), new RegExp(expectedHex.slice(0, 12)));
   assert.equal(okHost.deliveries.length, 1);
 
-  // Editing or switching stub version clears the prior verified SHA-256 readout automatically
-  const mutatedStub = { ...stub, updatedAt: (stub.updatedAt ?? 1) + 5000 };
-  const afterEditNodes = descendants(okHost.render({ stub: mutatedStub, context: "editor" }));
-  const afterEditRoot = afterEditNodes.find((n) => n.props?.["data-download-root"] !== undefined);
-  assert.equal(afterEditRoot.props["data-export-sha256"], undefined);
-  assert.equal(afterEditRoot.props["data-export-verified"], undefined);
-  assert.equal(afterEditNodes.find((n) => n.props?.["data-export-digest-status"] === "verified"), undefined);
+  // Editing rendered fields in-studio (note, title, foil, kept facts, size, typography)
+  // WITHOUT bumping stub.updatedAt must still clear the prior verified SHA-256 readout immediately.
+  const unchangedNodes = descendants(okHost.render({ stub, context: "editor" }));
+  assert.equal(unchangedNodes.find((n) => n.props?.["data-download-root"] !== undefined)?.props["data-export-sha256"], expectedHex);
+
+  const noteEditedSameTimestamp = { ...stub, personal: { ...stub.personal, note: "Encore lasted 20 minutes" } };
+  assert.equal(noteEditedSameTimestamp.updatedAt, stub.updatedAt);
+  assert.notEqual(okHost.exported.exportContentKey(noteEditedSameTimestamp), okHost.exported.exportContentKey(stub));
+  const afterNoteNodes = descendants(okHost.render({ stub: noteEditedSameTimestamp, context: "editor" }));
+  const afterNoteRoot = afterNoteNodes.find((n) => n.props?.["data-download-root"] !== undefined);
+  assert.equal(afterNoteRoot.props["data-export-sha256"], undefined);
+  assert.equal(afterNoteRoot.props["data-export-verified"], undefined);
+  assert.equal(afterNoteNodes.find((n) => n.props?.["data-export-digest-status"] === "verified"), undefined);
+
+  // Title, foil, kept facts, and typography edits without updatedAt bumps also change exportContentKey
+  const baseKey = okHost.exported.exportContentKey(stub);
+  assert.notEqual(okHost.exported.exportContentKey({ ...stub, event: { ...stub.event, title: "Updated Title" } }), baseKey);
+  assert.notEqual(okHost.exported.exportContentKey({ ...stub, personal: { ...stub.personal, foilTitle: !stub.personal.foilTitle } }), baseKey);
+  assert.notEqual(
+    okHost.exported.exportContentKey({
+      ...stub,
+      event: { ...stub.event, facts: stub.event.facts.map((f, i) => (i === 0 ? { ...f, kept: !f.kept } : f)) },
+    }),
+    baseKey,
+  );
+  assert.notEqual(
+    okHost.exported.exportContentKey({
+      ...stub,
+      personal: { ...stub.personal, typography: { catalogVersion: "1", fields: { title: { sizePt: 22 } } } },
+    }),
+    baseKey,
+  );
 
   // Mismatch path blocks deliverPng completely and never displays Saved
   const badHost = loadDownloadModule();
