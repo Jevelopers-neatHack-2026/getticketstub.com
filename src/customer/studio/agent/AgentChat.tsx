@@ -11,7 +11,7 @@ import type { Fact, Provenance, Stub } from "../types";
 import { failureCopy, planAgent } from "../research/client";
 import { MarkLegend, PaperButton, SourceMark, Tag, Tags } from "@/customer/desk/Desk";
 import { haptic, play } from "@/customer/studio/feedback";
-import { activeCorrection, applyCorrection, isIsoDate } from "../facts/corrections";
+import { activeCorrection, applyCorrection, isIsoDate, requiredBlockers } from "../facts/corrections";
 import { clock, errorCode, flow, since } from "@/customer/flows/events";
 import { announce } from "@/customer/a11y/announce";
 import { MESSAGE_CODES } from "@/customer/feedback-messages/messages";
@@ -156,6 +156,9 @@ export function AgentChat(props: {
       return { action, status, ...(code ? { code } : {}), ms: since(t0) };
     };
     if (action.type === "remix_art") {
+      if (requiredBlockers(stubRef.current).length > 0) {
+        return done("rejected", "review_required");
+      }
       setBusy(action.procedural ? "Adding procedural art…" : "Remixing the art…");
       if (action.procedural) {
         commit(withArt(stubRef.current, proceduralArt(action.vibe)));
