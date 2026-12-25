@@ -6,13 +6,20 @@ export interface RestrictedProviderSpec {
   label: string;
   hosts: readonly string[];
   subdomains: boolean;
-  /** When set, matching paths short-circuit before fetching and non-matching paths are refused. */
-  eventPath?: RegExp;
+  /** When set, matching URLs short-circuit before fetching and non-matching URLs are refused. */
+  eventMatch?: (url: URL) => boolean;
   nonEventMessage?: string;
 }
 
 export const PROVIDERS: readonly RestrictedProviderSpec[] = [
-  { id: "axs", label: "AXS", hosts: ["axs.com"], subdomains: true },
+  {
+    id: "axs",
+    label: "AXS",
+    hosts: ["axs.com"],
+    subdomains: true,
+    eventMatch: (url) => /^\/(?:[a-z]{2}\/)?events\/\d+(?:\/[^/]+)?\/?$/.test(url.pathname),
+    nonEventMessage: "Use an AXS event link, not a listing, venue, or artist page.",
+  },
   { id: "seatgeek", label: "SeatGeek", hosts: ["seatgeek.com", "seatgeek.ca"], subdomains: true },
   { id: "stubhub", label: "StubHub", hosts: ["stubhub.com", "stubhub.ca", "stubhub.co.uk", "stubhub.ie", "viagogo.com"], subdomains: true },
   {
@@ -20,14 +27,37 @@ export const PROVIDERS: readonly RestrictedProviderSpec[] = [
     label: "Resident Advisor",
     hosts: ["ra.co", "www.ra.co", "residentadvisor.net", "www.residentadvisor.net", "de.ra.co", "ja.ra.co"],
     subdomains: false,
-    eventPath: /^\/events\/\d+\/?$/,
+    eventMatch: (url) => /^\/events\/\d+\/?$/.test(url.pathname),
     nonEventMessage: "Use a Resident Advisor event link, not a listing or profile page.",
   },
   { id: "eventim", label: "EVENTIM", hosts: ["eventim.com", "eventim.us", "eventim.de", "eventim.co.uk"], subdomains: true },
   { id: "see_tickets", label: "See Tickets", hosts: ["seetickets.com", "seetickets.us"], subdomains: true },
-  { id: "shotgun", label: "Shotgun", hosts: ["shotgun.live"], subdomains: true },
-  { id: "etix", label: "Etix", hosts: ["etix.com"], subdomains: true },
-  { id: "tixr", label: "Tixr", hosts: ["tixr.com"], subdomains: true },
+  {
+    id: "shotgun",
+    label: "Shotgun",
+    hosts: ["shotgun.live"],
+    subdomains: true,
+    eventMatch: (url) => /^\/(?:[a-z]{2}\/)?events\/[^/]+\/?$/.test(url.pathname),
+    nonEventMessage: "Use a Shotgun event link, not a listing, venue, or artist page.",
+  },
+  {
+    id: "etix",
+    label: "Etix",
+    hosts: ["etix.com"],
+    subdomains: true,
+    eventMatch: (url) =>
+      /^\/ticket\/p\/\d+(?:\/[^/]+)?\/?$/.test(url.pathname) ||
+      (url.pathname === "/ticket/online/performanceSearch.jsp" && /^\d+$/.test(url.searchParams.get("performance_id") ?? "")),
+    nonEventMessage: "Use an Etix event link, not a venue, organization, or search page.",
+  },
+  {
+    id: "tixr",
+    label: "Tixr",
+    hosts: ["tixr.com"],
+    subdomains: true,
+    eventMatch: (url) => /^\/groups\/[^/]+\/events\/[^/]+\/?$/.test(url.pathname),
+    nonEventMessage: "Use a Tixr event link, not a group, venue, or creator page.",
+  },
   { id: "skiddle", label: "Skiddle", hosts: ["skiddle.com"], subdomains: true },
 ];
 
@@ -51,13 +81,13 @@ export function providerLabel(id: ProviderId): string {
 /** Pre-fetch short-circuit for verified restricted event URL shapes. Listings and lookalikes are not events. */
 export function isRestrictedEvent(url: URL): boolean {
   const provider = providerForUrl(url);
-  return Boolean(provider?.eventPath?.test(url.pathname));
+  return Boolean(provider?.eventMatch?.(url));
 }
 
 /** Return a non-event refusal message when a restricted provider defines strict event paths and the URL does not match. */
 export function restrictedNonEventRefusal(url: URL): string | undefined {
   const provider = providerForUrl(url);
-  if (!provider?.eventPath || provider.eventPath.test(url.pathname)) return undefined;
+  if (!provider?.eventMatch || provider.eventMatch(url)) return undefined;
   return provider.nonEventMessage ?? `Use a ${provider.label} event link, not a listing or profile page.`;
 }
 
@@ -69,6 +99,9 @@ export function manualFallback(url: URL): ManualFallback {
   let slug = "";
   if (provider === "axs") slug = url.pathname.match(/\/events\/\d+\/([^/]+)/)?.[1] ?? "";
   if (provider === "stubhub") slug = url.pathname.match(/^\/([^/]+)\/event\/\d+/)?.[1] ?? "";
+  if (provider === "shotgun") slug = url.pathname.match(/^\/(?:[a-z]{2}\/)?events\/([^/]+)\/?$/)?.[1] ?? "";
+  if (provider === "etix") slug = url.pathname.match(/^\/ticket\/p\/\d+\/([^/]+)/)?.[1] ?? "";
+  if (provider === "tixr") slug = url.pathname.match(/^\/groups\/[^/]+\/events\/([^/]+?)(?:-\d+)?\/?$/)?.[1] ?? "";
   try { slug = decodeURIComponent(slug); } catch { slug = ""; }
   const title = slug.replace(/[-_]+/g, " ").replace(/[\x00-\x1f\x7f]/g, "").slice(0, 200).trim();
   return { kind: "manual_event", provider, url: clean.href, title };
@@ -92,7 +125,12 @@ export class AccessRestrictedError extends Error {
 
 /** Strong challenge markers only; an ordinary error or event mentioning Cloudflare is insufficient. */
 export function isAccessChallenge(status: number, headers: Headers, text = ""): boolean {
-  if (headers.get("cf-mitigated") === "challenge" || headers.has("x-datadome") || /challenge|captcha/i.test(headers.get("x-amzn-waf-action") ?? "")) return true;
+  if (
+    headers.get("cf-mitigated") === "challenge" ||
+    Boolean(headers.get("x-vercel-mitigated")?.trim()) ||
+    headers.has("x-datadome") ||
+    /challenge|captcha/i.test(headers.get("x-amzn-waf-action") ?? "")
+  ) return true;
   const page = text.slice(0, 100_000);
   return /<title[^>]*>\s*(?:Vercel Security Checkpoint|Just a moment\.\.\.|Attention Required!(?:\s*\|\s*Cloudflare)?|Access Denied|Verification Required|Human [Vv]erification)\s*<\/title>/i.test(page)
     || /(?:captcha-delivery\.com|geo\.captcha-delivery\.com|challenges\.cloudflare\.com|awswaf\.com\/|static\.arkoselabs\.com)/i.test(page)

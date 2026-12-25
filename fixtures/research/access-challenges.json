@@ -6,6 +6,7 @@
     { "name": "Akamai 403", "status": 403, "headers": {}, "body": "<title>Access Denied</title><p>Unusual traffic. Reference #18.</p>" },
     { "name": "AWS WAF 202", "status": 202, "headers": { "x-amzn-waf-action": "challenge" }, "body": "<title>Human verification</title>" },
     { "name": "Vercel 429", "status": 429, "headers": {}, "body": "<title>Vercel Security Checkpoint</title>" },
+    { "name": "Vercel mitigated header 429", "status": 429, "headers": { "x-vercel-mitigated": "challenge" }, "body": "<html></html>" },
     { "name": "challenge served as 200", "status": 200, "headers": {}, "body": "<title>Just a moment...</title><script src=\"https://challenges.cloudflare.com/turnstile/v0/api.js\"></script>" }
   ]
 }

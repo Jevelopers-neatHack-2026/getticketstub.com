@@ -105,13 +105,48 @@ test('verified locale fallbacks preserve the event destination but drop tracking
 });
 for (const fixture of fixtures.cases) test(`${fixture.name} never reaches parsing or retry`, async () => {
   setTransport(async()=>{calls++;return new Response(fixture.body,{status:fixture.status,headers:fixture.headers});});
-  const res=await POST(request({url:'https://www.axs.com/events/42/our-night?secret=value'}));
+  const res=await POST(request({url:'https://www.stubhub.com/our-night-tickets/event/42/?secret=value'}));
   const body=await res.json();
   assert.equal(res.status,422); assert.equal(body.error.code,'access_restricted');
-  assert.equal(body.fallback.provider,'axs'); assert.equal(body.fallback.title,'our night');
+  assert.equal(body.fallback.provider,'stubhub'); assert.equal(body.fallback.title,'our night tickets');
   assert.equal(calls,1); assert.equal(sink.events.filter(e=>e.name==='source_parse').length,0);
   assert.ok(sink.events.some(e=>e.name==='source_fetch'&&e.fields.outcome==='access_restricted'));
   assert.ok(!JSON.stringify(sink.events).includes('our-night'));
+});
+
+test('AXS, Shotgun, Etix, and Tixr event links short-circuit before fetch and prefill slugs while non-events refuse', async () => {
+  const cases = [
+    ['axs', 'https://www.axs.com/uk/events/42/our-night?secret=x', 'our night', [
+      'https://www.axs.com/', 'https://www.axs.com/venues/123', 'https://www.axs.com/artists/456',
+    ]],
+    ['shotgun', 'https://shotgun.live/en/events/midnight-warehouse?utm=1', 'midnight warehouse', [
+      'https://shotgun.live/', 'https://shotgun.live/events', 'https://shotgun.live/artists/dj-x', 'https://shotgun.live/venues/club-y',
+    ]],
+    ['etix', 'https://www.etix.com/ticket/p/123456/summer-gala?cobrand=x', 'summer gala', [
+      'https://www.etix.com/', 'https://www.etix.com/ticket/online/', 'https://www.etix.com/ticket/v/999/the-hall',
+    ]],
+    ['tixr', 'https://www.tixr.com/groups/ernestpromotionsuk/events/autumn-jam-98765?ref=abc', 'autumn jam', [
+      'https://www.tixr.com/', 'https://www.tixr.com/groups/ernestpromotionsuk', 'https://www.tixr.com/creators/demo',
+    ]],
+  ];
+  for (const [provider, eventUrl, expectedTitle, nonEvents] of cases) {
+    const res = await POST(request({ url: eventUrl }));
+    assert.equal(res.status, 422, eventUrl);
+    const body = await res.json();
+    assert.equal(body.error.code, 'access_restricted', eventUrl);
+    assert.equal(body.fallback.provider, provider, eventUrl);
+    assert.equal(body.fallback.title, expectedTitle, eventUrl);
+    assert.ok(!body.fallback.url.includes('secret') && !body.fallback.url.includes('utm') && !body.fallback.url.includes('ref'));
+    for (const nonEventUrl of nonEvents) {
+      const refRes = await POST(request({ url: nonEventUrl }));
+      assert.equal(refRes.status, 422, nonEventUrl);
+      assert.equal((await refRes.json()).error.code, 'unsupported_url', nonEventUrl);
+    }
+  }
+  const etixPerfRes = await POST(request({ url: 'https://www.etix.com/ticket/online/performanceSearch.jsp?performance_id=777' }));
+  assert.equal(etixPerfRes.status, 422);
+  assert.equal((await etixPerfRes.json()).error.code, 'access_restricted');
+  assert.equal(calls, 0);
 });
 test('unknown blocked provider gets a generic actionable fallback',async()=>{
   setTransport(async()=>new Response('<title>Access Denied</title>',{status:403}));
