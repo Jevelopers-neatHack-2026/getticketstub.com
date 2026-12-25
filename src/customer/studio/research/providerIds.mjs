@@ -17,6 +17,10 @@ export const RESTRICTED_PROVIDER_IDS = Object.freeze([
   "puntoticket",
   "ticketbud",
   "eventbee",
+  "moshtix",
+  "nolworld",
+  "eplus",
+  "thaiticketmajor",
 ]);
 
 export const RESEARCH_PROVIDER_IDS = Object.freeze([...RESTRICTED_PROVIDER_IDS, "unknown"]);

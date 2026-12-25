@@ -54,7 +54,7 @@ const request = (body) => new Request('http://localhost/api/research', { method:
 const manual = { title: 'Our night', dateISO: '2024-10-12', venue: 'The Hall', city: '' };
 
 test('provider recognition uses exact roots and subdomain boundaries', () => {
-  for (const [host, id] of [['axs.com','axs'],['www.seatgeek.com','seatgeek'],['stubhub.com','stubhub'],['ra.co','ra'],['www.residentadvisor.net','ra'],['eventim.de','eventim'],['seetickets.us','see_tickets'],['shotgun.live','shotgun'],['etix.com','etix'],['www.tixr.com','tixr'],['www.skiddle.com','skiddle'],['fienta.com','fienta'],['www.puntoticket.com','puntoticket'],['milwaukeekrampusnacht.ticketbud.com','ticketbud'],['www.eventbee.com','eventbee']]) {
+  for (const [host, id] of [['axs.com','axs'],['www.seatgeek.com','seatgeek'],['stubhub.com','stubhub'],['ra.co','ra'],['www.residentadvisor.net','ra'],['eventim.de','eventim'],['seetickets.us','see_tickets'],['shotgun.live','shotgun'],['etix.com','etix'],['www.tixr.com','tixr'],['www.skiddle.com','skiddle'],['fienta.com','fienta'],['www.puntoticket.com','puntoticket'],['milwaukeekrampusnacht.ticketbud.com','ticketbud'],['www.eventbee.com','eventbee'],['www.moshtix.com.au','moshtix'],['world.nol.com','nolworld'],['eplus.jp','eplus'],['www.thaiticketmajor.com','thaiticketmajor']]) {
     assert.equal(providerForUrl(new URL(`https://${host}/`))?.id, id);
     assert.equal(providerForUrl(new URL(`https://${host}.evil.example/`)), undefined);
   }

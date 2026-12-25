@@ -2,6 +2,10 @@ import { parseFientaUrl } from "@/customer/studio/research/fienta";
 import { parsePuntoticketUrl } from "@/customer/studio/research/puntoticket";
 import { parseTicketbudUrl } from "@/customer/studio/research/ticketbud";
 import { parseEventbeeUrl } from "@/customer/studio/research/eventbee";
+import { parseMoshtixUrl } from "@/customer/studio/research/moshtix";
+import { parseNolWorldUrl } from "@/customer/studio/research/nolworld";
+import { parseEplusUrl } from "@/customer/studio/research/eplus";
+import { parseThaiTicketMajorUrl } from "@/customer/studio/research/thaiticketmajor";
 
 // Client-safe URL intake parsing, validation and normalization equivalent to src/server/intake-url.ts.
 // Must contain no server-only or Node built-in imports so browser intake screens can validate before dispatch.
@@ -191,6 +195,14 @@ export function normalizeIntakeUrlKey(url: URL): string {
   if (ticketbud?.kind === "event") return ticketbud.url;
   const eventbee = parseEventbeeUrl(url);
   if (eventbee?.kind === "event") return eventbee.canonicalUrl;
+  const moshtix = parseMoshtixUrl(url);
+  if (moshtix?.kind === "event") return moshtix.url;
+  const nolworld = parseNolWorldUrl(url);
+  if (nolworld?.kind === "event") return nolworld.canonicalUrl;
+  const eplus = parseEplusUrl(url);
+  if (eplus?.kind === "event") return eplus.url;
+  const ttm = parseThaiTicketMajorUrl(url);
+  if (ttm?.kind === "event") return ttm.url;
 
   const u = new URL(url.href);
   u.hash = "";

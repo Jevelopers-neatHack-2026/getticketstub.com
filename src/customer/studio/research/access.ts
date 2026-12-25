@@ -33,6 +33,10 @@ export const PROVIDERS: readonly RestrictedProviderSpec[] = [
   { id: "puntoticket", label: "Punto Ticket", hosts: ["puntoticket.com", "www.puntoticket.com"], subdomains: false },
   { id: "ticketbud", label: "Ticketbud", hosts: ["ticketbud.com"], subdomains: true },
   { id: "eventbee", label: "Eventbee", hosts: ["eventbee.com", "www.eventbee.com"], subdomains: false },
+  { id: "moshtix", label: "Moshtix", hosts: ["moshtix.com.au", "www.moshtix.com.au", "moshtix.co.nz", "www.moshtix.co.nz"], subdomains: false },
+  { id: "nolworld", label: "NOL World", hosts: ["world.nol.com"], subdomains: false },
+  { id: "eplus", label: "eplus", hosts: ["eplus.jp", "www.eplus.jp"], subdomains: false },
+  { id: "thaiticketmajor", label: "ThaiTicketMajor", hosts: ["thaiticketmajor.com", "www.thaiticketmajor.com", "booking.thaiticketmajor.com"], subdomains: false },
 ];
 
 export type { ProviderId };
