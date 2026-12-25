@@ -142,6 +142,65 @@ describe("GT-06A.1 candidate & version status badges", () => {
       ver.versionStatusBadges(stub, legacyPhoto, []).map((b) => b.kind),
       ["unavailable"],
     );
+
+    // Selected version with unavailable placeholder art must NEVER show Approved badge even if server holds an active approval
+    const selectedUnavail = ver.restoreVersion(stub, "v-unavail");
+    assert.deepEqual(
+      ver.versionStatusBadges(selectedUnavail, vUnavail, [
+        { versionId: "v-unavail", purpose: "print.compose", status: "active", outOfDate: false },
+      ]).map((b) => b.kind),
+      ["selected", "unavailable"],
+    );
+  });
+
+  test("previewStubForVersion clears current stubSize, typography, and assetOverlay on older versions that lacked them", () => {
+    const stub = makeStub({
+      personal: {
+        titleFont: 2,
+        titleColor: "#E4572E",
+        foilTitle: false,
+        hiddenFields: ["subtitle"],
+        note: "Current note",
+        friends: [],
+        stubSize: {
+          kind: "preset",
+          presetId: "long_8_5x2_75",
+          widthIn: 8.5,
+          heightIn: 2.75,
+          orientation: "landscape",
+          templateId: "tpl-long",
+          templateRevision: "1",
+        },
+        typography: {
+          catalogVersion: "1",
+          fields: { title: { familyId: "fraunces", sizePt: 26 } },
+        },
+        assetOverlay: {
+          assetId: "asset-1",
+          assetVersion: 1,
+          assetHash: "a".repeat(64),
+          role: "overlay",
+          xPct: 50,
+          yPct: 50,
+          scalePct: 40,
+          crop: { mode: "contain", x: 50, y: 50, zoom: 100 },
+        },
+      },
+    });
+    const historical = ver.previewStubForVersion(stub, stub.versions[0]);
+    assert.equal(historical.currentVersionId, "v0");
+    assert.equal(historical.material, "print");
+    assert.equal(historical.finish, "foil");
+    assert.equal(historical.personal.note, undefined);
+    assert.equal(historical.personal.stubSize, undefined);
+    assert.equal(historical.personal.typography, undefined);
+    assert.equal(historical.personal.assetOverlay, undefined);
+
+    // Current version retains live personalization intact
+    const currentPreview = ver.previewStubForVersion(stub, stub.versions[1]);
+    assert.equal(currentPreview.personal.stubSize?.presetId, "long_8_5x2_75");
+    assert.equal(currentPreview.personal.typography?.catalogVersion, "1");
+    assert.equal(currentPreview.personal.assetOverlay?.assetId, "asset-1");
   });
 
   test("derives pending, pending review, failed, and interrupted generation candidate entries", () => {
@@ -454,5 +513,48 @@ describe("GT-06A.5 non-silent cross-tab selection conflict detection & resolutio
     const foreignStub = makeStub({ id: "stub-foreign" });
     assert.equal(ver.adoptCrossTabSelection(foreignStub, conflict), foreignStub);
     assert.equal(ver.keepCrossTabSelection(foreignStub, conflict), foreignStub);
+  });
+
+  test("handles malformed untrusted localStorage peer art.src, versions, and corrections without crashing", () => {
+    const local = makeStub({ currentVersionId: "v1" });
+
+    // Non-string art.src on remote version is treated as unavailable instead of crashing versionHash()
+    const badSrcPeer = {
+      ...local,
+      currentVersionId: "v-bad-src",
+      versions: [
+        ...local.versions,
+        { id: "v-bad-src", edition: "minimal", art: { kind: "image", src: 12345, seed: 5 }, createdAt: "2026-10-01T10:30:00.000Z" },
+      ],
+    };
+    const badSrcConflict = ver.detectCrossTabSelectionConflict(local, JSON.stringify([badSrcPeer]));
+    assert.ok(badSrcConflict);
+    assert.equal(badSrcConflict.remoteVersionAvailable, false);
+    assert.equal(badSrcConflict.remoteHash, null);
+    assert.equal(ver.adoptCrossTabSelection(local, badSrcConflict), local);
+
+    // Non-array corrections, null correction entries, and malformed peer version rows never crash adopt or keep
+    const malformedPeer = {
+      ...local,
+      currentVersionId: "v0",
+      versions: [local.versions[0], null, { id: "v-bad", edition: "minimal", art: null, createdAt: "2026-10-01T10:31:00.000Z" }],
+      corrections: "not-an-array",
+    };
+    const conflictNonArray = ver.detectCrossTabSelectionConflict(local, JSON.stringify([malformedPeer]));
+    assert.ok(conflictNonArray);
+    assert.equal(conflictNonArray.remoteVersionAvailable, true);
+    assert.equal(ver.adoptCrossTabSelection(local, conflictNonArray).currentVersionId, "v0");
+    assert.equal(ver.keepCrossTabSelection(local, conflictNonArray).currentVersionId, "v1");
+
+    const malformedEntriesPeer = {
+      ...local,
+      currentVersionId: "v0",
+      corrections: [null, { id: 99 }, { id: "c-ok", factId: "date", kind: "confirm", original: { value: "2024-10-12", label: "Date" }, corrected: { value: "2024-10-12", label: "Date" }, at: "2026-10-01T10:32:00.000Z" }],
+    };
+    const conflictEntries = ver.detectCrossTabSelectionConflict(local, JSON.stringify([malformedEntriesPeer]));
+    assert.ok(conflictEntries);
+    const adoptedEntries = ver.adoptCrossTabSelection(local, conflictEntries);
+    assert.equal(adoptedEntries.currentVersionId, "v0");
+    assert.deepEqual(adoptedEntries.corrections.map((c) => c.id), ["c-ok"]);
   });
 });

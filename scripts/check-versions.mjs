@@ -714,11 +714,13 @@ try {
         return {
           disabled: approveBtn ? approveBtn.disabled : null,
           warning: /Unavailable artwork/.test(boxText),
+          hasDataApproved: !!document.querySelector('[data-approved="true"]'),
+          hasApprovedBadge: !!document.querySelector('[data-version-id="v1"] [data-status="approved"]'),
         };
       })()`);
       check(
-        "[approval badges] unavailable placeholder artwork disables Approve for print with explicit warning",
-        unavailBlock.disabled === true && unavailBlock.warning,
+        "[approval badges] unavailable placeholder artwork disables Approve for print with explicit warning and no approved marker",
+        unavailBlock.disabled === true && unavailBlock.warning && !unavailBlock.hasDataApproved && !unavailBlock.hasApprovedBadge,
         JSON.stringify(unavailBlock),
       );
     } finally {

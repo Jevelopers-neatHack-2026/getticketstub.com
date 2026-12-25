@@ -201,6 +201,7 @@ export function versionStatusBadges(
 ): VersionStatusBadge[] {
   const badges: VersionStatusBadge[] = [];
   const isSelected = v.id === stub.currentVersionId;
+  const unavailable = artUnavailable(v.art);
   if (isSelected) {
     badges.push({
       kind: "selected",
@@ -209,7 +210,8 @@ export function versionStatusBadges(
     });
   }
   const printApprovals = (approvals ?? []).filter((a) => a.purpose === "print.compose" && a.versionId === v.id);
-  const hasActiveCurrent = printApprovals.some((a) => a.status === "active" && !a.outOfDate && isSelected);
+  // Unavailable local placeholder art must never read as an approved exact output (GT-06A.2).
+  const hasActiveCurrent = !unavailable && printApprovals.some((a) => a.status === "active" && !a.outOfDate && isSelected);
   const hasStale = printApprovals.some(
     (a) => a.status === "stale" || (a.status === "active" && (a.outOfDate === true || !isSelected)),
   );
@@ -226,7 +228,7 @@ export function versionStatusBadges(
       description: "A prior print approval for this version was superseded by newer changes and must be re-approved.",
     });
   }
-  if (artUnavailable(v.art)) {
+  if (unavailable) {
     badges.push({
       kind: "unavailable",
       label: "Art unavailable",
@@ -234,6 +236,31 @@ export function versionStatusBadges(
     });
   }
   return badges;
+}
+
+/**
+ * Build the preview stub for inspecting a specific version (front or back), reflecting recorded historical material,
+ * finish, and personalization fields without letting current-stub custom size/typography/overlay bleed into older versions.
+ */
+export function previewStubForVersion(stub: Stub, v: DesignVersion): Stub {
+  const base: Stub = { ...stub, currentVersionId: v.id };
+  if (v.id === stub.currentVersionId || !v.context) return base;
+  return {
+    ...base,
+    material: v.context.material,
+    finish: v.context.finish,
+    personal: {
+      ...base.personal,
+      titleFont: v.context.personal.titleFont as 0 | 1 | 2 | 3,
+      titleColor: v.context.personal.titleColor,
+      foilTitle: v.context.personal.foilTitle,
+      hiddenFields: [...v.context.personal.hiddenFields],
+      note: v.context.personal.note,
+      stubSize: v.context.personal.stubSize,
+      typography: v.context.personal.typography,
+      assetOverlay: v.context.personal.assetOverlay,
+    },
+  };
 }
 
 /** Derives an explicit pending/failed candidate entry from the editor's active art-generation operation. */
@@ -476,14 +503,39 @@ function isObjectRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isReadableVersion(value: unknown): value is DesignVersion {
+  if (!isObjectRecord(value)) return false;
+  if (typeof value.id !== "string" || value.id.length === 0) return false;
+  if (value.parentId !== undefined && typeof value.parentId !== "string") return false;
+  if (typeof value.edition !== "string" || value.edition.length === 0) return false;
+  if (typeof value.createdAt !== "string") return false;
+  if (!isObjectRecord(value.art)) return false;
+  const art = value.art;
   return (
-    isObjectRecord(value) &&
+    (art.kind === "image" || art.kind === "procedural") &&
+    (art.src === undefined || typeof art.src === "string") &&
+    typeof art.seed === "number" &&
+    Number.isFinite(art.seed) &&
+    (art.vibe === undefined || typeof art.vibe === "string") &&
+    (art.unavailable === undefined || typeof art.unavailable === "boolean")
+  );
+}
+
+function isReadableCorrection(value: unknown): value is Correction {
+  if (!isObjectRecord(value)) return false;
+  return (
     typeof value.id === "string" &&
     value.id.length > 0 &&
-    typeof value.edition === "string" &&
-    isObjectRecord(value.art) &&
-    typeof value.art.kind === "string" &&
-    typeof value.createdAt === "string"
+    typeof value.factId === "string" &&
+    value.factId.length > 0 &&
+    (value.kind === "correct" || value.kind === "confirm" || value.kind === "undo") &&
+    typeof value.at === "string" &&
+    value.at.length > 0 &&
+    isObjectRecord(value.original) &&
+    typeof value.original.value === "string" &&
+    typeof value.original.label === "string" &&
+    isObjectRecord(value.corrected) &&
+    typeof value.corrected.value === "string" &&
+    typeof value.corrected.label === "string"
   );
 }
 
@@ -527,14 +579,18 @@ export function detectCrossTabSelectionConflict(
 }
 
 function mergeImmutableHistory(primary: Stub, secondary: Stub): Stub {
+  const secondaryVersions = Array.isArray(secondary.versions) ? secondary.versions.filter(isReadableVersion) : [];
   const seenVersionIds = new Set(primary.versions.map((v) => v.id));
-  const extraVersions = (secondary.versions ?? []).filter((v) => isReadableVersion(v) && !seenVersionIds.has(v.id));
+  const extraVersions = secondaryVersions.filter((v) => !seenVersionIds.has(v.id));
   const withVersions = extraVersions.length > 0 ? { ...primary, versions: [...primary.versions, ...extraVersions] } : primary;
-  const withRetainedArt = retainArt(withVersions, secondary);
+  const sanitizedSecondary: Stub = { ...secondary, versions: secondaryVersions };
+  const withRetainedArt = retainArt(withVersions, sanitizedSecondary);
 
-  const secondaryCorrections = secondary.corrections ?? [];
+  const secondaryCorrections = Array.isArray(secondary.corrections)
+    ? secondary.corrections.filter(isReadableCorrection)
+    : [];
   if (secondaryCorrections.length === 0) return withRetainedArt;
-  const primaryCorrections = withRetainedArt.corrections ?? [];
+  const primaryCorrections = Array.isArray(withRetainedArt.corrections) ? withRetainedArt.corrections : [];
   const seenCorrectionIds = new Set(primaryCorrections.map((c) => c.id));
   const extraCorrections = secondaryCorrections.filter((c) => !seenCorrectionIds.has(c.id));
   if (extraCorrections.length === 0) return withRetainedArt;
