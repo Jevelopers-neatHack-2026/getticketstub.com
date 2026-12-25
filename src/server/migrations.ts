@@ -251,6 +251,41 @@ const MIGRATIONS: string[] = [
     SELECT RAISE(ABORT, 'order authorization claims are kept while their account exists');
   END;
   `,
+  `
+  -- Commemorative Apple & Google Wallet pass records and short-lived opaque phone-handoff links (#128).
+  CREATE TABLE wallet_passes (
+    id TEXT PRIMARY KEY,
+    tenant TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    stub_id TEXT NOT NULL,
+    provider TEXT NOT NULL CHECK (provider IN ('apple', 'google')),
+    pass_type_id TEXT NOT NULL,
+    serial_number TEXT NOT NULL,
+    revision_id TEXT NOT NULL,
+    binding_hash TEXT NOT NULL,
+    approval_id TEXT NOT NULL,
+    share_token TEXT,
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'revoked')),
+    reissue_count INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    revoked_at INTEGER,
+    UNIQUE (tenant, stub_id, provider)
+  );
+  CREATE INDEX wallet_passes_stub ON wallet_passes (tenant, stub_id);
+
+  CREATE TABLE wallet_handoffs (
+    token_hash TEXT PRIMARY KEY,
+    tenant TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    stub_id TEXT NOT NULL,
+    provider TEXT NOT NULL CHECK (provider IN ('apple', 'google', 'any')),
+    kind TEXT NOT NULL CHECK (kind IN ('phone', 'download')),
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    revoked_at INTEGER
+  );
+  CREATE INDEX wallet_handoffs_stub ON wallet_handoffs (tenant, stub_id);
+  CREATE INDEX wallet_handoffs_expires ON wallet_handoffs (expires_at);
+  `,
 ];
 
 export function migrate(db: DatabaseSync): void {

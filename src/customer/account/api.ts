@@ -81,6 +81,66 @@ export interface OrganizerEventReply {
   claims: { token: string; name: string; seat?: string }[];
 }
 
+export type WalletCapability = "live" | "demo" | "demo_restricted" | "unconfigured";
+
+export interface WalletProviderStatusInfo {
+  capability: WalletCapability;
+  reason: "ok" | "missing_credentials" | "invalid_credentials" | "public_disabled" | "demo_restricted";
+}
+
+export interface WalletPassSummary {
+  id: string;
+  provider: "apple" | "google";
+  passTypeId: string;
+  serialNumber: string;
+  revisionId: string;
+  status: "active" | "revoked";
+  reissueCount: number;
+  needsReissue: boolean;
+  hasMemoryQr: boolean;
+  createdAt: string;
+  updatedAt: string;
+  revokedAt: string | null;
+}
+
+export interface WalletOverviewReply {
+  capabilities: {
+    apple: WalletProviderStatusInfo;
+    google: WalletProviderStatusInfo;
+  };
+  signedIn: boolean;
+  approved: boolean;
+  approvalId: string | null;
+  passes: WalletPassSummary[];
+}
+
+export interface GoogleWalletSaveReply {
+  provider: "google";
+  mode: "live" | "demo";
+  saveUrl: string;
+  classId: string;
+  objectId: string;
+  pass: WalletPassSummary;
+  action: "created" | "reused" | "reissued";
+}
+
+export interface WalletHandoffReply {
+  token: string;
+  path: string;
+  expiresAt: string;
+}
+
+export interface WalletHandoffResolveReply {
+  stub: Stub;
+  provider: "apple" | "google" | "any";
+  expiresAt: string;
+  capabilities: {
+    apple: WalletProviderStatusInfo;
+    google: WalletProviderStatusInfo;
+  };
+  passes: WalletPassSummary[];
+}
+
 export const api = {
   me: async () => {
     const res = await call<{ account: Account | null; storage?: "ok" | "unavailable" }>("GET", "/api/auth/me");
@@ -116,6 +176,47 @@ export const api = {
   approve: (stubId: string, expectedVersionId: string) => call<ApprovalInfo & { created: boolean }>("POST", "/api/approvals", { stubId, purpose: "print.compose", expectedVersionId }),
   revokeApproval: (stubId: string, approvalId: string) => call<{ ok: true; already: boolean }>("POST", "/api/approvals/revoke", { stubId, approvalId }),
   claim: (token: string) => call<{ stub: Stub }>("POST", `/api/claim/${encodeURIComponent(token)}`, {}),
+  walletOverview: (stubId?: string) =>
+    call<WalletOverviewReply>("GET", stubId ? `/api/wallet?stubId=${encodeURIComponent(stubId)}` : "/api/wallet"),
+  issueGoogleWallet: (stubId: string, includeMemoryQr = false) =>
+    call<GoogleWalletSaveReply>("POST", "/api/wallet", { stubId, provider: "google", includeMemoryQr }),
+  downloadApplePkpass: async (stubId: string, includeMemoryQr = false): Promise<{ blob: Blob; filename: string; action: string }> => {
+    let res: Response;
+    try {
+      res = await fetch("/api/wallet", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ stubId, provider: "apple", includeMemoryQr }),
+      });
+    } catch {
+      throw new ApiError("network", "We couldn't reach the server.");
+    }
+    if (!res.ok) {
+      let data: unknown = null;
+      try {
+        data = await res.json();
+      } catch {
+        /* non-JSON failure */
+      }
+      const err = (data as { error?: { code?: string; message?: string } } | null)?.error;
+      if (err?.code === SAVING_OFF_CODE) markSavingOff();
+      throw new ApiError(err?.code ?? "unavailable", err?.message ?? "Something went wrong.", res.status);
+    }
+    const cd = res.headers.get("content-disposition") ?? "";
+    const fnMatch = /filename="([^"]+)"/.exec(cd);
+    return {
+      blob: await res.blob(),
+      filename: fnMatch?.[1] ?? "ticketstub.pkpass",
+      action: res.headers.get("x-ticketstub-pass-action") ?? "created",
+    };
+  },
+  revokeWalletPass: (stubId: string, provider: "apple" | "google") =>
+    call<{ ok: true; already: boolean }>("POST", "/api/wallet/revoke", { stubId, provider }),
+  createWalletHandoff: (stubId: string, provider: "apple" | "google" | "any" = "any") =>
+    call<WalletHandoffReply>("POST", "/api/wallet/handoff", { stubId, provider }),
+  resolveWalletHandoff: (token: string) =>
+    call<WalletHandoffResolveReply>("GET", `/api/wallet/handoff/${encodeURIComponent(token)}`),
 };
 
 export const EMAIL_RE = /^\S+@\S+\.\S+$/;

@@ -9,7 +9,7 @@ import type { Stub } from "@/customer/studio/types";
 import { artUnavailable, retainArt } from "@/customer/studio/versions/retention";
 import { EVENT_RETENTION_MS, EVENT_SCHEMA, type StoredEvent, type TicketstubEvent } from "./events";
 import { migrate } from "./migrations";
-import type { Account, AccountState, ApprovalRow, ArtQuota, ArtQuotaResult, ClaimResult, ClaimView, GiftView, LoginLinkRecord, NewApproval, NewClaim, NewOrderAuth, OrderAuthRow, OrderAuthSnapshot, OrderClaimOutcome, OrderClaimRow, Storage, WallState } from "./storage";
+import type { Account, AccountState, ApprovalRow, ArtQuota, ArtQuotaResult, ClaimResult, ClaimView, GiftView, LoginLinkRecord, NewApproval, NewClaim, NewOrderAuth, OrderAuthRow, OrderAuthSnapshot, OrderClaimOutcome, OrderClaimRow, Storage, UpsertWalletPassInput, WallState, WalletHandoffResult, WalletPassRow, WalletProvider } from "./storage";
 
 type Row = Record<string, unknown>;
 
@@ -243,6 +243,7 @@ export class SqliteStorage implements Storage {
     this.run("DELETE FROM events WHERE at <= ?", now - EVENT_RETENTION_MS);
     // Keep used and expired links for a day so a second click still reads as "used", then drop them.
     this.run("DELETE FROM login_links WHERE expires_at <= ?", now - 24 * 3600_000);
+    this.run("DELETE FROM wallet_handoffs WHERE expires_at <= ?", now - 24 * 3600_000);
   }
 
   async syncWall(accountId: string, stubs: Stub[], deleted: string[], now: number): Promise<WallState> {
@@ -724,5 +725,128 @@ export class SqliteStorage implements Storage {
       this.run("UPDATE claims SET claimed_by = ?, claimed_stub_id = ?, claimed_at = ? WHERE token_hash = ?", accountId, stub.id, now, tokenHash);
       return { status: "claimed", stub };
     });
+  }
+
+  private walletPassRow(r: Row): WalletPassRow {
+    return {
+      id: r.id as string,
+      tenant: r.tenant as string,
+      stubId: r.stub_id as string,
+      provider: r.provider as WalletProvider,
+      passTypeId: r.pass_type_id as string,
+      serialNumber: r.serial_number as string,
+      revisionId: r.revision_id as string,
+      bindingHash: r.binding_hash as string,
+      approvalId: r.approval_id as string,
+      shareToken: (r.share_token as string | null) ?? null,
+      status: r.status as "active" | "revoked",
+      reissueCount: Number(r.reissue_count),
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+      revokedAt: r.revoked_at === null || r.revoked_at === undefined ? null : Number(r.revoked_at),
+    };
+  }
+
+  async upsertWalletPass(input: UpsertWalletPassInput, now: number): Promise<{ row: WalletPassRow; action: "created" | "reused" | "reissued" }> {
+    return this.tx(() => {
+      const existing = this.get(
+        "SELECT * FROM wallet_passes WHERE tenant = ? AND stub_id = ? AND provider = ?",
+        input.tenant, input.stubId, input.provider,
+      );
+      if (existing) {
+        const cur = this.walletPassRow(existing);
+        if (cur.status === "active" && cur.bindingHash === input.bindingHash && cur.approvalId === input.approvalId && cur.passTypeId === input.passTypeId) {
+          return { row: cur, action: "reused" as const };
+        }
+        this.run(
+          "UPDATE wallet_passes SET pass_type_id = ?, revision_id = ?, binding_hash = ?, approval_id = ?, share_token = ?, status = 'active', reissue_count = reissue_count + 1, updated_at = ?, revoked_at = NULL WHERE id = ?",
+          input.passTypeId, input.revisionId, input.bindingHash, input.approvalId, input.shareToken, now, cur.id,
+        );
+        const updated = this.get("SELECT * FROM wallet_passes WHERE id = ?", cur.id) as Row;
+        return { row: this.walletPassRow(updated), action: "reissued" as const };
+      }
+      this.run(
+        "INSERT INTO wallet_passes (id, tenant, stub_id, provider, pass_type_id, serial_number, revision_id, binding_hash, approval_id, share_token, status, reissue_count, created_at, updated_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 0, ?, ?, NULL)",
+        input.id, input.tenant, input.stubId, input.provider, input.passTypeId, input.serialNumber, input.revisionId, input.bindingHash, input.approvalId, input.shareToken, now, now,
+      );
+      const inserted = this.get("SELECT * FROM wallet_passes WHERE id = ?", input.id) as Row;
+      return { row: this.walletPassRow(inserted), action: "created" as const };
+    });
+  }
+
+  async listWalletPasses(tenant: string, stubId: string): Promise<WalletPassRow[]> {
+    return this.all(
+      "SELECT * FROM wallet_passes WHERE tenant = ? AND stub_id = ? ORDER BY created_at DESC, provider",
+      tenant, stubId,
+    ).map((r) => this.walletPassRow(r));
+  }
+
+  async revokeWalletPass(tenant: string, stubId: string, provider: WalletProvider, now: number): Promise<"revoked" | "already" | "missing"> {
+    return this.tx(() => {
+      const existing = this.get(
+        "SELECT id, status FROM wallet_passes WHERE tenant = ? AND stub_id = ? AND provider = ?",
+        tenant, stubId, provider,
+      );
+      if (!existing) return "missing" as const;
+      if (existing.status === "revoked") return "already" as const;
+      this.run("UPDATE wallet_passes SET status = 'revoked', revoked_at = ?, updated_at = ? WHERE id = ?", now, now, existing.id as string);
+      return "revoked" as const;
+    });
+  }
+
+  async createWalletHandoff(
+    tokenHash: string,
+    handoff: { tenant: string; stubId: string; provider: WalletProvider | "any"; kind: "phone" | "download" },
+    now: number,
+    expiresAt: number,
+  ): Promise<void> {
+    this.run(
+      "INSERT INTO wallet_handoffs (token_hash, tenant, stub_id, provider, kind, created_at, expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL)",
+      tokenHash, handoff.tenant, handoff.stubId, handoff.provider, handoff.kind, now, expiresAt,
+    );
+  }
+
+  async getWalletHandoff(tokenHash: string, now: number): Promise<WalletHandoffResult> {
+    return this.tx(() => {
+      const r = this.get("SELECT * FROM wallet_handoffs WHERE token_hash = ?", tokenHash);
+      if (!r || !safeEqual(r.token_hash as string, tokenHash)) return { status: "missing" as const };
+      if (r.revoked_at !== null && r.revoked_at !== undefined) return { status: "revoked" as const };
+      if (Number(r.expires_at) <= now) return { status: "expired" as const };
+      const tenant = r.tenant as string;
+      const stubId = r.stub_id as string;
+      const w = this.get("SELECT data FROM wall_stubs WHERE account_id = ? AND stub_id = ? AND deleted = 0", tenant, stubId);
+      if (!w) return { status: "missing" as const };
+      const passes = this.all(
+        "SELECT * FROM wallet_passes WHERE tenant = ? AND stub_id = ? ORDER BY created_at DESC, provider",
+        tenant, stubId,
+      ).map((p) => this.walletPassRow(p));
+      return {
+        status: "active" as const,
+        tenant,
+        stubId,
+        provider: r.provider as WalletProvider | "any",
+        kind: r.kind as "phone" | "download",
+        expiresAt: Number(r.expires_at),
+        stub: JSON.parse(w.data as string) as Stub,
+        passes,
+      };
+    });
+  }
+
+  async revokeWalletHandoffs(tenant: string, stubId: string, now: number, provider?: WalletProvider): Promise<number> {
+    if (provider) {
+      return Number(
+        this.run(
+          "UPDATE wallet_handoffs SET revoked_at = ? WHERE tenant = ? AND stub_id = ? AND (provider = ? OR provider = 'any') AND revoked_at IS NULL",
+          now, tenant, stubId, provider,
+        ).changes,
+      );
+    }
+    return Number(
+      this.run(
+        "UPDATE wallet_handoffs SET revoked_at = ? WHERE tenant = ? AND stub_id = ? AND revoked_at IS NULL",
+        now, tenant, stubId,
+      ).changes,
+    );
   }
 }

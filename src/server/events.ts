@@ -48,6 +48,9 @@ export const EVENT_SPEC = {
   signin_link_sent: { reason: ["save", "checkout", "claim"], delivery: ["mail", "sandbox"] },
   signed_in: { fresh: "flag" },
   claim_redeemed: { status: ["claimed", "already"] },
+  wallet_pass_prepared: { provider: ["apple", "google"], action: ["created", "reused", "reissued"], pass: "ref" },
+  wallet_pass_revoked: { provider: ["apple", "google"], already: "flag" },
+  wallet_handoff_created: { provider: ["apple", "google", "any"] },
   storage_unavailable: { code: "code", route: "code" },
 } as const satisfies Record<string, Record<string, Kind>>;
 
