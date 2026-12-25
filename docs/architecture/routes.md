@@ -76,7 +76,7 @@ Guard behavior is route-specific. `checkOrigin`, checks that reject only a prese
 | `/api/stub-image/[token]` | GET | link holder | image for email, rendered from a stored share |
 | `/api/claim/[token]` | GET, POST | view: public; redeem: account | |
 | `/api/organizer/events` | POST | account | |
-| `/api/orders` | POST, GET | create: public with email; read: account | sandbox orders only |
+| `/api/orders` | GET, POST, PATCH | create: public with email; read/recover shipment: account (`order.read`) | sandbox orders only (incl. bulk shipment recovery) |
 | `/api/research` | POST | public | demo: fixtures only, arbitrary URLs refused (422). live: Ticketmaster / provider paths |
 | `/api/art` | POST | public, quota by account, device and IP | demo: `simulated` art |
 | `/api/creative` | POST | project-scoped caller (`creativeHostForRequest`) | invokes bounded creative host; unexpected failures return content-free `503 creative_unavailable` |
