@@ -54,11 +54,11 @@ const request = (body) => new Request('http://localhost/api/research', { method:
 const manual = { title: 'Our night', dateISO: '2024-10-12', venue: 'The Hall', city: '' };
 
 test('provider recognition uses exact roots and subdomain boundaries', () => {
-  for (const [host, id] of [['axs.com','axs'],['www.seatgeek.com','seatgeek'],['stubhub.com','stubhub'],['ra.co','ra'],['www.residentadvisor.net','ra'],['eventim.de','eventim'],['seetickets.us','see_tickets'],['shotgun.live','shotgun'],['etix.com','etix'],['www.tixr.com','tixr'],['www.skiddle.com','skiddle']]) {
+  for (const [host, id] of [['axs.com','axs'],['www.seatgeek.com','seatgeek'],['stubhub.com','stubhub'],['ra.co','ra'],['www.residentadvisor.net','ra'],['eventim.de','eventim'],['seetickets.us','see_tickets'],['shotgun.live','shotgun'],['etix.com','etix'],['www.tixr.com','tixr'],['www.skiddle.com','skiddle'],['www.zeffy.com','zeffy'],['www.ticketsource.co.uk','ticketsource'],['www.ticketsource.us','ticketsource'],['www.ticketsource.eu','ticketsource']]) {
     assert.equal(providerForUrl(new URL(`https://${host}/`))?.id, id);
     assert.equal(providerForUrl(new URL(`https://${host}.evil.example/`)), undefined);
   }
-  for (const host of ['evilra.co','ra.co.evil.com','unverified.ra.co','www.de.ra.co','de.ra.co.evil.com','ja.ra.co.evil.com','notaxs.com']) assert.equal(providerForUrl(new URL(`https://${host}/`)), undefined);
+  for (const host of ['evilra.co','ra.co.evil.com','unverified.ra.co','www.de.ra.co','de.ra.co.evil.com','ja.ra.co.evil.com','notaxs.com','notzeffy.com','ticketsource.com.evil.example']) assert.equal(providerForUrl(new URL(`https://${host}/`)), undefined);
 });
 test('RA numeric event paths are recognised, non-events are not', () => {
   for (const path of ['/events/2200000','/events/2200000/?ref=x']) assert.ok(isRestrictedEvent(new URL(`https://ra.co${path}`)));
@@ -146,6 +146,50 @@ test('AXS, Shotgun, Etix, and Tixr event links short-circuit before fetch and pr
   const etixPerfRes = await POST(request({ url: 'https://www.etix.com/ticket/online/performanceSearch.jsp?performance_id=777' }));
   assert.equal(etixPerfRes.status, 422);
   assert.equal((await etixPerfRes.json()).error.code, 'access_restricted');
+  assert.equal(calls, 0);
+});
+
+test('Zeffy and TicketSource short-circuit before fetch, canonicalize TicketSource .us/.eu, and refuse non-events', async () => {
+  const zeffySlug = await POST(request({ url: 'https://www.zeffy.com/en-US/ticketing/charity-gala?utm=1' }));
+  assert.equal(zeffySlug.status, 422);
+  const zeffyBody = await zeffySlug.json();
+  assert.equal(zeffyBody.error.code, 'access_restricted');
+  assert.equal(zeffyBody.fallback.provider, 'zeffy');
+  assert.equal(zeffyBody.fallback.title, 'charity gala');
+  assert.ok(!zeffyBody.fallback.url.includes('utm'));
+
+  const zeffyUuid = await POST(request({ url: 'https://www.zeffy.com/fr-CA/ticketing/123e4567-e89b-12d3-a456-426614174000' }));
+  assert.equal(zeffyUuid.status, 422);
+  assert.equal((await zeffyUuid.json()).fallback.title, '');
+
+  const tsUs = await POST(request({ url: 'https://www.ticketsource.us/the-org/indie-night/t-xyz123?ref=x' }));
+  assert.equal(tsUs.status, 422);
+  const tsUsBody = await tsUs.json();
+  assert.equal(tsUsBody.error.code, 'access_restricted');
+  assert.equal(tsUsBody.fallback.provider, 'ticketsource');
+  assert.equal(tsUsBody.fallback.title, 'indie night');
+  assert.equal(tsUsBody.fallback.url, 'https://www.ticketsource.com/the-org/indie-night/t-xyz123');
+
+  const tsEu = await POST(request({ url: 'https://www.ticketsource.eu/whats-on/london/the-hall/summer-fest/e-abc123' }));
+  assert.equal(tsEu.status, 422);
+  const tsEuBody = await tsEu.json();
+  assert.equal(tsEuBody.fallback.title, 'summer fest');
+  assert.equal(tsEuBody.fallback.url, 'https://www.ticketsource.com/whats-on/london/the-hall/summer-fest/e-abc123');
+
+  for (const nonEventUrl of [
+    'https://www.zeffy.com/',
+    'https://www.zeffy.com/home/',
+    'https://www.zeffy.com/en-US/donation-form/annual-fund',
+    'https://www.zeffy.com/en-US/fundraising/spring-drive',
+    'https://www.zeffy.com/en-US/team/volunteers',
+    'https://www.ticketsource.co.uk/',
+    'https://www.ticketsource.co.uk/the-org',
+    'https://www.ticketsource.com/features',
+  ]) {
+    const refRes = await POST(request({ url: nonEventUrl }));
+    assert.equal(refRes.status, 422, nonEventUrl);
+    assert.equal((await refRes.json()).error.code, 'unsupported_url', nonEventUrl);
+  }
   assert.equal(calls, 0);
 });
 test('unknown blocked provider gets a generic actionable fallback',async()=>{

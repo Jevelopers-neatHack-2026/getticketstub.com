@@ -59,6 +59,24 @@ export const PROVIDERS: readonly RestrictedProviderSpec[] = [
     nonEventMessage: "Use a Tixr event link, not a group, venue, or creator page.",
   },
   { id: "skiddle", label: "Skiddle", hosts: ["skiddle.com"], subdomains: true },
+  {
+    id: "zeffy",
+    label: "Zeffy",
+    hosts: ["zeffy.com"],
+    subdomains: true,
+    eventMatch: (url) => /^\/[a-z]{2}(?:-[A-Za-z]{2})?\/ticketing\/[^/]+\/?$/.test(url.pathname),
+    nonEventMessage: "Use a Zeffy event ticketing link, not a donation, fundraising, or organization page.",
+  },
+  {
+    id: "ticketsource",
+    label: "TicketSource",
+    hosts: ["ticketsource.co.uk", "ticketsource.com", "ticketsource.us", "ticketsource.eu"],
+    subdomains: true,
+    eventMatch: (url) =>
+      /^\/whats-on\/[^/]+\/[^/]+\/[^/]+\/[^/]+\/?$/.test(url.pathname) ||
+      /^\/(?!home(?:\/|$)|features(?:\/|$)|pricing(?:\/|$)|blog(?:\/|$)|login(?:\/|$)|help(?:\/|$)|support(?:\/|$)|about(?:\/|$)|contact(?:\/|$))[^/]+\/(?:e-[A-Za-z0-9]+|[^/]+\/[A-Za-z0-9_-]+)\/?$/.test(url.pathname),
+    nonEventMessage: "Use a TicketSource event link, not an organizer or marketing page.",
+  },
 ];
 
 export type { ProviderId };
@@ -96,12 +114,25 @@ export function manualFallback(url: URL): ManualFallback {
   const clean = new URL(url);
   clean.search = "";
   clean.hash = "";
+  if (provider === "ticketsource") {
+    clean.hostname = clean.hostname.replace(/\.ticketsource\.(?:us|eu)$/i, ".ticketsource.com").replace(/^ticketsource\.(?:us|eu)$/i, "ticketsource.com");
+  }
   let slug = "";
   if (provider === "axs") slug = url.pathname.match(/\/events\/\d+\/([^/]+)/)?.[1] ?? "";
   if (provider === "stubhub") slug = url.pathname.match(/^\/([^/]+)\/event\/\d+/)?.[1] ?? "";
   if (provider === "shotgun") slug = url.pathname.match(/^\/(?:[a-z]{2}\/)?events\/([^/]+)\/?$/)?.[1] ?? "";
   if (provider === "etix") slug = url.pathname.match(/^\/ticket\/p\/\d+\/([^/]+)/)?.[1] ?? "";
   if (provider === "tixr") slug = url.pathname.match(/^\/groups\/[^/]+\/events\/([^/]+?)(?:-\d+)?\/?$/)?.[1] ?? "";
+  if (provider === "zeffy") {
+    const candidate = url.pathname.match(/^\/[a-z]{2}(?:-[A-Za-z]{2})?\/ticketing\/([^/]+)\/?$/)?.[1] ?? "";
+    slug = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(candidate) ? "" : candidate;
+  }
+  if (provider === "ticketsource") {
+    slug =
+      url.pathname.match(/^\/whats-on\/[^/]+\/[^/]+\/([^/]+)\/[^/]+\/?$/)?.[1] ??
+      url.pathname.match(/^\/[^/]+\/([^/]+)\/[A-Za-z0-9_-]+\/?$/)?.[1] ??
+      "";
+  }
   try { slug = decodeURIComponent(slug); } catch { slug = ""; }
   const title = slug.replace(/[-_]+/g, " ").replace(/[\x00-\x1f\x7f]/g, "").slice(0, 200).trim();
   return { kind: "manual_event", provider, url: clean.href, title };

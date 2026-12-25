@@ -9,6 +9,8 @@ export declare const RESTRICTED_PROVIDER_IDS: readonly [
   "etix",
   "tixr",
   "skiddle",
+  "zeffy",
+  "ticketsource",
 ];
 
 export type RestrictedProviderId = (typeof RESTRICTED_PROVIDER_IDS)[number];
