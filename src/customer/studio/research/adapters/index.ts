@@ -27,6 +27,10 @@ import { moshtixEvent, parseMoshtixUrl } from "../moshtix";
 import { nolworldEvent, parseNolWorldUrl } from "../nolworld";
 import { eplusEvent, parseEplusUrl } from "../eplus";
 import { parseThaiTicketMajorUrl, thaiticketmajorEvent } from "../thaiticketmajor";
+import { parseTicketSpiceUrl, ticketSpiceEvent } from "../ticketspice";
+import { parseEventCreateUrl, eventCreateEvent } from "../eventcreate";
+import { parseSimpleTixUrl, simpleTixEvent } from "../simpletix";
+import { parseOnTheStageUrl, onTheStageEvent } from "../onthestage";
 
 export type AdapterExtractResult =
   | { kind: "ok"; event: EventData; dateConfidence?: number }
@@ -807,6 +811,114 @@ const thaiticketmajorAdapter: ResearchAdapter = {
   },
 };
 
+const ticketSpiceAdapter: ResearchAdapter = {
+  id: "ticketspice",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseTicketSpiceUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") return { kind: "not_event", message: parsed.message };
+    return {
+      kind: "event",
+      adapter: {
+        id: "ticketspice",
+        url: parsed.url,
+        sourceName: "TicketSpice",
+        fallbackTitle: parsed.fallbackTitle || undefined,
+        destinationAllowed: (dest) => {
+          const next = parseTicketSpiceUrl(dest);
+          return next?.kind === "event" && next.org === parsed.org;
+        },
+        redirectNotEventMessage: (dest) => {
+          const next = parseTicketSpiceUrl(dest);
+          return next && next.kind !== "event" ? next.message : undefined;
+        },
+        extract: (html) => ticketSpiceEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const eventCreateAdapter: ResearchAdapter = {
+  id: "eventcreate",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseEventCreateUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") return { kind: "not_event", message: parsed.message };
+    return {
+      kind: "event",
+      adapter: {
+        id: "eventcreate",
+        url: parsed.url,
+        sourceName: "EventCreate",
+        fallbackTitle: parsed.fallbackTitle || undefined,
+        destinationAllowed: (dest) => {
+          const next = parseEventCreateUrl(dest);
+          return next?.kind === "event" && next.eventSubdomain === parsed.eventSubdomain;
+        },
+        redirectNotEventMessage: (dest) => {
+          const next = parseEventCreateUrl(dest);
+          return next && next.kind !== "event" ? next.message : undefined;
+        },
+        extract: (html) => eventCreateEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const simpleTixAdapter: ResearchAdapter = {
+  id: "simpletix",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseSimpleTixUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") return { kind: "not_event", message: parsed.message };
+    return {
+      kind: "event",
+      adapter: {
+        id: "simpletix",
+        url: parsed.url,
+        sourceName: "SimpleTix",
+        fallbackTitle: parsed.fallbackTitle || undefined,
+        destinationAllowed: (dest) => {
+          const next = parseSimpleTixUrl(dest);
+          return next?.kind === "event" && next.org === parsed.org;
+        },
+        redirectNotEventMessage: (dest) => {
+          const next = parseSimpleTixUrl(dest);
+          return next && next.kind !== "event" ? next.message : undefined;
+        },
+        extract: (html) => simpleTixEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const onTheStageAdapter: ResearchAdapter = {
+  id: "onthestage",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseOnTheStageUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") return { kind: "not_event", message: parsed.message };
+    return {
+      kind: "event",
+      adapter: {
+        id: "onthestage",
+        url: parsed.url,
+        sourceName: "On The Stage",
+        fallbackTitle: parsed.fallbackTitle || undefined,
+        destinationAllowed: (dest) => {
+          const next = parseOnTheStageUrl(dest);
+          return next?.kind === "event" && next.canonicalId === parsed.canonicalId;
+        },
+        redirectNotEventMessage: (dest) => {
+          const next = parseOnTheStageUrl(dest);
+          return next && next.kind !== "event" ? next.message : undefined;
+        },
+        extract: (html) => onTheStageEvent(html, parsed),
+      },
+    };
+  },
+};
+
 export const RESEARCH_ADAPTERS: readonly ResearchAdapter[] = [
   ticketinoAdapter,
   showpassAdapter,
@@ -835,6 +947,10 @@ export const RESEARCH_ADAPTERS: readonly ResearchAdapter[] = [
   nolworldAdapter,
   eplusAdapter,
   thaiticketmajorAdapter,
+  ticketSpiceAdapter,
+  eventCreateAdapter,
+  simpleTixAdapter,
+  onTheStageAdapter,
 ];
 
 /** Match the first dedicated platform adapter for a public URL, if any. */

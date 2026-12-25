@@ -132,3 +132,16 @@ Registered in `src/customer/studio/research/adapters/index.ts` alongside `ticket
 - **District (#194 — `district.ts`, `fixtures/research/district/`):**
   - Recognizes `district.in`, `www.district.in`, `district.ae`, and `www.district.ae` **only** on `/events/{slug}-buy-tickets` paths; refuses home, `/events/` listings, `/events/{venue}/venue-guide`, categories, `/movies/...`, and `/dining/...` pre-fetch (movies and dining remain outside live-event scope).
   - Maps India (`Asia/Kolkata` IST) and UAE (`Asia/Dubai` GST) events (`shreya-ghoshal.capture.html` and `al-rafaelo-dubai.capture.html` live captures 2026-12-24), strips trailing `| City` suffixes, parses cities cleanly, and returns HTTP `404` `not_found` on missing event pages.
+
+## Tail Platform Adapters — Wave P-C2 Batch C4a (#168 TicketSpice, #169 EventCreate, #170 SimpleTix, #171 On The Stage)
+
+- **TicketSpice (#168 — `ticketspice.ts`, `fixtures/research/ticketspice/`):**
+  - Recognizes `{org}.ticketspice.com/{event}` and canonicalizes `http://` -> `https://` while still validating all redirects (including HTTP downgrades seen on `ticketspice.com` -> `http://www.ticketspice.com/`) via `checkUrl` / `fetchPublic`.
+  - Refuses `www`, `signup`, `auth`, `help`, and bare `{org}.ticketspice.com/` roots pre-fetch and marketing `SoftwareApplication` HTML post-fetch; falls back to manual entry prefilled from the URL slug if no structured data is present.
+- **EventCreate (#169 — `eventcreate.ts`, `fixtures/research/eventcreate/`):**
+  - Recognizes `{event}.eventcreate.com` and canonicalizes registration/checkout/tickets sub-paths locally -> `https://{event}.eventcreate.com/`; refuses `www`, `support`, `app`, `admin` hosts pre-fetch and marketing HTML post-fetch (`Organization` JSON-LD only).
+- **SimpleTix (#170 — `simpletix.ts`, `fixtures/research/simpletix/`):**
+  - Recognizes `{org}.simpletix.com/e/{slug}` (and `/event/{slug}`); refuses storefront roots, `find`, `manager`, `go`, and `www` pre-fetch as well as `find.simpletix.com`'s `<title>Embed</title>` directory shell post-fetch.
+- **On The Stage (#171 — `onthestage.ts`, `fixtures/research/onthestage/`):**
+  - Recognizes `onthestage.com`, `www.onthestage.com`, `onthestage.tickets`, and `www.onthestage.tickets` `/show/{org}/{show}` (locally canonicalized -> `https://www.onthestage.com/show/{org}/{show}` within the 3-hop redirect cap).
+  - Prompts for performance selection on multi-performance `subEvent`/`Event` pages when `?date=YYYY-MM-DD` is absent, and resolves the matching performance date when selected.
