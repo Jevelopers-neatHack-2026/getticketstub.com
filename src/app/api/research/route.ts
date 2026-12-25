@@ -9,7 +9,7 @@ import { lookupTicketmaster, parseTicketmasterUrl, type TicketmasterUrl, type Tm
 import { buildEventIntelligencePackage } from "@/customer/studio/research/ticketmasterPackage";
 import { BlockedDestinationError, fetchPublic, INTAKE_LIMITS, parseIntakeUrl, readCapped, UNSUPPORTED_FIELDS, type IntakeRejection } from "@/server/intake-url";
 import { annotate, fetchFailure, observeRoute, providerObserver, recordParse, sourceTimer, type SourceName, type SourceOutcome } from "@/server/observability/measure";
-import { AccessRestrictedError, isAccessChallenge, isRestrictedEvent, isWaitingRoomHost, manualFallback, providerForUrl, providerLabel, restrictedNonEventRefusal } from "@/customer/studio/research/access";
+import { AccessRestrictedError, isAccessChallenge, isRestrictedEvent, isWaitingRoomHost, manualFallback, providerForUrl, restrictedMessageFor, restrictedNonEventRefusal } from "@/customer/studio/research/access";
 import { eventFromManual, readManualDetails } from "@/customer/studio/research/manual";
 import { supportsEnrichedFact } from "@/customer/studio/research/factEvidence";
 import { analyzeJsonLdEvents, decodeHtmlEntities } from "@/customer/studio/research/jsonLd";
@@ -441,7 +441,7 @@ async function restricted(req: Request, url: URL) {
   const fallback = manualFallback(url);
   annotate({ code: "access_restricted", provider: fallback.provider, fallback: "manual" });
   await recordEvent(req, "intake_rejected", { code: "access_restricted", provider: fallback.provider });
-  return errorJson(422, "access_restricted", `${providerLabel(fallback.provider)} doesn't let us read this page automatically. Enter the event details to make your stub.`, { fallback });
+  return errorJson(422, "access_restricted", restrictedMessageFor(fallback.provider), { fallback });
 }
 
 /** A provider failure in the one error envelope; the code and fixed message come from providerFailure. */

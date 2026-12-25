@@ -62,11 +62,11 @@ const request = (body) => {
 const manual = { title: 'Our night', dateISO: '2024-10-12', venue: 'The Hall', city: '' };
 
 test('provider recognition uses exact roots and subdomain boundaries', () => {
-  for (const [host, id] of [['axs.com','axs'],['www.seatgeek.com','seatgeek'],['seatgeek.ca','seatgeek'],['stubhub.com','stubhub_na'],['www.stubhub.ca','stubhub_na'],['www.viagogo.com','stubhub_na'],['www.viagogo.co.uk','stubhub_na'],['stubhub.co.uk','stubhub_intl'],['www.stubhub.ie','stubhub_intl'],['www.stubhub.de','stubhub_intl'],['www.stubhub.mx','stubhub_intl'],['ra.co','ra'],['www.residentadvisor.net','ra'],['www.eventim.de','eventim'],['www.eventim.at','eventim'],['www.eventim.us','eventim'],['seetickets.us','see_tickets'],['www.seetickets.fr','see_tickets'],['www.seetickets.nl','see_tickets'],['shotgun.live','shotgun'],['etix.com','etix'],['www.tixr.com','tixr'],['www.skiddle.com','skiddle'],['www.zeffy.com','zeffy'],['www.ticketsource.co.uk','ticketsource'],['www.ticketsource.us','ticketsource'],['www.ticketsource.eu','ticketsource'],['premier.ticketek.com.au','ticketek'],['www.ticketek.co.nz','ticketek'],['dubai.platinumlist.net','platinumlist'],['riyadh.platinumlist.net','platinumlist']]) {
+  for (const [host, id] of [['axs.com','axs'],['www.seatgeek.com','seatgeek'],['seatgeek.ca','seatgeek'],['stubhub.com','stubhub_na'],['www.stubhub.ca','stubhub_na'],['www.viagogo.com','stubhub_na'],['www.viagogo.co.uk','stubhub_na'],['stubhub.co.uk','stubhub_intl'],['www.stubhub.ie','stubhub_intl'],['www.stubhub.de','stubhub_intl'],['www.stubhub.mx','stubhub_intl'],['ra.co','ra'],['www.residentadvisor.net','ra'],['www.eventim.de','eventim'],['www.eventim.at','eventim'],['www.eventim.us','eventim'],['seetickets.us','see_tickets'],['www.seetickets.fr','see_tickets'],['www.seetickets.nl','see_tickets'],['shotgun.live','shotgun'],['etix.com','etix'],['www.tixr.com','tixr'],['www.skiddle.com','skiddle'],['www.zeffy.com','zeffy'],['www.ticketsource.co.uk','ticketsource'],['www.ticketsource.us','ticketsource'],['www.ticketsource.eu','ticketsource'],['premier.ticketek.com.au','ticketek'],['www.ticketek.co.nz','ticketek'],['dubai.platinumlist.net','platinumlist'],['riyadh.platinumlist.net','platinumlist'],['klook.com','klook'],['www.klook.com','klook'],['kkday.com','kkday'],['www.kkday.com','kkday']]) {
     assert.equal(providerForUrl(new URL(`https://${host}/`))?.id, id);
     assert.equal(providerForUrl(new URL(`https://${host}.evil.example/`)), undefined);
   }
-  for (const host of ['evilra.co','ra.co.evil.com','unverified.ra.co','www.de.ra.co','de.ra.co.evil.com','ja.ra.co.evil.com','notaxs.com','notzeffy.com','ticketsource.com.evil.example','stubhub.com.au','www.stubhub.com.au','support.stubhub.ie','support.stubhub.com','evil.stubhub.com','www.seatgeek.ca','eventim.ch','www.eventim.ch','seetickets.de','www.seetickets.de','queue.platinumlist.net','ticketek.co.uk','evil.ticketek.com.au']) assert.equal(providerForUrl(new URL(`https://${host}/`)), undefined);
+  for (const host of ['evilra.co','ra.co.evil.com','unverified.ra.co','www.de.ra.co','de.ra.co.evil.com','ja.ra.co.evil.com','notaxs.com','notzeffy.com','ticketsource.com.evil.example','stubhub.com.au','www.stubhub.com.au','support.stubhub.ie','support.stubhub.com','evil.stubhub.com','www.seatgeek.ca','eventim.ch','www.eventim.ch','seetickets.de','www.seetickets.de','queue.platinumlist.net','ticketek.co.uk','evil.ticketek.com.au','notklook.com','evil.klook.com','notkkday.com','evil.kkday.com']) assert.equal(providerForUrl(new URL(`https://${host}/`)), undefined);
 });
 test('RA numeric event paths are recognised, non-events are not', () => {
   for (const path of ['/events/2200000','/events/2200000/?ref=x']) assert.ok(isRestrictedEvent(new URL(`https://ra.co${path}`)));
@@ -378,6 +378,53 @@ test('Zeffy and TicketSource short-circuit before fetch, canonicalize TicketSour
     'https://www.ticketsource.co.uk/the-org',
     'https://www.ticketsource.co.uk/whats-on/london/the-hall',
     'https://www.ticketsource.com/features',
+  ]) {
+    const refRes = await POST(request({ url: nonEventUrl }));
+    assert.equal(refRes.status, 422, nonEventUrl);
+    assert.equal((await refRes.json()).error.code, 'unsupported_url', nonEventUrl);
+  }
+  assert.equal(calls, 0);
+});
+
+test('Klook and KKday short-circuit pre-fetch, canonicalize apex to www, prompt for KKday visit date, and refuse non-events', async () => {
+  const klEvent = await POST(request({ url: 'https://klook.com/en-US/event-detail/102000923-bts-world-tour-arirang-sg/?aid=99' }));
+  assert.equal(klEvent.status, 422);
+  const klEventBody = await klEvent.json();
+  assert.equal(klEventBody.error.code, 'access_restricted');
+  assert.equal(klEventBody.fallback.provider, 'klook');
+  assert.equal(klEventBody.fallback.title, 'bts world tour arirang sg');
+  assert.equal(klEventBody.fallback.url, 'https://www.klook.com/en-US/event-detail/102000923-bts-world-tour-arirang-sg/');
+
+  const klAct = await POST(request({ url: 'https://www.klook.com/activity/12345-tokyo-tower-admission/' }));
+  assert.equal(klAct.status, 422);
+  const klActBody = await klAct.json();
+  assert.equal(klActBody.fallback.provider, 'klook');
+  assert.equal(klActBody.fallback.title, 'tokyo tower admission');
+
+  const kkProd = await POST(request({ url: 'https://kkday.com/en-us/product/12345-universal-studios-ticket?utm_source=x' }));
+  assert.equal(kkProd.status, 422);
+  const kkBody = await kkProd.json();
+  assert.equal(kkBody.error.code, 'access_restricted');
+  assert.match(kkBody.error.message, /visit date|event or visit date/i);
+  assert.equal(kkBody.fallback.provider, 'kkday');
+  assert.equal(kkBody.fallback.title, 'universal studios ticket');
+  assert.equal(kkBody.fallback.url, 'https://www.kkday.com/en-us/product/12345-universal-studios-ticket');
+
+  for (const nonEventUrl of [
+    'https://www.klook.com/',
+    'https://www.klook.com/en-US/event/2-hong-kong/',
+    'https://www.klook.com/en-US/event/coureg/1014-taiwan/',
+    'https://www.klook.com/en-US/destination/c124-los-angeles/1-things-to-do/',
+    'https://www.klook.com/en-US/attractions/',
+    'https://www.klook.com/en-US/hotels/detail/999-hotel-demo/',
+    'https://www.klook.com/en-US/rails/detail/888-jr-pass/',
+    'https://www.klook.com/en-US/airport-transfers/',
+    'https://www.kkday.com/',
+    'https://www.kkday.com/en/destination/us-united-states',
+    'https://www.kkday.com/en/blog/top-shows',
+    'https://www.kkday.com/en/product/99999-japan-esim-5gb',
+    'https://www.kkday.com/en/product/88888-narita-airport-transfer',
+    'https://www.kkday.com/en/product/77777-jr-rail-pass',
   ]) {
     const refRes = await POST(request({ url: nonEventUrl }));
     assert.equal(refRes.status, 422, nonEventUrl);

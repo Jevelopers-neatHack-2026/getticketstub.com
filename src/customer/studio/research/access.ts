@@ -9,6 +9,7 @@ export interface RestrictedProviderSpec {
   /** When set, matching URLs short-circuit before fetching and non-matching URLs are refused. */
   eventMatch?: (url: URL) => boolean;
   nonEventMessage?: string;
+  restrictedMessage?: string;
 }
 
 const STUBHUB_INTL_DOMAINS = [
@@ -199,6 +200,25 @@ export const PROVIDERS: readonly RestrictedProviderSpec[] = [
     eventMatch: (url) => /^\/event-tickets\/\d+\/[^/]+\/?$/.test(url.pathname),
     nonEventMessage: "Use a dated Platinumlist event link (/event-tickets/...), not a listing, attraction, or tour page.",
   },
+  {
+    id: "klook",
+    label: "Klook",
+    hosts: ["klook.com", "www.klook.com"],
+    subdomains: false,
+    eventMatch: (url) => /^\/(?:[a-z]{2}(?:-[A-Za-z]{2,4})?\/)?(?:event-detail|activity)\/\d+(?:-[^/]+)?\/?$/.test(url.pathname),
+    nonEventMessage: "Use a Klook event or attraction link (/event-detail/ or /activity/), not a destination guide, hub, hotel, rail, or transfer page.",
+  },
+  {
+    id: "kkday",
+    label: "KKday",
+    hosts: ["kkday.com", "www.kkday.com"],
+    subdomains: false,
+    eventMatch: (url) =>
+      /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?product\/\d+(?:-[^/]+)?\/?$/i.test(url.pathname) &&
+      !/\/product\/\d+[^/]*-(?:esim|sim-card|pocket-wifi|wi-fi|wifi|airport-transfer|private-transfer|rail-pass|jr-pass|car-rental|multi-day-tour)(?:-|$)/i.test(url.pathname),
+    nonEventMessage: "Use a KKday dated event or attraction ticket link (/product/...), not a destination guide, blog, transport pass, transfer, SIM, or hotel page.",
+    restrictedMessage: "KKday doesn't let us read this page automatically. Enter the event or visit date and details to make your stub.",
+  },
 ];
 
 export type { ProviderId };
@@ -216,6 +236,11 @@ export function providerForUrl(url: URL) {
 
 export function providerLabel(id: ProviderId): string {
   return PROVIDERS.find((p) => p.id === id)?.label ?? "This site";
+}
+
+export function restrictedMessageFor(id: ProviderId): string {
+  const spec = PROVIDERS.find((p) => p.id === id);
+  return spec?.restrictedMessage ?? `${spec?.label ?? "This site"} doesn't let us read this page automatically. Enter the event details to make your stub.`;
 }
 
 /** Pre-fetch short-circuit for verified restricted event URL shapes. Listings and lookalikes are not events. */
@@ -238,6 +263,12 @@ export function manualFallback(url: URL): ManualFallback {
   clean.hash = "";
   if (provider === "ticketsource") {
     clean.hostname = clean.hostname.replace(/\.ticketsource\.(?:us|eu)$/i, ".ticketsource.com").replace(/^ticketsource\.(?:us|eu)$/i, "ticketsource.com");
+  }
+  if (provider === "klook" && clean.hostname.toLowerCase() === "klook.com") {
+    clean.hostname = "www.klook.com";
+  }
+  if (provider === "kkday" && clean.hostname.toLowerCase() === "kkday.com") {
+    clean.hostname = "www.kkday.com";
   }
   if (provider === "ticketek" && /^\/shows\/show\.aspx$/i.test(clean.pathname)) {
     const sh = url.searchParams.get("sh");
@@ -302,6 +333,12 @@ export function manualFallback(url: URL): ManualFallback {
   }
   if (provider === "platinumlist") {
     slug = url.pathname.match(/^\/event-tickets\/\d+\/([^/]+)/)?.[1] ?? "";
+  }
+  if (provider === "klook") {
+    slug = url.pathname.match(/^\/(?:[a-z]{2}(?:-[A-Za-z]{2,4})?\/)?(?:event-detail|activity)\/\d+-([^/]+?)\/?$/)?.[1] ?? "";
+  }
+  if (provider === "kkday") {
+    slug = url.pathname.match(/^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?product\/\d+-([^/]+?)\/?$/i)?.[1] ?? "";
   }
   try { slug = decodeURIComponent(slug); } catch { slug = ""; }
   const title = slug.replace(/[-_]+/g, " ").replace(/[\x00-\x1f\x7f]/g, "").slice(0, 200).trim();
