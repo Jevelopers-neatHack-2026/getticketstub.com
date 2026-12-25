@@ -62,11 +62,11 @@ const request = (body) => {
 const manual = { title: 'Our night', dateISO: '2024-10-12', venue: 'The Hall', city: '' };
 
 test('provider recognition uses exact roots and subdomain boundaries', () => {
-  for (const [host, id] of [['axs.com','axs'],['www.seatgeek.com','seatgeek'],['seatgeek.ca','seatgeek'],['stubhub.com','stubhub_na'],['www.stubhub.ca','stubhub_na'],['www.viagogo.com','stubhub_na'],['www.viagogo.co.uk','stubhub_na'],['stubhub.co.uk','stubhub_intl'],['www.stubhub.ie','stubhub_intl'],['www.stubhub.de','stubhub_intl'],['www.stubhub.mx','stubhub_intl'],['ra.co','ra'],['www.residentadvisor.net','ra'],['www.eventim.de','eventim'],['www.eventim.at','eventim'],['www.eventim.us','eventim'],['seetickets.us','see_tickets'],['www.seetickets.fr','see_tickets'],['www.seetickets.nl','see_tickets'],['shotgun.live','shotgun'],['etix.com','etix'],['www.tixr.com','tixr'],['www.skiddle.com','skiddle'],['www.zeffy.com','zeffy'],['www.ticketsource.co.uk','ticketsource'],['www.ticketsource.us','ticketsource'],['www.ticketsource.eu','ticketsource'],['premier.ticketek.com.au','ticketek'],['www.ticketek.co.nz','ticketek'],['dubai.platinumlist.net','platinumlist'],['riyadh.platinumlist.net','platinumlist'],['klook.com','klook'],['www.klook.com','klook'],['kkday.com','kkday'],['www.kkday.com','kkday'],['in.bookmyshow.com','bookmyshow'],['billetto.co.uk','billetto'],['www.billetto.dk','billetto'],['billetto.se','billetto'],['go.billetto.com','billetto'],['kktix.com','kktix'],['www.kktix.com','kktix'],['organizer.kktix.cc','kktix'],['fienta.com','fienta'],['www.puntoticket.com','puntoticket'],['milwaukeekrampusnacht.ticketbud.com','ticketbud'],['www.eventbee.com','eventbee'],['www.moshtix.com.au','moshtix'],['world.nol.com','nolworld'],['eplus.jp','eplus'],['www.thaiticketmajor.com','thaiticketmajor'],['www.oztix.com.au','oztix'],['streetfood-arendal.ticketco.events','ticketco'],['ticketpass.org','ticketpass'],['www.sistic.com.sg','sistic'],['www.sympla.com.br','sympla'],['www.showpass.com','showpass'],['t.pia.jp','ticketpia'],['www.ticketmelon.com','ticketmelon']]) {
+  for (const [host, id] of [['axs.com','axs'],['www.seatgeek.com','seatgeek'],['seatgeek.ca','seatgeek'],['stubhub.com','stubhub_na'],['www.stubhub.ca','stubhub_na'],['www.viagogo.com','stubhub_na'],['www.viagogo.co.uk','stubhub_na'],['stubhub.co.uk','stubhub_intl'],['www.stubhub.ie','stubhub_intl'],['www.stubhub.de','stubhub_intl'],['www.stubhub.mx','stubhub_intl'],['ra.co','ra'],['www.residentadvisor.net','ra'],['www.eventim.de','eventim'],['www.eventim.at','eventim'],['www.eventim.us','eventim'],['seetickets.us','see_tickets'],['www.seetickets.fr','see_tickets'],['www.seetickets.nl','see_tickets'],['shotgun.live','shotgun'],['etix.com','etix'],['www.tixr.com','tixr'],['www.skiddle.com','skiddle'],['www.zeffy.com','zeffy'],['www.ticketsource.co.uk','ticketsource'],['www.ticketsource.us','ticketsource'],['www.ticketsource.eu','ticketsource'],['premier.ticketek.com.au','ticketek'],['www.ticketek.co.nz','ticketek'],['dubai.platinumlist.net','platinumlist'],['riyadh.platinumlist.net','platinumlist'],['klook.com','klook'],['www.klook.com','klook'],['kkday.com','kkday'],['www.kkday.com','kkday'],['in.bookmyshow.com','bookmyshow'],['billetto.co.uk','billetto'],['www.billetto.dk','billetto'],['billetto.se','billetto'],['go.billetto.com','billetto'],['kktix.com','kktix'],['www.kktix.com','kktix'],['organizer.kktix.cc','kktix'],['fienta.com','fienta'],['www.puntoticket.com','puntoticket'],['milwaukeekrampusnacht.ticketbud.com','ticketbud'],['www.eventbee.com','eventbee'],['www.moshtix.com.au','moshtix'],['world.nol.com','nolworld'],['eplus.jp','eplus'],['www.thaiticketmajor.com','thaiticketmajor'],['www.oztix.com.au','oztix'],['streetfood-arendal.ticketco.events','ticketco'],['ticketpass.org','ticketpass'],['www.sistic.com.sg','sistic'],['www.sympla.com.br','sympla'],['www.showpass.com','showpass'],['t.pia.jp','ticketpia'],['www.ticketmelon.com','ticketmelon'],['loudoun.ticketspice.com','ticketspice'],['springgala.eventcreate.com','eventcreate'],['gardens.simpletix.com','simpletix'],['www.onthestage.tickets','onthestage'],['www.trybooking.co.uk','trybooking'],['www.quicket.co.za','quicket'],['peatix.com','peatix']]) {
     assert.equal(providerForUrl(new URL(`https://${host}/`))?.id, id);
     assert.equal(providerForUrl(new URL(`https://${host}.evil.example/`)), undefined);
   }
-  for (const host of ['evilra.co','ra.co.evil.com','unverified.ra.co','www.de.ra.co','de.ra.co.evil.com','ja.ra.co.evil.com','notaxs.com','notzeffy.com','ticketsource.com.evil.example','stubhub.com.au','www.stubhub.com.au','support.stubhub.ie','support.stubhub.com','evil.stubhub.com','www.seatgeek.ca','eventim.ch','www.eventim.ch','seetickets.de','www.seetickets.de','queue.platinumlist.net','ticketek.co.uk','evil.ticketek.com.au','notklook.com','evil.klook.com','notkkday.com','evil.kkday.com','www.bookmyshow.com','bookmyshow.evil.com','billetto.co.uk.evil.example','kktix.cc.example.com','notkktix.cc','support.kktix.com','www.organizer.kktix.cc']) assert.equal(providerForUrl(new URL(`https://${host}/`)), undefined);
+  for (const host of ['evilra.co','ra.co.evil.com','unverified.ra.co','www.de.ra.co','de.ra.co.evil.com','ja.ra.co.evil.com','notaxs.com','notzeffy.com','ticketsource.com.evil.example','stubhub.com.au','www.stubhub.com.au','support.stubhub.ie','support.stubhub.com','evil.stubhub.com','www.seatgeek.ca','eventim.ch','www.eventim.ch','seetickets.de','www.seetickets.de','queue.platinumlist.net','ticketek.co.uk','evil.ticketek.com.au','notklook.com','evil.klook.com','notkkday.com','evil.kkday.com','www.bookmyshow.com','bookmyshow.evil.com','billetto.co.uk.evil.example','kktix.cc.example.com','notkktix.cc','support.kktix.com','www.organizer.kktix.cc','notticketspice.com','noteventcreate.com','notsimpletix.com','evil.onthestage.tickets','evil.trybooking.co.uk','evil.quicket.co.za','evil.peatix.com']) assert.equal(providerForUrl(new URL(`https://${host}/`)), undefined);
 });
 test('RA numeric event paths are recognised, non-events are not', () => {
   for (const path of ['/events/2200000','/events/2200000/?ref=x']) assert.ok(isRestrictedEvent(new URL(`https://ra.co${path}`)));
@@ -595,4 +595,48 @@ test('weather uses supplied city/date and remains a separate live source',async(
   assert.equal(seen.length,2); assert.match(seen[0],/name=Glasgow/); assert.ok(seen[1].includes(`start_date=${dateISO}`));
   assert.equal(event.facts.find(f=>f.id==='weather').provenance,'live');
   assert.equal(event.facts.find(f=>f.id==='date').provenance,'customer');
+});
+
+test('Batch C4a/C4b attributionOnly providers attribute restricted and private_manual fallbacks without short-circuiting', async () => {
+  globalThis.fetch = async (url) => {
+    assert.match(String(url), /^https:\/\/(?:customer-)?geocoding-api\.open-meteo\.com\//);
+    return Response.json({ results: [] });
+  };
+
+  for (const [sampleUrl, expectedId] of [
+    ['https://loudoun.ticketspice.com/harvest-fair', 'ticketspice'],
+    ['https://springgala.eventcreate.com/', 'eventcreate'],
+    ['https://gardens.simpletix.com/e/lantern-night-walk-101', 'simpletix'],
+    ['https://www.onthestage.tickets/show/civic-theatre/hadestown-teen-edition', 'onthestage'],
+    ['https://www.trybooking.co.uk/UK5678', 'trybooking'],
+    ['https://www.quicket.co.za/events/284910-cape-town-indie-night', 'quicket'],
+    ['https://peatix.com/event/5555555', 'peatix'],
+  ]) {
+    const spec = providerForUrl(new URL(sampleUrl));
+    assert.equal(spec?.id, expectedId, sampleUrl);
+    assert.equal(spec?.attributionOnly, true, sampleUrl);
+    assert.equal(isRestrictedEvent(new URL(sampleUrl)), false, sampleUrl);
+  }
+
+  // private_manual (empty JS shell) attributes fallback.provider instead of emitting "unknown"
+  setTransport(async () => new Response('<html><head></head><body><div id="app"></div></body></html>', { status: 200 }));
+  const shellRes = await POST(request({ url: 'https://loudoun.ticketspice.com/harvest-fair' }));
+  assert.equal(shellRes.status, 422);
+  const shellBody = await shellRes.json();
+  assert.equal(shellBody.error.code, 'access_restricted');
+  assert.equal(shellBody.fallback.provider, 'ticketspice');
+  assert.equal(shellBody.fallback.title, 'Harvest Fair');
+  assert.ok(sink.events.some((e) => e.fields.code === 'access_restricted' && e.fields.provider === 'ticketspice'));
+
+  // 403 challenge attributes fallback.provider cleanly
+  setTransport(async () => new Response('<html><title>Just a moment...</title></html>', {
+    status: 403,
+    headers: { 'cf-mitigated': 'challenge' },
+  }));
+  const cfRes = await POST(request({ url: 'https://www.quicket.co.za/events/284910-cape-town-indie-night' }));
+  assert.equal(cfRes.status, 422);
+  const cfBody = await cfRes.json();
+  assert.equal(cfBody.error.code, 'access_restricted');
+  assert.equal(cfBody.fallback.provider, 'quicket');
+  assert.ok(sink.events.some((e) => e.fields.code === 'access_restricted' && e.fields.provider === 'quicket'));
 });

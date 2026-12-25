@@ -294,7 +294,7 @@ export function normalizeIntakeUrlKey(url: URL): string {
   const sympla = parseSymplaUrl(url);
   if (sympla?.kind === "event") return sympla.url;
   const showpass = parseShowpassUrl(url);
-  if (showpass?.kind === "event") return showpass.url;
+  if (showpass?.kind === "event") return `https://www.showpass.com/${encodeURIComponent(showpass.slug.toLowerCase())}/`;
   const ticketpia = parseTicketPiaUrl(url);
   if (ticketpia?.kind === "event") return ticketpia.canonicalUrl;
   const ticketmelon = parseTicketmelonUrl(url);

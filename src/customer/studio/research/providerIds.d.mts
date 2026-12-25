@@ -37,6 +37,13 @@ export declare const RESTRICTED_PROVIDER_IDS: readonly [
   "showpass",
   "ticketpia",
   "ticketmelon",
+  "ticketspice",
+  "eventcreate",
+  "simpletix",
+  "onthestage",
+  "trybooking",
+  "quicket",
+  "peatix",
 ];
 
 export type RestrictedProviderId = (typeof RESTRICTED_PROVIDER_IDS)[number];

@@ -128,3 +128,24 @@ test("refuses corporate weezevent.com URLs pre-fetch and never builds a stub fro
   const corp = await POST(request("https://my.weezevent.com/org-home-only"));
   assert.equal(corp.status, 422);
 });
+
+test("preserves Paris local calendar date for 00:00-02:00 CEST (+00:00 prior UTC day) events", async () => {
+  setTransport(async () => new Response(fixture("late-night-cest.synthetic.html"), { status: 200 }));
+  const res = await POST(request("https://my.weezevent.com/nuit-paris-2026"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.title, "Nuit Électronique Paris 2026");
+  assert.equal(event.venue, "La Machine du Moulin Rouge");
+  assert.equal(event.city, "Paris");
+  // 2026-07-17T23:00:00+00:00 is 2026-07-18 01:00 CEST in Europe/Paris.
+  assert.equal(event.dateISO, "2026-07-18");
+  assert.equal(event.facts.find((f) => f.id === "date")?.source, "Weezevent");
+});
+
+test("returns 404 not_found for unknown Weezevent minisite slugs", async () => {
+  setTransport(async () => new Response("Not Found", { status: 404 }));
+  const res = await POST(request("https://my.weezevent.com/unknown-slug-404"));
+  assert.equal(res.status, 404);
+  const body = await res.json();
+  assert.equal(body.error.code, "not_found");
+});
