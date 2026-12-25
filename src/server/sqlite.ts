@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 import { safeEqual } from "./crypto";
 import { DatabaseSync } from "node:sqlite";
-import type { Order, OrderPayment } from "@/customer/pages/commerce";
+import type { Order, OrderPayment, OrderShipment } from "@/customer/pages/commerce";
 import type { Stub } from "@/customer/studio/types";
 import { artUnavailable, retainArt } from "@/customer/studio/versions/retention";
 import { EVENT_RETENTION_MS, EVENT_SCHEMA, type StoredEvent, type TicketstubEvent } from "./events";
@@ -115,6 +115,16 @@ export class SqliteStorage implements Storage {
       for (const o of orders) {
         const data = JSON.parse(o.data as string) as Record<string, unknown>;
         delete data.email;
+        if (data.bulk && typeof data.bulk === "object") {
+          const bulk = data.bulk as { shipments?: Array<Record<string, unknown>> };
+          if (Array.isArray(bulk.shipments)) {
+            for (const sh of bulk.shipments) {
+              sh.recipientLabel = "redacted";
+              const dest = sh.destination as Record<string, unknown> | undefined;
+              sh.destination = { line1: "redacted", city: "redacted", region: "", postalCode: "", country: typeof dest?.country === "string" ? dest.country : "US" };
+            }
+          }
+        }
         this.run("UPDATE orders SET email = NULL, account_id = NULL, data = ? WHERE id = ?", JSON.stringify(data), o.id as string);
       }
       this.run("DELETE FROM shares WHERE owner_key = ?", accountId);
@@ -362,6 +372,30 @@ export class SqliteStorage implements Storage {
       const after: Order = { ...before, payment };
       this.run("UPDATE orders SET data = ? WHERE id = ?", JSON.stringify(after), id);
       return { before, after };
+    });
+  }
+
+  async recoverOrderShipment(
+    orderId: string,
+    accountId: string,
+    shipmentId: string,
+    apply: (shipment: OrderShipment) => OrderShipment | null,
+  ): Promise<Order | null> {
+    return this.tx(() => {
+      const r = this.get("SELECT account_id, data FROM orders WHERE id = ?", orderId);
+      if (!r || r.account_id !== accountId) return null;
+      const order = JSON.parse(r.data as string) as Order;
+      if (!order.bulk || !Array.isArray(order.bulk.shipments)) return null;
+      let found = false;
+      const shipments = order.bulk.shipments.map((sh) => {
+        if (sh.shipmentId !== shipmentId) return sh;
+        found = true;
+        return apply(sh) ?? sh;
+      });
+      if (!found) return null;
+      const updated: Order = { ...order, bulk: { ...order.bulk, shipments } };
+      this.run("UPDATE orders SET data = ? WHERE id = ?", JSON.stringify(updated), orderId);
+      return updated;
     });
   }
 

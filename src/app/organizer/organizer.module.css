@@ -515,3 +515,85 @@
   color: var(--desk-ink-soft);
   font-variant-numeric: tabular-nums;
 }
+
+/* Bulk shipping roster, inline row editor, and mock per-shipment breakdown (#67) */
+.rosterBox,
+.addrCard,
+.shipmentList {
+  display: grid;
+  gap: 10px;
+}
+.rosterList,
+.shipmentList ul,
+.errorRows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+.rosterRow,
+.addrCard {
+  padding: 12px;
+  border: 1px dashed var(--desk-rule-strong);
+  border-radius: 6px;
+  background: var(--desk-paper);
+  display: grid;
+  gap: 8px;
+}
+.rosterRow[data-excluded] {
+  opacity: 0.65;
+}
+.rosterRowHead {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.qtyWrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.inlineInput,
+.qtyInput {
+  padding: 6px 8px;
+  border: 1px solid var(--desk-rule-strong);
+  border-radius: 4px;
+  background: var(--desk-paper);
+  color: var(--desk-ink);
+  font: var(--type-ui);
+  min-width: 0;
+}
+.inlineInput {
+  flex: 1 1 140px;
+}
+.qtyInput {
+  width: 64px;
+}
+.addrMiniGrid {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+}
+.errorRowItem {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: baseline;
+  font: var(--type-ui);
+}
+.rowFixes {
+  display: inline-flex;
+  gap: 12px;
+}
+.shipmentRow {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px dashed var(--desk-rule-strong);
+  font: var(--type-ui);
+}

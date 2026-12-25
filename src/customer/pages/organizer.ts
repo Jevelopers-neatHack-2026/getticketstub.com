@@ -4,6 +4,8 @@ import { NEATHACK, newStub } from "@/customer/studio/fixtures";
 import type { Edition, EventData, Stub } from "@/customer/studio/types";
 import { flow } from "@/customer/flows/events";
 
+export * from "./bulk-orders";
+
 export interface OrganizerDesign {
   v: 1;
   setId: string;
@@ -118,6 +120,12 @@ Mei Chen,B04,Night Owls
 Kwame Mensah,B05,Night Owls
 Sofia Lindqvist,C01,Paperclip
 Arjun Mehta,C02,Paperclip`;
+
+export const SAMPLE_BULK_CSV = `full_name,seat,team,quantity,address_line1,city,state,postal_code,country
+Priya Raman,A12,Jevelopers,2,120 Market St,San Francisco,CA,94105,US
+Tomás Ortega,A13,Jevelopers,1,245 Congress Ave,Austin,TX,78701,US
+Mei Chen,B04,Night Owls,1,350 King St W,Toronto,ON,M5V 1J5,CA
+Kwame Mensah,B05,Night Owls,2,10 Downing St,London,,SW1A 2AA,GB`;
 
 /** What a parsed guest list amounts to, as counts only: never a header, a cell, a name or the file's name. */
 export function csvSummary(list: GuestList): { result: "parsed" | "empty" | "no_rows"; row_count: number; column_count: number } {

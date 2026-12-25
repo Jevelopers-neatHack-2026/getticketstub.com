@@ -22,7 +22,7 @@ export class ApiError extends Error {
   }
 }
 
-async function call<T>(method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown): Promise<T> {
+async function call<T>(method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", path: string, body?: unknown): Promise<T> {
   let res: Response;
   try {
     res = await fetch(path, {
@@ -162,6 +162,8 @@ export const api = {
   revokeGift: (giftToken: string) => call<{ ok: true; revoked: boolean }>("DELETE", `/api/gift/${encodeURIComponent(giftToken)}`),
   publicWall: (token: string) => call<{ stubs: Stub[] }>("GET", `/api/u/${encodeURIComponent(token)}`),
   order: (order: Omit<Order, "id" | "mode" | "createdAt">, attemptId: string) => call<{ order: Order; checkoutUrl?: string }>("POST", "/api/orders", { order, attemptId }),
+  recoverOrderShipment: (orderId: string, shipmentId: string) =>
+    call<{ order: Order }>("PATCH", "/api/orders", { orderId, recoverShipmentId: shipmentId }),
   share: (stub: Stub) => call<{ token: string }>("POST", "/api/share", { stub }),
   sharedStub: (token: string) => call<{ stub: Stub }>("GET", `/api/share/${encodeURIComponent(token)}`),
   publishEvent: (title: string, stub: Stub, guests: { name: string; seat?: string }[], expiresInDays?: number) =>
