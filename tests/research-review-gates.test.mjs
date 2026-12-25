@@ -1,13 +1,19 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import vm from "node:vm";
+import ts from "typescript";
 import "./analytics-hooks.mjs";
 
 const fx = await import("../src/customer/studio/facts/corrections.ts");
+const identity = await import("../src/customer/studio/facts/identity.ts");
+const commerce = await import("../src/customer/pages/commerce.ts");
+const capabilities = await import("../src/customer/pages/capabilities.ts");
 const { NEATHACK, PALE_HOURS, newStub } = await import("../src/customer/studio/fixtures.ts");
+const types = await import("../src/customer/studio/types.ts");
 
 test("requiredBlockers gates unresolved date/venue/title while allowing optional unknown facts", () => {
   const hack = newStub(structuredClone(NEATHACK), "nh-gate");
@@ -59,4 +65,200 @@ test("verify:product --suite research-review --mode fixture aliases review and p
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+const compileComponent = (relPath) =>
+  ts.transpileModule(readFileSync(new URL(relPath, import.meta.url), "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText;
+
+const jsx = (type, props) => ({ type, props });
+const primitives = new Proxy({}, { get: (_, name) => (name === "ui" ? {} : name) });
+
+function createHookHost() {
+  let index = 0;
+  let dirty = false;
+  const cells = [];
+  const effects = [];
+  const react = {
+    useState(initial) {
+      const i = index++;
+      if (!(i in cells)) cells[i] = typeof initial === "function" ? initial() : initial;
+      return [cells[i], (next) => { cells[i] = typeof next === "function" ? next(cells[i]) : next; dirty = true; }];
+    },
+    useRef(initial) { const i = index++; return cells[i] ??= { current: initial }; },
+    useMemo(fn) { return fn(); },
+    useEffect(fn, deps) {
+      const i = index++;
+      const prev = cells[i];
+      if (!prev || !deps || deps.some((v, j) => prev.deps?.[j] !== v)) {
+        effects.push(() => { prev?.cleanup?.(); cells[i] = { deps, cleanup: fn() }; });
+      }
+    },
+  };
+  const renderWith = (fn) => {
+    let tree;
+    do {
+      dirty = false;
+      index = 0;
+      tree = fn();
+      effects.splice(0).forEach((eff) => eff());
+    } while (dirty);
+    return tree;
+  };
+  return { react, renderWith };
+}
+
+function descendants(node) {
+  if (Array.isArray(node)) return node.flatMap(descendants);
+  if (!node || typeof node !== "object") return [];
+  return [node, ...descendants(node.props?.children)];
+}
+
+test("AgentNotes gates the art remix note on requiredBlockers and unlocks once resolved", () => {
+  const { react, renderWith } = createHookHost();
+  const starts = [];
+  const exported = {};
+  const modules = {
+    react,
+    "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
+    "../facts/corrections": fx,
+    "../facts/identity": identity,
+    "../types": types,
+    "../generation/useGeneration": { useGenerationOp: () => undefined },
+    "../generation/producers": { remixProducer: (...args) => () => args },
+    "@/customer/studio/stub/editions": { EDITION_META: { first: { label: "first" } } },
+    "@/customer/studio/feedback": { haptic() {}, play() {} },
+    "@/customer/desk/Desk": primitives,
+    "@/customer/desk/icons": primitives,
+    "../editor/ops": { toggleKept: (s) => s },
+    "../facts/FactsReview": { FactQuestion: "FactQuestion" },
+  };
+  vm.runInNewContext(compileComponent("../src/customer/studio/agent/AgentNotes.tsx"), {
+    exports: exported,
+    require: (name) => (name.endsWith(".css") ? { default: {} } : modules[name] ?? primitives),
+    window: { setTimeout: () => 0 },
+  });
+
+  const hack = newStub(structuredClone(NEATHACK), "nh-notes");
+  const generation = { start: (req) => { starts.push(req); return Promise.resolve({ started: true, op: { phase: "applied" } }); } };
+
+  const blockedTree = renderWith(() => exported.AgentNotes({
+    stub: hack,
+    onChange() {},
+    generation,
+    onAsk() {},
+    onShowBack() {},
+    variant: "pin",
+    skipQuestions: true,
+  }));
+  const findNoteCard = (tree) => descendants(tree).find((n) => typeof n.type === "function" && n.type.name === "NoteCard");
+  let card = findNoteCard(blockedTree);
+  assert.ok(card, "expected NoteCard in AgentNotes");
+  // Step to the "art" note via Next button
+  for (let steps = 0; steps < 6 && card.props.note.id !== "art"; steps++) {
+    card.props.nav.next();
+    const nextTree = renderWith(() => exported.AgentNotes({
+      stub: hack,
+      onChange() {},
+      generation,
+      onAsk() {},
+      onShowBack() {},
+      variant: "pin",
+      skipQuestions: true,
+    }));
+    card = findNoteCard(nextTree);
+  }
+  assert.equal(card.props.note.id, "art");
+  const moodier = card.props.note.answers.find((a) => a.label === "Make it moodier");
+  assert.equal(moodier.disabled, true);
+  moodier.run();
+  assert.equal(starts.length, 0, "blocked remix() must not call generation.start");
+
+  const resolved = fx.applyCorrection(hack, { factId: "venue", value: "Online" });
+  const unblockedTree = renderWith(() => exported.AgentNotes({
+    stub: resolved,
+    onChange() {},
+    generation,
+    onAsk() {},
+    onShowBack() {},
+    variant: "pin",
+    skipQuestions: true,
+  }));
+  const unblockedCard = findNoteCard(unblockedTree);
+  assert.equal(unblockedCard.props.note.id, "art");
+  const moodierReady = unblockedCard.props.note.answers.find((a) => a.label === "Make it moodier");
+  assert.equal(moodierReady.disabled, false);
+  moodierReady.run();
+  assert.equal(starts.length, 1);
+});
+
+test("CheckoutClient gates Pay and Add to cart on requiredBlockers until resolved", () => {
+  const { react, renderWith } = createHookHost();
+  const orders = [];
+  const cartAdds = [];
+  let currentStub = newStub(structuredClone(NEATHACK), "nh-co");
+  const exported = {};
+  const modules = {
+    react,
+    "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
+    "@/customer/desk/Desk": primitives,
+    "@/customer/studio/stub/StubView": primitives,
+    "@/customer/studio/editor/MaterialFrame": primitives,
+    "@/customer/studio/editor/MaterialPicker": primitives,
+    "@/customer/studio/feedback": { haptic() {}, play() {} },
+    "@/customer/studio/store": { getStub: () => currentStub, upsertStub: () => true },
+    "@/customer/studio/types": types,
+    "@/customer/pages/ui": primitives,
+    "@/customer/pages/share": { formatDate: (d) => d ?? "" },
+    "@/customer/account/Receipt": { ...primitives, useReceiptEmail: () => ({ email: "a@example.test", signedIn: true, problem: "" }), askToSignIn: () => false },
+    "@/customer/account/useOrderFlow": { useOrderFlow: () => ({ placed: null, progress: {}, place: (draft) => orders.push(draft), retry() {} }) },
+    "@/customer/pages/commerce": commerce,
+    "@/customer/pages/capabilities": capabilities,
+    "@/customer/cart/cartStore": { addToCartAndFly: (...args) => cartAdds.push(args) },
+    "@/customer/pages/useMounted": { useMounted: () => true, nowMs: () => Date.now() },
+    "@/customer/flows/events": { flow() {}, major: (n) => n / 100, variantId: (...v) => v.join("_") },
+    "@/customer/studio/facts/corrections": fx,
+  };
+  vm.runInNewContext(compileComponent("../src/app/checkout/[id]/CheckoutClient.tsx"), {
+    exports: exported,
+    require: (name) => (name.endsWith(".css") ? { default: {} } : modules[name] ?? primitives),
+    window: { setInterval, clearInterval },
+    document: { getElementById: () => ({ focus() {} }) },
+    setInterval: () => 0,
+    clearInterval: () => {},
+  });
+
+  const blockedTree = renderWith(() => exported.default({ id: currentStub.id }));
+  const payBtn = descendants(blockedTree).find((n) => n.type === "Stamp");
+  const cartBtn = descendants(blockedTree).find((n) => n.type === "PaperButton" && n.props.children === "Add to cart");
+  assert.equal(payBtn.props.disabled, true);
+  assert.equal(cartBtn.props.disabled, true);
+  payBtn.props.onClick();
+  cartBtn.props.onClick({ currentTarget: null });
+  assert.equal(orders.length, 0);
+  assert.equal(cartAdds.length, 0);
+  assert.ok(descendants(blockedTree).some((n) => n.type === "PaperLink" && n.props.href === `/studio/${currentStub.id}`));
+
+  const resolvedHost = createHookHost();
+  currentStub = fx.applyCorrection(currentStub, { factId: "venue", value: "Online" });
+  const modules2 = { ...modules, react: resolvedHost.react };
+  const exported2 = {};
+  vm.runInNewContext(compileComponent("../src/app/checkout/[id]/CheckoutClient.tsx"), {
+    exports: exported2,
+    require: (name) => (name.endsWith(".css") ? { default: {} } : modules2[name] ?? primitives),
+    window: { setInterval, clearInterval },
+    document: { getElementById: () => ({ focus() {} }) },
+    setInterval: () => 0,
+    clearInterval: () => {},
+  });
+  const readyTree = resolvedHost.renderWith(() => exported2.default({ id: currentStub.id }));
+  const readyPay = descendants(readyTree).find((n) => n.type === "Stamp");
+  const readyCart = descendants(readyTree).find((n) => n.type === "PaperButton" && n.props.children === "Add to cart");
+  assert.equal(readyPay.props.disabled, false);
+  assert.equal(readyCart.props.disabled, false);
+  readyCart.props.onClick({ currentTarget: null });
+  assert.equal(cartAdds.length, 1);
+  readyPay.props.onClick();
+  assert.equal(orders.length, 1);
 });

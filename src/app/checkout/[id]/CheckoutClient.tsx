@@ -7,7 +7,8 @@ import { VariantNote, pickFinish, pickMaterial } from "@/customer/studio/editor/
 import { haptic } from "@/customer/studio/feedback";
 import { getStub, upsertStub } from "@/customer/studio/store";
 import { MATERIALS, formatMoney, type Material, type Stub } from "@/customer/studio/types";
-import { PageShell, EmptyState, OnDesk, StampLink, ui } from "@/customer/pages/ui";
+import { PageShell, EmptyState, OnDesk, PaperLink, StampLink, ui } from "@/customer/pages/ui";
+import { blockerMessage, requiredBlockers } from "@/customer/studio/facts/corrections";
 import { formatDate } from "@/customer/pages/share";
 import { AfterPay, PayResumeNote, ReceiptField, askToSignIn, useReceiptEmail } from "@/customer/account/Receipt";
 import { useOrderFlow } from "@/customer/account/useOrderFlow";
@@ -79,6 +80,9 @@ export default function CheckoutClient({ id }: { id: string }) {
 
   // A preview can be quoted as a sandbox fixture; what the gate holds back (an unavailable finish, or a preview in live mode) can't be ordered.
   const gate = draft ? sizeOrderGate(draft, material, finish, size) : gateFor(material, finish, size);
+  const blockers = draft ? requiredBlockers(draft) : [];
+  const factBlockerNote = blockerMessage(blockers);
+  const blockedByFacts = blockers.length > 0;
   const mark = statusMark(q.variantStatus);
   const legend: MarkKind[] = ["estimated", ...(mark ? [mark] : [])];
 
@@ -94,11 +98,19 @@ export default function CheckoutClient({ id }: { id: string }) {
   // Signed out, Pay opens the sign-in sheet first; "Continue as guest" (or being signed in) goes straight on.
   function pay() {
     if (!stub || !draft || paid) return;
+    if (blockedByFacts) {
+      setError(factBlockerNote ?? "Confirm required facts before printing.");
+      return;
+    }
     if (gate.ok && Date.now() < expiresAt && !receipt.problem && askToSignIn(receipt, () => guestPlacement.current?.())) return;
     placeAsGuest();
   }
   function placeAsGuest() {
     if (!stub || !draft || paid) return;
+    if (blockedByFacts) {
+      setError(factBlockerNote ?? "Confirm required facts before printing.");
+      return;
+    }
     if (!gate.ok) {
       flow("checkout_invalid", { reason: "variant_blocked" });
       setError(gate.message);
@@ -153,6 +165,10 @@ export default function CheckoutClient({ id }: { id: string }) {
   // Stays on the page: the stub flies to the cart button in the corner and the count stamps up.
   function toCart(from: Element | null) {
     if (!stub || !draft) return;
+    if (blockedByFacts) {
+      setError(factBlockerNote ?? "Confirm required facts before printing.");
+      return;
+    }
     if (!gate.ok) {
       flow("checkout_invalid", { reason: "variant_blocked" });
       setError(gate.message);
@@ -280,11 +296,16 @@ export default function CheckoutClient({ id }: { id: string }) {
                 <AfterPay placed={placed} email={email} signedIn={receipt.signedIn} progress={progress} onRetry={retry} />
               </div>
             ) : (
-              <Stamp block onClick={pay} disabled={!gate.ok}>
+              <Stamp block onClick={pay} disabled={!gate.ok || blockedByFacts}>
                 Pay {formatMoney(q.totalMinor)}
               </Stamp>
             )}
-            {!gate.ok && !paid ? (
+            {factBlockerNote && !paid ? (
+              <p className={ui.err} data-announce>
+                {factBlockerNote}{" "}
+                <PaperLink href={`/studio/${stub.id}`}>Review facts</PaperLink>
+              </p>
+            ) : !gate.ok && !paid ? (
               <p className={ui.err} data-announce>
                 {gate.message}
               </p>
@@ -293,7 +314,7 @@ export default function CheckoutClient({ id }: { id: string }) {
                 {error}
               </p>
             ) : null}
-            <PaperButton type="button" block onClick={(e) => toCart(e.currentTarget)} disabled={paid || !gate.ok}>
+            <PaperButton type="button" block onClick={(e) => toCart(e.currentTarget)} disabled={paid || !gate.ok || blockedByFacts}>
               Add to cart
             </PaperButton>
           </div>
