@@ -10,6 +10,7 @@ import {
   quoteIdFor,
   resolveSelection,
   runtimeMode,
+  sizeCapabilityStatus,
   sizeLabel,
   statusMark,
   variantFor,
@@ -72,6 +73,17 @@ export function finishMarks(material: Material, size: PrintSize): Partial<Record
 /** The gate for a choice, in this runtime's mode. */
 export function gateFor(material: Material, finish: Finish, size: PrintSize) {
   return orderGate(variantFor(material, size, finish), runtimeMode());
+}
+
+/** Effective gate for a stub carrying an optional researched/custom size: physical orders stay blocked/preview when physical SKU status is unknown. */
+export function sizeOrderGate(stub: Stub, material: Material = stub.material, finish: Finish = stub.finish, size: PrintSize = defaultSize(stub, material)) {
+  const baseGate = gateFor(material, finish, size);
+  if (!baseGate.ok || !stub.personal.stubSize || material === "digital") return baseGate;
+  const cap = sizeCapabilityStatus(stub.personal.stubSize);
+  if (runtimeMode() === "live") {
+    return { ok: false as const, reason: "preview-in-live" as const, message: cap.message };
+  }
+  return { ok: true as const, sandbox: true };
 }
 
 /** A stored cart line resolved through the current capability map. */

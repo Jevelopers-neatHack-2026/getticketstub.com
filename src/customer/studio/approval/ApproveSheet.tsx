@@ -9,6 +9,7 @@ import { messageFor } from "@/customer/feedback-messages/messages";
 import { PaperButton, PaperSheet, SourceMark, Stamp, type MarkKind } from "@/customer/desk/Desk";
 import { SIZE_COPY, TIER_SIZES, type PrintSize } from "@/customer/pages/capabilities";
 import { StubView } from "../stub/StubView";
+import { stubSizeLabel } from "../stub/sizes";
 import { useFactFit } from "../facts/fitProof";
 import { currentVersion, type Stub } from "../types";
 import { versionHash } from "../versions/versions";
@@ -147,7 +148,15 @@ function Review({ stub, onClose, onApproved }: Omit<Props, "open">) {
               {compositionParts(comp).map((p) => (
                 <div key={p.label}>
                   <dt>{p.label}</dt>
-                  <dd>{p.label === "Size" && size ? `${size.name}, ${size.measure}` : p.value}</dd>
+                  <dd>
+                    {p.label === "Size"
+                      ? stub.personal.stubSize
+                        ? `${stubSizeLabel(stub.personal.stubSize)} · ${stub.personal.stubSize.orientation}`
+                        : size
+                          ? `${size.name}, ${size.measure}`
+                          : p.value
+                      : p.value}
+                  </dd>
                 </div>
               ))}
             </dl>

@@ -11,7 +11,7 @@ import { PageShell, EmptyState, OnDesk, StampLink, ui } from "@/customer/pages/u
 import { formatDate } from "@/customer/pages/share";
 import { AfterPay, PayResumeNote, ReceiptField, askToSignIn, useReceiptEmail } from "@/customer/account/Receipt";
 import { useOrderFlow } from "@/customer/account/useOrderFlow";
-import { FINISHES, SANDBOX_LABEL, cartItemFromStub, finishMarks, finishPrices, gateFor, quote, sizesFor, defaultSize, type PrintSize } from "@/customer/pages/commerce";
+import { FINISHES, SANDBOX_LABEL, cartItemFromStub, finishMarks, finishPrices, gateFor, quote, sizeOrderGate, sizesFor, defaultSize, type PrintSize } from "@/customer/pages/commerce";
 import { CAPABILITY_VERSION, HOLO_WORDS, SIZE_COPY, statusMark } from "@/customer/pages/capabilities";
 import { addToCartAndFly } from "@/customer/cart/cartStore";
 import { useMounted, nowMs } from "@/customer/pages/useMounted";
@@ -78,7 +78,7 @@ export default function CheckoutClient({ id }: { id: string }) {
   const materialLabel = MATERIALS.find((m) => m.id === material)?.label ?? material;
 
   // A preview can be quoted as a sandbox fixture; what the gate holds back (an unavailable finish, or a preview in live mode) can't be ordered.
-  const gate = gateFor(material, finish, size);
+  const gate = draft ? sizeOrderGate(draft, material, finish, size) : gateFor(material, finish, size);
   const mark = statusMark(q.variantStatus);
   const legend: MarkKind[] = ["estimated", ...(mark ? [mark] : [])];
 

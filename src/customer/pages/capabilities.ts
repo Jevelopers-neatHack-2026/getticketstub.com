@@ -9,7 +9,7 @@
 // (resolveSelection) and blocks payment, and quote ids embed the version, so a bump resets every customer's cart and quotes.
 // Do not bump it for anything a customer cannot see. Supplier products used only to validate the Prodigi sandbox live in
 // src/server/fulfillment/sandbox-products.ts with their own revision, not here.
-import type { Finish, Material } from "@/customer/studio/types";
+import type { Finish, Material, StubSizeSpec } from "@/customer/studio/types";
 
 export const CAPABILITY_VERSION = "2026-10-11.1";
 /** The day the Prodigi pages below were read (issue #23). No authenticated lookup, quote or order was made. */
@@ -328,3 +328,20 @@ export function quoteStillHolds(sel: StoredSelection): boolean {
 
 export const CHOOSE_AGAIN_WORDS = "Choose again";
 export const CHOOSE_AGAIN_BODY = "We've updated what each size and finish really is. Pick it again to get a new quote.";
+
+export interface StubSizeCapability {
+  digitalExport: "supported";
+  physicalStatus: "unknown";
+  message: string;
+}
+
+/** Digital size presets and custom bounds support screen preview and PNG export; physical SKU eligibility stays unknown until supplier templates are confirmed. */
+export function sizeCapabilityStatus(stubSize?: StubSizeSpec): StubSizeCapability {
+  return {
+    digitalExport: "supported",
+    physicalStatus: "unknown",
+    message: stubSize
+      ? "Digital export matches the selected dimensions. Physical print eligibility for this size is unverified (preview only)."
+      : "Edition default dimensions. Physical print eligibility stays preview-only until a supplier SKU is confirmed.",
+  };
+}

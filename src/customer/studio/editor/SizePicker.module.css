@@ -1,0 +1,153 @@
+.root {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.summary {
+  display: grid;
+  gap: 4px;
+}
+
+.current {
+  margin: 0;
+  font: var(--type-ui);
+  color: var(--desk-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.meta {
+  margin: 0;
+  font: var(--type-label);
+  color: var(--desk-ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.group {
+  display: grid;
+  gap: 6px;
+}
+
+.presets {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.presetBtn {
+  display: grid;
+  gap: 2px;
+  min-height: 48px;
+  padding: 8px 10px;
+  border: 1px solid var(--desk-edge);
+  border-radius: 6px;
+  background: var(--desk-paper);
+  color: var(--desk-ink);
+  text-align: left;
+  cursor: pointer;
+}
+
+.presetBtn[aria-pressed="true"] {
+  border-color: var(--desk-ink);
+  background: var(--desk-paper-sunk);
+  box-shadow: inset 0 0 0 1px var(--desk-ink);
+}
+
+.presetBtn:focus-visible {
+  outline: 2px solid var(--desk-focus);
+  outline-offset: 2px;
+}
+
+.presetName {
+  font: var(--type-ui);
+}
+
+.presetDims {
+  font: var(--type-label);
+  color: var(--desk-ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.customBox {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--desk-rule-strong);
+  border-radius: 6px;
+  background: var(--desk-paper);
+}
+
+.inputs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.fieldLabel {
+  display: grid;
+  gap: 4px;
+  font: var(--type-label);
+  color: var(--desk-ink);
+}
+
+.input {
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 8px;
+  border: 1px solid var(--desk-edge);
+  border-radius: 4px;
+  background: var(--desk-paper-raised);
+  color: var(--desk-ink);
+  font: var(--type-body);
+  font-variant-numeric: tabular-nums;
+  box-sizing: border-box;
+}
+
+.input:focus-visible {
+  outline: 2px solid var(--desk-focus);
+  outline-offset: 2px;
+}
+
+.input[aria-invalid="true"] {
+  border-color: var(--desk-error);
+}
+
+.previewNote {
+  display: grid;
+  gap: 4px;
+}
+
+.errorBox {
+  display: grid;
+  gap: 4px;
+  justify-items: start;
+}
+
+.error {
+  margin: 0;
+  font: var(--type-label);
+  color: var(--desk-error);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+}
+
+.capNote {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0;
+  font: var(--type-label);
+  color: var(--desk-ink-soft);
+}
+
+.statusLine {
+  margin: 0;
+  min-height: 1.2em;
+  font: var(--type-label);
+  color: var(--desk-ink-soft);
+}

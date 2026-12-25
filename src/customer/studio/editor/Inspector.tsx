@@ -12,7 +12,9 @@ import { includedExtraFacts } from "../facts/inclusion";
 import { FactsReview, openCount } from "../facts/FactsReview";
 import { VersionsPanel } from "../versions/VersionsPanel";
 import { MaterialPicker } from "./MaterialPicker";
+import { SizePicker } from "./SizePicker";
 import { Memories } from "./Memories";
+import { inspectStubSize } from "../stub/sizes";
 import styles from "./Inspector.module.css";
 
 function Chevron() {
@@ -158,6 +160,14 @@ export function Inspector({ stub, selected: sel, onChange, onToggleFact, onDesel
 
       <DeskPanel title="Versions" meta={<span className={`${styles.num} ${styles.plain}`}>{stub.versions.filter((v) => !v.id.startsWith("preview-")).length} made</span>} defaultOpen={false}>
         <VersionsPanel stub={stub} onChange={onChange} layout="side" />
+      </DeskPanel>
+
+      <DeskPanel
+        title="Size & dimensions"
+        meta={<span className={`${styles.num} ${styles.plain}`}>{inspectStubSize(stub).spec ? `${inspectStubSize(stub).spec!.widthIn} × ${inspectStubSize(stub).spec!.heightIn} in` : "Default"}</span>}
+        defaultOpen={false}
+      >
+        <SizePicker stub={stub} onChange={onChange} />
       </DeskPanel>
 
       <DeskPanel title="Material & finish" meta={<span className={styles.num}>{stub.material} · {stub.finish}</span>}>
