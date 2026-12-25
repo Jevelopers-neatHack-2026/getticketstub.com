@@ -41,13 +41,15 @@ import { useIsClient, useMediaQuery } from "./useClient";
 import { useCamera } from "./useCamera";
 import { usePinchLook } from "./usePinchLook";
 import { useRegisterWebMcpProject } from "../webmcp/context";
+import { DesignControlsPanel } from "../creative/DesignControlsPanel";
+import { validateAgentActionAgainstControls } from "../creative/controls";
 import styles from "./Editor.module.css";
 
 const HINT_KEY = "ticketstub.hint.swipe.v1";
 const PANELS_KEY = "ticketstub.studio.panels.v1";
 /** Print preview comes on by itself past this zoom. */
 const AUTO_PREVIEW = 1.5;
-type SheetName = null | "styles" | "remix" | "agent" | "finish" | "facts" | "versions" | "typography" | "text";
+type SheetName = null | "styles" | "remix" | "agent" | "finish" | "facts" | "versions" | "typography" | "text" | "controls";
 /** How a style was dealt, for analytics: the gesture or control that committed it. */
 type DealMethod = "swipe" | "keyboard" | "grid" | "rail" | "dots";
 
@@ -314,6 +316,8 @@ function EditorLoaded({ id }: { id: string }) {
   const dealTo = useCallback(
     (ed: Edition, method: DealMethod) => {
       if (!stub) return;
+      const check = validateAgentActionAgainstControls(stub, { type: "set_style", edition: ed });
+      if (!check.ok) return;
       const from = EDITIONS.indexOf(currentVersion(stub).edition);
       const to = EDITIONS.indexOf(ed);
       if (from === to) return;
@@ -323,8 +327,8 @@ function EditorLoaded({ id }: { id: string }) {
   );
 
   /** Open a sheet from a control, and say which panel opened. */
-  const openSheet = useCallback((name: "styles" | "remix" | "facts" | "versions" | "typography" | "text") => {
-    if (name !== "text") flow("studio_panel", { panel: name, open: true });
+  const openSheet = useCallback((name: "styles" | "remix" | "facts" | "versions" | "typography" | "text" | "controls") => {
+    if (name !== "text" && name !== "controls") flow("studio_panel", { panel: name, open: true });
     if (name === "facts") {
       const current = stubRef.current;
       if (current && getAccountState().status === "in" && isOnServer(current.id)) {
@@ -748,6 +752,11 @@ function EditorLoaded({ id }: { id: string }) {
           <TypographyPanel stub={stub} onChange={update} />
         </div>
       </PaperSheet>
+      <PaperSheet title="Design controls" open={sheet === "controls"} onClose={() => setSheet(null)}>
+        <div className={styles.reviewSheet}>
+          <DesignControlsPanel stub={stub} onChange={update} generation={generation} onDone={() => setSheet(null)} />
+        </div>
+      </PaperSheet>
       <FinishSheet stub={stub} open={sheet === "finish"} onClose={() => setSheet(null)} />
       {tearing && (
         <TearStage
@@ -775,6 +784,9 @@ function EditorLoaded({ id }: { id: string }) {
             </div>
             <div className={styles.headerActions}>
               <PathTrack current="style" stubId={stub.id} className={styles.track} />
+              <PaperButton type="button" onClick={() => openSheet("controls")}>
+                Design controls
+              </PaperButton>
               <PaperButton
                 onClick={() => {
                   flow("cta_select", { cta: "share_page", context: "editor" });
@@ -988,6 +1000,11 @@ function EditorLoaded({ id }: { id: string }) {
         <AgentNotes stub={stub} onChange={update} generation={generation} onAsk={ask} onShowBack={showBack} variant="card" />
 
         <div className={styles.toolsWrap}>{tools}</div>
+        <div className={styles.toolsWrap}>
+          <PaperButton type="button" block onClick={() => openSheet("controls")}>
+            Design controls
+          </PaperButton>
+        </div>
 
         <div className={styles.trayWrap}>
           <Tray stub={stub} onChange={update} onTear={onTear} onOpen={openSheet} />

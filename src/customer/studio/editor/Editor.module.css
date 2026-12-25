@@ -282,6 +282,11 @@
   height: min(68dvh, 560px);
   min-height: 320px;
 }
+@media (min-width: 960px) {
+  .agentSheet {
+    height: min(74dvh, 680px);
+  }
+}
 
 .reviewSheet {
   max-height: min(68dvh, 560px);
