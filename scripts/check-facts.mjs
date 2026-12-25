@@ -139,7 +139,7 @@ try {
   // Open-Meteo credit on last row (9th fact on portrait) excludes weather from back cleanly and warns explicitly.
   const omFacts = [
     ...Array.from({ length: 8 }, (_, i) => ({ id: `f${i}`, label: `Long fact ${i} ${'detail '.repeat(35)}`, value: `Value ${i}`, source: 'offline fixture', confidence: .9, provenance: 'simulated', kept: true })),
-    { id: 'weather', label: `12°C rain ${'forecast '.repeat(30)}`, value: '12°C', source: 'Open-Meteo', confidence: .95, provenance: 'live', kept: true },
+    { id: 'weather', label: `12°C rain ${'forecast '.repeat(120)}`, value: '12°C', source: 'Open-Meteo', confidence: .95, provenance: 'live', kept: true },
   ];
   await seed(0, 'minimal', false, false, { type: 'generic', setlist: undefined, programme: undefined, facts: omFacts });
   check('last-row Open-Meteo credit exclusion is surfaced explicitly and blocks export', await page.waitFor(`document.body.textContent.includes('These facts do not fit completely:') && document.body.textContent.includes('Open-Meteo credit takes the last back row')`, 10000));
