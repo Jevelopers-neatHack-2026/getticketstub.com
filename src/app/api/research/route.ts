@@ -228,6 +228,7 @@ function shortDate(iso: string): string {
 type ExtractResult =
   | { kind: "ok"; parser: "schema_org" | "title"; event: EventData; text: string; dateConfidence: number }
   | { kind: "not_event"; message: string }
+  | { kind: "private_manual"; message: string }
   | { kind: "multi_event" }
   | undefined;
 
@@ -237,7 +238,8 @@ function extract(html: string, url: string, adapter?: MatchedEventAdapter): Extr
     const res = adapter.extract(html, url);
     if (!res) return undefined;
     if (res.kind === "not_event") return { kind: "not_event", message: res.message };
-    if (res.kind === "ok") return { kind: "ok", parser: "schema_org", event: res.event, text, dateConfidence: 0.9 };
+    if (res.kind === "private_manual") return { kind: "private_manual", message: res.message };
+    if (res.kind === "ok") return { kind: "ok", parser: "schema_org", event: res.event, text, dateConfidence: res.dateConfidence ?? 0.9 };
     // "fallback_title": continue into the standard low-confidence title parser below.
   }
   const analysis = analyzeJsonLdEvents(html, url);
@@ -651,6 +653,13 @@ export const POST = route(observeRoute("research", async (req: Request) => {
       recordParse({ parser: "none", facts: 0, date: false });
       return intakeRefusal(req, 422, "unsupported_url", ex.message);
     }
+    if (ex?.kind === "private_manual") {
+      recordParse({ parser: "none", facts: 0, date: false });
+      const fallback = manualFallback(url);
+      annotate({ code: "access_restricted", provider: fallback.provider, fallback: "manual" });
+      await recordEvent(req, "intake_rejected", { code: "access_restricted", provider: fallback.provider });
+      return errorJson(422, "access_restricted", ex.message, { fallback });
+    }
     if (ex?.kind === "multi_event") {
       recordParse({ parser: "none", facts: 0, date: false });
       return intakeRefusal(req, 422, "unsupported_url", "This page lists several events. Open one and copy its link.");
@@ -688,6 +697,12 @@ export const POST = route(observeRoute("research", async (req: Request) => {
     if (error instanceof AccessRestrictedError) return restricted(req, url);
     if (error instanceof AdapterHttpStatusError) {
       if (error.status === 404) {
+        if (adapter?.privateOn404Message) {
+          const fallback = manualFallback(url);
+          annotate({ code: "access_restricted", provider: fallback.provider, fallback: "manual" });
+          await recordEvent(req, "intake_rejected", { code: "access_restricted", provider: fallback.provider });
+          return errorJson(422, "access_restricted", adapter.privateOn404Message, { fallback });
+        }
         return intakeRefusal(req, 404, "not_found", `We couldn't find that ${error.sourceName} event. Check the link or copy a fresh one from the event page.`);
       }
       if (error.status === 403 || error.status === 429) {

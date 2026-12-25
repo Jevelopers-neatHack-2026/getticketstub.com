@@ -55,3 +55,19 @@ Registered in `src/customer/studio/research/adapters/index.ts` alongside `ticket
 - **DICE (#147 — `dice.ts`, `fixtures/research/dice/`):**
   - Recognizes `dice.fm`, `www.dice.fm`, and verified short-link host `link.dice.fm` (single polite probe on 2026-12-24 observed `307 Temporary Redirect` -> `https://dice.fm`; `dice.fm/event/{hex24}` observed `308` 1-hop -> canonical slug URL in `free-single-artist.html`). Redirects leaving `dice.fm` or landing on browse/artist/venue pages are refused.
   - Maps `MusicEvent` performers (`lineup`, headliner first), `doorTime` (`doors`), venue/city/country, `AggregateOffer`/`Offer` pricing/sold-out state, and `eventStatus`, refusing missing JSON-LD or non-event pages without title fallback.
+
+
+## Dedicated Schema.org & Title Adapters (Batch B2: #148 Meetup, #149 Posh, #156 Partiful)
+
+- **Meetup (#148 — `meetup.ts`, `fixtures/research/meetup/`):**
+  - Recognizes `meetup.com` and `www.meetup.com` event paths `/{group}/events/{id}/` (canonicalized with trailing slash to avoid the `308` hop; query strings stripped). Refuses home, group, `/find`, `/cities`, and topic URLs pre-fetch, and rejects multi-node `Event` homepage listings (`homepage-listing.html` live capture 2026-12-24) rather than picking an arbitrary first event.
+  - Maps `FoodEvent`/`Event` JSON-LD (`american-sign-museum.html` live capture 2026-12-24), online attendance (no weather lookup), organizer `"Hosted by"`, and cancelled/past status. `meetu.ps` short links remain unverified and unmapped.
+  - **API decision recorded:** Meetup GraphQL API (`event(id:)`) requires registered OAuth bearer credentials and terms review; page JSON-LD is the primary path.
+- **Posh (#149 — `posh.ts`, `fixtures/research/posh/`):**
+  - Recognizes `posh.vip` and `www.posh.vip` `/e/{slug}` event URLs and refuses `/explore` and non-event paths pre-fetch.
+  - Parses Posh's pipe-separated `<title>` / `og:title` pattern (`Name | Host | Date | Address`, verified 2026-12-24 in `impact-nye.html`, cross-checked against `description`) with documented `0.75` confidence, degrades gracefully to generic title parsing on unrecognized formats, and rejects private/password-protected pages with manual fallback copy.
+- **Partiful (#156 — `partiful.ts`, `fixtures/research/partiful/`):**
+  - Recognizes `partiful.com` / `www.partiful.com` `/e/{id}` (canonicalized to `https://partiful.com/e/{id}`), refusing `/u/` profiles and home/marketing pages pre-fetch.
+  - Resolves UTC (`Z`) timestamps to event-local dates using explicit/region/city IANA timezones (`America/Los_Angeles`, `America/New_York`, etc.), falling back to ambiguous-day confirmation (`alternatives`) when timezone is unknown.
+  - **Privacy redaction:** `streetAddress` and street-like `location.name` values are omitted from facts and stub fields by default; city/region and non-address venue names are kept.
+  - **Unverified private-invite note & terms gate:** Private/invite-only and `404` responses return Partiful's `"This Partiful invite is private. Ask the host for the details or enter them yourself."` message with a manual-details fallback; live private/invite-only behavior remains unverified without host-provided private links. Partiful stays excluded from FAQ advertising pending owner review of `https://partiful.com/terms`.

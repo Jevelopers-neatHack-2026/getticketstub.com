@@ -4,10 +4,14 @@ import { parseTicketinoUrl, ticketinoEvent } from "../ticketino";
 import { lumaEvent, parseLumaUrl } from "../luma";
 import { eventbriteEvent, parseEventbriteUrl } from "../eventbrite";
 import { diceEvent, parseDiceUrl } from "../dice";
+import { meetupEvent, parseMeetupUrl } from "../meetup";
+import { poshEvent, parsePoshUrl } from "../posh";
+import { PARTIFUL_PRIVATE_MESSAGE, partifulEvent, parsePartifulUrl } from "../partiful";
 
 export type AdapterExtractResult =
-  | { kind: "ok"; event: EventData }
+  | { kind: "ok"; event: EventData; dateConfidence?: number }
   | { kind: "not_event"; message: string }
+  | { kind: "private_manual"; message: string }
   | { kind: "fallback_title" }
   | undefined;
 
@@ -15,6 +19,7 @@ export interface MatchedEventAdapter {
   id: string;
   url: string;
   sourceName: string;
+  privateOn404Message?: string;
   destinationAllowed?: (url: URL) => boolean;
   /** Optional custom refusal when an internal redirect lands on a non-event page for the same provider. */
   redirectNotEventMessage?: (url: URL) => string | undefined;
@@ -144,11 +149,99 @@ const diceAdapter: ResearchAdapter = {
   },
 };
 
+const meetupAdapter: ResearchAdapter = {
+  id: "meetup",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseMeetupUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") {
+      return { kind: "not_event", message: parsed.message };
+    }
+    return {
+      kind: "event",
+      adapter: {
+        id: "meetup",
+        url: parsed.url,
+        sourceName: "Meetup",
+        destinationAllowed: (destination) => {
+          const next = parseMeetupUrl(destination);
+          return next?.kind === "event" && next.id === parsed.id;
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseMeetupUrl(destination);
+          return next && next.kind !== "event" ? next.message : undefined;
+        },
+        extract: (html) => meetupEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const poshAdapter: ResearchAdapter = {
+  id: "posh",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parsePoshUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") {
+      return { kind: "not_event", message: parsed.message };
+    }
+    return {
+      kind: "event",
+      adapter: {
+        id: "posh",
+        url: parsed.url,
+        sourceName: "Posh",
+        destinationAllowed: (destination) => {
+          const next = parsePoshUrl(destination);
+          return next?.kind === "event";
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parsePoshUrl(destination);
+          return next && next.kind !== "event" ? next.message : undefined;
+        },
+        extract: (html) => poshEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const partifulAdapter: ResearchAdapter = {
+  id: "partiful",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parsePartifulUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind !== "event") {
+      return { kind: "not_event", message: parsed.message };
+    }
+    return {
+      kind: "event",
+      adapter: {
+        id: "partiful",
+        url: parsed.url,
+        sourceName: "Partiful",
+        privateOn404Message: PARTIFUL_PRIVATE_MESSAGE,
+        destinationAllowed: (destination) => {
+          const next = parsePartifulUrl(destination);
+          return next?.kind === "event" && next.id === parsed.id;
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parsePartifulUrl(destination);
+          return next && next.kind !== "event" ? next.message : undefined;
+        },
+        extract: (html) => partifulEvent(html, parsed),
+      },
+    };
+  },
+};
+
 export const RESEARCH_ADAPTERS: readonly ResearchAdapter[] = [
   ticketinoAdapter,
   lumaAdapter,
   eventbriteAdapter,
   diceAdapter,
+  meetupAdapter,
+  poshAdapter,
+  partifulAdapter,
 ];
 
 /** Match the first dedicated platform adapter for a public URL, if any. */

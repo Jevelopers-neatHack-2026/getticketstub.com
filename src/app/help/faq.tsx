@@ -38,7 +38,7 @@ export const FAQ_GROUPS: FaqGroup[] = [
         q: "Which links work?",
         a: (
           <>
-            <p>Paste a Ticketmaster, Live Nation, Eventbrite, DICE, Luma, or TICKETINO link, or any event page with event data, and we read the show for you. No link? Search for your show.</p>
+            <p>Paste a Ticketmaster, Live Nation, Eventbrite, DICE, Luma, Meetup, Posh, or TICKETINO link, or any event page with event data, and we read the show for you. No link? Search for your show.</p>
             <p>
               <TearAnchor href="/make">Paste a link</TearAnchor> <TearAnchor href="/search">Search for your show</TearAnchor>
             </p>
