@@ -51,6 +51,7 @@ delete process.env.TICKETMASTER_API_KEY;
 const { POST } = await import("../src/app/api/research/route.ts");
 const { setTransport } = await import("../src/server/intake-url.ts");
 const { parseTicketPiaUrl } = await import("../src/customer/studio/research/ticketpia.ts");
+const { readManualFallback } = await import("../src/customer/studio/research/access.ts");
 const { normalizeIntakeUrlKey } = await import("../src/customer/start/intake-url-parse.ts");
 
 const fixture = (name) => readFileSync(new URL(`../fixtures/research/ticketpia/${name}`, import.meta.url), "utf8");
@@ -122,10 +123,12 @@ test("Ticket Pia home is refused without fetching and title-only bundle preserve
   assert.equal(pageCalls.length, 0);
 
   setTransport(async () => new Response(fixture("title-only.synthetic.html")));
-  res = await POST(request("https://t.pia.jp/en/pia/event/event.do?eventBundleCd=b2451557"));
+  res = await POST(request("https://t.pia.jp/en/pia/event/event.do?eventBundleCd=b2451557&utm_source=private"));
   assert.equal(res.status, 422);
   const body = await res.json();
   assert.equal(body.error.code, "access_restricted");
   assert.equal(body.fallback.provider, "ticketpia");
+  assert.equal(body.fallback.url, "https://t.pia.jp/en/pia/event/event.do?eventBundleCd=b2451557");
+  assert.equal(readManualFallback(body.fallback)?.url, "https://t.pia.jp/en/pia/event/event.do?eventBundleCd=b2451557");
   assert.equal(body.fallback.title, "「おかあさんといっしょ」ファンターネ！がやってきた");
 });

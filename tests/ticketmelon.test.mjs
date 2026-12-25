@@ -132,4 +132,16 @@ test("live SSR shells without date never invent a date from '2026' and organiser
   assert.equal(body.error.code, "access_restricted");
   assert.equal(body.fallback.provider, "ticketmelon");
   assert.equal(body.fallback.title, "SPEED Live in Bangkok 2026");
+
+  // Queue-it redirect stops on the first fetch without retrying and returns access_restricted for ticketmelon.
+  setTransport(async (u) => {
+    pageCalls.push(u.href);
+    return new Response(null, { status: 302, headers: { location: "https://queue.ticketmelon.com/?c=ticketmelon&e=test" } });
+  });
+  res = await POST(request("https://www.ticketmelon.com/holdingonrecords/speedliveinbangkok"));
+  assert.equal(res.status, 422);
+  const queueBody = await res.json();
+  assert.equal(queueBody.error.code, "access_restricted");
+  assert.equal(queueBody.fallback.provider, "ticketmelon");
+  assert.equal(pageCalls.length, 1);
 });
