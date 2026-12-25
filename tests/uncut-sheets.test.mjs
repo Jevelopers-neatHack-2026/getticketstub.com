@@ -943,3 +943,168 @@ test("handles mixed trim sizes, forbidden cut guides, tampered imposition detect
   assert.equal(negativeCost.status, "invalid_quote");
   assert.equal(negativeCost.hasVerifiedSaving, false);
 });
+
+test("regression: finish affects idempotency keys, explicit group IDs never collide with generated IDs, maxQuoteAgeMs caps expiry, sheet count & rotation bind quotes, and missing trimIn fails cleanly", () => {
+  const vendor = syntheticVerifiedVendor();
+  const items = [
+    syntheticTicket({ rowId: "row_1", quantity: 18, personalization: { attendeeName: "Priya", seat: "A1" } }),
+    syntheticTicket({ rowId: "row_2", quantity: 12, personalization: { attendeeName: "Liam", seat: "B2" } }),
+  ];
+
+  // 1. Changing finish (matte -> foil) changes contentHash, sheetId, groupIdempotencyKey, and orderIdempotencyKey.
+  const mattePlan = uncut.imposeUncutSheetOrder({
+    orderId: "ord_finish_check",
+    vendor,
+    items,
+    finish: "matte",
+    deliveryMode: "shared",
+    sharedAddress: ADDR_SF,
+  });
+  const foilPlan = uncut.imposeUncutSheetOrder({
+    orderId: "ord_finish_check",
+    vendor,
+    items,
+    finish: "foil",
+    deliveryMode: "shared",
+    sharedAddress: ADDR_SF,
+  });
+  assert.equal(mattePlan.ok, true);
+  assert.equal(foilPlan.ok, true);
+  assert.notEqual(mattePlan.orderIdempotencyKey, foilPlan.orderIdempotencyKey);
+  assert.notEqual(mattePlan.groups[0].groupIdempotencyKey, foilPlan.groups[0].groupIdempotencyKey);
+  assert.notEqual(mattePlan.sheets[0].sheetId, foilPlan.sheets[0].sheetId);
+  assert.notEqual(mattePlan.sheets[0].contentHash, foilPlan.sheets[0].contentHash);
+
+  // 2. Explicit deliveryGroupId "grp_dest_1" does not collide with generated IDs in participant mode.
+  const noCollisionItems = [
+    syntheticTicket({ rowId: "auto_row", quantity: 2, destination: ADDR_AUSTIN }),
+    syntheticTicket({ rowId: "explicit_row", quantity: 2, deliveryGroupId: "grp_dest_1", destination: ADDR_LONDON }),
+  ];
+  const noCollisionPlan = uncut.imposeUncutSheetOrder({
+    orderId: "ord_group_id_collision",
+    vendor,
+    items: noCollisionItems,
+    deliveryMode: "participant",
+  });
+  assert.equal(noCollisionPlan.ok, true);
+  assert.equal(noCollisionPlan.groups.length, 2);
+  const groupIds = noCollisionPlan.groups.map((g) => g.deliveryGroupId);
+  assert.equal(new Set(groupIds).size, 2);
+  assert.ok(groupIds.includes("grp_dest_1"));
+  assert.ok(groupIds.includes("grp_dest_2"));
+  assert.equal(uncut.verifyImpositionIntegrity(noCollisionPlan, noCollisionItems).ok, true);
+
+  // 3. maxQuoteAgeMs caps comparison.expiresAtMs so cached comparisons expire on schedule.
+  const { cutQuote, uncutQuote } = syntheticQuotes();
+  const capped = uncut.compareCutVsUncutQuotes({
+    cutQuote,
+    uncutQuote,
+    nowMs: NOW_MS,
+    maxQuoteAgeMs: 120_000, // quotedAtMs = NOW_MS - 60_000 -> effective expiry = NOW_MS + 60_000
+  });
+  assert.equal(capped.status, "verified_saving");
+  assert.equal(capped.expiresAtMs, NOW_MS + 60_000);
+  assert.equal(
+    uncut.evaluateUncutSheetAvailability({
+      supportStatus: "verified",
+      vendor,
+      savingsComparison: capped,
+      nowMs: NOW_MS + 30_000,
+    }).enabled,
+    true,
+  );
+  const expiredAfterAge = uncut.evaluateUncutSheetAvailability({
+    supportStatus: "verified",
+    vendor,
+    savingsComparison: capped,
+    nowMs: NOW_MS + 61_000,
+  });
+  assert.equal(expiredAfterAge.enabled, false);
+  assert.ok(expiredAfterAge.reasons.includes("savings_comparison_stale"));
+
+  // 4. Changing allowUniformRotation or quoting wrong/missing sheetCount is rejected at quote_binding.
+  const fpRot = uncut.buildUncutSheetSelectionFingerprint({
+    vendorId: vendor.vendorId,
+    sku: vendor.sku,
+    finish: "matte",
+    allowUniformRotation: true,
+    deliveryMode: "shared",
+    sharedAddress: ADDR_SF,
+    items,
+  });
+  const fpNoRot = uncut.buildUncutSheetSelectionFingerprint({
+    vendorId: vendor.vendorId,
+    sku: vendor.sku,
+    finish: "matte",
+    allowUniformRotation: false,
+    deliveryMode: "shared",
+    sharedAddress: ADDR_SF,
+    items,
+  });
+  assert.notEqual(fpRot, fpNoRot);
+
+  const boundQuotes = syntheticQuotes({
+    cut: { selectionFingerprint: fpRot },
+    uncut: { selectionFingerprint: fpRot, sheetCount: 2 },
+  });
+  const boundSavings = uncut.compareCutVsUncutQuotes({
+    cutQuote: boundQuotes.cutQuote,
+    uncutQuote: boundQuotes.uncutQuote,
+    expectedSelectionFingerprint: fpRot,
+    nowMs: NOW_MS,
+  });
+  assert.equal(boundSavings.uncutSheetCount, 2);
+
+  // Turning off rotation increases 30 tickets from 2 sheets (15/sheet) to 3 sheets (14/sheet) -> blocked at quote_binding!
+  const rotMismatch = uncut.prepareUncutSheetFulfillmentSubmission({
+    orderId: "ord_rot_mismatch",
+    supportStatus: "verified",
+    vendor,
+    items,
+    finish: "matte",
+    deliveryMode: "shared",
+    sharedAddress: ADDR_SF,
+    allowUniformRotation: false,
+    savingsComparison: boundSavings,
+    nowMs: NOW_MS,
+  });
+  assert.equal(rotMismatch.ok, false);
+  assert.equal(rotMismatch.stage, "quote_binding");
+
+  // Matching fingerprint but wrong quoted sheetCount (3 vs imposed 2) -> blocked at quote_binding!
+  const wrongSheetQuotes = syntheticQuotes({
+    cut: { selectionFingerprint: fpRot },
+    uncut: { selectionFingerprint: fpRot, sheetCount: 3 },
+  });
+  const wrongSheetSavings = uncut.compareCutVsUncutQuotes({
+    cutQuote: wrongSheetQuotes.cutQuote,
+    uncutQuote: wrongSheetQuotes.uncutQuote,
+    expectedSelectionFingerprint: fpRot,
+    nowMs: NOW_MS,
+  });
+  const sheetCountMismatch = uncut.prepareUncutSheetFulfillmentSubmission({
+    orderId: "ord_sheet_mismatch",
+    supportStatus: "verified",
+    vendor,
+    items,
+    finish: "matte",
+    deliveryMode: "shared",
+    sharedAddress: ADDR_SF,
+    allowUniformRotation: true,
+    savingsComparison: wrongSheetSavings,
+    nowMs: NOW_MS,
+  });
+  assert.equal(sheetCountMismatch.ok, false);
+  assert.equal(sheetCountMismatch.stage, "quote_binding");
+
+  // 5. Missing trimIn fails cleanly without throwing TypeError in fingerprint generation.
+  const missingTrimPlan = uncut.imposeUncutSheetOrder({
+    orderId: "ord_missing_trim",
+    vendor,
+    items: [syntheticTicket({ trimIn: undefined })],
+    deliveryMode: "shared",
+    sharedAddress: ADDR_SF,
+  });
+  assert.equal(missingTrimPlan.ok, false);
+  assert.ok(missingTrimPlan.errors.length > 0);
+});

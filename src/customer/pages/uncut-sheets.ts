@@ -435,6 +435,8 @@ export interface LikeForLikeSavingsComparison {
   hasVerifiedSaving: boolean;
   currency: string | null;
   ticketCount: number | null;
+  /** Quoted uncut-sheet count carried from the uncut quote for submission binding (null if absent). */
+  uncutSheetCount: number | null;
   /** All-in cut-ticket total (null if quotes missing/invalid/incomplete). */
   cutTotalMinor: number | null;
   /** All-in uncut-sheet total (null if quotes missing/invalid/incomplete). */
@@ -552,7 +554,8 @@ function sha256String(input: string): string {
   return sha256Hex(new TextEncoder().encode(input));
 }
 
-function trimKeyOf(trimIn: SheetDimensionsIn): string {
+function trimKeyOf(trimIn: SheetDimensionsIn | null | undefined): string {
+  if (!trimIn || !isPosFinite(trimIn.widthIn) || !isPosFinite(trimIn.heightIn)) return "invalid";
   return `${fromUnits(toUnits(trimIn.widthIn))}x${fromUnits(toUnits(trimIn.heightIn))}`;
 }
 
@@ -1028,6 +1031,11 @@ function partitionDeliveryGroups(input: {
   // Participant mode: strictly isolate tickets by delivery destination.
   const groupsByKey = new Map<string, ResolvedDeliveryGroup>();
   const explicitGroupDest = new Map<string, string>();
+  const reservedGroupIds = new Set<string>();
+  for (const item of input.items) {
+    const id = item.deliveryGroupId?.trim();
+    if (id) reservedGroupIds.add(id);
+  }
   let autoGroupSeq = 0;
 
   for (const item of input.items) {
@@ -1078,9 +1086,14 @@ function partitionDeliveryGroups(input: {
       if (existing) {
         existing.items.push(item);
       } else {
-        autoGroupSeq += 1;
+        let generatedId: string;
+        do {
+          autoGroupSeq += 1;
+          generatedId = `grp_dest_${autoGroupSeq}`;
+        } while (reservedGroupIds.has(generatedId));
+        reservedGroupIds.add(generatedId);
         groupsByKey.set(mapKey, {
-          deliveryGroupId: `grp_dest_${autoGroupSeq}`,
+          deliveryGroupId: generatedId,
           destinationKey: destKey,
           destination: addrCheck.normalized,
           country: addrCheck.country,
@@ -1094,13 +1107,14 @@ function partitionDeliveryGroups(input: {
   return { ok: true, groups: [...groupsByKey.values()] };
 }
 
-/** Deterministic fingerprint of product, vendor, finish, delivery destinations, quantities, artwork, and personalization. */
+/** Deterministic fingerprint of product, vendor, finish, layout options, delivery destinations, quantities, artwork, and personalization. */
 export function buildUncutSheetSelectionFingerprint(input: {
   vendorId: string;
   sku: string | null;
   finish: Finish;
   deliveryMode: DeliveryMode;
   sharedAddress?: ShippingAddress;
+  allowUniformRotation?: boolean;
   items: readonly UncutSheetTicketItem[];
 }): string {
   const partitioned = partitionDeliveryGroups({
@@ -1114,6 +1128,7 @@ export function buildUncutSheetSelectionFingerprint(input: {
     vendorId: input.vendorId,
     sku: input.sku,
     finish: input.finish,
+    allowUniformRotation: input.allowUniformRotation ?? true,
     deliveryMode: input.deliveryMode,
     groups: partitioned.ok
       ? partitioned.groups.map((g) => ({
@@ -1161,10 +1176,12 @@ export function imposeUncutSheetOrder(input: {
 }): UncutSheetImpositionPlan {
   const orderId = input.orderId?.trim() || "unassigned";
   const finish: Finish = input.finish ?? (input.vendor.supportedFinishes[0] ?? "matte");
+  const allowUniformRotation = input.allowUniformRotation ?? true;
   const selectionFingerprint = buildUncutSheetSelectionFingerprint({
     vendorId: input.vendor.vendorId,
     sku: input.vendor.sku,
     finish,
+    allowUniformRotation,
     deliveryMode: input.deliveryMode,
     sharedAddress: input.sharedAddress,
     items: input.items,
@@ -1376,6 +1393,8 @@ export function imposeUncutSheetOrder(input: {
             specVersion: UNCUT_SHEETS_SPEC_VERSION,
             vendorId: input.vendor.vendorId,
             sku: input.vendor.sku,
+            finish,
+            allowUniformRotation,
             deliveryGroupId: group.deliveryGroupId,
             destinationKey: group.destinationKey,
             sheetNumber,
@@ -1442,6 +1461,8 @@ export function imposeUncutSheetOrder(input: {
         orderId,
         vendorId: input.vendor.vendorId,
         sku: input.vendor.sku,
+        finish,
+        allowUniformRotation,
         deliveryGroupId: group.deliveryGroupId,
         destinationKey: group.destinationKey,
         sheetHashes: groupSheets.map((s) => s.contentHash),
@@ -1477,6 +1498,8 @@ export function imposeUncutSheetOrder(input: {
       orderId,
       vendorId: input.vendor.vendorId,
       sku: input.vendor.sku,
+      finish,
+      allowUniformRotation,
       deliveryMode: input.deliveryMode,
       groupKeys: groups.map((g) => g.groupIdempotencyKey),
     }),
@@ -2005,6 +2028,7 @@ export function compareCutVsUncutQuotes(input: {
     hasVerifiedSaving: false,
     currency: null,
     ticketCount: null,
+    uncutSheetCount: null,
     cutTotalMinor: null,
     uncutTotalMinor: null,
     cutKnownSubtotalMinor: null,
@@ -2044,7 +2068,14 @@ export function compareCutVsUncutQuotes(input: {
 
   const cutSums = sumKnownCosts(cut.costs);
   const uncutSums = sumKnownCosts(uncut.costs);
-  const sharedExpiry = Math.min(cut.expiresAtMs, uncut.expiresAtMs);
+  const maxAgeMs =
+    input.maxQuoteAgeMs !== undefined && Number.isFinite(input.maxQuoteAgeMs) && input.maxQuoteAgeMs >= 0
+      ? input.maxQuoteAgeMs
+      : null;
+  const maxAgeExpiry =
+    maxAgeMs !== null ? Math.min(cut.quotedAtMs + maxAgeMs, uncut.quotedAtMs + maxAgeMs) : Number.POSITIVE_INFINITY;
+  const sharedExpiry = Math.min(cut.expiresAtMs, uncut.expiresAtMs, maxAgeExpiry);
+  const uncutSheetCount = uncut.sheetCount ?? null;
 
   // Collect every fair-comparison gap honestly so callers always see full disclosures.
   const gaps: FairComparisonGap[] = [];
@@ -2139,14 +2170,13 @@ export function compareCutVsUncutQuotes(input: {
     (cut.selectionFingerprint && cut.selectionFingerprint === uncut.selectionFingerprint ? cut.selectionFingerprint : null);
 
   // Stale / expired check comes before claiming savings even when prices look lower.
-  const expired = cut.expiresAtMs <= nowMs || uncut.expiresAtMs <= nowMs;
-  const tooOld =
-    input.maxQuoteAgeMs !== undefined &&
-    (nowMs - cut.quotedAtMs > input.maxQuoteAgeMs || nowMs - uncut.quotedAtMs > input.maxQuoteAgeMs);
+  const expired = cut.expiresAtMs <= nowMs || uncut.expiresAtMs <= nowMs || sharedExpiry <= nowMs;
+  const tooOld = maxAgeMs !== null && (nowMs - cut.quotedAtMs > maxAgeMs || nowMs - uncut.quotedAtMs > maxAgeMs);
   if (expired || tooOld) {
     return baseEmpty("stale_quote", "One or both quotes have expired. Refresh quotes before comparing savings.", {
       currency,
       ticketCount,
+      uncutSheetCount,
       cutKnownSubtotalMinor: cutSums.knownSubtotalMinor,
       uncutKnownSubtotalMinor: uncutSums.knownSubtotalMinor,
       comparisonGaps: gaps,
@@ -2162,6 +2192,7 @@ export function compareCutVsUncutQuotes(input: {
       {
         currency,
         ticketCount,
+        uncutSheetCount,
         cutKnownSubtotalMinor: cutSums.knownSubtotalMinor,
         uncutKnownSubtotalMinor: uncutSums.knownSubtotalMinor,
         comparisonGaps: gaps,
@@ -2178,6 +2209,7 @@ export function compareCutVsUncutQuotes(input: {
       {
         currency,
         ticketCount,
+        uncutSheetCount,
         cutKnownSubtotalMinor: cutSums.knownSubtotalMinor,
         uncutKnownSubtotalMinor: uncutSums.knownSubtotalMinor,
         comparisonGaps: gaps,
@@ -2202,6 +2234,7 @@ export function compareCutVsUncutQuotes(input: {
       {
         currency,
         ticketCount,
+        uncutSheetCount,
         cutTotalMinor,
         uncutTotalMinor,
         cutKnownSubtotalMinor: cutTotalMinor,
@@ -2225,6 +2258,7 @@ export function compareCutVsUncutQuotes(input: {
     hasVerifiedSaving: true,
     currency: curr,
     ticketCount: cut.ticketCount,
+    uncutSheetCount,
     cutTotalMinor,
     uncutTotalMinor,
     cutKnownSubtotalMinor: cutTotalMinor,
@@ -2329,12 +2363,14 @@ export function prepareUncutSheetFulfillmentSubmission(input: {
   if (
     !input.savingsComparison?.selectionFingerprint ||
     input.savingsComparison.selectionFingerprint !== plan.selectionFingerprint ||
-    input.savingsComparison.ticketCount !== plan.totalTickets
+    input.savingsComparison.ticketCount !== plan.totalTickets ||
+    input.savingsComparison.uncutSheetCount !== plan.sheetCount
   ) {
     return {
       ok: false,
       stage: "quote_binding",
-      message: "Quote comparison is unbound or does not match the current order selection and ticket count. Refresh quotes and re-approve before supplier submission.",
+      message:
+        "Quote comparison is unbound or does not match the current order selection, layout options, ticket count, or imposed sheet count. Refresh quotes and re-approve before supplier submission.",
       availability,
       preflight,
       plan,
