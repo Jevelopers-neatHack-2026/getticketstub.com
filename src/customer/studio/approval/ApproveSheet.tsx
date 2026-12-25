@@ -6,14 +6,18 @@ import { useCallback, useEffect, useId, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, ApiError, type ApprovalInfo } from "@/customer/account/api";
 import { messageFor } from "@/customer/feedback-messages/messages";
+import { reportEvent } from "@/customer/feedback-messages/report";
 import { PaperButton, PaperSheet, SourceMark, Stamp, type MarkKind } from "@/customer/desk/Desk";
 import { SIZE_COPY, TIER_SIZES, type PrintSize } from "@/customer/pages/capabilities";
 import { StubView } from "../stub/StubView";
+import { validateOwnAssetsForOutput } from "../assets/assets";
+import { FIELD_LABELS, resolveFieldTypography } from "../stub/fonts";
 import { stubSizeLabel } from "../stub/sizes";
-import { useFactFit } from "../facts/fitProof";
-import { currentVersion, type Stub } from "../types";
+import { useFactFit, useTypographyFit } from "../facts/fitProof";
+import { blockerMessage, requiredBlockers } from "../facts/corrections";
+import { TYPOGRAPHY_FIELDS, currentVersion, type Stub } from "../types";
 import { versionHash } from "../versions/versions";
-import { changesSince, compositionParts, printedLines, printedRowKeys, valueWords, type ChangeSource, type Composition } from "./printed";
+import { changesSince, compositionParts, ownAssetSummary, printedLines, printedRowKeys, valueWords, type ChangeSource, type Composition } from "./printed";
 import styles from "./ApproveSheet.module.css";
 
 interface Props {
@@ -35,7 +39,16 @@ const asSource = (a: ApprovalInfo): ChangeSource => ({ id: a.approval.id, status
 /** The sheet's body. It exists only while the sheet is open, so every opening starts from a fresh read of the history. */
 function Review({ stub, onClose, onApproved }: Omit<Props, "open">) {
   const factFit = useFactFit(stub);
+  const typoFit = useTypographyFit(stub);
   const factFitBlocked = !factFit || factFit.some((f) => f.state === "blocked");
+  const typoFitBlocked = !typoFit || typoFit.approvalBlocked;
+  const factBlockers = requiredBlockers(stub);
+  const blockerNote = blockerMessage(factBlockers);
+  const factBlockerActive = factBlockers.length > 0;
+  const assetValidation = validateOwnAssetsForOutput(stub);
+  const assetBlocked = !assetValidation.ok;
+  const assetSummary = ownAssetSummary(stub);
+  const approvalBlocked = factFitBlocked || typoFitBlocked || factBlockerActive || assetBlocked;
   const [history, setHistory] = useState<ApprovalInfo[] | "loading" | "failed">("loading");
   const [said, setSaid] = useState("");
   const [busy, setBusy] = useState(false);
@@ -46,7 +59,20 @@ function Review({ stub, onClose, onApproved }: Omit<Props, "open">) {
   useEffect(() => {
     let alive = true;
     api.approvals(stubId).then(
-      (all) => alive && setHistory(all),
+      (all) => {
+        if (!alive) return;
+        setHistory(all);
+        for (const item of all) {
+          if (item.status === "stale" || item.status === "expired") {
+            reportEvent(
+              "approval_invalidated",
+              { purpose: item.approval.purpose, approval: item.approval.id, stale: item.status === "stale", expired: item.status === "expired" },
+              stubId,
+              { idempotencyKey: `approval_inv:${item.approval.id}:${item.status}` },
+            );
+          }
+        }
+      },
       () => alive && setHistory("failed"),
     );
     return () => {
@@ -55,7 +81,7 @@ function Review({ stub, onClose, onApproved }: Omit<Props, "open">) {
   }, [stubId, stub.updatedAt]);
 
   const approve = async () => {
-    if (factFitBlocked) return;
+    if (approvalBlocked) return;
     setBusy(true);
     try {
       await api.approve(stubId, stub.currentVersionId);
@@ -159,6 +185,28 @@ function Review({ stub, onClose, onApproved }: Omit<Props, "open">) {
                   </dd>
                 </div>
               ))}
+              {stub.personal.typography ? (
+                <div>
+                  <dt>Typography</dt>
+                  <dd>
+                    {TYPOGRAPHY_FIELDS.map((field) => {
+                      const r = resolveFieldTypography(stub, field);
+                      const fb = r.fallbackFont ? ` (fallback: ${r.fallbackFont.name})` : "";
+                      const fam = r.font?.name ?? "Edition default";
+                      const pt = r.sizePt !== undefined ? `${r.sizePt} pt` : "auto";
+                      return `${FIELD_LABELS[field]}: ${fam} ${pt}${fb}`;
+                    }).join(" · ")}
+                  </dd>
+                </div>
+              ) : null}
+              {assetSummary ? (
+                <div>
+                  <dt>Uploaded asset</dt>
+                  <dd>
+                    {assetSummary.name} · v{assetSummary.version} ({assetSummary.role}, user-provided #{assetSummary.hashPrefix})
+                  </dd>
+                </div>
+              ) : null}
             </dl>
           </section>
         </div>
@@ -170,8 +218,29 @@ function Review({ stub, onClose, onApproved }: Omit<Props, "open">) {
         {said}
       </p>
       <div className={styles.actions}>
+        {blockerNote && <p role="status">{blockerNote}</p>}
         {factFitBlocked && <p role="status">Check Facts before approving: selected facts must fit completely on the local proof.</p>}
-        <Stamp block disabled={busy || history === "loading" || factFitBlocked} onClick={approve}>
+        {typoFit?.recordedFallbacks.map((fb) => (
+          <p key={`${fb.field}-${fb.fallbackId}`} role="status">
+            Fallback active for {FIELD_LABELS[fb.field]}: {fb.fallbackName}.
+          </p>
+        ))}
+        {typoFit?.findings.map((f, i) => (
+          <p key={`${f.field}-${f.code}-${i}`} role="status">
+            {f.message} {f.suggestion}
+          </p>
+        ))}
+        {assetValidation.blocked.map((b) => (
+          <p key={b.assetId} role="status">
+            {b.message} {b.suggestion}
+          </p>
+        ))}
+        {assetValidation.warnings.map((w) => (
+          <p key={`warn-${w.assetId}`} role="status">
+            {w.message} {w.suggestion}
+          </p>
+        ))}
+        <Stamp block disabled={busy || history === "loading" || approvalBlocked} onClick={approve}>
           Approve this version
         </Stamp>
         <PaperButton block onClick={onClose}>

@@ -1,5 +1,6 @@
 import type { EventData } from "../../types";
 import { findJsonLdEvents } from "../jsonLd";
+import { parseShowpassUrl, showpassEvent } from "../showpass";
 import { parseTicketinoUrl, ticketinoEvent } from "../ticketino";
 import { lumaEvent, parseLumaUrl } from "../luma";
 import { eventbriteEvent, parseEventbriteUrl } from "../eventbrite";
@@ -61,6 +62,36 @@ const ticketinoAdapter: ResearchAdapter = {
         },
         extract: (html) => {
           const event = ticketinoEvent(findJsonLdEvents(html), parsed);
+          return event ? { kind: "ok", event } : undefined;
+        },
+      },
+    };
+  },
+};
+
+const showpassAdapter: ResearchAdapter = {
+  id: "showpass",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseShowpassUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind === "not_event") {
+      return {
+        kind: "not_event",
+        message: "Open a single Showpass event and copy its link. Home, city, and info pages cannot make a stub.",
+      };
+    }
+    return {
+      kind: "event",
+      adapter: {
+        id: "showpass",
+        url: parsed.url,
+        sourceName: "Showpass",
+        destinationAllowed: (destination) => {
+          const next = parseShowpassUrl(destination);
+          return next?.kind === "event" && next.canonicalId === parsed.canonicalId;
+        },
+        extract: (html) => {
+          const event = showpassEvent(html, parsed);
           return event ? { kind: "ok", event } : undefined;
         },
       },
@@ -323,6 +354,7 @@ const titoAdapter: ResearchAdapter = {
 
 export const RESEARCH_ADAPTERS: readonly ResearchAdapter[] = [
   ticketinoAdapter,
+  showpassAdapter,
   lumaAdapter,
   eventbriteAdapter,
   diceAdapter,

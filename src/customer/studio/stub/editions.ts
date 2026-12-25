@@ -1,8 +1,8 @@
 // Edition metadata. Each edition is the user's artwork, with its own palette and type
 // (stub-system); only the foil material and the Ts stamp on the back come from the master brand.
-// fontPairs[i] is the title font-family for personal.titleFont === i. bodyFont is fixed per edition.
-// No extra webfonts: Fraunces and Inter Tight come from next/font, everything else is a system stack.
-import type { Edition } from "../types";
+// fontPairs[i] is the legacy title font-family for personal.titleFont === i; curated fonts live in ./fonts.ts.
+import type { Edition, TypographySettings } from "../types";
+import { CURATED_FONT_CATALOG_VERSION, EDITION_DEFAULT_FONTS, EDITION_DEFAULT_DIMENSIONS_IN, curatedFontById } from "./fonts";
 
 const DISPLAY = 'var(--font-display), "Fraunces", Georgia, serif';
 const UI = 'var(--font-ui), "Inter Tight", "Segoe UI", system-ui, sans-serif';
@@ -94,3 +94,25 @@ export const EDITION_META: Record<Edition, EditionMeta> = {
     artPalette: ["#7CC6D2", "#2B4C7E", "#DDEFF2", "#1C2430"],
   },
 };
+
+/** Default curated typography snapshot for an edition, pinned to the current catalog version. */
+export function defaultTypographyForEdition(edition: Edition): TypographySettings {
+  const map = EDITION_DEFAULT_FONTS[edition] ?? EDITION_DEFAULT_FONTS.researched;
+  const compact = (EDITION_DEFAULT_DIMENSIONS_IN[edition]?.widthIn ?? 2) < 3.6;
+  const sizes = {
+    title: compact ? 14 : 18,
+    subtitle: compact ? 7 : 9,
+    meta: compact ? 5 : 7,
+    facts: compact ? 5 : 7,
+  } as const;
+  return {
+    catalogVersion: CURATED_FONT_CATALOG_VERSION,
+    fields: {},
+    defaults: {
+      title: { familyId: map.title, fontVersion: curatedFontById(map.title)?.fileVersion ?? CURATED_FONT_CATALOG_VERSION, sizePt: sizes.title },
+      subtitle: { familyId: map.subtitle, fontVersion: curatedFontById(map.subtitle)?.fileVersion ?? CURATED_FONT_CATALOG_VERSION, sizePt: sizes.subtitle },
+      meta: { familyId: map.meta, fontVersion: curatedFontById(map.meta)?.fileVersion ?? CURATED_FONT_CATALOG_VERSION, sizePt: sizes.meta },
+      facts: { familyId: map.facts, fontVersion: curatedFontById(map.facts)?.fileVersion ?? CURATED_FONT_CATALOG_VERSION, sizePt: sizes.facts },
+    },
+  };
+}

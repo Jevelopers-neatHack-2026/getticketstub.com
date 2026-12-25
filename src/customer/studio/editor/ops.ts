@@ -1,7 +1,8 @@
 // Pure stub edits used by the studio editor. Every function returns a new Stub; callers persist with upsertStub.
 import { factKey, resolveFact } from "../facts/identity";
-import { EDITIONS, currentVersion } from "../types";
-import type { ArtLayer, DesignVersion, Edition, Finish, Material, Stub, StubSizeSpec } from "../types";
+import { EDITIONS, TYPOGRAPHY_FIELDS, currentVersion } from "../types";
+import type { ArtLayer, DesignVersion, Edition, Finish, Material, Stub, StubSizeSpec, TypographyField, TypographySettings } from "../types";
+import { CURATED_FONT_CATALOG_VERSION, curatedFontById, isTypographyFieldLocked, typographyBoundsFor } from "../stub/fonts";
 import { applyCorrection } from "../facts/corrections";
 import { isCoreFact, isFactIncluded } from "../facts/inclusion";
 import { contextOf, sameArt } from "../versions/versions";
@@ -95,7 +96,116 @@ export function setHidden(stub: Stub, field: string, hidden: boolean): Stub {
 }
 
 export function setFont(stub: Stub, index: 0 | 1 | 2 | 3): Stub {
+  if (isTypographyFieldLocked(stub, "title")) return stub;
   return { ...stub, personal: { ...stub.personal, titleFont: index } };
+}
+
+function ensureTypography(stub: Stub): TypographySettings {
+  return (
+    stub.personal.typography ?? {
+      catalogVersion: CURATED_FONT_CATALOG_VERSION,
+      fields: {},
+    }
+  );
+}
+
+/** Set a curated font family on one editable typography field (no-op when locked or unknown). */
+export function setFieldFontFamily(stub: Stub, field: TypographyField, familyId: string): Stub {
+  if (isTypographyFieldLocked(stub, field)) return stub;
+  const font = curatedFontById(familyId);
+  if (!font) return stub;
+  const base = ensureTypography(stub);
+  const current = base.fields[field] ?? {};
+  return {
+    ...stub,
+    personal: {
+      ...stub.personal,
+      typography: {
+        ...base,
+        fields: {
+          ...base.fields,
+          [field]: { ...current, familyId: font.id, fontVersion: font.fileVersion },
+        },
+      },
+    },
+  };
+}
+
+/** Set a numeric point size (1 pt = 1/72 in) bounded to template/field policy (no-op when locked or out of range). */
+export function setFieldFontSize(stub: Stub, field: TypographyField, sizePt: number): Stub {
+  if (isTypographyFieldLocked(stub, field)) return stub;
+  if (!Number.isFinite(sizePt)) return stub;
+  const bounds = typographyBoundsFor(stub, field);
+  const rounded = Math.round(sizePt);
+  if (rounded < bounds.minPt || rounded > bounds.maxPt) return stub;
+  const base = ensureTypography(stub);
+  const current = base.fields[field] ?? {};
+  return {
+    ...stub,
+    personal: {
+      ...stub.personal,
+      typography: {
+        ...base,
+        fields: {
+          ...base.fields,
+          [field]: { ...current, sizePt: rounded },
+        },
+      },
+    },
+  };
+}
+
+/** Record or clear an explicitly approved deterministic fallback font for a field. */
+export function approveFieldFallback(stub: Stub, field: TypographyField, fallbackFamilyId: string | undefined): Stub {
+  if (isTypographyFieldLocked(stub, field)) return stub;
+  if (fallbackFamilyId !== undefined && !curatedFontById(fallbackFamilyId)) return stub;
+  const base = ensureTypography(stub);
+  const current = base.fields[field] ?? {};
+  const nextEntry = { ...current };
+  if (fallbackFamilyId) nextEntry.fallbackFamilyId = fallbackFamilyId;
+  else delete nextEntry.fallbackFamilyId;
+  return {
+    ...stub,
+    personal: {
+      ...stub.personal,
+      typography: {
+        ...base,
+        fields: { ...base.fields, [field]: nextEntry },
+      },
+    },
+  };
+}
+
+/** Reset one unlocked field back to design/template defaults. */
+export function resetFieldTypography(stub: Stub, field: TypographyField): Stub {
+  if (isTypographyFieldLocked(stub, field)) return stub;
+  const base = stub.personal.typography;
+  if (!base) return stub;
+  const nextFields = { ...base.fields };
+  delete nextFields[field];
+  const hasDefaults = !!base.defaults && Object.keys(base.defaults).length > 0;
+  const hasLocks = !!base.lockedFields && base.lockedFields.length > 0;
+  const typography =
+    Object.keys(nextFields).length === 0 && !hasDefaults && !hasLocks
+      ? undefined
+      : { ...base, fields: nextFields };
+  return {
+    ...stub,
+    personal: {
+      ...stub.personal,
+      ...(field === "title" && !typography ? { titleFont: 0 } : {}),
+      typography,
+    },
+  };
+}
+
+/** Reset every unlocked typography field back to defaults while preserving organizer locks. */
+export function resetAllTypography(stub: Stub): Stub {
+  let next = stub;
+  for (const field of TYPOGRAPHY_FIELDS) {
+    next = resetFieldTypography(next, field);
+  }
+  return next;
 }
 
 export function setTitleColour(stub: Stub, value: string): Stub {
@@ -211,7 +321,7 @@ export function editChanges(prev: Stub, next: Stub): EditChange[] {
   }
   if (prev.material !== next.material) out.push("material");
   if (prev.finish !== next.finish) out.push("finish");
-  if (prev.personal.titleFont !== next.personal.titleFont) out.push("font");
+  if (prev.personal.titleFont !== next.personal.titleFont || JSON.stringify(prev.personal.typography ?? null) !== JSON.stringify(next.personal.typography ?? null)) out.push("font");
   if (prev.personal.titleColor !== next.personal.titleColor) out.push("title_color");
   if (prev.personal.foilTitle !== next.personal.foilTitle) out.push("foil");
   if (prev.personal.hiddenFields.join("|") !== next.personal.hiddenFields.join("|")) out.push("visibility");

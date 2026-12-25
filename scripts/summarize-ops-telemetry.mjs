@@ -39,7 +39,7 @@ const SPEC = {
     costSource: ["provider_reported", "unknown"], usageReported: "flag",
   },
   source_fetch: {
-    source: ["event_page", "ticketmaster", "weather_geocode", "weather_forecast", "weather_archive"],
+    source: ["event_page", "ticketmaster", "universe", "frontgate", "weather_geocode", "weather_forecast", "weather_archive"],
     outcome: ["ok", "http_error", "timeout", "network_error", "no_match", "no_data", "pending", "skipped", "rate_limited", "auth_failed", "not_found", "bad_response"],
     upstreamStatus: "status", durationMs: "ms",
   },

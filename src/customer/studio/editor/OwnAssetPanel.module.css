@@ -1,0 +1,102 @@
+.panel {
+  display: grid;
+  gap: 10px;
+}
+
+.hint {
+  margin: 0;
+  font: var(--type-label);
+  color: var(--desk-ink-soft);
+}
+
+.checkRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  font: var(--type-label);
+}
+
+.uploadRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.hiddenInput {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.assetList {
+  display: grid;
+  gap: 8px;
+}
+
+.assetCard {
+  display: grid;
+  grid-template-columns: 48px 1fr;
+  gap: 8px;
+  align-items: center;
+  padding: 8px;
+  border: 1px solid var(--desk-rule);
+  border-radius: 6px;
+  background: var(--desk-paper);
+}
+
+.thumb {
+  width: 48px;
+  height: 48px;
+  object-fit: contain;
+  border-radius: 4px;
+  background: repeating-conic-gradient(rgb(23 20 15 / 0.08) 0% 25%, transparent 0% 50%) 50% / 10px 10px;
+}
+
+.meta {
+  display: grid;
+  gap: 2px;
+  font: var(--type-label);
+}
+
+.actions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.controls {
+  display: grid;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--desk-rule);
+}
+
+.rangeRow {
+  display: grid;
+  grid-template-columns: 96px 1fr 44px;
+  gap: 8px;
+  align-items: center;
+  font: var(--type-label);
+}
+
+.warn {
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px dashed #b4693e;
+  border-radius: 6px;
+  font: var(--type-label);
+}
+
+.error {
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid #b3261e;
+  border-radius: 6px;
+  color: #b3261e;
+  font: var(--type-label);
+}

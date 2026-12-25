@@ -1,7 +1,8 @@
 export declare const RESTRICTED_PROVIDER_IDS: readonly [
   "axs",
   "seatgeek",
-  "stubhub",
+  "stubhub_na",
+  "stubhub_intl",
   "ra",
   "eventim",
   "see_tickets",
@@ -9,6 +10,17 @@ export declare const RESTRICTED_PROVIDER_IDS: readonly [
   "etix",
   "tixr",
   "skiddle",
+  "zeffy",
+  "ticketsource",
+  "ticketek",
+  "platinumlist",
+  "klook",
+  "kkday",
+  "bookmyshow",
+  "billetto",
+  "kktix",
+  "universe",
+  "frontgate",
 ];
 
 export type RestrictedProviderId = (typeof RESTRICTED_PROVIDER_IDS)[number];

@@ -78,6 +78,21 @@ export interface GiftInfo {
   message: string;
   openedAt: number | null;
 }
+export interface ProjectEventRecord {
+  schema: string;
+  type: string;
+  at: number;
+  requestId: string;
+  actor: "account" | "guest" | "anonymous";
+  projectRef?: string;
+  mode: "sandbox" | "live";
+  fields: Record<string, string | number | boolean>;
+}
+export interface ProjectEventsReply {
+  schema: string;
+  project: { kind: "stub" | "event"; ref: string };
+  events: ProjectEventRecord[];
+}
 /** An artwork approval as the owner sees it (GT-06B). `approval.binding` holds hashes, never content. */
 export interface ApprovalInfo {
   approval: { id: string; purpose: "print.compose" | "artifact.download"; issuedAt: string; expiresAt: string; binding: { versionId: string; composition: Composition } };
@@ -231,6 +246,8 @@ export const api = {
     call<OrganizerEventReply>("POST", "/api/organizer/events", { title, stub, guests, expiresInDays }),
   claimInfo: (token: string) => call<ClaimInfo>("GET", `/api/claim/${encodeURIComponent(token)}`),
   orders: async () => (await call<{ orders: Order[] }>("GET", "/api/orders")).orders,
+  projectEvents: (projectSelector: string) =>
+    call<ProjectEventsReply>("GET", `/api/events?project=${encodeURIComponent(projectSelector)}`),
   changeEmail: (email: string) => call<{ ok: true; sandbox?: true; devLink?: string }>("POST", "/api/account/email", { email }),
   deleteAccount: (confirm: string) => call<{ ok: true }>("DELETE", "/api/account", { confirm }),
   /** The owner's approvals for one stub, newest first. 404 when the stub isn't on their wall. */

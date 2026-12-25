@@ -372,7 +372,7 @@ export interface Storage {
   findOrderClaim(consumer: string, idemKey: string): Promise<{ claim: OrderClaimRow; project: string } | null>;
 
   // product events (append-only; see src/server/events.ts)
-  appendEvent(event: TicketstubEvent, tenantRef?: string): Promise<void>;
+  appendEvent(event: TicketstubEvent, tenantRef?: string, dedupKey?: string): Promise<boolean>;
   /** Newest first. `projectRef` narrows to one project; without it the caller must be staff. */
   listEvents(filter: { projectRef?: string; limit: number }): Promise<StoredEvent[]>;
 

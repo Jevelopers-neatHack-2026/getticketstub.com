@@ -3,9 +3,13 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { FinishSwatches, Field, PaperButton, PunchTabs, Rule, MarkLegend, SandboxStrip, SourceMark, Stamp, Stamped, Tag, Tags, TearLink } from "@/customer/desk/Desk";
 import d from "@/customer/desk/Desk.module.css";
 import { StubView } from "@/customer/studio/stub/StubView";
+import { FIELD_LABELS, checkBatchTypography } from "@/customer/studio/stub/fonts";
+import { TypographyPanel } from "@/customer/studio/editor/TypographyPanel";
+import { validateBatchOwnAssets } from "@/customer/studio/assets/assets";
+import { OwnAssetPanel } from "@/customer/studio/editor/OwnAssetPanel";
 import { haptic, play } from "@/customer/studio/feedback";
 import { VariantNote } from "@/customer/studio/editor/MaterialPicker";
-import { EDITIONS, MATERIALS, formatMoney, withGuestName, type Edition, type Finish, type Material, type Stub } from "@/customer/studio/types";
+import { EDITIONS, MATERIALS, formatMoney, withGuestName, type Edition, type Finish, type Material, type Stub, type TypographyField } from "@/customer/studio/types";
 import { api, type OrganizerEventReply } from "@/customer/account/api";
 import { goToCheckout, placeOrder, resendOrder, type Placed } from "@/customer/account/orders";
 import { FeedbackNote, ProgressNote, useProgress } from "@/customer/feedback-messages/progress";
@@ -220,6 +224,8 @@ export default function OrganizerClient() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [guests, design, material, finish],
   );
+  const batchTypography = useMemo(() => checkBatchTypography(guestStubs), [guestStubs]);
+  const batchAssetCheck = useMemo(() => validateBatchOwnAssets(guestStubs), [guestStubs]);
 
   const sampleGuest = guests[0] ?? SAMPLE_GUEST;
   const inspect = step === 2 && guestStubs.length ? Math.min(page, guestStubs.length - 1) : -1;
@@ -563,6 +569,40 @@ export default function OrganizerClient() {
                   Lock the title
                 </LockSwitch>
               </div>
+
+              <Rule kind="perf" />
+
+              <div className={s.group}>
+                <span className="desk-label">Typography defaults & locks</span>
+                <TypographyPanel
+                  stub={preview}
+                  hideProof
+                  onChange={(next) => patch({ typography: next.personal.typography })}
+                  onToggleLock={(field: TypographyField, locked: boolean) => {
+                    const current = new Set(design.locks.typographyFields ?? design.typography?.lockedFields ?? []);
+                    if (locked) current.add(field);
+                    else current.delete(field);
+                    const lockedFields = [...current];
+                    patch({
+                      locks: { ...design.locks, typographyFields: lockedFields },
+                      typography: design.typography
+                        ? { ...design.typography, lockedFields }
+                        : { catalogVersion: "2026-10-12.1", fields: {}, lockedFields },
+                    });
+                  }}
+                />
+              </div>
+
+              <Rule kind="perf" />
+
+              <div className={s.group}>
+                <span className="desk-label">Logo, artwork & background assets</span>
+                <OwnAssetPanel
+                  stub={preview}
+                  scope="organizer_event"
+                  onChange={(next) => patch({ ownAssets: next.ownAssets, assetOverlay: next.personal.assetOverlay })}
+                />
+              </div>
             </div>
           ) : null}
 
@@ -650,6 +690,40 @@ export default function OrganizerClient() {
           {step === 2 && n > 0 ? (
             <div className={s.body}>
               <p className={ui.muted}>Every guest&apos;s stub, laid out. Tap one to look closer before you publish.</p>
+              {!batchTypography.ok ? (
+                <div className={ui.err} role="status" data-announce>
+                  <p>
+                    Typography check found {batchTypography.findings.length} issue(s) across personalized stubs:
+                  </p>
+                  <ul>
+                    {batchTypography.findings.slice(0, 8).map((f, idx) => (
+                      <li key={`${f.rowIndex}-${f.field}-${idx}`}>
+                        Row {f.rowIndex + 1} ({f.guestName}) · {FIELD_LABELS[f.field]}: {f.message} {f.suggestion}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : (
+                <p className={ui.status} role="status">
+                  Typography check passed across all {n} guest stubs.
+                </p>
+              )}
+              {!batchAssetCheck.ok ? (
+                <div className={ui.err} role="status" data-announce>
+                  <p>Uploaded asset check blocked {batchAssetCheck.blocked.length} stub reference(s):</p>
+                  <ul>
+                    {batchAssetCheck.blocked.slice(0, 6).map((b, idx) => (
+                      <li key={`${b.rowIndex}-${b.assetId}-${idx}`}>
+                        Row {b.rowIndex + 1} ({b.guestName}): {b.message} {b.suggestion}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : batchAssetCheck.warnings.length > 0 ? (
+                <p className={ui.status} role="status">
+                  {batchAssetCheck.warnings[0].message} {batchAssetCheck.warnings[0].suggestion}
+                </p>
+              ) : null}
               <div className={s.contact} role="group" aria-label="Contact sheet of every guest's stub">
                 <p className={`desk-label ${s.contactHead}`}>
                   <span>Contact sheet</span>

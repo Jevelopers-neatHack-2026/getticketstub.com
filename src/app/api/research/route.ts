@@ -5,11 +5,11 @@ import { generateText, ProviderError, providerFailure } from "@/server/ai/provid
 import { HARBOUR_GAME, NEATHACK, PALE_HOURS } from "@/customer/studio/fixtures";
 import type { EventData, EventType, Fact } from "@/customer/studio/types";
 import { uniqueFacts } from "@/customer/studio/facts/identity";
-import { lookupTicketmaster, parseTicketmasterUrl, type TicketmasterUrl, type TmLookupMiss, type TmLookupOk } from "@/customer/studio/research/ticketmaster";
+import { isFrontGateHost, isFrontGateServiceHost, isFrontGateShortHost, isTicketWebHost, isTicketWebNonEvent, isUniverseHost, lookupTicketmaster, parseTicketmasterUrl, stripTrackingParams, type TicketmasterUrl, type TmLookupMiss, type TmLookupOk } from "@/customer/studio/research/ticketmaster";
 import { buildEventIntelligencePackage } from "@/customer/studio/research/ticketmasterPackage";
 import { BlockedDestinationError, fetchPublic, INTAKE_LIMITS, parseIntakeUrl, readCapped, UNSUPPORTED_FIELDS, type IntakeRejection } from "@/server/intake-url";
 import { annotate, fetchFailure, observeRoute, providerObserver, recordParse, sourceTimer, type SourceName, type SourceOutcome } from "@/server/observability/measure";
-import { AccessRestrictedError, isAccessChallenge, isRestrictedEvent, manualFallback, providerLabel, restrictedNonEventRefusal } from "@/customer/studio/research/access";
+import { AccessRestrictedError, isAccessChallenge, isRestrictedEvent, isWaitingRoomHost, manualFallback, providerForUrl, restrictedMessageFor, restrictedNonEventRefusal } from "@/customer/studio/research/access";
 import { eventFromManual, readManualDetails } from "@/customer/studio/research/manual";
 import { supportsEnrichedFact } from "@/customer/studio/research/factEvidence";
 import { analyzeJsonLdEvents, decodeHtmlEntities } from "@/customer/studio/research/jsonLd";
@@ -88,6 +88,7 @@ class AdapterHttpStatusError extends Error {
 }
 
 async function fetchPage(url: string, adapter?: MatchedEventAdapter): Promise<string> {
+  const restrictedHost = Boolean(providerForUrl(new URL(url)));
   const destinationAllowed = adapter
     ? (dest: URL) => {
         const msg = adapter.redirectNotEventMessage?.(dest);
@@ -96,9 +97,10 @@ async function fetchPage(url: string, adapter?: MatchedEventAdapter): Promise<st
       }
     : undefined;
   // Event sites sometimes reset a connection or return a transient 5xx. Retry once so a brief
-  // upstream wobble does not turn into an unreadable-link response; timeouts and 4xx stay final.
+  // upstream wobble does not turn into an unreadable-link response; timeouts, 4xx, and known blocked hosts stay final.
   for (let attempt = 0; attempt < 2; attempt++) {
     const done = sourceTimer("event_page");
+    let waitingRoomRedirect = false;
     let res: Response;
     try {
       // The only page fetch for user links: each hop is checked and the socket is pinned to a validated address.
@@ -106,12 +108,22 @@ async function fetchPage(url: string, adapter?: MatchedEventAdapter): Promise<st
         headers: { "user-agent": UA, accept: "text/html,application/xhtml+xml" },
         signal: AbortSignal.timeout(8000),
         cache: "no-store",
-      }, destinationAllowed);
+      }, (destination) => {
+        if (isWaitingRoomHost(destination)) {
+          waitingRoomRedirect = true;
+          return false;
+        }
+        return destinationAllowed ? destinationAllowed(destination) : true;
+      });
     } catch (error) {
+      if (waitingRoomRedirect) {
+        done("access_restricted");
+        throw new AccessRestrictedError();
+      }
       const outcome = fetchFailure(error);
       done(error instanceof AdapterRedirectNotEventError ? "no_match" : outcome);
       if (error instanceof AdapterRedirectNotEventError || error instanceof BlockedDestinationError) throw error; // a refused destination is never retried
-      if (attempt === 0 && outcome === "network_error") continue;
+      if (attempt === 0 && !restrictedHost && outcome === "network_error") continue;
       throw error;
     }
     if (isAccessChallenge(res.status, res.headers)) {
@@ -122,7 +134,7 @@ async function fetchPage(url: string, adapter?: MatchedEventAdapter): Promise<st
     if (res.status >= 500) {
       done("http_error", res.status);
       await res.body?.cancel().catch(() => {});
-      if (attempt === 0) continue;
+      if (attempt === 0 && !restrictedHost) continue;
       if (adapter) throw new AdapterHttpStatusError(res.status, adapter.sourceName);
       throw new Error(`HTTP ${res.status}`);
     }
@@ -131,7 +143,7 @@ async function fetchPage(url: string, adapter?: MatchedEventAdapter): Promise<st
       text = await readCapped(res, INTAKE_LIMITS.pageBytes);
     } catch (error) {
       done(fetchFailure(error));
-      if (attempt === 0 && fetchFailure(error) === "network_error") continue;
+      if (attempt === 0 && !restrictedHost && fetchFailure(error) === "network_error") continue;
       throw error;
     }
     if (isAccessChallenge(res.status, res.headers, text)) {
@@ -452,11 +464,38 @@ async function readError(req: Request, status = 422) {
   return errorJson(status, "unreadable_link", READ_ERROR);
 }
 
-async function restricted(req: Request, url: URL) {
-  const fallback = manualFallback(url);
+class FrontGateRedirectResolved extends Error {
+  constructor(public readonly destination: URL) {
+    super("FrontGate short link resolved");
+  }
+}
+
+async function resolveFrontGateShortLink(url: URL): Promise<URL | undefined> {
+  try {
+    await fetchPublic(
+      url.toString(),
+      { headers: { "user-agent": UA, accept: "text/html,application/xhtml+xml" }, signal: AbortSignal.timeout(8000), cache: "no-store" },
+      (destination) => {
+        if (isFrontGateShortHost(destination.hostname)) return true;
+        if (isFrontGateHost(destination.hostname)) throw new FrontGateRedirectResolved(stripTrackingParams(destination));
+        return false;
+      },
+    );
+    return undefined;
+  } catch (error) {
+    if (error instanceof FrontGateRedirectResolved) return error.destination;
+    return undefined;
+  }
+}
+
+async function restricted(req: Request, url: URL, opts: { tmMeta?: TicketmasterMeta; suggestedTitle?: string } = {}) {
+  const fallback = manualFallback(url, opts.suggestedTitle);
   annotate({ code: "access_restricted", provider: fallback.provider, fallback: "manual" });
   await recordEvent(req, "intake_rejected", { code: "access_restricted", provider: fallback.provider });
-  return errorJson(422, "access_restricted", `${providerLabel(fallback.provider)} doesn't let us read this page automatically. Enter the event details to make your stub.`, { fallback });
+  return errorJson(422, "access_restricted", restrictedMessageFor(fallback.provider), {
+    fallback,
+    ...(opts.tmMeta ? { ticketmaster: opts.tmMeta } : {}),
+  });
 }
 
 /** A provider failure in the one error envelope; the code and fixed message come from providerFailure. */
@@ -477,8 +516,16 @@ const TM_OUTCOME: Record<TmLookupMiss["reason"], SourceOutcome> = {
 };
 
 /** A refusal before any lookup or fetch. One fixed message per class; the input is never echoed or logged. */
-async function intakeRefusal(req: Request, status: number, code: string, message: string) {
+async function intakeRefusal(req: Request, status: number, code: string, message: string, source?: "link" | "search" | "manual", startedAt?: number) {
   annotate({ code });
+  if (source) {
+    await recordEvent(req, "intake_validated", {
+      source,
+      valid: false,
+      code,
+      ...(startedAt !== undefined ? { durationMs: Math.max(0, Date.now() - startedAt) } : {}),
+    });
+  }
   await recordEvent(req, "intake_rejected", { code });
   return errorJson(status, code, message);
 }
@@ -496,6 +543,7 @@ const RESEARCH_WINDOW = 15 * 60_000;
 const RESEARCH_PER_IP = 120;
 
 export const POST = route(observeRoute("research", async (req: Request) => {
+  const startedAt = Date.now();
   try {
     limit(`research:ip:${clientIp(req)}`, RESEARCH_PER_IP, RESEARCH_WINDOW);
   } catch (e) {
@@ -531,11 +579,12 @@ export const POST = route(observeRoute("research", async (req: Request) => {
 
   if (body.manual !== undefined) {
     const details = readManualDetails(body.manual);
-    if (!details || body.query !== undefined) return intakeRefusal(req, 400, "bad_request", "Enter an event name and a valid date, with an optional venue and city.");
+    if (!details || body.query !== undefined) return intakeRefusal(req, 400, "bad_request", "Enter an event name and a valid date, with an optional venue and city.", "manual", startedAt);
     const checked = body.url === undefined ? undefined : parseIntakeUrl(body.url as string);
-    if (checked && !checked.ok) return intakeRefusal(req, 422, "unsupported_url", "Use a public event page link.");
+    if (checked && !checked.ok) return intakeRefusal(req, 422, "unsupported_url", "Use a public event page link.", "manual", startedAt);
     const event = eventFromManual(details, checked?.ok ? manualFallback(checked.url).url : undefined);
     annotate({ operation: "research_manual", dependency: "manual", facts: event.facts.length });
+    await recordEvent(req, "intake_validated", { source: "manual", valid: true, durationMs: Math.max(0, Date.now() - startedAt) });
     await recordEvent(req, "intake_submitted", { source: "manual" });
     if (details.city && process.env.TICKETSTUB_RUNTIME_MODE === "live") {
       const weather = await weatherFact(details.city, details.dateISO, 1).catch(() => undefined);
@@ -546,6 +595,7 @@ export const POST = route(observeRoute("research", async (req: Request) => {
   }
 
   if (typeof body.query === "string" && !body.url) {
+    await recordEvent(req, "intake_validated", { source: "search", valid: true, durationMs: Math.max(0, Date.now() - startedAt) });
     await recordEvent(req, "intake_submitted", { source: "search" });
     const results = searchFixtures(body.query);
     annotate({ operation: "research_search", dependency: "fixture", fallback: "simulated", results: results.length });
@@ -558,14 +608,14 @@ export const POST = route(observeRoute("research", async (req: Request) => {
 
   // Control characters are never valid in a link or a keyword. A link-shaped value must pass the full boundary
   // on its own: a demo keyword inside a malformed link ("https://neat hack.example/") does not rescue it.
-  if (/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(raw)) return intakeRefusal(req, 422, "unreadable_link", READ_ERROR);
+  if (/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(raw)) return intakeRefusal(req, 422, "unreadable_link", READ_ERROR, "link", startedAt);
   const linkShaped = /^https?:\/\//i.test(raw) || /^[a-z][a-z0-9+.-]*:(?!\d+(?:[/?#]|$))/i.test(raw) || raw.startsWith("//") || /[./@\\]/.test(raw);
   let url: URL | undefined;
   if (linkShaped) {
     const checked = parseIntakeUrl(raw);
     if (!checked.ok) {
-      if (checked.reason === "url_malformed") return intakeRefusal(req, 422, "unreadable_link", READ_ERROR);
-      return intakeRefusal(req, 422, checked.reason === "url_too_long" ? "too_large" : "unsupported_url", URL_REFUSAL[checked.reason]);
+      if (checked.reason === "url_malformed") return intakeRefusal(req, 422, "unreadable_link", READ_ERROR, "link", startedAt);
+      return intakeRefusal(req, 422, checked.reason === "url_too_long" ? "too_large" : "unsupported_url", URL_REFUSAL[checked.reason], "link", startedAt);
     }
     url = checked.url;
   }
@@ -573,8 +623,25 @@ export const POST = route(observeRoute("research", async (req: Request) => {
   // Ticketmaster / Live Nation links go to the Discovery API first. Without a key, or on any API failure
   // (429 included), we fall through to the page parse below and say so in `ticketmaster`.
   // Demo preview (the default) never calls Ticketmaster or fetches pages; only live mode does.
+  await recordEvent(req, "intake_validated", { source: "link", valid: true, durationMs: Math.max(0, Date.now() - startedAt) });
   await recordEvent(req, "intake_submitted", { source: "link" });
   const live = process.env.TICKETSTUB_RUNTIME_MODE === "live";
+  if (url && live && isFrontGateShortHost(url.hostname)) {
+    const resolved = await resolveFrontGateShortLink(url);
+    if (!resolved) {
+      return intakeRefusal(req, 422, "unsupported_url", "Paste the FrontGate event page link instead. That short link didn't lead to FrontGate Tickets.");
+    }
+    url = resolved;
+  }
+  if (url && live && (isUniverseHost(url.hostname) || isFrontGateHost(url.hostname) || isTicketWebHost(url.hostname))) {
+    url = stripTrackingParams(url);
+  }
+  if (url && live && isFrontGateServiceHost(url.hostname)) {
+    return intakeRefusal(req, 422, "unsupported_url", "Use a FrontGate Tickets event or festival storefront link, not a service or support page.");
+  }
+  if (url && live && isTicketWebNonEvent(url)) {
+    return intakeRefusal(req, 422, "unsupported_url", "Use a TicketWeb event link, not a home, search, or listing page.");
+  }
   if (url && live && isRestrictedEvent(url)) return restricted(req, url);
   const restrictedRefusal = url && live ? restrictedNonEventRefusal(url) : undefined;
   if (restrictedRefusal) return intakeRefusal(req, 422, "unsupported_url", restrictedRefusal);
@@ -583,10 +650,18 @@ export const POST = route(observeRoute("research", async (req: Request) => {
   const adapter = matched?.kind === "event" ? matched.adapter : undefined;
   if (adapter) url = new URL(adapter.url);
   const tmLink = url && live ? parseTicketmasterUrl(url) : undefined;
+  const tmSource: SourceName | undefined = tmLink ? (tmLink.platform === "universe" || tmLink.platform === "frontgate" ? tmLink.platform : "ticketmaster") : undefined;
   let tmMeta: TicketmasterMeta | undefined;
-  if (tmLink) {
-    const done = sourceTimer("ticketmaster");
+  if (tmLink && tmSource) {
+    await recordEvent(req, "research_started", { source: tmSource });
+    const done = sourceTimer(tmSource);
     const tm = await lookupTicketmaster(tmLink, { apiKey: process.env.TICKETMASTER_API_KEY });
+    if (tm.status === "multiple") {
+      done("ok");
+      annotate({ code: "multiple_events", dependency: "ticketmaster" });
+      await recordEvent(req, "intake_rejected", { code: "multiple_events", provider: "frontgate" });
+      return errorJson(422, "multiple_events", "This FrontGate festival link lists several days. Pick a day to make your stub.", { choices: tm.choices });
+    }
     done(tm.status === "ok" ? "ok" : TM_OUTCOME[tm.reason] ?? "bad_response");
     if (tm.status === "ok") {
       try {
@@ -645,7 +720,9 @@ export const POST = route(observeRoute("research", async (req: Request) => {
     return e ? NextResponse.json(withTm(e)) : readError(req);
   };
 
-  await recordEvent(req, "research_started", { source: tmLink ? "ticketmaster" : "link" });
+  if (!tmLink) {
+    await recordEvent(req, "research_started", { source: isTicketWebHost(url.hostname) ? "ticketweb" : "link" });
+  }
   try {
     const html = await fetchPage(url.toString(), adapter);
     const ex = extract(html, url.toString(), adapter);
@@ -665,6 +742,17 @@ export const POST = route(observeRoute("research", async (req: Request) => {
       return intakeRefusal(req, 422, "unsupported_url", "This page lists several events. Open one and copy its link.");
     }
     recordParse({ parser: ex?.parser ?? "none", facts: ex?.event.facts.length ?? 0, date: !!ex?.event.dateISO });
+    if (tmLink?.platform === "universe") {
+      const shell = /Sell Tickets,\s*Create Events/i.test(html);
+      if (!ex || ex.parser !== "schema_org" || !ex.event.dateISO || shell) return restricted(req, url, { tmMeta });
+    }
+    if (tmLink?.platform === "frontgate") {
+      if (!ex || ex.parser !== "schema_org" || !ex.event.dateISO) {
+        const rawT = metaContent(html, "og:title") ?? titleTag(html);
+        const cleanT = rawT && !/frontgate/i.test(rawT) ? cleanTitleFallback(rawT) : undefined;
+        return restricted(req, url, { tmMeta, suggestedTitle: cleanT });
+      }
+    }
     if (!ex) return tmFallback();
     const { event } = ex;
     annotate({ dependency: "page" });
@@ -694,7 +782,7 @@ export const POST = route(observeRoute("research", async (req: Request) => {
     return NextResponse.json(withTm(event));
   } catch (error) {
     if (error instanceof AdapterRedirectNotEventError) return intakeRefusal(req, 422, "unsupported_url", error.message);
-    if (error instanceof AccessRestrictedError) return restricted(req, url);
+    if (error instanceof AccessRestrictedError) return restricted(req, url, { tmMeta });
     if (error instanceof AdapterHttpStatusError) {
       if (error.status === 404) {
         if (adapter?.privateOn404Message) {
@@ -714,6 +802,8 @@ export const POST = route(observeRoute("research", async (req: Request) => {
       await recordEvent(req, "intake_rejected", { code: "unreadable_link" });
       return errorJson(422, "unreadable_link", `${error.sourceName} is temporarily unavailable. Try again in a moment.`);
     }
+    if (tmLink?.platform === "universe" || tmLink?.platform === "frontgate") return restricted(req, url, { tmMeta });
+    if (providerForUrl(url) && ["network_error", "timeout"].includes(fetchFailure(error))) return restricted(req, url);
     const failure = providerFailure(error);
     if (failure) return providerEnvelope(failure);
     // A redirect or resolved address that left the public web is refused, not papered over with a slug guess.

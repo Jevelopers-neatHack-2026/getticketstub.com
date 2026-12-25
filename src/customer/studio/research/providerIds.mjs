@@ -5,7 +5,8 @@
 export const RESTRICTED_PROVIDER_IDS = Object.freeze([
   "axs",
   "seatgeek",
-  "stubhub",
+  "stubhub_na",
+  "stubhub_intl",
   "ra",
   "eventim",
   "see_tickets",
@@ -13,6 +14,17 @@ export const RESTRICTED_PROVIDER_IDS = Object.freeze([
   "etix",
   "tixr",
   "skiddle",
+  "zeffy",
+  "ticketsource",
+  "ticketek",
+  "platinumlist",
+  "klook",
+  "kkday",
+  "bookmyshow",
+  "billetto",
+  "kktix",
+  "universe",
+  "frontgate",
 ]);
 
 export const RESEARCH_PROVIDER_IDS = Object.freeze([...RESTRICTED_PROVIDER_IDS, "unknown"]);

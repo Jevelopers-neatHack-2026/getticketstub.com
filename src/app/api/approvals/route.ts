@@ -38,6 +38,11 @@ export const POST = route(async (req: Request) => {
   const ctx = await getRequestContext(req, { kind: "stub", id: body.stubId });
   requireCapability(ctx, "stub.approve");
   const { view, created } = await issueApproval(ctx, body.stubId, body.purpose as ApprovalPurpose, body.expectedVersionId, body.size);
-  await recordEvent(req, "approval_issued", { purpose: body.purpose, approval: refOf(view.approval.id), reissued: !created }, { project: body.stubId, ctx });
+  await recordEvent(
+    req,
+    "approval_issued",
+    { purpose: body.purpose, approval: refOf(view.approval.id), reissued: !created },
+    { project: body.stubId, ctx, idempotencyKey: `approval:${view.approval.id}` },
+  );
   return json({ ...view, created });
 });

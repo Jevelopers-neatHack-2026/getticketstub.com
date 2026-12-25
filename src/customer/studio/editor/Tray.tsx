@@ -5,6 +5,7 @@ import type { Stub } from "../types";
 import { LeavesMark } from "@/customer/pages/ui";
 import { PaperButton, SandboxStrip, Stamp, Tag, Tags } from "@/customer/desk/Desk";
 import { openCount } from "../facts/FactsReview";
+import { blockerMessage, requiredBlockers } from "../facts/corrections";
 import { selectedSummary } from "../versions/versions";
 import { inspectStubSize } from "../stub/sizes";
 import { MaterialPicker, ctaVerb, totalLabel } from "./MaterialPicker";
@@ -20,16 +21,20 @@ interface Props {
   onTear: () => void;
   /** Leave the stock and finish pickers out when another panel on the page already holds them. */
   compact?: boolean;
-  /** Opens the Facts or Versions sheet (phone). Without it the buttons are left out because the inspector holds those panels. */
-  onOpen?: (what: "facts" | "versions") => void;
+  /** Opens the Facts, Versions or Typography sheet (phone). Without it the buttons are left out because the inspector holds those panels. */
+  onOpen?: (what: "facts" | "versions" | "typography") => void;
+  onReviewFacts?: () => void;
 }
 
 /** The paper tray under the stub, in order: stock, finish, the stamped main action, then the tear. */
-export function Tray({ stub, onChange, onTear, compact, onOpen }: Props) {
+export function Tray({ stub, onChange, onTear, compact, onOpen, onReviewFacts }: Props) {
   const router = useRouter();
   const [sizeOpen, setSizeOpen] = useState(false);
   const selected = selectedSummary(stub);
   const open = openCount(stub);
+  const blockers = requiredBlockers(stub);
+  const blockedNote = blockerMessage(blockers);
+  const blockedByFacts = blockers.length > 0;
   const kept = stub.versions.filter((v) => !v.id.startsWith("preview-")).length;
   const sizeInfo = inspectStubSize(stub);
   return (
@@ -54,15 +59,30 @@ export function Tray({ stub, onChange, onTear, compact, onOpen }: Props) {
           <Tag count={kept} countNote="kept" onClick={() => onOpen("versions")}>
             Versions
           </Tag>
+          <Tag onClick={() => onOpen("typography")}>
+            Typography
+          </Tag>
         </Tags>
       )}
       <p className={styles.note}>
         Prints version <span className={styles.version}>#{selected.hash}</span>: {selected.text}.
       </p>
+      {blockedNote ? (
+        <p className={styles.note} role="status">
+          {blockedNote}{" "}
+          {(onOpen || onReviewFacts) ? (
+            <PaperButton type="button" onClick={() => (onOpen ? onOpen("facts") : onReviewFacts?.())}>
+              Review facts
+            </PaperButton>
+          ) : null}
+        </p>
+      ) : null}
       <Stamp
         block
+        disabled={blockedByFacts}
         price={totalLabel(stub.material, stub.finish)}
         onClick={() => {
+          if (blockedByFacts) return;
           flow("cta_select", { cta: "print", context: "editor" });
           // Let the stamp land before the page changes.
           window.setTimeout(() => router.push(`/checkout/${stub.id}`), 200);

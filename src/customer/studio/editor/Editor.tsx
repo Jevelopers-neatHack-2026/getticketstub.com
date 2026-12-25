@@ -31,8 +31,10 @@ import { StyleGrid, StyleGridItems } from "./StyleGrid";
 import { RemixSheet } from "./RemixSheet";
 import { MaterialFrame } from "./MaterialFrame";
 import { Inspector } from "./Inspector";
+import { TypographyPanel } from "./TypographyPanel";
 import { FactsReview } from "../facts/FactsReview";
 import { VersionsPanel } from "../versions/VersionsPanel";
+import { sameArt } from "../versions/versions";
 import { Tray } from "./Tray";
 import { FinishSheet, TearStage } from "./TearFlow";
 import { useIsClient, useMediaQuery } from "./useClient";
@@ -45,7 +47,7 @@ const HINT_KEY = "ticketstub.hint.swipe.v1";
 const PANELS_KEY = "ticketstub.studio.panels.v1";
 /** Print preview comes on by itself past this zoom. */
 const AUTO_PREVIEW = 1.5;
-type SheetName = null | "styles" | "remix" | "agent" | "finish" | "facts" | "versions";
+type SheetName = null | "styles" | "remix" | "agent" | "finish" | "facts" | "versions" | "typography";
 /** How a style was dealt, for analytics: the gesture or control that committed it. */
 type DealMethod = "swipe" | "keyboard" | "grid" | "rail" | "dots";
 
@@ -179,6 +181,8 @@ function EditorLoaded({ id }: { id: string }) {
   const stubRef = useRef(stub);
   /** Counts committed edits: the "source revision" an art operation records when it is dispatched. */
   const revisionRef = useRef(0);
+  /** Unique per editor mount so revision-scoped idempotency keys never collide across revisits. */
+  const [visitId] = useState(() => Math.random().toString(36).slice(2, 10));
   const update = useCallback((s: Stub, opts?: { persist?: boolean }): boolean => {
     const prev = stubRef.current;
     stubRef.current = s;
@@ -208,15 +212,28 @@ function EditorLoaded({ id }: { id: string }) {
       const added = s.corrections ?? [];
       if (added.length > before) {
         const last = added[added.length - 1];
-        if (last.kind !== "undo") reportEvent("fact_corrected", { fact: last.factId, versions: s.versions.length }, s.id);
+        if (last.kind !== "undo") {
+          reportEvent("fact_corrected", { fact: last.factId, versions: s.versions.length }, s.id, {
+            idempotencyKey: `fc:${s.id}:${last.factId}:${added.length}`,
+          });
+        }
       }
-      // A pick from the history changes the current version without making a new one.
-      if (s.currentVersionId !== prev.currentVersionId && s.versions.length === prev.versions.length) {
-        reportEvent("version_selected", { version: s.currentVersionId, versions: s.versions.length }, s.id);
+      const prevCur = currentVersion(prev);
+      const nextCur = currentVersion(s);
+      if (s.versions.length > prev.versions.length && s.currentVersionId !== prev.currentVersionId && !sameArt(prevCur.art, nextCur.art)) {
+        const via = nextCur.art.vibe === "photo" ? "photo" : "manual";
+        reportEvent("art_applied", { version: s.currentVersionId, via, versions: s.versions.length }, s.id, {
+          idempotencyKey: `aa:${s.id}:${s.currentVersionId}`,
+        });
+      } else if (s.currentVersionId !== prev.currentVersionId) {
+        // Switching editions or picking from history without changing artwork is a version selection.
+        reportEvent("version_selected", { version: s.currentVersionId, versions: s.versions.length }, s.id, {
+          idempotencyKey: `vs:${s.id}:${s.currentVersionId}:${visitId}:${revisionRef.current}`,
+        });
       }
     }
     return stored;
-  }, []);
+  }, [visitId]);
 
   const toggleFact = useCallback((projectId: string, factId: string) => {
     const current = stubRef.current;
@@ -248,6 +265,15 @@ function EditorLoaded({ id }: { id: string }) {
       applied: (op) => {
         play("success", { emphasis: op.fallback ? "subtle" : undefined });
         haptic([18, 40, 28]);
+        const current = stubRef.current;
+        if (current && getAccountState().status === "in" && isOnServer(current.id)) {
+          reportEvent(
+            "art_regenerated",
+            { via: op.via === "photo" ? "photo" : op.via === "agent" ? "agent" : "sheet", fallback: !!op.fallback, versions: current.versions.length },
+            current.id,
+            { idempotencyKey: `regen:${current.id}:${op.runId}` },
+          );
+        }
       },
       failed: () => play("close"),
     });
@@ -297,10 +323,21 @@ function EditorLoaded({ id }: { id: string }) {
   );
 
   /** Open a sheet from a control, and say which panel opened. */
-  const openSheet = useCallback((name: "styles" | "remix" | "facts" | "versions") => {
+  const openSheet = useCallback((name: "styles" | "remix" | "facts" | "versions" | "typography") => {
     flow("studio_panel", { panel: name, open: true });
+    if (name === "facts") {
+      const current = stubRef.current;
+      if (current && getAccountState().status === "in" && isOnServer(current.id)) {
+        const facts = current.event.facts.length;
+        const kept = current.event.facts.filter((f) => f.kept).length;
+        const corrected = current.corrections?.length ?? 0;
+        reportEvent("research_reviewed", { facts, kept, corrected }, current.id, {
+          idempotencyKey: `rr:${current.id}:${visitId}:${revisionRef.current}`,
+        });
+      }
+    }
     setSheet(name);
-  }, []);
+  }, [visitId]);
 
   const flip = useCallback((method: "button" | "keyboard" = "button") => {
     flow("studio_flip", { method });
@@ -675,7 +712,7 @@ function EditorLoaded({ id }: { id: string }) {
     <>
       <ChipPopover stub={stub} factId={chipFact} onChange={update} onToggleFact={toggleFact} onClose={() => setChipFact(null)} />
       <StyleGrid open={sheet === "styles"} onClose={() => setSheet(null)} stub={stub} onPick={(ed) => dealTo(ed, "grid")} />
-      <RemixSheet open={sheet === "remix"} onClose={() => setSheet(null)} stub={stub} onChange={update} onDescribe={() => ask()} generation={generation} />
+      <RemixSheet open={sheet === "remix"} onClose={() => setSheet(null)} stub={stub} onChange={update} onDescribe={() => ask()} onReviewFacts={() => openSheet("facts")} generation={generation} />
       <PaperSheet title="Ask the agent" open={sheet === "agent"} onClose={() => setSheet(null)}>
         <div className={styles.agentSheet}>
           <AgentChat
@@ -699,6 +736,11 @@ function EditorLoaded({ id }: { id: string }) {
       <PaperSheet title="Versions" open={sheet === "versions"} onClose={() => setSheet(null)}>
         <div className={styles.reviewSheet}>
           <VersionsPanel stub={stub} onChange={update} layout="switch" />
+        </div>
+      </PaperSheet>
+      <PaperSheet title="Typography" open={sheet === "typography"} onClose={() => setSheet(null)}>
+        <div className={styles.reviewSheet}>
+          <TypographyPanel stub={stub} onChange={update} />
         </div>
       </PaperSheet>
       <FinishSheet stub={stub} open={sheet === "finish"} onClose={() => setSheet(null)} />
@@ -887,7 +929,7 @@ function EditorLoaded({ id }: { id: string }) {
                   <Inspector stub={stub} selected={selected} onChange={update} onToggleFact={toggleFact} onDeselect={() => setSelected(null)} onRemix={() => openSheet("remix")} />
                 </div>
                 <div className={styles.inspectorTray}>
-                  <Tray stub={stub} onChange={update} onTear={onTear} compact />
+                  <Tray stub={stub} onChange={update} onTear={onTear} compact onReviewFacts={() => openSheet("facts")} />
                 </div>
               </div>
             </aside>

@@ -1,5 +1,6 @@
 import "server-only";
-import type { DesignVersion, EventData, Fact, Stub } from "@/customer/studio/types";
+import { validateTypographySettings } from "@/customer/studio/stub/fonts";
+import type { DesignVersion, EventData, Fact, OwnAssetRecord, Stub } from "@/customer/studio/types";
 
 // Public projections. A share link or a public wall is readable by anyone holding the URL, so what they
 // see is rebuilt from a whitelist of fields on the way in and again on the way out (old rows were stored
@@ -56,20 +57,66 @@ function version(v: DesignVersion): DesignVersion {
     id: String(v.id).slice(0, 128),
     ...(typeof v.parentId === "string" ? { parentId: v.parentId.slice(0, 128) } : {}),
     edition: v.edition,
-    art: { kind: src ? a.kind : "procedural", ...(src ? { src } : {}), seed: num(a.seed) ?? 0, ...(str(a.vibe, 120) ? { vibe: str(a.vibe, 120) } : {}), provenance: a.provenance, ...(a.unavailable === true ? { unavailable: true } : {}) },
+    art: {
+      kind: src ? a.kind : "procedural",
+      ...(src ? { src } : {}),
+      seed: num(a.seed) ?? 0,
+      ...(str(a.vibe, 120) ? { vibe: str(a.vibe, 120) } : {}),
+      provenance: a.provenance,
+      ...(str(a.assetId, 128) ? { assetId: str(a.assetId, 128) } : {}),
+      ...(num(a.assetVersion) !== undefined ? { assetVersion: num(a.assetVersion) } : {}),
+      ...(a.unavailable === true ? { unavailable: true } : {}),
+    },
     createdAt: String(v.createdAt ?? "").slice(0, 40),
+  };
+}
+
+function publicOwnAsset(a: OwnAssetRecord): OwnAssetRecord | null {
+  if (a.status !== "active") return null;
+  const src = typeof a.src === "string" && /^(\/api\/files\/|\/brand\/)/.test(a.src) ? a.src : undefined;
+  if (!src) return null;
+  return {
+    id: String(a.id).slice(0, 128),
+    version: num(a.version) ?? 1,
+    assetHash: String(a.assetHash ?? "").slice(0, 128),
+    name: String(a.name ?? "asset").slice(0, 120),
+    mime: a.mime,
+    width: num(a.width) ?? 64,
+    height: num(a.height) ?? 64,
+    bytes: num(a.bytes) ?? 0,
+    hasTransparency: a.hasTransparency === true,
+    src,
+    origin: "user_provided",
+    usagePermission: {
+      granted: a.usagePermission?.granted === true,
+      ownerDeclaredRights: a.usagePermission?.ownerDeclaredRights === true,
+      scope: a.usagePermission?.scope === "organizer_event" ? "organizer_event" : "personal_stub",
+      recordedAt: String(a.usagePermission?.recordedAt ?? "").slice(0, 40),
+      generativeRefAllowed: false,
+    },
+    lowPrintRes: a.lowPrintRes === true,
+    status: "active",
+    createdAt: String(a.createdAt ?? "").slice(0, 40),
   };
 }
 
 /** The part of a stub a link holder may see. No friends, note, photos or claim set. */
 export function publicStub(s: Stub): Stub {
   const p = s.personal;
+  const baseVersions = Array.isArray(s.versions) ? s.versions.slice(0, 50).map(version) : [];
+  const currentVersionId = String(s.currentVersionId ?? "");
+  const stubStub = { versions: baseVersions, currentVersionId, personal: { stubSize: p?.stubSize } } as Pick<Stub, "versions" | "currentVersionId" | "personal">;
+  const validTypo = p?.typography !== undefined ? validateTypographySettings(p.typography, stubStub) : null;
+  const ownAssets = Array.isArray(s.ownAssets)
+    ? s.ownAssets.slice(0, 20).map(publicOwnAsset).filter((x): x is OwnAssetRecord => x !== null)
+    : [];
+  const overlay = p?.assetOverlay && ownAssets.some((a) => a.id === p.assetOverlay?.assetId) ? p.assetOverlay : undefined;
   return {
     id: s.id,
     createdAt: String(s.createdAt ?? "").slice(0, 40),
     event: event(s.event),
-    versions: Array.isArray(s.versions) ? s.versions.slice(0, 50).map(version) : [],
-    currentVersionId: String(s.currentVersionId ?? ""),
+    versions: baseVersions,
+    currentVersionId,
     personal: {
       titleFont: ([0, 1, 2, 3] as const).find((n) => n === p?.titleFont) ?? 0,
       titleColor: /^#[0-9a-fA-F]{3,8}$/.test(String(p?.titleColor)) ? p.titleColor : "#000000",
@@ -77,6 +124,8 @@ export function publicStub(s: Stub): Stub {
       hiddenFields: strs(p?.hiddenFields, 50),
       friends: [],
       ...(str(p?.guestName, 120) ? { guestName: str(p?.guestName, 120) } : {}),
+      ...(validTypo && validTypo.ok ? { typography: validTypo.typography } : {}),
+      ...(overlay ? { assetOverlay: overlay } : {}),
     },
     material: s.material,
     finish: s.finish,
@@ -85,6 +134,7 @@ export function publicStub(s: Stub): Stub {
     ...(num(s.wallX) !== undefined ? { wallX: num(s.wallX) } : {}),
     ...(num(s.wallY) !== undefined ? { wallY: num(s.wallY) } : {}),
     photos: [],
+    ...(ownAssets.length ? { ownAssets } : {}),
     ...(num(s.updatedAt) !== undefined ? { updatedAt: num(s.updatedAt) } : {}),
   };
 }

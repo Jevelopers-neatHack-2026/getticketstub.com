@@ -292,6 +292,11 @@ const MIGRATIONS: string[] = [
   ALTER TABLE wall_stubs ADD COLUMN incarnation INTEGER NOT NULL DEFAULT 1;
   ALTER TABLE wall_stubs ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
   `,
+  `
+  -- Deduplicate accepted product actions vs retries (#17 / GT-09.1) via a scoped SHA-256 key.
+  ALTER TABLE events ADD COLUMN dedup_key TEXT;
+  CREATE UNIQUE INDEX events_dedup ON events (dedup_key) WHERE dedup_key IS NOT NULL;
+  `,
 ];
 
 export function migrate(db: DatabaseSync): void {

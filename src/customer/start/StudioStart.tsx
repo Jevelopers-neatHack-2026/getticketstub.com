@@ -27,6 +27,7 @@ import {
   type PrintInput,
 } from "./make";
 import { BatchIntake } from "./BatchIntake";
+import { EmailScanIntake } from "./EmailScanIntake";
 import { count, errorCode, flow } from "@/customer/flows/events";
 import { useIdleSway } from "./useIdleSway";
 import { useReducedMotion } from "@/customer/landing/MotionContext";
@@ -40,6 +41,15 @@ type Phase = "idle" | "feeding" | "printing" | "leaving";
 interface Job {
   input: PrintInput;
   stubId: string;
+}
+
+interface EventChoice {
+  id: string;
+  name: string;
+  dateISO?: string;
+  venue?: string;
+  city?: string;
+  url: string;
 }
 
 const FEED_MS = 560;
@@ -68,7 +78,9 @@ export function StudioStart({ fill = false }: { fill?: boolean } = {}) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [job, setJob] = useState<Job | null>(null);
   const [manual, setManual] = useState<ManualFallback | undefined>();
+  const [choices, setChoices] = useState<EventChoice[]>([]);
   const [batchMode, setBatchMode] = useState<{ summary: BatchSummary | null; rawText: string } | null>(null);
+  const [mailMode, setMailMode] = useState(false);
   const phaseRef = useRef(phase);
   useEffect(() => {
     phaseRef.current = phase;
@@ -286,7 +298,13 @@ export function StudioStart({ fill = false }: { fill?: boolean } = {}) {
                   setPhase("idle");
                   setJob(null);
                   const fallback = readManualFallback((err as { fallback?: unknown } | null)?.fallback);
-                  if (fallback) { setManual(fallback); setMessage(null); return; }
+                  if (fallback) { setChoices([]); setManual(fallback); setMessage(null); return; }
+                  const picked = (err as { choices?: unknown } | null)?.choices;
+                  if (Array.isArray(picked) && picked.length > 0) {
+                    setChoices(picked as EventChoice[]);
+                  } else {
+                    setChoices([]);
+                  }
                   setMessage(
                     msg || "Try a different link, or search for your show.",
                   );
@@ -302,7 +320,15 @@ export function StudioStart({ fill = false }: { fill?: boolean } = {}) {
               <StubView stub={sample} size="lg" tilt className={s.bigStub} />
             </div>
 
-            {batchMode ? (
+            {mailMode ? (
+              <EmailScanIntake
+                titleId={titleId}
+                onExit={() => {
+                  setMailMode(false);
+                  requestAnimationFrame(() => inputRef.current?.focus());
+                }}
+              />
+            ) : batchMode ? (
               <BatchIntake
                 entry={entry}
                 titleId={titleId}
@@ -399,6 +425,29 @@ export function StudioStart({ fill = false }: { fill?: boolean } = {}) {
                 {message ?? ""}
               </p>
 
+              {choices.length > 0 ? (
+                <div className={s.demos}>
+                  <p className={cx("desk-label", s.demoLabel)}>Pick your festival day</p>
+                  <Tags label="Festival days">
+                    {choices.map((c) => (
+                      <Tag
+                        key={c.id}
+                        type="button"
+                        disabled={phase !== "idle"}
+                        onClick={() => {
+                          setChoices([]);
+                          setMessage(null);
+                          setLink(c.url);
+                          submit(c.url);
+                        }}
+                      >
+                        {c.dateISO ? `${c.dateISO} — ${c.name}` : c.name}
+                      </Tag>
+                    ))}
+                  </Tags>
+                </div>
+              ) : null}
+
               <div className={s.actions}>
                 <Stamp
                   type="button"
@@ -414,6 +463,17 @@ export function StudioStart({ fill = false }: { fill?: boolean } = {}) {
                   onClick={() => setBatchMode({ summary: null, rawText: "" })}
                 >
                   Paste several links
+                </TearLink>
+                <TearLink
+                  type="button"
+                  className={s.modeLink}
+                  disabled={phase !== "idle"}
+                  onClick={() => {
+                    setBatchMode(null);
+                    setMailMode(true);
+                  }}
+                >
+                  Scan email
                 </TearLink>
               </div>
 

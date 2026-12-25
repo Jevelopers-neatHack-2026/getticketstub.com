@@ -1,0 +1,293 @@
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, test } from "node:test";
+import { registerHooks } from "node:module";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import ts from "typescript";
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "next/server") return nextResolve("next/server.js", context);
+    if (specifier === "server-only") return { url: "data:text/javascript,export{}", shortCircuit: true };
+    if (specifier.startsWith("@/")) {
+      const base = fileURLToPath(new URL(`../src/${specifier.slice(2)}`, import.meta.url));
+      for (const candidate of [`${base}.ts`, `${base}/index.ts`, `${base}.mjs`, base]) {
+        if (existsSync(candidate)) return { url: pathToFileURL(candidate).href, shortCircuit: true };
+      }
+    }
+    if (specifier.startsWith(".") && context.parentURL) {
+      for (const suffix of [".ts", "/index.ts", ""]) {
+        const url = new URL(`${specifier}${suffix}`, context.parentURL);
+        if (existsSync(fileURLToPath(url))) return { url: url.href, shortCircuit: true };
+      }
+    }
+    return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (url.endsWith(".ts")) {
+      return {
+        format: "module",
+        shortCircuit: true,
+        source: ts.transpileModule(readFileSync(fileURLToPath(url), "utf8"), {
+          compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+        }).outputText,
+      };
+    }
+    return nextLoad(url, context);
+  },
+});
+
+const scratch = mkdtempSync(join(tmpdir(), "ticketstub-tm-family-"));
+process.env.TICKETSTUB_DB = join(scratch, "test.sqlite");
+process.env.TICKETSTUB_FILES = join(scratch, "files");
+process.env.TICKETSTUB_RUNTIME_MODE = "live";
+process.env.TICKETSTUB_RESEARCH_PROVIDER = "anthropic";
+delete process.env.ANTHROPIC_API_KEY;
+delete process.env.OPENAI_API_KEY;
+delete process.env.TICKETMASTER_API_KEY;
+
+const { POST } = await import("../src/app/api/research/route.ts");
+const { researchEvent } = await import("../src/customer/studio/research/client.ts");
+const { setTransport } = await import("../src/server/intake-url.ts");
+const { isRestrictedEvent, readManualFallback, restrictedMessageFor } = await import("../src/customer/studio/research/access.ts");
+const { parseTicketmasterUrl, isTicketWebHost, isTicketWebNonEvent } = await import("../src/customer/studio/research/ticketmaster.ts");
+const { memoryCollector, setOpsSink } = await import("../src/server/observability/sink.ts");
+const { EVENT_SPEC } = await import("../src/server/events.ts");
+const { OPS_SPEC } = await import("../src/server/observability/schema.ts");
+
+const uniEvent = JSON.parse(readFileSync(new URL("../scripts/fixtures/universe-discovery-event.json", import.meta.url), "utf8"));
+const fgtEvent = JSON.parse(readFileSync(new URL("../scripts/fixtures/frontgate-discovery-event.json", import.meta.url), "utf8"));
+const fgtFestival = JSON.parse(readFileSync(new URL("../scripts/fixtures/frontgate-festival-events.json", import.meta.url), "utf8"));
+const uniShellHtml = readFileSync(new URL("../fixtures/research/universe/js-shell.synthetic.html", import.meta.url), "utf8");
+const fgtShellHtml = readFileSync(new URL("../fixtures/research/frontgate/storefront-no-jsonld.synthetic.html", import.meta.url), "utf8");
+const ticketWebHtml = readFileSync(new URL("../fixtures/research/generic/ticketweb.synthetic.html", import.meta.url), "utf8");
+
+const oldFetch = globalThis.fetch;
+let ipSeq = 0;
+let sink;
+
+const request = (url) => {
+  ipSeq++;
+  return new Request("http://localhost/api/research", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-real-ip": `198.51.${Math.floor(ipSeq / 250)}.${(ipSeq % 250) + 1}` },
+    body: JSON.stringify({ url }),
+  });
+};
+
+beforeEach(() => {
+  process.env.TICKETSTUB_RUNTIME_MODE = "live";
+  delete process.env.TICKETMASTER_API_KEY;
+  sink = memoryCollector();
+  setOpsSink(sink);
+  setTransport(async () => { throw new Error("Unexpected event-page fetch"); });
+  globalThis.fetch = async (url) => {
+    if (String(url).includes("geocoding-api.open-meteo.com")) return Response.json({ results: [] });
+    throw new Error(`Unexpected upstream fetch: ${url}`);
+  };
+});
+
+afterEach(() => {
+  globalThis.fetch = oldFetch;
+  setTransport();
+  setOpsSink(undefined);
+});
+
+test("recognizes Universe, FrontGate storefronts/events, and TicketWeb hosts while rejecting lookalikes and non-events", async () => {
+  const u = parseTicketmasterUrl("HTTPS://WWW.UNIVERSE.COM/events/dinner-cruise-with-live-music-tickets-SNKB2?utm_source=ig&fbclid=1");
+  assert.equal(u?.platform, "universe");
+  assert.equal(u?.keyword, "dinner cruise with live music");
+  assert.ok(!u?.url.includes("utm_source") && !u?.url.includes("fbclid"));
+  assert.equal(isRestrictedEvent(new URL("https://www.universe.com/events/dinner-cruise-with-live-music-tickets-SNKB2")), false);
+
+  const fSub = parseTicketmasterUrl("https://ABGT700.frontgatetickets.com/?utm_campaign=fall");
+  assert.equal(fSub?.platform, "frontgate");
+  assert.equal(fSub?.keyword, "abgt700");
+  assert.ok(!fSub?.url.includes("utm_campaign"));
+
+  const fMain = parseTicketmasterUrl("https://www.frontgatetickets.com/events/solstice-sound-2026");
+  assert.equal(fMain?.platform, "frontgate");
+  assert.equal(fMain?.keyword, "solstice sound 2026");
+
+  for (const lookalike of [
+    "https://universe.com.evil.example/events/show-tickets-ABCD1",
+    "https://help.universe.com/events/show-tickets-ABCD1",
+    "https://frontgatetickets.com.evil.example/",
+    "https://notfrontgatetickets.com/",
+    "https://support.frontgatetickets.com/hc/en-us",
+    "https://cart.frontgatetickets.com/checkout",
+  ]) {
+    assert.equal(parseTicketmasterUrl(lookalike), undefined, lookalike);
+  }
+
+  for (const host of ["ticketweb.com", "www.ticketweb.com", "ticketweb.ca", "www.ticketweb.uk"]) {
+    assert.ok(isTicketWebHost(host), host);
+  }
+  assert.equal(isTicketWebHost("ticketweb.com.evil.example"), false);
+  assert.ok(isTicketWebNonEvent(new URL("https://www.ticketweb.com/")));
+  assert.equal(isTicketWebNonEvent(new URL("https://www.ticketweb.com/event/midnight-echo/12345")), false);
+
+  for (const nonEvent of [
+    "https://www.universe.com/explore",
+    "https://www.universe.com/users/123",
+    "https://www.frontgatetickets.com/events",
+    "https://support.frontgatetickets.com/hc/en-us",
+    "https://www.ticketweb.com/",
+  ]) {
+    const res = await POST(request(nonEvent));
+    assert.equal(res.status, 422, nonEvent);
+    assert.equal((await res.json()).error.code, "unsupported_url", nonEvent);
+  }
+});
+
+test("Universe Discovery lookup maps EventData, Universe attribution, and package source_refs; JS-shell fallback never emits marketing title", async () => {
+  process.env.TICKETMASTER_API_KEY = "test-tm-key";
+  const seenUrls = [];
+  globalThis.fetch = async (url) => {
+    seenUrls.push(String(url));
+    if (String(url).includes("geocoding-api.open-meteo.com")) return Response.json({ results: [] });
+    return Response.json({ _embedded: { events: [uniEvent] } });
+  };
+  const okRes = await POST(request("https://www.universe.com/events/dinner-cruise-with-live-music-tickets-SNKB2?utm_source=x"));
+  assert.equal(okRes.status, 200);
+  const okBody = await okRes.json();
+  assert.equal(seenUrls.filter((u) => u.includes("discovery/v2")).length, 1);
+  assert.ok(seenUrls[0].includes("source=universe"));
+  assert.equal(okBody.title, "Harbour Quartet");
+  assert.equal(okBody.dateISO, "2026-11-14");
+  assert.equal(okBody.venue, "Pier 40 Hudson");
+  assert.equal(okBody.city, "New York");
+  assert.equal(okBody.ticketmaster.matchedBy, "keyword");
+  assert.ok(okBody.facts.every((f) => f.id === "weather" || f.source === "Universe via Ticketmaster"));
+  assert.ok(okBody.eventIntelligencePackage.source_refs[0].startsWith("source:ticketmaster-universe-event-"));
+  assert.ok(sink.events.some((e) => e.name === "source_fetch" && e.fields.source === "universe" && e.fields.outcome === "ok"));
+
+  // Explicit outcomes (no key, 429, no match) + saved JS-shell HTML must yield prefilled manual fallback, never "Sell Tickets, Create Events..."
+  setTransport(async () => new Response(uniShellHtml, { status: 200 }));
+  for (const [envKey, fetchFn, expectedReason] of [
+    ["", async () => { throw new Error("no discovery call expected"); }, "no-api-key"],
+    ["test-tm-key", async () => new Response("{}", { status: 429 }), "rate-limited"],
+    ["test-tm-key", async () => Response.json({ _embedded: { events: [] } }), "not-found"],
+  ]) {
+    if (envKey) process.env.TICKETMASTER_API_KEY = envKey;
+    else delete process.env.TICKETMASTER_API_KEY;
+    globalThis.fetch = fetchFn;
+    const res = await POST(request("https://www.universe.com/events/dinner-cruise-with-live-music-tickets-SNKB2?utm_source=x"));
+    assert.equal(res.status, 422, expectedReason);
+    const body = await res.json();
+    assert.equal(body.error.code, "access_restricted", expectedReason);
+    assert.equal(body.ticketmaster.reason, expectedReason);
+    assert.equal(body.fallback.provider, "universe");
+    assert.equal(body.fallback.title, "dinner cruise with live music");
+    assert.ok(!body.fallback.url.includes("utm_source"));
+  }
+});
+
+test("FrontGate storefront supports single-day Discovery, multi-day festival picker, no-match prefilled fallback, and on.fgtix.com redirect validation", async () => {
+  process.env.TICKETMASTER_API_KEY = "test-tm-key";
+  globalThis.fetch = async (url) => {
+    if (String(url).includes("geocoding-api.open-meteo.com")) return Response.json({ results: [] });
+    if (String(url).includes("keyword=abgt700")) return Response.json({ _embedded: { events: [fgtEvent] } });
+    if (String(url).includes("keyword=solstice")) return Response.json(fgtFestival);
+    if (String(url).includes("events/vvG1ZZ0FestDay2.json")) return Response.json(fgtFestival._embedded.events[1]);
+    return Response.json({ _embedded: { events: [] } });
+  };
+
+  // Valid on.fgtix.com redirect chain (2 hops <= 3) strips utm_* and completes FrontGate Discovery lookup
+  const visited = [];
+  setTransport(async (u) => {
+    visited.push(u.href);
+    if (u.href === "https://on.fgtix.com/r/abgt") {
+      return new Response(null, { status: 301, headers: { location: "https://abgt700.frontgatetickets.com/?utm_source=ig&utm_medium=social" } });
+    }
+    throw new Error(`Unexpected redirect target fetch: ${u.href}`);
+  });
+  const shortOk = await POST(request("https://on.fgtix.com/r/abgt"));
+  assert.equal(shortOk.status, 200);
+  const shortBody = await shortOk.json();
+  assert.deepEqual(visited, ["https://on.fgtix.com/r/abgt"]);
+  assert.equal(shortBody.title, "Above & Beyond");
+  assert.equal(shortBody.dateISO, "2026-10-17");
+  assert.equal(shortBody.sourceUrl, "https://abgt700.frontgatetickets.com/");
+  assert.ok(!JSON.stringify(shortBody).includes("utm_"));
+  assert.ok(!JSON.stringify(sink.events).includes("utm_"));
+
+  // Non-FrontGate on.fgtix.com redirect (e.g. tradablebits.com) is refused without fetching destination
+  const badVisited = [];
+  setTransport(async (u) => {
+    badVisited.push(u.href);
+    return new Response(null, { status: 302, headers: { location: "https://tradablebits.com/promo" } });
+  });
+  const shortBad = await POST(request("https://on.fgtix.com/"));
+  assert.equal(shortBad.status, 422);
+  const badBody = await shortBad.json();
+  assert.equal(badBody.error.code, "unsupported_url");
+  assert.match(badBody.error.message, /paste the FrontGate event page link/i);
+  assert.deepEqual(badVisited, ["https://on.fgtix.com/"]);
+
+  // Multi-day festival storefront returns multiple_events choices instead of guessing
+  const festRes = await POST(request("https://solstice-sound.frontgatetickets.com/"));
+  assert.equal(festRes.status, 422);
+  const festBody = await festRes.json();
+  assert.equal(festBody.error.code, "multiple_events");
+  assert.equal(festBody.choices.length, 2);
+  assert.equal(festBody.choices[1].dateISO, "2026-10-03");
+
+  // Choosing a specific day resolves that event
+  const pickedRes = await POST(request(festBody.choices[1].url));
+  assert.equal(pickedRes.status, 200);
+  const pickedBody = await pickedRes.json();
+  assert.equal(pickedBody.dateISO, "2026-10-03");
+  assert.equal(pickedBody.title, "Solstice Sound Festival - Saturday");
+
+  // Storefront with no match + no-JSON-LD HTML never becomes a dateless title-only stub
+  setTransport(async () => new Response(fgtShellHtml, { status: 200 }));
+  const missRes = await POST(request("https://unmatched-fest.frontgatetickets.com/?utm_source=x"));
+  assert.equal(missRes.status, 422);
+  const missBody = await missRes.json();
+  assert.equal(missBody.error.code, "access_restricted");
+  assert.equal(missBody.fallback.provider, "frontgate");
+  assert.equal(missBody.fallback.title, "Above and Beyond");
+  assert.equal(readManualFallback(missBody.fallback)?.title, "Above and Beyond");
+  assert.ok(!missBody.fallback.url.includes("utm_source"));
+  assert.match(restrictedMessageFor("kkday"), /visit date|event or visit date/i);
+  assert.match(restrictedMessageFor("frontgate"), /FrontGate Tickets/i);
+  assert.match(restrictedMessageFor("universe"), /Universe event/i);
+});
+
+test("TicketWeb keeps generic JSON-LD parsing with boilerplate cleanup and telemetry schemas allow new Ticketmaster-family sources", async () => {
+  setTransport(async () => new Response(ticketWebHtml, { status: 200 }));
+  const res = await POST(request("https://www.ticketweb.com/event/midnight-echo-tickets/123456?utm_source=tw"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.title, "Midnight Echo");
+  assert.equal(event.venue, "The Fillmore");
+  assert.equal(event.city, "San Francisco");
+  assert.equal(event.dateISO, "2026-11-18");
+  assert.ok(!event.sourceUrl.includes("utm_source"));
+
+  assert.ok(EVENT_SPEC.research_started.source.includes("universe"));
+  assert.ok(EVENT_SPEC.research_started.source.includes("frontgate"));
+  assert.ok(EVENT_SPEC.research_started.source.includes("ticketweb"));
+  assert.ok(OPS_SPEC.source_fetch.source.includes("universe"));
+  assert.ok(OPS_SPEC.source_fetch.source.includes("frontgate"));
+});
+
+test("client researchEvent preserves server fallback suggestedTitle and provider-specific restrictedMessage", async () => {
+  setTransport(async () => new Response(fgtShellHtml, { status: 200 }));
+  const fgtServerRes = await POST(request("https://unmatched-fest.frontgatetickets.com/"));
+  const fgtPayload = await fgtServerRes.json();
+
+  globalThis.fetch = async () => new Response(JSON.stringify(fgtPayload), { status: 422, headers: { "content-type": "application/json" } });
+  await assert.rejects(
+    () => researchEvent({ url: "https://unmatched-fest.frontgatetickets.com/" }),
+    (err) => {
+      assert.equal(err.code, "access_restricted");
+      assert.equal(err.message, restrictedMessageFor("frontgate"));
+      assert.equal(err.fallback?.title, "Above and Beyond");
+      return true;
+    },
+  );
+});

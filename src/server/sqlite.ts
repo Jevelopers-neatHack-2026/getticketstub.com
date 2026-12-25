@@ -7,6 +7,9 @@ import { DatabaseSync } from "node:sqlite";
 import type { Order, OrderPayment, OrderShipment } from "@/customer/pages/commerce";
 import type { Stub } from "@/customer/studio/types";
 import { mergePeerStub } from "@/customer/studio/wall-merge";
+import { enforceTypographyLocks } from "@/customer/studio/stub/fonts";
+
+export class LockedTypographyError extends Error {}
 import { EVENT_RETENTION_MS, EVENT_SCHEMA, type StoredEvent, type TicketstubEvent } from "./events";
 import { migrate } from "./migrations";
 import { publicStub } from "./project";
@@ -144,9 +147,17 @@ export class SqliteStorage implements Storage {
       this.run("DELETE FROM approval_revocations WHERE tenant = ?", accountId);
       this.run("DELETE FROM approval_summaries WHERE tenant = ?", accountId);
       this.run("DELETE FROM approvals WHERE tenant = ?", accountId);
+      if (this.get("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'owner_assets'")) {
+        for (const r of this.all("SELECT file_name AS data FROM owner_assets WHERE owner_tenant = ?", accountId)) mine.add(String(r.data));
+        this.run("DELETE FROM owner_assets WHERE owner_tenant = ?", accountId);
+      }
       return [...mine].filter((name) => {
         const like = `%${name}%`;
-        return !this.get("SELECT 1 AS x FROM wall_stubs WHERE data LIKE ? LIMIT 1", like) &&
+        const inOwnerAssets =
+          this.get("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'owner_assets'") &&
+          this.get("SELECT 1 AS x FROM owner_assets WHERE file_name = ? AND status = 'active' LIMIT 1", name);
+        return !inOwnerAssets &&
+          !this.get("SELECT 1 AS x FROM wall_stubs WHERE data LIKE ? LIMIT 1", like) &&
           !this.get("SELECT 1 AS x FROM shares WHERE data LIKE ? LIMIT 1", like) &&
           !this.get("SELECT 1 AS x FROM organizer_events WHERE stub LIKE ? LIMIT 1", like);
       });
@@ -337,6 +348,10 @@ export class SqliteStorage implements Storage {
           parsedCur = JSON.parse(cur.raw) as Stub;
         } catch {
           parsedCur = null;
+        }
+        if (parsedCur) {
+          const lockCheck = enforceTypographyLocks(parsedCur, stub);
+          if (!lockCheck.ok) throw new LockedTypographyError(lockCheck.message);
         }
         const merged = parsedCur
           ? mergePeerStub(parsedCur, stub, {
@@ -529,6 +544,12 @@ export class SqliteStorage implements Storage {
     const ref = `/api/files/${name}`;
     const like = `%${ref}%`;
     if (actorTenantId !== null) {
+      if (
+        this.get("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'owner_assets'") &&
+        this.get("SELECT 1 AS x FROM owner_assets WHERE owner_tenant = ? AND file_name = ? AND status = 'active' LIMIT 1", actorTenantId, name)
+      ) {
+        return true;
+      }
       if (this.get("SELECT 1 AS x FROM shares WHERE owner_key = ? AND data LIKE ? LIMIT 1", actorTenantId, like)) return true;
       if (this.get("SELECT 1 AS x FROM wall_stubs WHERE account_id = ? AND deleted = 0 AND data LIKE ? LIMIT 1", actorTenantId, like)) return true;
       if (this.get("SELECT 1 AS x FROM organizer_events WHERE account_id = ? AND stub LIKE ? LIMIT 1", actorTenantId, like)) return true;
@@ -807,11 +828,19 @@ export class SqliteStorage implements Storage {
     return r ? { claim: this.orderClaimRow(r), project: r.project as string } : null;
   }
 
-  async appendEvent(e: TicketstubEvent, tenantRef?: string): Promise<void> {
+  async appendEvent(e: TicketstubEvent, tenantRef?: string, dedupKey?: string): Promise<boolean> {
+    if (dedupKey) {
+      const res = this.run(
+        "INSERT OR IGNORE INTO events (type, at, request_id, actor, actor_ref, tenant_ref, project_ref, mode, fields, dedup_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        e.type, e.at, e.requestId, e.actor, e.actorRef ?? null, tenantRef ?? null, e.projectRef ?? null, e.mode, JSON.stringify(e.fields), dedupKey,
+      );
+      return Number(res.changes) > 0;
+    }
     this.run(
       "INSERT INTO events (type, at, request_id, actor, actor_ref, tenant_ref, project_ref, mode, fields) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
       e.type, e.at, e.requestId, e.actor, e.actorRef ?? null, tenantRef ?? null, e.projectRef ?? null, e.mode, JSON.stringify(e.fields),
     );
+    return true;
   }
 
   async listEvents(filter: { projectRef?: string; limit: number }): Promise<StoredEvent[]> {
@@ -828,6 +857,7 @@ export class SqliteStorage implements Storage {
       ...(r.actor_ref ? { actorRef: r.actor_ref as string } : {}),
       ...(r.tenant_ref ? { tenantRef: r.tenant_ref as string } : {}),
       ...(r.project_ref ? { projectRef: r.project_ref as string } : {}),
+      ...(r.dedup_key ? { dedupKey: r.dedup_key as string } : {}),
       mode: r.mode as StoredEvent["mode"],
       fields: JSON.parse(r.fields as string) as StoredEvent["fields"],
     }));

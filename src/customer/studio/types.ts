@@ -89,16 +89,69 @@ export const MATERIALS: { id: Material; label: string; priceMinor: number }[] = 
   { id: "framed", label: "Framed", priceMinor: 8900 },
 ];
 
-/** Art layer: generated, text-free. A remix creates a new DesignVersion. */
+/** Art layer: generated, text-free, or user-provided preserved artwork. A remix creates a new DesignVersion. */
 export interface ArtLayer {
   providerMetadata?: ProviderMetadata;
   kind: "image" | "procedural";
   src?: string; // image url when kind = image
   seed: number; // deterministic procedural art / foil plate
-  vibe?: string; // remix vibe chip used
+  vibe?: string; // remix vibe chip used, or "own-asset" for preserved upload
   provenance: Provenance; // "live" only when a real image model produced it
+  /** Optional asset ID/version when this art came from a user-provided OwnAssetRecord (#70). */
+  assetId?: string;
+  assetVersion?: number;
   /** The picture was released to fit browser storage and is not on this copy. Shown as unavailable, never as different art. */
   unavailable?: boolean;
+}
+
+export type OwnAssetRole = "artwork" | "background" | "overlay";
+export type OwnAssetMime = "image/png" | "image/jpeg" | "image/webp";
+export type OwnAssetCropMode = "contain" | "cover" | "crop";
+
+export interface OwnAssetUsagePermission {
+  granted: boolean;
+  ownerDeclaredRights: boolean;
+  scope: "organizer_event" | "personal_stub";
+  recordedAt: string;
+  /** Explicit opt-in required before an uploaded asset may be sent to generative art remixing. Default false. */
+  generativeRefAllowed: boolean;
+}
+
+export interface OwnAssetRecord {
+  id: string;
+  version: number;
+  assetHash: string;
+  name: string;
+  mime: OwnAssetMime;
+  width: number;
+  height: number;
+  bytes: number;
+  hasTransparency: boolean;
+  src: string;
+  origin: "user_provided";
+  usagePermission: OwnAssetUsagePermission;
+  lowPrintRes: boolean;
+  status: "active" | "removed" | "revoked";
+  createdAt: string;
+  replacedAt?: string;
+}
+
+export interface OwnAssetPlacement {
+  assetId: string;
+  assetVersion: number;
+  assetHash: string;
+  role: OwnAssetRole;
+  /** Bounded placement center/anchor in % (0..100). */
+  xPct: number;
+  yPct: number;
+  /** Aspect-preserving scale % relative to target box (10..200). */
+  scalePct: number;
+  crop: {
+    mode: OwnAssetCropMode;
+    x: number;
+    y: number;
+    zoom: number;
+  };
 }
 
 export type StubSizePresetId = "classic_5_5x2" | "expanded_5_5x2_75" | "long_8_5x2_75" | "stamp_2x3";
@@ -118,12 +171,36 @@ export interface StubSizeSpec {
   perforation?: StubPerforation;
 }
 
+export type TypographyField = "title" | "subtitle" | "meta" | "facts";
+export const TYPOGRAPHY_FIELDS: readonly TypographyField[] = ["title", "subtitle", "meta", "facts"];
+
+export interface FieldTypography {
+  /** Curated font catalog ID (cleared font only). */
+  familyId?: string;
+  /** Pinned catalog/file version captured when this setting was written. */
+  fontVersion?: string;
+  /** Numeric size in points (1 pt = 1/72 inch). Absent on legacy stubs to retain original CSS defaults. */
+  sizePt?: number;
+  /** Explicitly approved deterministic fallback font ID when the primary font is unavailable or misses glyphs. */
+  fallbackFamilyId?: string;
+}
+
+export interface TypographySettings {
+  /** Catalog version pinned when defaults/overrides were stored so historical stubs never silently shift. */
+  catalogVersion: string;
+  fields: Partial<Record<TypographyField, FieldTypography>>;
+  /** Template/organizer defaults used by "Reset overrides" and preserved on batch reuse. */
+  defaults?: Partial<Record<TypographyField, FieldTypography>>;
+  /** Organizer/template locks (enforced by UI and server validation). */
+  lockedFields?: TypographyField[];
+}
+
 /** The stub's settings when a version was made: lets two versions be compared in words (GT-06A). Absent on older versions. */
 export interface VersionContext {
   material: Material;
   finish: Finish;
   keptFacts: string[]; // labels of the facts kept on the stub
-  personal: { titleFont: number; titleColor: string; foilTitle: boolean; hiddenFields: string[]; note?: string; stubSize?: StubSizeSpec };
+  personal: { titleFont: number; titleColor: string; foilTitle: boolean; hiddenFields: string[]; note?: string; stubSize?: StubSizeSpec; typography?: TypographySettings; assetOverlay?: OwnAssetPlacement };
 }
 
 /** DesignVersion: art changes only. Type, chips and material are personalization on the same version. */
@@ -147,6 +224,10 @@ export interface Personalization {
   guestName?: string;
   /** Selected size preset or bounded custom dimensions. Absent on legacy stubs until explicitly selected. */
   stubSize?: StubSizeSpec;
+  /** Per-field font family, pinned version, pt size, defaults, and organizer locks (issue #92). */
+  typography?: TypographySettings;
+  /** Applied user-provided asset placement & crop (#70). */
+  assetOverlay?: OwnAssetPlacement;
 }
 
 export interface Stub {
@@ -164,6 +245,8 @@ export interface Stub {
   wallX?: number;
   wallY?: number;
   photos: string[]; // data urls (local only)
+  /** User-provided uploaded assets tracked with version, hash, origin, and usage permission (#70). */
+  ownAssets?: OwnAssetRecord[];
   setId?: string; // matching set / claim set
   /** Immutable history of fact corrections, oldest first. */
   corrections?: Correction[];

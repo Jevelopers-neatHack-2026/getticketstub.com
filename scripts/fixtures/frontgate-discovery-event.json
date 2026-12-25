@@ -1,0 +1,36 @@
+{
+  "name": "Above and Beyond: ABGT 700",
+  "type": "event",
+  "id": "vvG1ZZ0SampleFgt1",
+  "test": false,
+  "url": "https://abgt700.frontgatetickets.com/",
+  "locale": "en-us",
+  "dates": {
+    "start": { "localDate": "2026-10-17", "localTime": "18:00:00", "dateTime": "2026-10-18T01:00:00Z", "dateTBD": false, "dateTBA": false, "timeTBA": false, "noSpecificTime": false },
+    "timezone": "America/Los_Angeles",
+    "status": { "code": "onsale" }
+  },
+  "classifications": [
+    {
+      "primary": true,
+      "segment": { "id": "KZFzniwnSyZfZ7v7nJ", "name": "Music" },
+      "genre": { "id": "KnvZfZ7vAvF", "name": "Dance/Electronic" }
+    }
+  ],
+  "_embedded": {
+    "venues": [
+      {
+        "name": "BMO Stadium",
+        "type": "venue",
+        "id": "KovZpZASampleFgtV",
+        "timezone": "America/Los_Angeles",
+        "city": { "name": "Los Angeles" },
+        "state": { "name": "California", "stateCode": "CA" },
+        "country": { "name": "United States Of America", "countryCode": "US" }
+      }
+    ],
+    "attractions": [
+      { "name": "Above & Beyond", "type": "attraction", "id": "K8vZ917SampleFgtA" }
+    ]
+  }
+}

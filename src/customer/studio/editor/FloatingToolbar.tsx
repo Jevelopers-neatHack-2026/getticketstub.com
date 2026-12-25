@@ -6,7 +6,8 @@ import { EDITION_META } from "@/customer/studio/stub/editions";
 import { haptic, play } from "@/customer/studio/feedback";
 import { Tool, Tools } from "@/customer/desk/Desk";
 import { RemixIcon } from "@/customer/desk/icons";
-import { canHide, fontName, hideSelection, setFont, setTitleColour, swatchLabel, TITLE_SWATCHES, toggleFoil, type Selectable } from "./ops";
+import { canHide, fontName, hideSelection, setFieldFontSize, setFont, setTitleColour, swatchLabel, TITLE_SWATCHES, toggleFoil, type Selectable } from "./ops";
+import { isTypographyFieldLocked, resolveFieldTypography, typographyBoundsFor } from "../stub/fonts";
 import styles from "./overlays.module.css";
 
 interface Props {
@@ -77,6 +78,10 @@ export function FloatingToolbar({ stub, selected, onChange, onDone, onRemix, onZ
   const textual = selected === "title" || selected === "subtitle";
   const name = selected === "facts" ? "Fact line" : selected === "art" ? "Art" : selected === "title" ? "Title" : "Subtitle";
   const fonts = (meta?.fontPairs ?? []).map((stack, i) => ({ i: i as 0 | 1 | 2 | 3, stack, name: fontName(stack, `Font ${i + 1}`) }));
+  const activeTypoField = selected === "title" || selected === "subtitle" || selected === "facts" ? selected : "title";
+  const activeLocked = isTypographyFieldLocked(stub, activeTypoField);
+  const activeBounds = typographyBoundsFor(stub, activeTypoField);
+  const activeSizePt = resolveFieldTypography(stub, activeTypoField).sizePt ?? activeBounds.defaultPt;
 
   const edit = (s: Stub) => {
     onChange(s);
@@ -89,26 +94,30 @@ export function FloatingToolbar({ stub, selected, onChange, onDone, onRemix, onZ
     <div className={styles.toolbar} data-picker={picker ?? undefined}>
       {picker === "font" && (
         <div className={styles.picker} role="radiogroup" aria-label="Font">
-          {fonts.map((f) => (
-            <button
-              key={f.i}
-              type="button"
-              role="radio"
-              aria-checked={stub.personal.titleFont === f.i}
-              className={styles.pickItem}
-              onClick={() => {
-                if (stub.personal.titleFont === f.i) return;
-                play("select", { direction: f.i > stub.personal.titleFont ? "forward" : "back" });
-                haptic(6);
-                edit(setFont(stub, f.i));
-              }}
-            >
-              <span className={styles.pickSample} style={{ fontFamily: f.stack }} aria-hidden="true">
-                Aa
-              </span>
-              <span className={styles.pickName}>{f.name}</span>
-            </button>
-          ))}
+          {activeLocked ? (
+            <span className={styles.pickName}>Locked by organizer</span>
+          ) : (
+            fonts.map((f) => (
+              <button
+                key={f.i}
+                type="button"
+                role="radio"
+                aria-checked={stub.personal.titleFont === f.i}
+                className={styles.pickItem}
+                onClick={() => {
+                  if (stub.personal.titleFont === f.i) return;
+                  play("select", { direction: f.i > stub.personal.titleFont ? "forward" : "back" });
+                  haptic(6);
+                  edit(setFont(stub, f.i));
+                }}
+              >
+                <span className={styles.pickSample} style={{ fontFamily: f.stack }} aria-hidden="true">
+                  Aa
+                </span>
+                <span className={styles.pickName}>{f.name}</span>
+              </button>
+            ))
+          )}
         </div>
       )}
       {picker === "colour" && (
@@ -137,7 +146,23 @@ export function FloatingToolbar({ stub, selected, onChange, onDone, onRemix, onZ
         {textual && (
           <>
             <Tool icon={<FontIcon />} active={picker === "font"} onClick={() => toggle("font")}>
-              Font
+              {activeLocked ? "Locked" : "Font"}
+            </Tool>
+            <Tool
+              icon={<span aria-hidden="true">{activeSizePt}</span>}
+              disabled={activeLocked || activeSizePt <= activeBounds.minPt}
+              onClick={() => edit(setFieldFontSize(stub, activeTypoField, activeSizePt - 1))}
+              title={`Smaller (${activeBounds.minPt}–${activeBounds.maxPt} pt)`}
+            >
+              − pt
+            </Tool>
+            <Tool
+              icon={<span aria-hidden="true">{activeSizePt}</span>}
+              disabled={activeLocked || activeSizePt >= activeBounds.maxPt}
+              onClick={() => edit(setFieldFontSize(stub, activeTypoField, activeSizePt + 1))}
+              title={`Larger (${activeBounds.minPt}–${activeBounds.maxPt} pt)`}
+            >
+              + pt
             </Tool>
             <Tool icon={<ColourIcon colour={stub.personal.titleColor} />} active={picker === "colour"} onClick={() => toggle("colour")} title={`Colour: ${swatchLabel(stub.personal.titleColor)}`}>
               Colour

@@ -219,4 +219,52 @@ await okAsync("lookup: oversized response is refused", async () => {
   assert.equal(r.status, "error");
 });
 
+// ---- Universe & FrontGate (#143, #157, #158) ----
+const uniSample = JSON.parse(readFileSync(path.join(root, "scripts/fixtures/universe-discovery-event.json"), "utf8"));
+const fgtSample = JSON.parse(readFileSync(path.join(root, "scripts/fixtures/frontgate-discovery-event.json"), "utf8"));
+const fgtFest = JSON.parse(readFileSync(path.join(root, "scripts/fixtures/frontgate-festival-events.json"), "utf8"));
+
+await okAsync("universe: Discovery source=universe + attribution + package source_refs", async () => {
+  const uLink = tm.parseTicketmasterUrl("https://www.universe.com/events/dinner-cruise-with-live-music-tickets-SNKB2?utm_source=ig");
+  assert.equal(uLink.platform, "universe");
+  assert.equal(uLink.discoverySource, "universe");
+  assert.ok(!uLink.url.includes("utm_source"));
+  const urls = [];
+  const res = await tm.lookupTicketmaster(uLink, {
+    apiKey: "KEY",
+    fetchImpl: async (u) => (urls.push(String(u)), json(200, { _embedded: { events: [uniSample] } })),
+  });
+  assert.equal(res.status, "ok");
+  assert.ok(urls[0].includes("source=universe"));
+  assert.equal(res.event.title, "Harbour Quartet");
+  assert.ok(res.event.facts.every((f) => f.source === "Universe via Ticketmaster"));
+  const upkg = pkgMod.buildEventIntelligencePackage(res, { environment: "test" });
+  assert.ok(upkg.source_refs[0].startsWith("source:ticketmaster-universe-event-"));
+});
+
+await okAsync("frontgate: storefront Discovery single-day & multi-day festival picker", async () => {
+  const fLink = tm.parseTicketmasterUrl("https://abgt700.frontgatetickets.com/?utm_medium=social");
+  assert.equal(fLink.platform, "frontgate");
+  assert.equal(fLink.discoverySource, "frontgate");
+  assert.ok(!fLink.url.includes("utm_medium"));
+  const urls = [];
+  const res = await tm.lookupTicketmaster(fLink, {
+    apiKey: "KEY",
+    fetchImpl: async (u) => (urls.push(String(u)), json(200, { _embedded: { events: [fgtSample] } })),
+  });
+  assert.equal(res.status, "ok");
+  assert.ok(urls[0].includes("source=frontgate"));
+  assert.ok(res.event.facts.every((f) => f.source === "FrontGate via Ticketmaster"));
+
+  const festLink = tm.parseTicketmasterUrl("https://solstice-sound.frontgatetickets.com/");
+  const multi = await tm.lookupTicketmaster(festLink, {
+    apiKey: "KEY",
+    fetchImpl: async () => json(200, fgtFest),
+  });
+  assert.equal(multi.status, "multiple");
+  assert.equal(multi.choices.length, 2);
+  assert.equal(multi.choices[0].dateISO, "2026-10-02");
+  assert.equal(multi.choices[1].dateISO, "2026-10-03");
+});
+
 console.log(`\n${n} checks passed`);
