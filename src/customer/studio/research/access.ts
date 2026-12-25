@@ -43,7 +43,16 @@ export const PROVIDERS: readonly RestrictedProviderSpec[] = [
     eventMatch: (url) => /^\/(?:[a-z]{2}\/)?events\/\d+(?:\/[^/]+)?\/?$/.test(url.pathname),
     nonEventMessage: "Use an AXS event link, not a listing, venue, or artist page.",
   },
-  { id: "seatgeek", label: "SeatGeek", hosts: ["seatgeek.com", "seatgeek.ca"], subdomains: true },
+  {
+    id: "seatgeek",
+    label: "SeatGeek",
+    hosts: ["seatgeek.com", "www.seatgeek.com", "seatgeek.ca"],
+    subdomains: false,
+    eventMatch: (url) =>
+      /^\/[^/]+\/[^/]+-\d{4}-\d{2}-\d{2}[^/]*\/[^/]+\/\d+\/?$/.test(url.pathname) ||
+      /^\/events\/[^/]+\/\d+\/?$/.test(url.pathname),
+    nonEventMessage: "Use a SeatGeek event link, not a performer, venue, category, or search page.",
+  },
   {
     id: "stubhub_na",
     label: "StubHub",
@@ -68,8 +77,45 @@ export const PROVIDERS: readonly RestrictedProviderSpec[] = [
     eventMatch: (url) => /^\/events\/\d+\/?$/.test(url.pathname),
     nonEventMessage: "Use a Resident Advisor event link, not a listing or profile page.",
   },
-  { id: "eventim", label: "EVENTIM", hosts: ["eventim.com", "eventim.us", "eventim.de", "eventim.co.uk"], subdomains: true },
-  { id: "see_tickets", label: "See Tickets", hosts: ["seetickets.com", "seetickets.us"], subdomains: true },
+  {
+    id: "eventim",
+    label: "EVENTIM",
+    hosts: [
+      "eventim.com",
+      "www.eventim.com",
+      "eventim.us",
+      "www.eventim.us",
+      "eventim.de",
+      "www.eventim.de",
+      "eventim.co.uk",
+      "www.eventim.co.uk",
+      "eventim.at",
+      "www.eventim.at",
+    ],
+    subdomains: false,
+    eventMatch: (url) =>
+      /^\/event\/[^/]+-\d+\/?$/.test(url.pathname) ||
+      /^\/event\/[^/]+\/\d+\/?$/.test(url.pathname) ||
+      /^\/artist\/[^/]+\/[^/]+-\d+\/?$/.test(url.pathname),
+    nonEventMessage: "Use an EVENTIM event link, not a home, artist, venue, or search page.",
+  },
+  {
+    id: "see_tickets",
+    label: "See Tickets",
+    hosts: [
+      "seetickets.com",
+      "www.seetickets.com",
+      "seetickets.us",
+      "www.seetickets.us",
+      "seetickets.fr",
+      "www.seetickets.fr",
+      "seetickets.nl",
+      "www.seetickets.nl",
+    ],
+    subdomains: false,
+    eventMatch: (url) => /^\/(?:(?:fr|nl)\/)?event\/(?:[^/]+\/)*[^/]+\/\d+\/?$/.test(url.pathname),
+    nonEventMessage: "Use a See Tickets event link, not a home, artist, venue, or search page.",
+  },
   {
     id: "shotgun",
     label: "Shotgun",
@@ -155,8 +201,36 @@ export function manualFallback(url: URL): ManualFallback {
   if (provider === "ticketsource") {
     clean.hostname = clean.hostname.replace(/\.ticketsource\.(?:us|eu)$/i, ".ticketsource.com").replace(/^ticketsource\.(?:us|eu)$/i, "ticketsource.com");
   }
+  if (provider === "see_tickets") {
+    const lowerHost = clean.hostname.toLowerCase();
+    if (lowerHost === "seetickets.us" || lowerHost === "www.seetickets.us") {
+      clean.hostname = "www.eventim.us";
+    } else if (lowerHost === "seetickets.fr" || lowerHost === "www.seetickets.fr") {
+      clean.hostname = "www.seetickets.com";
+      if (!/^\/fr(?:\/|$)/.test(clean.pathname)) clean.pathname = `/fr${clean.pathname.startsWith("/") ? "" : "/"}${clean.pathname}`;
+    } else if (lowerHost === "seetickets.nl" || lowerHost === "www.seetickets.nl") {
+      clean.hostname = "www.seetickets.com";
+      if (!/^\/nl(?:\/|$)/.test(clean.pathname)) clean.pathname = `/nl${clean.pathname.startsWith("/") ? "" : "/"}${clean.pathname}`;
+    }
+  }
   let slug = "";
   if (provider === "axs") slug = url.pathname.match(/\/events\/\d+\/([^/]+)/)?.[1] ?? "";
+  if (provider === "seatgeek") {
+    slug =
+      url.pathname.match(/^\/([^/]+?)(?:-tickets)?\/[^/]+-\d{4}-\d{2}-\d{2}/)?.[1] ??
+      url.pathname.match(/^\/events\/([^/]+)\/\d+/)?.[1] ??
+      "";
+  }
+  if (provider === "eventim") {
+    slug =
+      url.pathname.match(/^\/event\/([^/]+?)(?:-\d+)?\/?$/)?.[1] ??
+      url.pathname.match(/^\/event\/([^/]+)\/\d+\/?$/)?.[1] ??
+      url.pathname.match(/^\/artist\/[^/]+\/([^/]+?)(?:-\d+)?\/?$/)?.[1] ??
+      "";
+  }
+  if (provider === "see_tickets") {
+    slug = url.pathname.match(/^\/(?:(?:fr|nl)\/)?event\/([^/]+)\//)?.[1] ?? "";
+  }
   if (provider === "stubhub_na") {
     slug =
       url.pathname.match(/^\/([^/]+)\/event\/\d+/)?.[1] ??
@@ -209,7 +283,7 @@ export function isAccessChallenge(status: number, headers: Headers, text = ""): 
     /challenge|captcha/i.test(headers.get("x-amzn-waf-action") ?? "")
   ) return true;
   const page = text.slice(0, 100_000);
-  return /<title[^>]*>\s*(?:Vercel Security Checkpoint|Just a moment\.\.\.|Attention Required!(?:\s*\|\s*Cloudflare)?|Access Denied|Verification Required|Human [Vv]erification)\s*<\/title>/i.test(page)
+  return /<title[^>]*>\s*(?:Vercel Security Checkpoint|Just a moment\.\.\.|Attention Required!(?:\s*\|\s*Cloudflare)?|Access Denied|Verification Required|Human [Vv]erification|Unusual Traffic Detected)\s*<\/title>/i.test(page)
     || /(?:captcha-delivery\.com|geo\.captcha-delivery\.com|challenges\.cloudflare\.com|awswaf\.com\/|static\.arkoselabs\.com)/i.test(page)
     || /(?:Checking your browser before accessing|Enable JavaScript and cookies to continue|id=["'](?:challenge-form|cf-challenge-running)["']|class=["'][^"']*cf-browser-verification|_cf_chl_opt)/i.test(page)
     || ((status === 403 || status === 429) && /(?:unusual traffic|sorry, you have been blocked|akamai.*(?:access denied|reference #))/i.test(page));
