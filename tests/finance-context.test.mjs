@@ -30,20 +30,21 @@ test("finance grants are explicit strings from one matrix, and the offline verif
   assert.ok(CAPABILITY_MATRIX.finance);
 });
 
-test("grants per role and scope: captain reads and exports, member only reads, stub owner and guest hold none, staff hold the platform scope", () => {
+test("grants per role and scope: captain reads and exports, unverified member/viewer hold none, stub owner and guest hold none, staff commands require step-up", () => {
   assert.deepEqual(financeCapsFor("account", "captain", { kind: "event" }, false), ["finance.read", "finance.export"]);
-  assert.deepEqual(financeCapsFor("account", "member", { kind: "event" }, false), ["finance.read"]);
-  assert.deepEqual(financeCapsFor("account", "viewer", { kind: "event" }, false), ["finance.read"]);
+  assert.deepEqual(financeCapsFor("account", "member", { kind: "event" }, false), []);
+  assert.deepEqual(financeCapsFor("account", "viewer", { kind: "event" }, false), []);
   assert.deepEqual(financeCapsFor("account", "owner", { kind: "stub" }, false), []);
   assert.deepEqual(financeCapsFor("guest", "owner", { kind: "stub" }, false), []);
   assert.deepEqual(financeCapsFor("anonymous", "none", undefined, true), []);
   assert.deepEqual(financeCapsFor("account", "owner", undefined, false), []); // an ordinary account has no platform scope
-  assert.deepEqual(financeCapsFor("account", "staff", undefined, true), [...FINANCE_CAPS]);
+  assert.deepEqual(financeCapsFor("account", "staff", undefined, true), ["finance.read", "finance.export"]);
+  assert.deepEqual(financeCapsFor("account", "staff", undefined, true, { staffStepUp: true }), [...FINANCE_CAPS]);
   // staff get nothing extra on a project: scope is the context's project, never wider
-  assert.deepEqual(financeCapsFor("account", "none", { kind: "event" }, true), []);
-  // commands are held by staff in the platform scope only
+  assert.deepEqual(financeCapsFor("account", "none", { kind: "event" }, true, { staffStepUp: true }), []);
+  // commands are held by staff with verified step-up in the platform scope only
   for (const [actor, role, project] of [["account", "captain", { kind: "event" }], ["account", "owner", { kind: "stub" }], ["account", "member", { kind: "event" }]]) {
-    assert.ok(!financeCapsFor(actor, role, project, false).some((c) => c.startsWith("finance.command.")), `${role} must hold no command`);
+    assert.ok(!financeCapsFor(actor, role, project, false, { staffStepUp: true }).some((c) => c.startsWith("finance.command.")), `${role} must hold no command`);
   }
 });
 
@@ -316,6 +317,11 @@ test("every other verdict agrees too: forged, expired, unsupported_version, wron
     ["stale revision", good, { state: { membershipRevision: 4, sessionLive: true, projectMember: true } }, "stale"],
     ["current", good, { state: { membershipRevision: 3, sessionLive: true, projectMember: true } }, null],
     ["audience is checked before revocation", good, { audience: "another-host", state: { sessionLive: false } }, "wrong_audience"],
+    ["future issuedAt is refused as unknown", sign(v2Base({ issuedAt: new Date(NOW + 1000).toISOString(), expiresAt: new Date(NOW + 5 * 60_000).toISOString() })), {}, "unknown"],
+    ["excess TTL (> 5m) is refused as unknown", sign(v2Base({ issuedAt: new Date(NOW).toISOString(), expiresAt: new Date(NOW + 5 * 60_000 + 1).toISOString() })), {}, "unknown"],
+    ["inverted TTL (expiresAt <= issuedAt) is refused as unknown", sign(v2Base({ issuedAt: new Date(NOW).toISOString(), expiresAt: new Date(NOW).toISOString() })), {}, "unknown"],
+    ["/1 future issuedAt is refused as unknown", sign({ ...v1Base(), issuedAt: new Date(NOW + 1000).toISOString(), expiresAt: new Date(NOW + 5 * 60_000).toISOString() }), { audience: undefined }, "unknown"],
+    ["/1 excess TTL (> 5m) is refused as unknown", sign({ ...v1Base(), issuedAt: new Date(NOW).toISOString(), expiresAt: new Date(NOW + 5 * 60_000 + 1).toISOString() }), { audience: undefined }, "unknown"],
   ];
   for (const [name, token, opts, reason] of cases) {
     const [server, offline] = both(token, opts);

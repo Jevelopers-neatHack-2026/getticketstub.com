@@ -76,7 +76,8 @@ function client(label) {
     if (!r.json?.devLink) throw new Error(`${label}: no devLink (${r.status} ${r.text.slice(0, 100)})`);
     return api("POST", "/api/auth/confirm", { token: new URL(r.json.devLink).searchParams.get("token") });
   };
-  return { api, signIn, label };
+  const raw = (path) => fetch(BASE + path, { headers: jar.size ? { cookie: [...jar].map(([k, v]) => `${k}=${v}`).join("; ") } : undefined, signal: AbortSignal.timeout(20000) });
+  return { api, signIn, raw, label };
 }
 
 /** A consumer request: no cookie, no Origin, signed over method, path and the exact body text. */
@@ -217,7 +218,7 @@ async function main() {
   const SB = await fresh(B);
   check("setup: A's stub is on the wall and approved for print.compose", S.ap.status === 200 && S.approval?.purpose === "print.compose");
   const artName = /^\/api\/files\/([a-f0-9]{64}\.png)$/.exec(S.stub.versions[0].art.src)?.[1];
-  const bytes = Buffer.from(await (await fetch(`${BASE}/api/files/${artName}`)).arrayBuffer());
+  const bytes = Buffer.from(await (await A.raw(`/api/files/${artName}`)).arrayBuffer());
   const artHash = sha(bytes);
   const body = (s, over = {}) => ({
     stubId: s.id,

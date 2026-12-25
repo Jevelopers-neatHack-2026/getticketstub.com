@@ -1,5 +1,6 @@
 import { getRequestContext, requireCapability } from "@/server/context";
 import { recordEvent } from "@/server/event-log";
+import { removeStoredFiles } from "@/server/files";
 import { HttpError, checkOrigin, clientIp, isObject, json, limit, readJson, route } from "@/server/http";
 import { getStorage, requireStorage } from "@/server/index";
 
@@ -13,7 +14,11 @@ export const POST = route(async (req: Request) => {
   if (!isObject(body) || typeof body.stubId !== "string") throw new HttpError(400, "bad_request", "Send { stubId }.");
   const ctx = await getRequestContext(req, { kind: "stub", id: body.stubId });
   requireCapability(ctx, "share.revoke"); // a stub that isn't theirs is a 404, exactly as if it did not exist
-  const revoked = await getStorage().revokeShare(ctx.tenant.id, body.stubId);
+  const storage = getStorage();
+  const { revoked, orphanFiles } = storage.revokeShareWithOrphans
+    ? await storage.revokeShareWithOrphans(ctx.tenant.id, body.stubId)
+    : { revoked: await storage.revokeShare(ctx.tenant.id, body.stubId), orphanFiles: [] };
+  if (orphanFiles.length) removeStoredFiles(orphanFiles);
   await recordEvent(req, "share_revoked", { revoked }, { project: body.stubId, ctx });
   return json({ ok: true, revoked });
 });

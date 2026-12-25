@@ -9,7 +9,10 @@ import type { Stub } from "@/customer/studio/types";
 import { artUnavailable, retainArt } from "@/customer/studio/versions/retention";
 import { EVENT_RETENTION_MS, EVENT_SCHEMA, type StoredEvent, type TicketstubEvent } from "./events";
 import { migrate } from "./migrations";
+import { publicStub } from "./project";
 import type { Account, AccountState, ApprovalRow, ArtQuota, ArtQuotaResult, ClaimResult, ClaimView, GiftView, LoginLinkRecord, NewApproval, NewClaim, NewOrderAuth, OrderAuthRow, OrderAuthSnapshot, OrderClaimOutcome, OrderClaimRow, Storage, UpsertWalletPassInput, WallState, WalletHandoffResult, WalletPassRow, WalletProvider } from "./storage";
+
+const STORED_FILE_NAME = /^[a-f0-9]{64}\.(png|jpg|webp)$/;
 
 type Row = Record<string, unknown>;
 
@@ -186,34 +189,41 @@ export class SqliteStorage implements Storage {
     this.run("DELETE FROM sessions WHERE token_hash = ?", tokenHash);
   }
 
-  async getSessionState(tokenHash: string, now: number): Promise<{ account: AccountState; sessionRef: string } | null> {
+  async getSessionState(tokenHash: string, now: number): Promise<{ account: AccountState; sessionRef: string; createdAt: number } | null> {
     const r = this.get(
-      "SELECT s.token_hash, a.id, a.email, a.membership_revision, a.is_staff FROM sessions s JOIN accounts a ON a.id = s.account_id WHERE s.token_hash = ? AND s.expires_at > ?",
+      "SELECT s.token_hash, s.created_at, a.id, a.email, a.membership_revision, a.is_staff FROM sessions s JOIN accounts a ON a.id = s.account_id WHERE s.token_hash = ? AND s.expires_at > ?",
       tokenHash, now,
     );
     if (!r || !safeEqual(r.token_hash as string, tokenHash)) return null;
     return {
       account: { id: r.id as string, email: r.email as string, membershipRevision: Number(r.membership_revision), isStaff: Number(r.is_staff) === 1 },
       sessionRef: (r.token_hash as string).slice(0, 24),
+      createdAt: Number(r.created_at),
     };
   }
 
-  readCreativeDispatchState(tokenHash: string, stubId: string, now: number): { account: AccountState; sessionRef: string; ownsStub: boolean } | null {
+  readCreativeDispatchState(tokenHash: string, stubId: string, now: number): { account: AccountState; sessionRef: string; createdAt: number; ownsStub: boolean } | null {
     // DatabaseSync.isTransaction is present on the pinned Node22 runtime;
     // @types/node20 cannot express it. Missing support fails closed.
     if ((this.db as DatabaseSync & { readonly isTransaction?: boolean }).isTransaction !== false || !Number.isFinite(now)) return null;
-    const r = this.get(`SELECT s.token_hash, a.id, a.email, a.membership_revision, a.is_staff,
+    const r = this.get(`SELECT s.token_hash, s.created_at, a.id, a.email, a.membership_revision, a.is_staff,
       ${stubOwnership("a.id")} AS owns_stub
       FROM sessions s JOIN accounts a ON a.id = s.account_id WHERE s.token_hash = ? AND s.expires_at > ?`,
       stubId, stubId, tokenHash, now);
     if (!r || !safeEqual(r.token_hash as string, tokenHash)) return null;
     return { account: { id: r.id as string, email: r.email as string, membershipRevision: Number(r.membership_revision), isStaff: Number(r.is_staff) === 1 },
-      sessionRef: (r.token_hash as string).slice(0, 24), ownsStub: Number(r.owns_stub) === 1 };
+      sessionRef: (r.token_hash as string).slice(0, 24), createdAt: Number(r.created_at), ownsStub: Number(r.owns_stub) === 1 };
   }
 
   async isSessionLive(sessionRef: string, now: number): Promise<boolean> {
     if (!/^[a-f0-9]{24}$/.test(sessionRef)) return false;
     return !!this.get("SELECT 1 AS x FROM sessions WHERE substr(token_hash, 1, 24) = ? AND expires_at > ? LIMIT 1", sessionRef, now);
+  }
+
+  async getSessionCreatedAt(sessionRef: string, now: number): Promise<number | null> {
+    if (!/^[a-f0-9]{24}$/.test(sessionRef)) return null;
+    const r = this.get("SELECT created_at FROM sessions WHERE substr(token_hash, 1, 24) = ? AND expires_at > ? LIMIT 1", sessionRef, now);
+    return r ? Number(r.created_at) : null;
   }
 
   async getAccountState(accountId: string): Promise<AccountState | null> {
@@ -384,11 +394,64 @@ export class SqliteStorage implements Storage {
   }
 
   async revokeShare(ownerKey: string, stubId: string): Promise<boolean> {
+    return (await this.revokeShareWithOrphans(ownerKey, stubId)).revoked;
+  }
+
+  async revokeShareWithOrphans(ownerKey: string, stubId: string): Promise<{ revoked: boolean; orphanFiles: string[] }> {
     return this.tx(() => {
+      const fileRe = /\/api\/files\/([a-f0-9]{64}\.(?:png|jpg|webp))/g;
+      const candidates = new Set<string>();
+      const existing = this.get("SELECT data FROM shares WHERE owner_key = ? AND stub_id = ?", ownerKey, stubId);
+      if (existing) {
+        for (const m of String(existing.data).matchAll(fileRe)) candidates.add(m[1]);
+      }
       // A gift unwraps a share; with the share gone its message goes too.
       this.run("DELETE FROM gifts WHERE owner_key = ? AND stub_id = ?", ownerKey, stubId);
-      return Number(this.run("DELETE FROM shares WHERE owner_key = ? AND stub_id = ?", ownerKey, stubId).changes) > 0;
+      const revoked = Number(this.run("DELETE FROM shares WHERE owner_key = ? AND stub_id = ?", ownerKey, stubId).changes) > 0;
+      if (!revoked || candidates.size === 0) return { revoked, orphanFiles: [] };
+      const orphanFiles = [...candidates].filter((name) => {
+        const like = `%/api/files/${name}%`;
+        return !this.get("SELECT 1 AS x FROM wall_stubs WHERE deleted = 0 AND data LIKE ? LIMIT 1", like) &&
+          !this.get("SELECT 1 AS x FROM shares WHERE data LIKE ? LIMIT 1", like) &&
+          !this.get("SELECT 1 AS x FROM organizer_events WHERE stub LIKE ? LIMIT 1", like);
+      });
+      return { revoked, orphanFiles };
     });
+  }
+
+  async canReadFile(name: string, actorTenantId: string | null): Promise<boolean> {
+    if (!STORED_FILE_NAME.test(name)) return false;
+    const ref = `/api/files/${name}`;
+    const like = `%${ref}%`;
+    if (actorTenantId !== null) {
+      if (this.get("SELECT 1 AS x FROM shares WHERE owner_key = ? AND data LIKE ? LIMIT 1", actorTenantId, like)) return true;
+      if (this.get("SELECT 1 AS x FROM wall_stubs WHERE account_id = ? AND deleted = 0 AND data LIKE ? LIMIT 1", actorTenantId, like)) return true;
+      if (this.get("SELECT 1 AS x FROM organizer_events WHERE account_id = ? AND stub LIKE ? LIMIT 1", actorTenantId, like)) return true;
+      if (this.get("SELECT 1 AS x FROM claims c JOIN organizer_events e ON e.id = c.event_id WHERE c.claimed_by = ? AND e.stub LIKE ? LIMIT 1", actorTenantId, like)) return true;
+    }
+    for (const r of this.all("SELECT data FROM shares WHERE data LIKE ? LIMIT 20", like)) {
+      try {
+        if (JSON.stringify(publicStub(JSON.parse(r.data as string) as Stub)).includes(ref)) return true;
+      } catch { /* ignore malformed row */ }
+    }
+    for (const r of this.all(
+      "SELECT w.data FROM wall_stubs w JOIN accounts a ON a.id = w.account_id WHERE a.wall_public = 1 AND w.deleted = 0 AND w.data LIKE ? LIMIT 20",
+      like,
+    )) {
+      try {
+        const s = JSON.parse(r.data as string) as Stub;
+        if (s.torn === true && JSON.stringify(publicStub(s)).includes(ref)) return true;
+      } catch { /* ignore malformed row */ }
+    }
+    for (const r of this.all(
+      "SELECT e.stub FROM organizer_events e WHERE e.stub LIKE ? AND EXISTS (SELECT 1 FROM claims c WHERE c.event_id = e.id) LIMIT 20",
+      like,
+    )) {
+      try {
+        if (JSON.stringify(publicStub(JSON.parse(r.stub as string) as Stub)).includes(ref)) return true;
+      } catch { /* ignore malformed row */ }
+    }
+    return false;
   }
 
   async adoptShares(fromKey: string, toKey: string): Promise<number> {

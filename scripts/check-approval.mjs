@@ -60,7 +60,8 @@ function client(label) {
     if (!r.json?.devLink) throw new Error(`${label}: no devLink (${r.status} ${r.text.slice(0, 100)})`);
     return api("POST", "/api/auth/confirm", { token: new URL(r.json.devLink).searchParams.get("token") });
   };
-  return { api, signIn, label };
+  const raw = (path) => fetch(BASE + path, { headers: jar.size ? { cookie: [...jar].map(([k, v]) => `${k}=${v}`).join("; ") } : undefined, signal: AbortSignal.timeout(20000) });
+  return { api, signIn, raw, label };
 }
 
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
@@ -180,7 +181,7 @@ async function main() {
   await sync(B, [stub(SB, "B's stub", t)]);
   const artName = /^\/api\/files\/([a-f0-9]{64}\.png)$/.exec(stubA.versions[0].art.src)?.[1];
   check("setup: the synced art became a stored file", !!artName, stubA.versions[0].art.src);
-  const bytes = Buffer.from(await (await fetch(`${BASE}/api/files/${artName}`)).arrayBuffer());
+  const bytes = Buffer.from(await (await A.raw(`/api/files/${artName}`)).arrayBuffer());
   const artHash = sha(bytes);
   check("setup: the consumer can hash the stored bytes itself (the file name is the SHA-256)", artName.startsWith(artHash));
 
@@ -318,7 +319,7 @@ async function main() {
   const revoked = await verify(re.json.token, want({ content: full(re.json.approval.binding) }));
   check("revoke: the verifier now says revoked, 403", reasonOf(revoked) === "revoked" && revoked.status === 403);
   check("revoke: the list keeps the record, with status revoked and a revokedAt", (await list(A, S1)).json.approvals.some((a) => a.approval.id === re.json.approval.id && a.status === "revoked" && typeof a.revokedAt === "string"));
-  const afterRevoke = await fetch(`${BASE}/api/files/${artName}`);
+  const afterRevoke = await A.raw(`/api/files/${artName}`);
   check("revoke: the stored art bytes are kept and still hash to the bound artHash", afterRevoke.status === 200 && sha(Buffer.from(await afterRevoke.arrayBuffer())) === re.json.approval.binding.artHash);
   const reissue = await approve(A, S1);
   check("revoke: approving the same content again after a revoke is a new approval (the revoked one is not resurrected)", reissue.status === 200 && reissue.json.created === true && reissue.json.approval.id !== re.json.approval.id);

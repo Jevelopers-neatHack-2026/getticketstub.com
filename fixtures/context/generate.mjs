@@ -101,10 +101,10 @@ function add2(name, description, token, expect, state, { verifyAt = NOW, audienc
 }
 
 /** A /2 context. `raw` is the unprefixed account id or guest id; the /2 ids are derived exactly as the server derives them. */
-function ctx2({ kind = "account", raw, project, role, staff = false, revision = 1, environment = "development", economicMode = "sandbox", evidenceMode = "fixture", audience = AUDIENCE }) {
+function ctx2({ kind = "account", raw, project, role, staff = false, staffStepUp = false, revision = 1, environment = "development", economicMode = "sandbox", evidenceMode = "fixture", audience = AUDIENCE }) {
   const actor = kind === "anonymous" ? { kind } : { kind, id: raw };
   const tenant = kind === "account" ? raw : kind === "guest" ? `guest:${raw}` : "anonymous";
-  return toContextV2(ctx({ actor, tenant, project, role, staff, revision }), { staff, environment, economicMode, evidenceMode, audience });
+  return toContextV2(ctx({ actor, tenant, project, role, staff, revision }), { staff, staffStepUp, environment, economicMode, evidenceMode, audience });
 }
 const FIN = { read: "finance.read", export: "finance.export" };
 const COMMANDS = ["budget_change", "expense_adjust", "reservation", "reconcile", "recovery"].map((n) => `finance.command.${n}`);
@@ -123,10 +123,10 @@ const stubOwner = ctx2({ raw: "acc_FIXTURE_owner1", project: { kind: "stub", id:
 add2("finance-read-denied", "The owner of a stub has no finance grants at all: a stub is a personal product with no finance surface. role owner confers nothing.", signContext(stubOwner, FIXTURE_KEY, SID2), ok2(stubOwner, { grants: grants([], [FIN.read, FIN.export, ...COMMANDS]) }), live2(3));
 
 const member = ctx2({ raw: "acc_FIXTURE_member1", project: evt, role: "member", revision: 1 });
-add2("finance-export-denied", "A member of an event (modelled, never issued yet) may read finance summaries but not export them.", signContext(member, FIXTURE_KEY, "fx0000000000000000000011"), ok2(member, { grants: grants([FIN.read], [FIN.export, ...COMMANDS]) }), live2(1));
+add2("finance-export-denied", "An unverified member role holds no project/finance grants until live membership verification exists.", signContext(member, FIXTURE_KEY, "fx0000000000000000000011"), ok2(member, { grants: grants([], [FIN.read, FIN.export, ...COMMANDS]) }), live2(1));
 
-const staffPlatform = ctx2({ raw: "acc_FIXTURE_staff1", role: "staff", staff: true, revision: 1 });
-add2("finance-command-allowed", "Staff, in the platform scope (no project), hold read, export and every finance.command.*. Staff get nothing on a project they do not own.", signContext(staffPlatform, FIXTURE_KEY, "fx0000000000000000000012"), ok2(staffPlatform, { grants: grants([FIN.read, FIN.export, ...COMMANDS], []) }), live2(1));
+const staffPlatform = ctx2({ raw: "acc_FIXTURE_staff1", role: "staff", staff: true, staffStepUp: true, revision: 1 });
+add2("finance-command-allowed", "Staff, in the platform scope (no project) with verified step-up, hold read, export and every finance.command.*. Staff get nothing on a project they do not own.", signContext(staffPlatform, FIXTURE_KEY, "fx0000000000000000000012"), ok2(staffPlatform, { grants: grants([FIN.read, FIN.export, ...COMMANDS], []) }), live2(1));
 
 const guest2 = ctx2({ kind: "guest", raw: "fxguest0000000001", role: "none", revision: 0 });
 add2("finance-guest-denied", "A guest device holds no finance grant, ever. A verifier also refuses a guest token that carries one.", signContext(guest2, FIXTURE_KEY, null), ok2(guest2, { grants: grants([], [FIN.read, FIN.export, ...COMMANDS]) }));
@@ -139,7 +139,7 @@ add2("injective-account", `Raw id ${same} as an account: actor and tenant are ac
 add2("injective-guest", `The same raw id ${same} as a guest: actor and tenant are guest:${same}. Never equal to the account's.`, signContext(asGuest, FIXTURE_KEY, null), ok2(asGuest, { grants: grants([], [FIN.read]) }));
 
 // Mode mapping: three independent axes. financeAdapter is the PROPOSED versioned cost-intelligence TrustedScope adapter result (verify.mjs toFinanceScope): the five-field scope, plus evidenceMode beside it.
-const staffModes = (environment, economicMode, evidenceMode) => ctx2({ raw: "acc_FIXTURE_staff1", role: "staff", staff: true, revision: 1, environment, economicMode, evidenceMode });
+const staffModes = (environment, economicMode, evidenceMode) => ctx2({ raw: "acc_FIXTURE_staff1", role: "staff", staff: true, staffStepUp: true, revision: 1, environment, economicMode, evidenceMode });
 const adapter = (c, environment, billingMode, evidenceMode) => ({ ok: true, schema: FINANCE_SCOPE_ADAPTER, scope: { tenantId: c.tenant.id, projectId: "platform", environment, billingMode, actorId: c.actor.id }, evidenceMode });
 const sandbox = staffModes("development", "sandbox", "synthetic");
 add2("economic-sandbox", "development / sandbox / synthetic: provider sandboxes, no real money. Finance billingMode sandbox.", signContext(sandbox, FIXTURE_KEY, "fx0000000000000000000012"), ok2(sandbox, { financeAdapter: adapter(sandbox, "development", "sandbox", "sandbox") }), live2(1));
