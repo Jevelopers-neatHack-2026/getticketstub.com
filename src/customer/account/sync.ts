@@ -3,43 +3,119 @@
 // signed-out mode; signed in, every change goes up (debounced) and the merged wall comes back down.
 // Failed requests do not write a local result. A remote acknowledgement and local persistence are distinct outcomes;
 // neither localStorage reads nor multi-key writes establish a cross-tab transaction.
-import { WALL_CHANGED, readDeleted, readWall, readableWall, recoverWallMutation, saveDeleted, writeWall } from "@/customer/studio/store";
+import {
+  WALL_CHANGED,
+  commitWallSync,
+  readWall,
+  readWallSyncSnapshot,
+  readableWall,
+  recoverWallMutation,
+  withCrossTabWallLock,
+  type WallMeta,
+} from "@/customer/studio/store";
 import type { Stub } from "@/customer/studio/types";
-import { retainArt } from "@/customer/studio/versions/retention";
-import { api } from "./api";
+import { mergePeerStub } from "@/customer/studio/wall-merge";
+import { api, SyncConflictError, type SyncReply } from "./api";
 import { isSavingOff } from "./saving";
 import { errorCode, flow } from "@/customer/flows/events";
 
 export const WALL_SYNC_RESULT = "ticketstub:wall-sync-result";
 export const WALL_SYNCED = "ticketstub:wall-synced";
 const DEBOUNCE_MS = 1500;
+const MAX_CAS_RETRIES = 3;
 
 const at = (s: Stub) => s.updatedAt ?? 0;
 
+export interface FoldWallOptions {
+  /** Locally queued tombstones that have not yet been acknowledged by the server. */
+  localDeleted?: string[];
+  /** Per-stub incarnation counters on this device. */
+  localIncarnations?: Record<string, number>;
+  /** Per-stub incarnation counters reported by the server. */
+  remoteIncarnations?: Record<string, number>;
+}
+
+function shouldKeepOverTombstone(
+  id: string,
+  localStub: Stub,
+  sentAt: number,
+  localInc?: Record<string, number>,
+  remoteInc?: Record<string, number>,
+): boolean {
+  const lInc = localInc?.[id];
+  const rInc = remoteInc?.[id];
+  if (lInc !== undefined && rInc !== undefined) return lInc > rInc;
+  return at(localStub) >= sentAt;
+}
+
 /** Fold the server's merged wall into whatever is on the device now (which may have moved on during the request). */
-export function foldWall(current: Stub[], remote: Stub[], deleted: string[], sentAt: number): Stub[] {
+export function foldWall(
+  current: Stub[],
+  remote: Stub[],
+  deleted: string[],
+  sentAt: number,
+  opts?: FoldWallOptions,
+): Stub[] {
   const byId = new Map(current.map((s) => [s.id, s]));
-  const gone = new Set(deleted);
+  const goneRemote = new Set(deleted);
+  const goneLocal = new Set(opts?.localDeleted ?? []);
+  const localInc = opts?.localIncarnations;
+  const remoteInc = opts?.remoteIncarnations;
   const out: Stub[] = [];
   const seen = new Set<string>();
   for (const s of remote) {
     seen.add(s.id);
     const mine = byId.get(s.id);
-    if (!mine) out.push(s);
-    // photos stay on the device: the server keeps none, so its copy never wipes ours
-    // a version whose picture one side let go of takes it from the other, when that still has it
-    else out.push(at(mine) > at(s) ? retainArt(mine, s) : retainArt({ ...s, photos: mine.photos?.length ? mine.photos : s.photos }, mine));
+    if (!mine) {
+      if (goneLocal.has(s.id)) {
+        const lInc = localInc?.[s.id];
+        const rInc = remoteInc?.[s.id];
+        // Never resurrect a locally deleted stub unless the server carries a strictly newer incarnation.
+        if (lInc === undefined || rInc === undefined || rInc <= lInc) continue;
+      }
+      out.push(s);
+      continue;
+    }
+    if (goneRemote.has(s.id) && !shouldKeepOverTombstone(s.id, mine, sentAt, localInc, remoteInc)) {
+      continue;
+    }
+    out.push(
+      mergePeerStub(mine, s, {
+        mineIncarnation: localInc?.[s.id],
+        peerIncarnation: remoteInc?.[s.id],
+        preferMineOnTie: false,
+        keepMinePhotos: true,
+      }),
+    );
   }
   for (const s of current) {
     if (seen.has(s.id)) continue;
-    // Made on this device while the request was in flight (or just re-made after a delete): keep it.
-    if (!gone.has(s.id) || at(s) >= sentAt) out.push(s);
+    // Keep local stubs unless the server tombstoned this incarnation.
+    if (!goneRemote.has(s.id) || shouldKeepOverTombstone(s.id, s, sentAt, localInc, remoteInc)) {
+      out.push(s);
+    }
   }
   // This device's order wins; stubs that came down from the account go in front, newest first.
   const order = new Map(current.map((s, i) => [s.id, i]));
   const known = out.filter((s) => order.has(s.id)).sort((a, b) => order.get(a.id)! - order.get(b.id)!);
   const fresh = out.filter((s) => !order.has(s.id)).sort((a, b) => at(b) - at(a));
   return [...fresh, ...known];
+}
+
+function mergeIncarnations(
+  local: Record<string, number>,
+  remote?: Record<string, number>,
+): Record<string, number> {
+  if (!remote) return { ...local };
+  const merged: Record<string, number> = { ...local };
+  for (const [id, inc] of Object.entries(remote)) {
+    merged[id] = Math.max(merged[id] ?? 0, inc);
+  }
+  return merged;
+}
+
+function validReply(reply: SyncReply): boolean {
+  return readableWall(reply.stubs) && Array.isArray(reply.deleted) && reply.deleted.every((id) => typeof id === "string");
 }
 
 export interface SyncResult {
@@ -69,46 +145,106 @@ export function syncNow(): Promise<SyncResult> {
     again = true;
     return running;
   }
-  running = (async (): Promise<SyncResult> => {
+  running = withCrossTabWallLock(async (): Promise<SyncResult> => {
     const sentAt = Date.now();
     const recovered = recoverWallMutation();
-    const initial = readWall();
-    const tombstones = readDeleted();
-    const local = initial.status === "known" ? initial.stubs : [];
+    const initial = readWallSyncSnapshot();
+    const initialCount = initial.status === "known" ? initial.stubs.length : 0;
     let remoteAcknowledged = false;
     const failLocal = (readFailed: boolean, count: number): SyncResult => {
       flow("server_save", { kind: "sync", result: "failed", error_code: "unavailable" });
       lastSynced = false;
-      return { ok: false, count, ...(remoteAcknowledged ? { remoteAcknowledged: true } : {}), ...(readFailed ? { localReadFailed: true } : { localPersistenceFailed: true }) };
+      return {
+        ok: false,
+        count,
+        ...(remoteAcknowledged ? { remoteAcknowledged: true } : {}),
+        ...(readFailed ? { localReadFailed: true } : { localPersistenceFailed: true }),
+      };
     };
-    if (!recovered || initial.status !== "known" || tombstones.status !== "known") return failLocal(true, local.length);
-    const deleted = tombstones.ids;
+    if (!recovered || initial.status !== "known") return failLocal(true, initialCount);
+
+    let sendStubs = initial.stubs;
+    let sendDeleted = initial.deleted;
+    let expectedRevision = initial.meta.serverRevision;
+    let sendIncarnations = initial.meta.incarnations;
+
     try {
-      const reply = await api.sync(local, deleted);
-      if (!readableWall(reply.stubs) || !Array.isArray(reply.deleted) || !reply.deleted.every(id => typeof id === "string")) throw new Error("unreadable sync reply");
+      let reply: SyncReply | null = null;
+      for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt++) {
+        try {
+          reply = await api.sync(sendStubs, sendDeleted, { expectedRevision, incarnations: sendIncarnations });
+          break;
+        } catch (e) {
+          if (!(e instanceof SyncConflictError) || attempt === MAX_CAS_RETRIES - 1 || !validReply(e.current)) {
+            throw e;
+          }
+          // Server CAS rejected a stale expectedRevision: re-read fresh local state, fold with server's current state, and retry.
+          const fresh = readWallSyncSnapshot();
+          if (fresh.status !== "known") return failLocal(true, sendStubs.length);
+          sendStubs = foldWall(fresh.stubs, e.current.stubs, e.current.deleted, sentAt, {
+            localDeleted: fresh.deleted,
+            localIncarnations: fresh.meta.incarnations,
+            remoteIncarnations: e.current.incarnations,
+          });
+          sendDeleted = fresh.deleted;
+          expectedRevision = e.current.revision;
+          sendIncarnations = mergeIncarnations(fresh.meta.incarnations, e.current.incarnations);
+        }
+      }
+      if (!reply || !validReply(reply)) throw new Error("unreadable sync reply");
       remoteAcknowledged = true;
       // Server custody is distinct from local persistence. A local failure does not roll this acknowledgement back.
-      for (const s of local) onServer.add(s.id);
+      for (const s of sendStubs) onServer.add(s.id);
       for (const s of reply.stubs) onServer.add(s.id);
       for (const id of reply.deleted) onServer.delete(id);
-      const current = readWall();
-      const queued = readDeleted();
-      if (current.status !== "known" || queued.status !== "known") return failLocal(true, local.length);
-      const merged = foldWall(current.stubs, reply.stubs, reply.deleted, sentAt);
-      if (!writeWall(merged)) return failLocal(false, current.stubs.length);
-      // Only this acknowledged request's deletion snapshot is cleared, after the wall is safely handled.
-      const sent = new Set(deleted);
-      if (!saveDeleted(queued.ids.filter(id => !sent.has(id)))) return failLocal(false, merged.length);
-      window.dispatchEvent(new CustomEvent(WALL_SYNCED, { detail: { count: merged.length } }));
+
+      const sentSet = new Set(sendDeleted);
+      let committed = false;
+      let mergedCount = 0;
+      let sawLocalMutation = false;
+      for (let localAttempt = 0; localAttempt < 2; localAttempt++) {
+        const current = readWallSyncSnapshot();
+        if (current.status !== "known") return failLocal(true, sendStubs.length);
+        if (current.meta.localRevision !== initial.meta.localRevision) sawLocalMutation = true;
+
+        const merged = foldWall(current.stubs, reply.stubs, reply.deleted, sentAt, {
+          localDeleted: current.deleted,
+          localIncarnations: current.meta.incarnations,
+          remoteIncarnations: reply.incarnations,
+        });
+        const remainingDeleted = current.deleted.filter((id) => !sentSet.has(id));
+        const nextMeta: WallMeta = {
+          localRevision: current.meta.localRevision,
+          ...(reply.revision !== undefined
+            ? { serverRevision: reply.revision }
+            : current.meta.serverRevision !== undefined
+              ? { serverRevision: current.meta.serverRevision }
+              : {}),
+          incarnations: mergeIncarnations(current.meta.incarnations, reply.incarnations),
+        };
+        const res = commitWallSync(merged, remainingDeleted, nextMeta, current.raw);
+        if (res.ok) {
+          committed = true;
+          mergedCount = merged.length;
+          break;
+        }
+        if (!res.casMismatch) {
+          return failLocal(false, current.stubs.length);
+        }
+      }
+      if (!committed) return failLocal(false, sendStubs.length);
+      if (sawLocalMutation) again = true;
+
+      window.dispatchEvent(new CustomEvent(WALL_SYNCED, { detail: { count: mergedCount } }));
       if (lastSynced !== true) flow("server_save", { kind: "sync", result: "saved" });
       lastSynced = true;
-      return { ok: true, count: merged.length, remoteAcknowledged: true };
+      return { ok: true, count: mergedCount, remoteAcknowledged: true };
     } catch (e) {
       flow("server_save", { kind: "sync", result: "failed", error_code: errorCode(e) });
       lastSynced = false;
-      return { ok: false, count: local.length, ...(remoteAcknowledged ? { remoteAcknowledged: true } : {}) };
+      return { ok: false, count: sendStubs.length, ...(remoteAcknowledged ? { remoteAcknowledged: true } : {}) };
     }
-  })().then(result => {
+  }).then(result => {
     window.dispatchEvent(new CustomEvent(WALL_SYNC_RESULT, { detail: result }));
     return result;
   }).finally(() => {

@@ -1,0 +1,449 @@
+import assert from "node:assert/strict";
+import { after, beforeEach, test } from "node:test";
+import { registerHooks } from "node:module";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { randomBytes, randomUUID } from "node:crypto";
+import "./analytics-hooks.mjs";
+
+registerHooks({
+  resolve(spec, ctx, next) {
+    if (spec === "server-only") return { url: "data:text/javascript,export{}", shortCircuit: true };
+    if (spec === "next/server") return next("next/server.js", ctx);
+    return next(spec, ctx);
+  },
+});
+
+const dir = mkdtempSync(join(tmpdir(), "ticketstub-wall-cas-"));
+const savedEnv = { ...process.env };
+Object.assign(process.env, {
+  NODE_ENV: "test",
+  TICKETSTUB_RUNTIME_MODE: "demo",
+  TICKETSTUB_DB: join(dir, "app.sqlite"),
+  TICKETSTUB_FILES: join(dir, "files"),
+  CONTEXT_SECRET: "wall-cas-test-key-at-least-32-chars-long",
+});
+
+after(() => {
+  rmSync(dir, { recursive: true, force: true });
+  for (const k of Object.keys(process.env)) {
+    if (!(k in savedEnv)) delete process.env[k];
+  }
+  Object.assign(process.env, savedEnv);
+});
+
+const store = await import("../src/customer/studio/store.ts");
+const sync = await import("../src/customer/account/sync.ts");
+const { mergePeerStub } = await import("../src/customer/studio/wall-merge.ts");
+const { newStub, PALE_HOURS } = await import("../src/customer/studio/fixtures.ts");
+const { getStorage } = await import("../src/server/index.ts");
+const { hashToken } = await import("../src/server/crypto.ts");
+const { POST: POST_WALL_SYNC } = await import("../src/app/api/wall/sync/route.ts");
+
+const storage = getStorage();
+const ORIGIN = "http://127.0.0.1:3000";
+const WALL = store.WALL_STORAGE_KEY;
+const META = store.WALL_META_KEY;
+const DELETED = "ticketstub.wall.deleted.v1";
+
+const makeVersion = (id, seed, parentId = "v0") => ({
+  id,
+  parentId,
+  edition: "researched",
+  art: { kind: "procedural", seed, provenance: "simulated" },
+  createdAt: `2026-10-12T00:00:0${seed}.000Z`,
+});
+
+const makeStub = (id, updatedAt = 100, extras = {}) => {
+  const s = newStub(structuredClone(PALE_HOURS), id);
+  s.createdAt = "2026-10-12T00:00:00.000Z";
+  s.versions = [{ ...s.versions[0], id: "v0", createdAt: s.createdAt }];
+  s.currentVersionId = "v0";
+  s.wallAngle = 0;
+  s.updatedAt = updatedAt;
+  return { ...s, ...extras };
+};
+
+const makeCorrection = (id, value, at) => ({
+  id,
+  factId: "venue",
+  kind: "correct",
+  original: { value: "Old Venue", label: "Old Venue", source: "ticket", provenance: "live", confidence: 0.5 },
+  corrected: { value, label: value },
+  by: "you",
+  at,
+});
+
+async function makeAccountSession() {
+  const now = Date.now();
+  const account = await storage.findOrCreateAccount(`cas-${randomUUID()}@example.com`, now);
+  const rawToken = randomBytes(24).toString("base64url");
+  await storage.createSession(hashToken(rawToken), account.id, now, now + 3600_000);
+  return { account, cookie: `ts_session=${rawToken}` };
+}
+
+function syncReq(body, cookie) {
+  return new Request(`${ORIGIN}/api/wall/sync`, {
+    method: "POST",
+    headers: {
+      origin: ORIGIN,
+      "content-type": "application/json",
+      cookie,
+    },
+    body: JSON.stringify(body),
+  });
+}
+
+function createStorageMap(initial = new Map()) {
+  const bytes = initial;
+  const blocked = new Set();
+  return {
+    bytes,
+    blocked,
+    api: {
+      getItem: (k) => bytes.get(k) ?? null,
+      setItem: (k, v) => {
+        if (blocked.has(k)) throw new DOMException("blocked", "QuotaExceededError");
+        bytes.set(k, String(v));
+      },
+      removeItem: (k) => {
+        bytes.delete(k);
+      },
+    },
+  };
+}
+
+let tabBytes;
+let storageState;
+let syncedEvents;
+
+beforeEach(() => {
+  tabBytes = new Map();
+  storageState = createStorageMap(tabBytes);
+  globalThis.localStorage = storageState.api;
+  globalThis.window = new EventTarget();
+  syncedEvents = [];
+  window.addEventListener(sync.WALL_SYNCED, (ev) => syncedEvents.push(ev.detail));
+});
+
+test("peer-edit merge policy preserves immutable versions and corrections from both sides", () => {
+  const base = makeStub("peer-merge", 100);
+  const peerA = {
+    ...base,
+    updatedAt: 200,
+    material: "card",
+    versions: [...base.versions, makeVersion("v1-a", 1)],
+    currentVersionId: "v1-a",
+    corrections: [makeCorrection("c1", "Hall A", "2026-10-12T00:01:00.000Z")],
+  };
+  const peerB = {
+    ...base,
+    updatedAt: 300,
+    material: "framed",
+    personal: { ...base.personal, note: "Tab B note" },
+    versions: [...base.versions, makeVersion("v2-b", 2)],
+    currentVersionId: "v2-b",
+    corrections: [makeCorrection("c2", "Hall B", "2026-10-12T00:02:00.000Z")],
+    photos: ["data:image/png;base64,localphoto"],
+  };
+
+  const merged = mergePeerStub(peerB, peerA, { mineIncarnation: 1, peerIncarnation: 1, keepMinePhotos: true });
+  assert.equal(merged.material, "framed");
+  assert.equal(merged.personal.note, "Tab B note");
+  assert.equal(merged.currentVersionId, "v2-b");
+  assert.deepEqual(
+    merged.versions.map((v) => v.id),
+    ["v0", "v2-b", "v1-a"],
+  );
+  assert.deepEqual(
+    merged.corrections?.map((c) => c.id),
+    ["c1", "c2"],
+  );
+  assert.deepEqual(merged.photos, ["data:image/png;base64,localphoto"]);
+});
+
+test("server syncWall preserves peer-added versions even when incoming stub has older updatedAt", async () => {
+  const { account } = await makeAccountSession();
+  const base = makeStub("s-peer", 100);
+  const fromA = {
+    ...base,
+    updatedAt: 250,
+    versions: [...base.versions, makeVersion("v-a", 3)],
+    currentVersionId: "v-a",
+  };
+  const fromB = {
+    ...base,
+    updatedAt: 180,
+    versions: [...base.versions, makeVersion("v-b", 4)],
+    currentVersionId: "v-b",
+    corrections: [makeCorrection("c-b", "Arena B", "2026-10-12T00:03:00.000Z")],
+  };
+
+  const r1 = await storage.syncWall(account.id, [fromA], [], 250);
+  assert.equal(r1.revision, 1);
+  const r2 = await storage.syncWall(account.id, [fromB], [], 300);
+  assert.equal(r2.revision, 2);
+  assert.equal(r2.stubs[0].currentVersionId, "v-a");
+  assert.deepEqual(
+    r2.stubs[0].versions.map((v) => v.id),
+    ["v0", "v-a", "v-b"],
+  );
+  assert.deepEqual(
+    r2.stubs[0].corrections?.map((c) => c.id),
+    ["c-b"],
+  );
+});
+
+test("server CAS fence returns 409 conflict on stale expectedRevision and syncNow converges cleanly", async () => {
+  const { cookie } = await makeAccountSession();
+  globalThis.fetch = async (url, init) => {
+    assert.equal(url, "/api/wall/sync");
+    return POST_WALL_SYNC(syncReq(JSON.parse(init.body), cookie));
+  };
+
+  // Seed initial shared stub at revision 1 from device A.
+  const base = makeStub("cas-stub", 100);
+  assert.equal(store.upsertStub(base), true);
+  const first = await sync.syncNow();
+  assert.equal(first.ok, true);
+  const metaAfterFirst = store.readWallMeta();
+  assert.equal(metaAfterFirst.status, "known");
+  assert.equal(metaAfterFirst.meta.serverRevision, 1);
+
+  // Another device/tab syncs v-peer directly to the server, advancing server wall_revision to 2.
+  const peerEdit = {
+    ...base,
+    updatedAt: Date.now() + 50,
+    versions: [...base.versions, makeVersion("v-peer", 5)],
+    currentVersionId: "v-peer",
+  };
+  const peerRes = await POST_WALL_SYNC(syncReq({ stubs: [peerEdit], deleted: [], expectedRevision: 1, incarnations: { "cas-stub": 1 } }, cookie));
+  assert.equal(peerRes.status, 200);
+  assert.equal((await peerRes.json()).revision, 2);
+
+  // Stale expectedRevision=1 direct API call is rejected with 409 conflict without mutating server state.
+  const staleRes = await POST_WALL_SYNC(syncReq({ stubs: [base], deleted: [], expectedRevision: 1 }, cookie));
+  assert.equal(staleRes.status, 409);
+  const staleBody = await staleRes.json();
+  assert.equal(staleBody.error.code, "conflict");
+  assert.equal(staleBody.revision, 2);
+
+  // Local device edits its own version v-local while still holding stale serverRevision=1.
+  const localEdit = {
+    ...store.getStub("cas-stub"),
+    versions: [...store.getStub("cas-stub").versions, makeVersion("v-local", 6)],
+    currentVersionId: "v-local",
+    personal: { ...base.personal, note: "Kept across CAS retry" },
+  };
+  assert.equal(store.upsertStub(localEdit), true);
+  // Make local updatedAt strictly newer than peerEdit so localEdit wins scalar fields while preserving v-peer.
+  const bumped = store.getStub("cas-stub");
+  assert.equal(
+    store.writeWall([{ ...bumped, updatedAt: peerEdit.updatedAt + 500 }]),
+    true,
+  );
+
+  // syncNow hits 409 on revision 1, folds server revision 2 (v-peer), retries at expectedRevision=2, and converges at revision 3!
+  const converged = await sync.syncNow();
+  assert.equal(converged.ok, true);
+  const finalMeta = store.readWallMeta();
+  assert.equal(finalMeta.status, "known");
+  assert.equal(finalMeta.meta.serverRevision, 3);
+  const finalStub = store.getStub("cas-stub");
+  assert.equal(finalStub.personal.note, "Kept across CAS retry");
+  assert.deepEqual(
+    finalStub.versions.map((v) => v.id),
+    ["v0", "v-local", "v-peer"],
+  );
+});
+
+test("POST /api/wall/sync rejects malformed expectedRevision or incarnations with 400", async () => {
+  const { cookie } = await makeAccountSession();
+  for (const bad of [
+    { stubs: [], deleted: [], expectedRevision: -1 },
+    { stubs: [], deleted: [], expectedRevision: "1" },
+    { stubs: [], deleted: [], expectedRevision: 1.5 },
+    { stubs: [], deleted: [], incarnations: "bad" },
+    { stubs: [], deleted: [], incarnations: { valid: 0 } },
+    { stubs: [], deleted: [], incarnations: { "bad id": 1 } },
+  ]) {
+    const res = await POST_WALL_SYNC(syncReq(bad, cookie));
+    assert.equal(res.status, 400);
+  }
+});
+
+test("interleaving: local delete between sync read and response never resurrects deleted stub", async () => {
+  const { cookie } = await makeAccountSession();
+  const s1 = makeStub("del-race", 100);
+  assert.equal(store.upsertStub(s1), true);
+
+  let injectedDelete = false;
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    const res = await POST_WALL_SYNC(syncReq(body, cookie));
+    if (!injectedDelete) {
+      injectedDelete = true;
+      // Peer tab in the same browser deletes del-race while this sync request is awaiting the server.
+      assert.equal(store.removeStub("del-race"), true);
+    }
+    return res;
+  };
+
+  const first = await sync.syncNow();
+  assert.equal(first.ok, true);
+  assert.equal(store.stubPresence("del-race"), "absent");
+  assert.deepEqual(store.loadDeleted(), ["del-race"]);
+
+  // Follow-up sync pushes the in-flight deletion to the server so server tombstones it.
+  const second = await sync.syncNow();
+  assert.equal(second.ok, true);
+  assert.deepEqual(store.loadDeleted(), []);
+  const check = await POST_WALL_SYNC(syncReq({ stubs: [], deleted: [] }, cookie));
+  const checkBody = await check.json();
+  assert.deepEqual(checkBody.stubs, []);
+  assert.deepEqual(checkBody.deleted, ["del-race"]);
+});
+
+test("interleaving: same-ID explicit restore bumps incarnation and never merges deleted incarnation history", async () => {
+  const { cookie } = await makeAccountSession();
+  globalThis.fetch = async (url, init) => POST_WALL_SYNC(syncReq(JSON.parse(init.body), cookie));
+
+  const oldStub = {
+    ...makeStub("same-id", 1000),
+    versions: [makeVersion("v0", 0), makeVersion("old-v1", 7)],
+    currentVersionId: "old-v1",
+    corrections: [makeCorrection("old-c", "Old Hall", "2026-10-12T00:00:10.000Z")],
+  };
+  assert.equal(store.upsertStub(oldStub), true);
+  assert.equal((await sync.syncNow()).ok, true);
+
+  // Delete and sync tombstone (incarnation 1).
+  assert.equal(store.removeStub("same-id"), true);
+  assert.equal((await sync.syncNow()).ok, true);
+
+  // Explicitly recreate with the SAME ID: local store bumps incarnation to 2.
+  const freshStub = {
+    ...makeStub("same-id", 500), // even with a smaller updatedAt than server tombstone!
+    versions: [makeVersion("fresh-v0", 8)],
+    currentVersionId: "fresh-v0",
+  };
+  assert.equal(store.upsertStub(freshStub), true);
+  const meta = store.readWallMeta();
+  assert.equal(meta.status, "known");
+  assert.equal(meta.meta.incarnations["same-id"], 2);
+
+  const restored = await sync.syncNow();
+  assert.equal(restored.ok, true);
+  const serverRead = await (await POST_WALL_SYNC(syncReq({ stubs: [], deleted: [] }, cookie))).json();
+  assert.equal(serverRead.stubs.length, 1);
+  assert.equal(serverRead.incarnations["same-id"], 2);
+  assert.deepEqual(
+    serverRead.stubs[0].versions.map((v) => v.id),
+    ["fresh-v0"],
+  );
+  assert.equal(serverRead.stubs[0].corrections, undefined);
+});
+
+test("interleaving: server-acknowledged deletion blocks resurrection by late generation from stale tab", async () => {
+  const { cookie } = await makeAccountSession();
+  const s1 = makeStub("late-gen", 100);
+
+  // Tab A and Tab B both start with s1 at incarnation 1.
+  const tabABytes = new Map();
+  const tabAStorage = createStorageMap(tabABytes);
+  globalThis.localStorage = tabAStorage.api;
+  assert.equal(store.upsertStub(s1), true);
+  globalThis.fetch = async (url, init) => POST_WALL_SYNC(syncReq(JSON.parse(init.body), cookie));
+  assert.equal((await sync.syncNow()).ok, true);
+
+  // Tab B (separate browser/device) syncs down, then deletes late-gen at incarnation 1.
+  const tabBBytes = new Map();
+  globalThis.localStorage = createStorageMap(tabBBytes).api;
+  assert.equal((await sync.syncNow()).ok, true);
+  assert.equal(store.removeStub("late-gen"), true);
+  assert.equal((await sync.syncNow()).ok, true);
+
+  // Switch back to stale Tab A (still has incarnation 1). A late art generation finishes and bumps updatedAt far in the future.
+  globalThis.localStorage = tabAStorage.api;
+  const staleCopy = store.getStub("late-gen");
+  assert.ok(staleCopy);
+  assert.equal(
+    store.writeWall([
+      {
+        ...staleCopy,
+        updatedAt: Date.now() + 60_000,
+        versions: [...staleCopy.versions, makeVersion("late-gen-art", 9)],
+        currentVersionId: "late-gen-art",
+      },
+    ]),
+    true,
+  );
+
+  // Tab A syncs: server refuses resurrection of deleted incarnation 1, and Tab A's foldWall drops the stale local copy!
+  const res = await sync.syncNow();
+  assert.equal(res.ok, true);
+  assert.equal(store.stubPresence("late-gen"), "absent");
+  const serverRead = await (await POST_WALL_SYNC(syncReq({ stubs: [], deleted: [] }, cookie))).json();
+  assert.deepEqual(serverRead.stubs, []);
+  assert.deepEqual(serverRead.deleted, ["late-gen"]);
+});
+
+test("interleaving: malformed WALL_META_KEY with writable sink fails closed across all mutators and sync", async () => {
+  tabBytes.set(WALL, JSON.stringify([makeStub("safe", 100)]));
+  tabBytes.set(DELETED, "[]");
+  for (const badMeta of ["", "{broken", JSON.stringify({ localRevision: -1, incarnations: {} }), JSON.stringify({ localRevision: 1, incarnations: { x: 0 } })]) {
+    tabBytes.set(META, badMeta);
+    const snapshot = new Map(tabBytes);
+    assert.equal(store.readWall().status, "unknown");
+    assert.equal(store.readWallMeta().status, "unknown");
+    assert.equal(store.readWallSyncSnapshot().status, "unknown");
+    assert.equal(store.upsertStub(makeStub("other", 200)), false);
+    assert.equal(store.removeStub("safe"), false);
+    assert.equal(store.saveWall([]), false);
+    const syncRes = await sync.syncNow();
+    assert.equal(syncRes.ok, false);
+    assert.equal(syncRes.localReadFailed, true);
+    assert.deepEqual(tabBytes, snapshot);
+  }
+});
+
+test("interleaving: cross-tab CAS mismatch during commitWallSync rejects blind overwrite", () => {
+  const s1 = makeStub("cas-local", 100);
+  assert.equal(store.upsertStub(s1), true);
+  const snap = store.readWallSyncSnapshot();
+  assert.equal(snap.status, "known");
+
+  // Peer tab updates storage before commitWallSync runs.
+  assert.equal(store.upsertStub(makeStub("peer-added", 200)), true);
+
+  const res = store.commitWallSync([], [], { ...snap.meta, serverRevision: 1 }, snap.raw);
+  assert.equal(res.ok, false);
+  assert.equal(res.casMismatch, true);
+  assert.equal(store.stubPresence("peer-added"), "present");
+});
+
+test("organizer claim bumps server wall_revision so concurrent sync hits 409 and retains claimed stub", async () => {
+  const { account, cookie } = await makeAccountSession();
+  const base = makeStub("own-stub", 100);
+  const r1 = await storage.syncWall(account.id, [base], [], 100);
+  assert.equal(r1.revision, 1);
+
+  const eventId = `ev-${randomUUID()}`;
+  const claimRaw = randomBytes(16).toString("base64url");
+  await storage.createEvent(
+    account.id,
+    { id: eventId, title: "Show", stub: makeStub("claimed-template", 100), expiresAt: 9999999999999 },
+    [{ tokenHash: hashToken(claimRaw), guestName: "Guest" }],
+    200,
+  );
+  const claimed = await storage.claim(hashToken(claimRaw), account.id, (v) => ({ ...v.stub, id: "claimed-1", updatedAt: 300 }), 300);
+  assert.equal(claimed.status, "claimed");
+
+  // Concurrent sync still holding expectedRevision=1 gets 409 and sees claimed-1 in conflict snapshot.
+  const res = await POST_WALL_SYNC(syncReq({ stubs: [base], deleted: [], expectedRevision: 1 }, cookie));
+  assert.equal(res.status, 409);
+  const body = await res.json();
+  assert.equal(body.revision, 2);
+  assert.ok(body.stubs.some((s) => s.id === "claimed-1"));
+});

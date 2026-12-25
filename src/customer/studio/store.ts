@@ -14,9 +14,18 @@ const KEY = "ticketstub.wall.v1";
 /** The localStorage key of the wall, for code that reads a `storage` event's payload. */
 export const WALL_STORAGE_KEY = KEY;
 export const WALL_MUTATION_KEY = "ticketstub.wall.mutation.v1";
+export const WALL_META_KEY = "ticketstub.wall.meta.v1";
 const DELETED_KEY = "ticketstub.wall.deleted.v1";
 /** Fired after a local change the account sync should hear about. A sync's own writes don't fire it. */
 export const WALL_CHANGED = "ticketstub:wall-changed";
+
+export interface WallMeta {
+  localRevision: number;
+  serverRevision?: number;
+  incarnations: Record<string, number>;
+}
+export type WallMetaRead = { status: "known"; meta: WallMeta } | { status: "unknown" };
+export type WallRawSnapshot = { wall: string | null; deleted: string | null; meta: string | null };
 
 function changed(): void {
   try {
@@ -49,7 +58,19 @@ export function loadDeleted(): string[] {
 export function saveDeleted(ids: string[]): boolean {
   try {
     if (pendingWallMutation()) return false;
+    const rawDeleted = localStorage.getItem(DELETED_KEY);
+    const rawMeta = localStorage.getItem(WALL_META_KEY);
+    const curMeta = metaFromValue(rawMeta);
     localStorage.setItem(DELETED_KEY, JSON.stringify([...new Set(ids)]));
+    try {
+      const nextMeta: WallMeta = { ...curMeta, localRevision: curMeta.localRevision + 1 };
+      localStorage.setItem(WALL_META_KEY, JSON.stringify(nextMeta));
+    } catch (e) {
+      restoreValue(DELETED_KEY, rawDeleted);
+      restoreValue(WALL_META_KEY, rawMeta);
+      storageFailure("deleted", "write", e);
+      return false;
+    }
     return true;
   } catch (e) {
     /* storage unavailable or full */
@@ -60,6 +81,36 @@ export function saveDeleted(ids: string[]): boolean {
 
 export type WallRead = { status: "known"; stubs: Stub[] } | { status: "unknown" };
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+function metaFromValue(raw: string | null): WallMeta {
+  if (raw === null) return { localRevision: 0, incarnations: {} };
+  const m: unknown = JSON.parse(raw);
+  if (!record(m) || typeof m.localRevision !== "number" || !Number.isInteger(m.localRevision) || m.localRevision < 0) {
+    throw new SyntaxError("wall metadata localRevision is invalid");
+  }
+  if (m.serverRevision !== undefined && (typeof m.serverRevision !== "number" || !Number.isInteger(m.serverRevision) || m.serverRevision < 0)) {
+    throw new SyntaxError("wall metadata serverRevision is invalid");
+  }
+  if (!record(m.incarnations)) throw new SyntaxError("wall metadata incarnations is invalid");
+  const incarnations: Record<string, number> = {};
+  for (const [k, v] of Object.entries(m.incarnations)) {
+    if (typeof v !== "number" || !Number.isInteger(v) || v < 1) throw new SyntaxError("wall metadata incarnation is invalid");
+    incarnations[k] = v;
+  }
+  return {
+    localRevision: m.localRevision,
+    ...(m.serverRevision !== undefined ? { serverRevision: m.serverRevision } : {}),
+    incarnations,
+  };
+}
+export function readWallMeta(): WallMetaRead {
+  try {
+    if (pendingWallMutation()) throw new Error("pending wall mutation");
+    return { status: "known", meta: metaFromValue(localStorage.getItem(WALL_META_KEY)) };
+  } catch (e) {
+    storageFailure("wall", "read", e);
+    return { status: "unknown" };
+  }
+}
 /** Local consumer readability, not a canonical schema or a data migration. Unknown fields are retained. */
 export function readableWall(value: unknown): value is Stub[] {
   return Array.isArray(value) && value.every(s => readableGenerationHistory(s) && record(s)
@@ -73,7 +124,15 @@ function wallFromValue(raw: string | null): Extract<WallRead, { status: "known" 
   if (!readableWall(stubs)) throw new SyntaxError("wall rows are not readable");
   return { status: "known", stubs };
 }
-type PreparedMutation = { phase: "prepared" | "failed"; beforeWall: string | null; beforeDeleted: string | null; afterWall: string; afterDeleted: string };
+type PreparedMutation = {
+  phase: "prepared" | "failed";
+  beforeWall: string | null;
+  beforeDeleted: string | null;
+  afterWall: string;
+  afterDeleted: string;
+  beforeMeta?: string | null;
+  afterMeta?: string;
+};
 function pendingWallMutation(): boolean {
   try { return localStorage.getItem(WALL_MUTATION_KEY) !== null; } catch { return true; }
 }
@@ -87,6 +146,11 @@ function preparedValue(raw: string): PreparedMutation | null {
     || typeof p.afterWall !== "string" || typeof p.afterDeleted !== "string") return null;
   wallFromValue(p.beforeWall); wallFromValue(p.afterWall);
   if (!deletedValue(p.beforeDeleted) || !deletedValue(p.afterDeleted)) return null;
+  if (p.beforeMeta !== undefined || p.afterMeta !== undefined) {
+    if (!(p.beforeMeta === null || typeof p.beforeMeta === "string") || typeof p.afterMeta !== "string") return null;
+    metaFromValue(p.beforeMeta);
+    metaFromValue(p.afterMeta);
+  }
   return p as PreparedMutation;
 }
 function ownWallValue(raw: string | null, p: PreparedMutation): boolean {
@@ -105,14 +169,20 @@ function restoreValue(key: string, raw: string | null): void {
 function recoverPreparedMutation(ownedFailedPreparation?: string, expected?: WallRecoverySnapshot): boolean {
   try {
     const raw = localStorage.getItem(WALL_MUTATION_KEY);
-    if (expected && (raw !== expected.journal || localStorage.getItem(KEY) !== expected.wall || localStorage.getItem(DELETED_KEY) !== expected.deleted)) return false;
+    if (expected && (raw !== expected.journal || localStorage.getItem(KEY) !== expected.wall || localStorage.getItem(DELETED_KEY) !== expected.deleted
+      || (expected.meta !== undefined && localStorage.getItem(WALL_META_KEY) !== expected.meta))) return false;
     if (raw === null) return true;
     const p = preparedValue(raw);
     if (!p || p.phase === "prepared" && raw !== ownedFailedPreparation || !ownWallValue(localStorage.getItem(KEY), p)) return false;
     const deleted = localStorage.getItem(DELETED_KEY);
     if (deleted !== p.beforeDeleted && deleted !== p.afterDeleted) return false;
+    if (p.beforeMeta !== undefined) {
+      const meta = localStorage.getItem(WALL_META_KEY);
+      if (meta !== p.beforeMeta && meta !== p.afterMeta) return false;
+    }
     restoreValue(KEY, p.beforeWall);
     restoreValue(DELETED_KEY, p.beforeDeleted);
+    if (p.beforeMeta !== undefined) restoreValue(WALL_META_KEY, p.beforeMeta);
     if (localStorage.getItem(WALL_MUTATION_KEY) !== raw) return false;
     localStorage.removeItem(WALL_MUTATION_KEY);
     return true;
@@ -121,16 +191,17 @@ function recoverPreparedMutation(ownedFailedPreparation?: string, expected?: Wal
 /** An observed in-flight preparation is unknown, not permission to roll back another participant. */
 export function recoverWallMutation(): boolean { return recoverPreparedMutation(); }
 /** Opaque exact snapshot for an explicit, user-authorized exclusive-use recovery. Never sent to an API. */
-export type WallRecoverySnapshot = { journal: string; wall: string | null; deleted: string | null };
+export type WallRecoverySnapshot = { journal: string; wall: string | null; deleted: string | null; meta?: string | null };
 export type WallRecoveryInspection = { status: "none" } | { status: "unknown" } | { status: "diverged" } | { status: "recoverable"; snapshot: WallRecoverySnapshot };
 export function inspectWallRecoveryState(): WallRecoveryInspection {
   try {
     const journal = localStorage.getItem(WALL_MUTATION_KEY);
     if (journal === null) return { status: "none" };
     const p = preparedValue(journal);
-    const wall = localStorage.getItem(KEY), deleted = localStorage.getItem(DELETED_KEY);
-    return p && ownWallValue(wall, p) && (deleted === p.beforeDeleted || deleted === p.afterDeleted)
-      ? { status: "recoverable", snapshot: { journal, wall, deleted } } : { status: "diverged" };
+    const wall = localStorage.getItem(KEY), deleted = localStorage.getItem(DELETED_KEY), meta = localStorage.getItem(WALL_META_KEY);
+    const metaOk = !p || p.beforeMeta === undefined || meta === p.beforeMeta || meta === p.afterMeta;
+    return p && ownWallValue(wall, p) && (deleted === p.beforeDeleted || deleted === p.afterDeleted) && metaOk
+      ? { status: "recoverable", snapshot: { journal, wall, deleted, ...(p.beforeMeta !== undefined ? { meta } : {}) } } : { status: "diverged" };
   } catch { return { status: "unknown" }; }
 }
 export function inspectWallRecovery(): WallRecoverySnapshot | null {
@@ -143,27 +214,53 @@ export function inspectWallRecovery(): WallRecoverySnapshot | null {
 export function restoreInterruptedWall(snapshot: WallRecoverySnapshot, exclusiveUseConfirmed: boolean): boolean {
   if (!exclusiveUseConfirmed) return false;
   const current = inspectWallRecovery();
-  if (!current || current.journal !== snapshot.journal || current.wall !== snapshot.wall || current.deleted !== snapshot.deleted) return false;
+  if (!current || current.journal !== snapshot.journal || current.wall !== snapshot.wall || current.deleted !== snapshot.deleted || current.meta !== snapshot.meta) return false;
   const ok = recoverPreparedMutation(snapshot.journal, snapshot);
   if (ok) changed();
   return ok;
 }
-/** Reserve recovery bytes BEFORE either primary key changes. If reservation fails, change neither key. */
-function writeWallAndDeleted(stubs: Stub[], ids: string[]): boolean {
+/** Reserve recovery bytes BEFORE any primary key changes. If reservation fails, change no key. */
+function writeWallAndDeletedDetailed(
+  stubs: Stub[],
+  ids: string[],
+  opts?: { nextMeta?: WallMeta; expectedRaw?: WallRawSnapshot },
+): { ok: boolean; casMismatch?: boolean } {
   try {
-    if (pendingWallMutation() || !readableWall(stubs)) return false;
+    if (pendingWallMutation() || !readableWall(stubs)) return { ok: false };
+    const beforeWall = localStorage.getItem(KEY);
+    const beforeDeleted = localStorage.getItem(DELETED_KEY);
+    const beforeMeta = localStorage.getItem(WALL_META_KEY);
+    if (opts?.expectedRaw && (beforeWall !== opts.expectedRaw.wall || beforeDeleted !== opts.expectedRaw.deleted || beforeMeta !== opts.expectedRaw.meta)) {
+      return { ok: false, casMismatch: true };
+    }
     stubs = stubs.map(normalizeStubFacts);
-    const p: PreparedMutation = { phase: "prepared", beforeWall: localStorage.getItem(KEY), beforeDeleted: localStorage.getItem(DELETED_KEY), afterWall: JSON.stringify(stubs), afterDeleted: JSON.stringify([...new Set(ids)]) };
-    wallFromValue(p.beforeWall);
-    if (!deletedValue(p.beforeDeleted)) return false;
+    wallFromValue(beforeWall);
+    if (!deletedValue(beforeDeleted)) return { ok: false };
+    const curMeta = metaFromValue(beforeMeta);
+    const baseMeta = opts?.nextMeta ?? curMeta;
+    const nextMeta: WallMeta = {
+      localRevision: Math.max(curMeta.localRevision, baseMeta.localRevision) + 1,
+      ...(baseMeta.serverRevision !== undefined ? { serverRevision: baseMeta.serverRevision } : {}),
+      incarnations: { ...baseMeta.incarnations },
+    };
+    const p: PreparedMutation = {
+      phase: "prepared",
+      beforeWall,
+      beforeDeleted,
+      afterWall: JSON.stringify(stubs),
+      afterDeleted: JSON.stringify([...new Set(ids)]),
+      beforeMeta,
+      afterMeta: JSON.stringify(nextMeta),
+    };
     const prepared = JSON.stringify(p);
     localStorage.setItem(WALL_MUTATION_KEY, prepared);
     try {
-      if (!writeReadableWall(stubs).ok) throw new Error("wall write refused");
+      if (!writeWallRaw(stubs).ok) throw new Error("wall write refused");
       localStorage.setItem(DELETED_KEY, p.afterDeleted);
+      localStorage.setItem(WALL_META_KEY, p.afterMeta!);
       if (localStorage.getItem(WALL_MUTATION_KEY) !== prepared) throw new Error("wall preparation changed");
       localStorage.removeItem(WALL_MUTATION_KEY);
-      return true;
+      return { ok: true };
     } catch (e) {
       storageFailure("wall", "write", e);
       // If compensation fails, the durable preparation remains and all cooperating reads/sync refuse it.
@@ -172,9 +269,9 @@ function writeWallAndDeleted(stubs: Stub[], ids: string[]): boolean {
         try { localStorage.setItem(WALL_MUTATION_KEY, JSON.stringify({ ...p, phase: "failed" })); } catch { /* owned compensation can still be attempted */ }
         recoverPreparedMutation(prepared);
       }
-      return false;
+      return { ok: false };
     }
-  } catch (e) { storageFailure("wall", "write", e); return false; }
+  } catch (e) { storageFailure("wall", "write", e); return { ok: false }; }
 }
 
 // Stable session identities for readable legacy rows even if persistence is refused.
@@ -184,6 +281,7 @@ let cachedWall: Stub[] = [];
 export function readWall(): WallRead {
   try {
     if (pendingWallMutation()) throw new Error("pending wall mutation");
+    metaFromValue(localStorage.getItem(WALL_META_KEY));
     const raw = localStorage.getItem(KEY);
     const read = wallFromValue(raw); // Validate exact stored bytes before allocating local identities.
     if (raw !== cachedRaw) {
@@ -212,11 +310,44 @@ export function writeWall(stubs: Stub[]): boolean {
 
 /** As writeWall, plus how many older pictures had to be released to fit (0 when everything was kept). */
 export function writeWallDetailed(stubs: Stub[]): { ok: boolean; released: number } {
-  if (readWall().status !== "known" || !readableWall(stubs)) return { ok: false, released: 0 };
-  return writeReadableWall(stubs.map(normalizeStubFacts));
+  const metaRead = readWallMeta();
+  if (readWall().status !== "known" || metaRead.status !== "known" || !readableWall(stubs)) return { ok: false, released: 0 };
+  return writeWallWithMeta(stubs, metaRead.meta);
 }
 
-function writeReadableWall(stubs: Stub[]): { ok: boolean; released: number } {
+function writeWallWithMeta(
+  stubs: Stub[],
+  nextMeta: WallMeta,
+  expectedRaw?: { wall: string | null; meta: string | null },
+): { ok: boolean; released: number } {
+  try {
+    const beforeWall = localStorage.getItem(KEY);
+    const beforeMeta = localStorage.getItem(WALL_META_KEY);
+    if (expectedRaw && (beforeWall !== expectedRaw.wall || beforeMeta !== expectedRaw.meta)) return { ok: false, released: 0 };
+    const curMeta = metaFromValue(beforeMeta);
+    const res = writeWallRaw(stubs.map(normalizeStubFacts));
+    if (!res.ok) return { ok: false, released: 0 };
+    try {
+      const updatedMeta: WallMeta = {
+        localRevision: Math.max(curMeta.localRevision, nextMeta.localRevision) + 1,
+        ...(nextMeta.serverRevision !== undefined ? { serverRevision: nextMeta.serverRevision } : {}),
+        incarnations: { ...nextMeta.incarnations },
+      };
+      localStorage.setItem(WALL_META_KEY, JSON.stringify(updatedMeta));
+      return res;
+    } catch (e) {
+      restoreValue(KEY, beforeWall);
+      restoreValue(WALL_META_KEY, beforeMeta);
+      storageFailure("wall", "write", e);
+      return { ok: false, released: 0 };
+    }
+  } catch (e) {
+    storageFailure("wall", "write", e);
+    return { ok: false, released: 0 };
+  }
+}
+
+function writeWallRaw(stubs: Stub[]): { ok: boolean; released: number } {
   const total = releasable(stubs).length;
   const attempt = (n: number): unknown => {
     try {
@@ -248,6 +379,53 @@ export function saveWall(stubs: Stub[]): boolean {
   const ok = writeWall(stubs);
   if (ok) changed();
   return ok;
+}
+
+export type WallSyncSnapshot =
+  | { status: "known"; stubs: Stub[]; deleted: string[]; meta: WallMeta; raw: WallRawSnapshot }
+  | { status: "unknown" };
+
+/** Consistent snapshot of wall, tombstones, metadata and raw storage bytes for CAS-fenced sync commits. */
+export function readWallSyncSnapshot(): WallSyncSnapshot {
+  try {
+    if (pendingWallMutation()) return { status: "unknown" };
+    const rawWall = localStorage.getItem(KEY);
+    const rawDeleted = localStorage.getItem(DELETED_KEY);
+    const rawMeta = localStorage.getItem(WALL_META_KEY);
+    const wall = wallFromValue(rawWall);
+    const ids: unknown = rawDeleted === null ? [] : JSON.parse(rawDeleted);
+    if (!Array.isArray(ids) || !ids.every(id => typeof id === "string")) throw new SyntaxError("deleted IDs are not a list");
+    const meta = metaFromValue(rawMeta);
+    return {
+      status: "known",
+      stubs: structuredClone(wall.stubs.map(normalizeStubFacts)),
+      deleted: ids,
+      meta,
+      raw: { wall: rawWall, deleted: rawDeleted, meta: rawMeta },
+    };
+  } catch (e) {
+    storageFailure("wall", "read", e);
+    return { status: "unknown" };
+  }
+}
+
+/** Atomically write merged sync wall, remaining tombstones and metadata only if raw local state matches `expectedRaw`. */
+export function commitWallSync(
+  stubs: Stub[],
+  deleted: string[],
+  nextMeta: WallMeta,
+  expectedRaw: WallRawSnapshot,
+): { ok: boolean; casMismatch?: boolean } {
+  return writeWallAndDeletedDetailed(stubs, deleted, { nextMeta, expectedRaw });
+}
+
+/** Cooperate across browser tabs via Web Locks when available; falls back to direct execution in headless/Node tests. */
+export async function withCrossTabWallLock<T>(fn: () => Promise<T>): Promise<T> {
+  const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+  if (locks && typeof locks.request === "function") {
+    return locks.request("ticketstub.wall.sync.v1", fn);
+  }
+  return fn();
 }
 
 /** What a wall says about one stub. "unknown" means the wall could not be read: never "gone". */
@@ -288,15 +466,36 @@ export function getStub(id: string): Stub | undefined {
 /** Save one stub to the front of the wall. True when it is stored on this device; false means it lives in memory only. */
 export function upsertStub(stub: Stub): boolean {
   if (!recoverWallMutation()) return false;
+  let rawWall: string | null;
+  let rawDeleted: string | null;
+  let rawMeta: string | null;
+  try {
+    rawWall = localStorage.getItem(KEY);
+    rawDeleted = localStorage.getItem(DELETED_KEY);
+    rawMeta = localStorage.getItem(WALL_META_KEY);
+  } catch (e) {
+    storageFailure("wall", "read", e);
+    return false;
+  }
   const read = readWall();
   const deleted = readDeleted();
-  if (read.status !== "known" || deleted.status !== "known" || !readableWall([stub])) return false;
+  const metaRead = readWallMeta();
+  if (read.status !== "known" || deleted.status !== "known" || metaRead.status !== "known" || !readableWall([stub])) return false;
   const stored = read.stubs;
+  const prevStub = stored.find(s => s.id === stub.id);
   const wall = stored.filter(s => s.id !== stub.id);
-  const next = [{ ...retainArt(stub, stored.find(s => s.id === stub.id)), updatedAt: Date.now() }, ...wall];
+  const next = [{ ...retainArt(stub, prevStub), updatedAt: Date.now() }, ...wall];
+  const nextIncarnations = { ...metaRead.meta.incarnations };
+  if (!prevStub) {
+    // Recreating an absent or deleted ID establishes a new incarnation so stale tombstones/versions never merge into it.
+    nextIncarnations[stub.id] = (nextIncarnations[stub.id] ?? 0) + 1;
+  } else {
+    nextIncarnations[stub.id] = nextIncarnations[stub.id] ?? 1;
+  }
+  const nextMeta: WallMeta = { ...metaRead.meta, incarnations: nextIncarnations };
   const ok = deleted.ids.includes(stub.id)
-    ? writeWallAndDeleted(next, deleted.ids.filter(id => id !== stub.id))
-    : writeWall(next);
+    ? writeWallAndDeletedDetailed(next, deleted.ids.filter(id => id !== stub.id), { nextMeta, expectedRaw: { wall: rawWall, deleted: rawDeleted, meta: rawMeta } }).ok
+    : writeWallWithMeta(next, nextMeta, { wall: rawWall, meta: rawMeta }).ok;
   if (!ok) return false;
   changed();
   return true;
@@ -329,10 +528,24 @@ export function undoStubCorrection(id: string, factId: string): Stub | undefined
 /** True when the stub is gone from storage too. */
 export function removeStub(id: string): boolean {
   if (!recoverWallMutation()) return false;
+  let rawWall: string | null;
+  let rawDeleted: string | null;
+  let rawMeta: string | null;
+  try {
+    rawWall = localStorage.getItem(KEY);
+    rawDeleted = localStorage.getItem(DELETED_KEY);
+    rawMeta = localStorage.getItem(WALL_META_KEY);
+  } catch (e) {
+    storageFailure("wall", "read", e);
+    return false;
+  }
   const read = readWall();
   const deleted = readDeleted();
-  if (read.status !== "known" || deleted.status !== "known") return false;
-  if (!writeWallAndDeleted(read.stubs.filter(s => s.id !== id), [...deleted.ids, id])) return false;
+  const metaRead = readWallMeta();
+  if (read.status !== "known" || deleted.status !== "known" || metaRead.status !== "known") return false;
+  const nextIncarnations = { ...metaRead.meta.incarnations, [id]: Math.max(1, metaRead.meta.incarnations[id] ?? 1) };
+  const nextMeta: WallMeta = { ...metaRead.meta, incarnations: nextIncarnations };
+  if (!writeWallAndDeletedDetailed(read.stubs.filter(s => s.id !== id), [...deleted.ids, id], { nextMeta, expectedRaw: { wall: rawWall, deleted: rawDeleted, meta: rawMeta } }).ok) return false;
   forgetStatus(id);
   changed();
   return true;

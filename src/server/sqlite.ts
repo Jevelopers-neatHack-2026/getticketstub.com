@@ -6,11 +6,11 @@ import { safeEqual } from "./crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { Order, OrderPayment, OrderShipment } from "@/customer/pages/commerce";
 import type { Stub } from "@/customer/studio/types";
-import { artUnavailable, retainArt } from "@/customer/studio/versions/retention";
+import { mergePeerStub } from "@/customer/studio/wall-merge";
 import { EVENT_RETENTION_MS, EVENT_SCHEMA, type StoredEvent, type TicketstubEvent } from "./events";
 import { migrate } from "./migrations";
 import { publicStub } from "./project";
-import type { Account, AccountState, ApprovalRow, ArtQuota, ArtQuotaResult, ClaimResult, ClaimView, GiftView, LoginLinkRecord, NewApproval, NewClaim, NewOrderAuth, OrderAuthRow, OrderAuthSnapshot, OrderClaimOutcome, OrderClaimRow, Storage, UpsertWalletPassInput, WallState, WalletHandoffResult, WalletPassRow, WalletProvider } from "./storage";
+import type { Account, AccountState, ApprovalRow, ArtQuota, ArtQuotaResult, ClaimResult, ClaimView, GiftView, LoginLinkRecord, NewApproval, NewClaim, NewOrderAuth, OrderAuthRow, OrderAuthSnapshot, OrderClaimOutcome, OrderClaimRow, Storage, UpsertWalletPassInput, WallState, WallSyncOptions, WallSyncOutcome, WalletHandoffResult, WalletPassRow, WalletProvider } from "./storage";
 
 const STORED_FILE_NAME = /^[a-f0-9]{64}\.(png|jpg|webp)$/;
 
@@ -267,56 +267,127 @@ export class SqliteStorage implements Storage {
   }
 
   async syncWall(accountId: string, stubs: Stub[], deleted: string[], now: number): Promise<WallState> {
+    const outcome = await this.syncWallCas(accountId, stubs, deleted, now);
+    if (!outcome.ok) return outcome.current;
+    return outcome.wall;
+  }
+
+  async syncWallCas(accountId: string, stubs: Stub[], deleted: string[], now: number, opts?: WallSyncOptions): Promise<WallSyncOutcome> {
     return this.tx(() => {
+      const acc = this.get("SELECT wall_revision FROM accounts WHERE id = ?", accountId);
+      const currentRevision = Number(acc?.wall_revision ?? 0);
+      if (opts?.expectedRevision !== undefined && opts.expectedRevision !== currentRevision) {
+        return { ok: false, reason: "revision_conflict", current: this.readWall(accountId) };
+      }
+
+      const nextRevision = currentRevision + 1;
+      let mutated = false;
       const tombstoning = new Set(deleted);
-      const existing = new Map<string, { updatedAt: number; deleted: boolean }>();
-      const stored = new Map<string, string>();
-      for (const r of this.all("SELECT stub_id, updated_at, deleted, data FROM wall_stubs WHERE account_id = ?", accountId)) {
-        existing.set(r.stub_id as string, { updatedAt: Number(r.updated_at), deleted: Number(r.deleted) === 1 });
-        if (Number(r.deleted) !== 1) stored.set(r.stub_id as string, r.data as string);
+      const existing = new Map<string, { updatedAt: number; deleted: boolean; incarnation: number; raw: string }>();
+      for (const r of this.all("SELECT stub_id, updated_at, deleted, data, incarnation FROM wall_stubs WHERE account_id = ?", accountId)) {
+        existing.set(r.stub_id as string, {
+          updatedAt: Number(r.updated_at),
+          deleted: Number(r.deleted) === 1,
+          incarnation: Number(r.incarnation ?? 1),
+          raw: r.data as string,
+        });
       }
       const upsert = this.db.prepare(
-        "INSERT INTO wall_stubs (account_id, stub_id, updated_at, deleted, data) VALUES (?, ?, ?, 0, ?) " +
-          "ON CONFLICT (account_id, stub_id) DO UPDATE SET updated_at = excluded.updated_at, deleted = 0, data = excluded.data",
+        "INSERT INTO wall_stubs (account_id, stub_id, updated_at, deleted, data, incarnation, revision) VALUES (?, ?, ?, 0, ?, ?, ?) " +
+          "ON CONFLICT (account_id, stub_id) DO UPDATE SET updated_at = excluded.updated_at, deleted = 0, data = excluded.data, incarnation = excluded.incarnation, revision = excluded.revision",
       );
       for (const stub of stubs) {
         if (tombstoning.has(stub.id)) continue; // deleted in this same request: the delete wins
         const at = stub.updatedAt ?? 0;
+        const incomingInc = opts?.incarnations?.[stub.id];
         const cur = existing.get(stub.id);
-        if (cur && at <= cur.updatedAt) continue; // server copy (or tombstone) is as new or newer
-        // a device that had to let go of an older picture must not take it from the account's copy
-        const prev = stored.get(stub.id);
-        let keep = stub;
-        if (prev && stub.versions.some((v) => artUnavailable(v.art))) {
-          try {
-            keep = retainArt(stub, JSON.parse(prev) as Stub);
-          } catch {
-            keep = stub; // an unreadable stored copy has nothing to give back
-          }
+        if (!cur) {
+          const inc = incomingInc !== undefined && incomingInc >= 1 ? Math.floor(incomingInc) : 1;
+          const json = JSON.stringify(stub);
+          upsert.run(accountId, stub.id, at, json, inc, nextRevision);
+          existing.set(stub.id, { updatedAt: at, deleted: false, incarnation: inc, raw: json });
+          mutated = true;
+          continue;
         }
-        const json = JSON.stringify(keep);
-        upsert.run(accountId, stub.id, at, json);
-        stored.set(stub.id, json); // a later entry for the same stub in this request sees what was just written
-        existing.set(stub.id, { updatedAt: at, deleted: false });
+        if (cur.deleted) {
+          // A deleted incarnation cannot be resurrected by a late edit/generation from the same or older incarnation.
+          if (incomingInc !== undefined) {
+            if (incomingInc <= cur.incarnation) continue;
+          } else if (at <= cur.updatedAt) {
+            continue;
+          }
+          const inc = incomingInc !== undefined ? Math.floor(incomingInc) : cur.incarnation + 1;
+          const json = JSON.stringify(stub);
+          upsert.run(accountId, stub.id, at, json, inc, nextRevision);
+          existing.set(stub.id, { updatedAt: at, deleted: false, incarnation: inc, raw: json });
+          mutated = true;
+          continue;
+        }
+        if (incomingInc !== undefined && incomingInc < cur.incarnation) continue;
+        if (incomingInc !== undefined && incomingInc > cur.incarnation) {
+          const inc = Math.floor(incomingInc);
+          const json = JSON.stringify(stub);
+          upsert.run(accountId, stub.id, at, json, inc, nextRevision);
+          existing.set(stub.id, { updatedAt: at, deleted: false, incarnation: inc, raw: json });
+          mutated = true;
+          continue;
+        }
+        let parsedCur: Stub | null = null;
+        try {
+          parsedCur = JSON.parse(cur.raw) as Stub;
+        } catch {
+          parsedCur = null;
+        }
+        const merged = parsedCur
+          ? mergePeerStub(parsedCur, stub, {
+              mineIncarnation: cur.incarnation,
+              peerIncarnation: incomingInc ?? cur.incarnation,
+              preferMineOnTie: true,
+            })
+          : stub;
+        const json = JSON.stringify(merged);
+        const mergedAt = merged.updatedAt ?? 0;
+        if (json === cur.raw && mergedAt <= cur.updatedAt) continue;
+        upsert.run(accountId, stub.id, mergedAt, json, cur.incarnation, nextRevision);
+        existing.set(stub.id, { updatedAt: mergedAt, deleted: false, incarnation: cur.incarnation, raw: json });
+        mutated = true;
       }
       const tomb = this.db.prepare(
-        "INSERT INTO wall_stubs (account_id, stub_id, updated_at, deleted, data) VALUES (?, ?, ?, 1, '{}') " +
-          "ON CONFLICT (account_id, stub_id) DO UPDATE SET updated_at = excluded.updated_at, deleted = 1, data = '{}' WHERE deleted = 0",
+        "INSERT INTO wall_stubs (account_id, stub_id, updated_at, deleted, data, incarnation, revision) VALUES (?, ?, ?, 1, '{}', ?, ?) " +
+          "ON CONFLICT (account_id, stub_id) DO UPDATE SET updated_at = excluded.updated_at, deleted = 1, data = '{}', incarnation = excluded.incarnation, revision = excluded.revision WHERE deleted = 0",
       );
-      for (const id of tombstoning) tomb.run(accountId, id, now);
-      return this.readWall(accountId);
+      for (const id of tombstoning) {
+        const cur = existing.get(id);
+        const incomingDelInc = opts?.incarnations?.[id];
+        if (cur && !cur.deleted && incomingDelInc !== undefined && incomingDelInc < cur.incarnation) continue;
+        const inc = Math.max(cur?.incarnation ?? 1, incomingDelInc !== undefined ? Math.floor(incomingDelInc) : 1);
+        if (!cur || !cur.deleted) {
+          tomb.run(accountId, id, now, inc, nextRevision);
+          existing.set(id, { updatedAt: now, deleted: true, incarnation: inc, raw: "{}" });
+          mutated = true;
+        }
+      }
+      if (mutated) {
+        this.run("UPDATE accounts SET wall_revision = ? WHERE id = ?", nextRevision, accountId);
+      }
+      return { ok: true, wall: this.readWall(accountId) };
     });
   }
 
   private readWall(accountId: string): WallState {
-    const rows = this.all("SELECT stub_id, deleted, data FROM wall_stubs WHERE account_id = ? ORDER BY updated_at, stub_id", accountId);
+    const acc = this.get("SELECT wall_revision FROM accounts WHERE id = ?", accountId);
+    const revision = Number(acc?.wall_revision ?? 0);
+    const rows = this.all("SELECT stub_id, deleted, data, incarnation FROM wall_stubs WHERE account_id = ? ORDER BY updated_at, stub_id", accountId);
     const stubs: Stub[] = [];
     const deleted: string[] = [];
+    const incarnations: Record<string, number> = {};
     for (const r of rows) {
-      if (Number(r.deleted) === 1) deleted.push(r.stub_id as string);
+      const id = r.stub_id as string;
+      incarnations[id] = Number(r.incarnation ?? 1);
+      if (Number(r.deleted) === 1) deleted.push(id);
       else stubs.push(JSON.parse(r.data as string) as Stub);
     }
-    return { stubs, deleted };
+    return { stubs, deleted, revision, incarnations };
   }
 
   async listWall(accountId: string): Promise<Stub[]> {
@@ -814,11 +885,16 @@ export class SqliteStorage implements Storage {
       }
       if (now > view.expiresAt) return { status: "expired" };
       const stub = guestStub(view);
+      const acc = this.get("SELECT wall_revision FROM accounts WHERE id = ?", accountId);
+      const nextRev = Number(acc?.wall_revision ?? 0) + 1;
+      const existingRow = this.get("SELECT deleted, incarnation FROM wall_stubs WHERE account_id = ? AND stub_id = ?", accountId, stub.id);
+      const nextInc = existingRow ? (Number(existingRow.deleted) === 1 ? Number(existingRow.incarnation ?? 1) + 1 : Number(existingRow.incarnation ?? 1)) : 1;
       this.run(
-        "INSERT INTO wall_stubs (account_id, stub_id, updated_at, deleted, data) VALUES (?, ?, ?, 0, ?) " +
-          "ON CONFLICT (account_id, stub_id) DO UPDATE SET updated_at = excluded.updated_at, deleted = 0, data = excluded.data",
-        accountId, stub.id, stub.updatedAt ?? now, JSON.stringify(stub),
+        "INSERT INTO wall_stubs (account_id, stub_id, updated_at, deleted, data, incarnation, revision) VALUES (?, ?, ?, 0, ?, ?, ?) " +
+          "ON CONFLICT (account_id, stub_id) DO UPDATE SET updated_at = excluded.updated_at, deleted = 0, data = excluded.data, incarnation = excluded.incarnation, revision = excluded.revision",
+        accountId, stub.id, stub.updatedAt ?? now, JSON.stringify(stub), nextInc, nextRev,
       );
+      this.run("UPDATE accounts SET wall_revision = ? WHERE id = ?", nextRev, accountId);
       this.run("UPDATE claims SET claimed_by = ?, claimed_stub_id = ?, claimed_at = ? WHERE token_hash = ?", accountId, stub.id, now, tokenHash);
       return { status: "claimed", stub };
     });

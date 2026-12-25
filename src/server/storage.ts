@@ -36,7 +36,22 @@ export interface WallState {
   stubs: Stub[];
   /** Tombstoned ids. */
   deleted: string[];
+  /** Authoritative monotonic server wall revision for this account. */
+  revision?: number;
+  /** Per-stub incarnation counter across live and tombstoned rows. */
+  incarnations?: Record<string, number>;
 }
+
+export interface WallSyncOptions {
+  /** Optional CAS fence: when provided, sync fails with revision_conflict if the account's wall_revision differs. */
+  expectedRevision?: number;
+  /** Client's per-stub incarnation counters for incoming stubs and tombstones. */
+  incarnations?: Record<string, number>;
+}
+
+export type WallSyncOutcome =
+  | { ok: true; wall: WallState }
+  | { ok: false; reason: "revision_conflict"; current: WallState };
 
 export interface ShareRecord {
   token: string;
@@ -250,8 +265,10 @@ export interface Storage {
   prune(now: number): Promise<void>;
 
   // wall
-  /** Merges per id: the newer updatedAt wins, a tombstone wins over an older stub. Returns the whole wall. */
+  /** Merges per id: peer-edit merge policy with incarnation fence. Returns the whole wall. */
   syncWall(accountId: string, stubs: Stub[], deleted: string[], now: number): Promise<WallState>;
+  /** CAS-fenced variant of syncWall for cooperating clients. */
+  syncWallCas?(accountId: string, stubs: Stub[], deleted: string[], now: number, opts?: WallSyncOptions): Promise<WallSyncOutcome>;
   listWall(accountId: string): Promise<Stub[]>;
   setWallPublic(accountId: string, isPublic: boolean, newToken: string): Promise<string | null>;
   getWallPublic(accountId: string): Promise<{ isPublic: boolean; token: string | null }>;
