@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { FinishSwatches, Field, PaperButton, PunchTabs, Rule, MarkLegend, SandboxStrip, SourceMark, Stamp, Stamped, Tag, Tags, TearLink } from "@/customer/desk/Desk";
+import { FinishSwatches, Field, PaperButton, PunchTabs, Rule, MarkLegend, SandboxStrip, SourceMark, Stamp, Stamped, Tag, Tags, TearLink, type MarkKind } from "@/customer/desk/Desk";
 import d from "@/customer/desk/Desk.module.css";
 import { StubView } from "@/customer/studio/stub/StubView";
 import { FIELD_LABELS, checkBatchTypography } from "@/customer/studio/stub/fonts";
@@ -44,6 +44,13 @@ import {
   type RosterParticipant,
   type ShippingAddress,
 } from "@/customer/pages/organizer";
+import {
+  STICKER_PRODUCT_DISCLOSURE,
+  comparePaperVsStickerQuotes,
+  estimateUnverifiedStickerUnits,
+  evaluateTicketStickerAvailability,
+  type StickerFormat,
+} from "@/customer/pages/ticket-stickers";
 import { useMounted } from "@/customer/pages/useMounted";
 import { LockSwitch, Padlock } from "./LockSwitch";
 import { PrintRun } from "./PrintRun";
@@ -51,6 +58,11 @@ import s from "./organizer.module.css";
 
 const STEPS = ["Design", "Guest list", "Check", "Publish"] as const;
 const MATERIAL_OPTIONS = MATERIALS.map((m) => ({ value: m.id, label: m.label, sub: formatMoney(m.priceMinor) }));
+const STICKER_FORMAT_OPTIONS: { value: StickerFormat; label: string; sub: string }[] = [
+  { value: "die-cut", label: "Die-cut", sub: "1 / unit" },
+  { value: "sheet", label: "Sheet", sub: "Multi-up" },
+  { value: "roll", label: "Roll", sub: "Dispenser" },
+];
 
 /** A size is a tab ("Classic stub") with what its number measures beneath ("2 × 5.5 in trim"), as at checkout. */
 const sizeOption = (sz: PrintSize) => ({ value: sz, label: SIZE_COPY[sz].name, sub: SIZE_COPY[sz].measure });
@@ -184,6 +196,7 @@ export default function OrganizerClient() {
   const [bulkMap, setBulkMap] = useState<BulkColumnMap | null>(null);
   const [recoveringShipment, setRecoveringShipment] = useState<string | null>(null);
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
+  const [stickerFormat, setStickerFormat] = useState<StickerFormat>("die-cut");
 
   // Back from the emailed link: put the design, the guest list and the choices back as they were.
   const opened = useRef(false);
@@ -327,6 +340,21 @@ export default function OrganizerClient() {
   const finishLabel = FINISHES.find((f) => f.id === finish)?.label ?? finish;
   const verb = physical ? "Print" : "Send";
   const canPlaceBulk = gate.ok && !orderProgress.busy && (participants.length === 0 || bulkQuote.valid);
+  const stickerAvailability = useMemo(
+    () => evaluateTicketStickerAvailability({ format: stickerFormat }),
+    [stickerFormat],
+  );
+  const stickerEstimate = useMemo(
+    () => estimateUnverifiedStickerUnits({ format: stickerFormat, stickerCount: effectiveQty }),
+    [stickerFormat, effectiveQty],
+  );
+  const stickerComparison = useMemo(
+    () => comparePaperVsStickerQuotes({ paperQuote: null, stickerQuote: null }),
+    [],
+  );
+  const legendMarks: MarkKind[] = [
+    ...new Set<MarkKind>(["estimated", ...(mark ? [mark] : []), ...(!stickerAvailability.enabled ? (["blocked"] as const) : [])]),
+  ];
 
   /** The order is real only once the server (or, with saving off, this device) has it; a refusal leaves it on this device and says so. */
   function settleOrder(p: Placed | undefined) {
@@ -1067,7 +1095,30 @@ export default function OrganizerClient() {
                       {gate.message}
                     </p>
                   )}
-                  <MarkLegend marks={["estimated", ...(mark ? [mark] : [])]} />
+                  <div className={s.addrCard} role="region" aria-label="Adhesive ticket stickers status and estimator">
+                    <p className="desk-label">
+                      Adhesive ticket stickers · {stickerAvailability.status}{" "}
+                      <SourceMark p={stickerAvailability.enabled ? "sandbox" : "blocked"} />
+                    </p>
+                    <PunchTabs
+                      label="Sticker format"
+                      options={STICKER_FORMAT_OPTIONS}
+                      value={stickerFormat}
+                      onChange={setStickerFormat}
+                    />
+                    <p className={stickerAvailability.enabled ? ui.status : ui.err}>
+                      {stickerAvailability.enabled ? stickerAvailability.disclosure : stickerAvailability.message}
+                    </p>
+                    <p className={ui.status}>
+                      {stickerEstimate.summary}. {stickerEstimate.note}
+                    </p>
+                    <p className={ui.status}>{stickerComparison.message}</p>
+                    <p className={ui.status}>{STICKER_PRODUCT_DISCLOSURE}</p>
+                    {finish === "holo" ? (
+                      <p className={ui.status}>Screen-only finish &quot;holo&quot; is not printable on adhesive stickers.</p>
+                    ) : null}
+                  </div>
+                  <MarkLegend marks={legendMarks} />
                   {ordered ? (
                     <div className={s.done} data-announce>
                       <Stamped>{heldOrder?.code ? "Saved here" : "Ordered"}</Stamped>
