@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { beforeEach, describe, test } from "node:test";
 import "./analytics-hooks.mjs";
 
 // Version history must survive the browser store (GT-02.3, GT-06A): older versions keep their inline art across
 // saves, reloads and restores; a full store releases the oldest unselected pictures and says so, never swapping art;
-// legacy walls that already lost pictures read as unavailable; and a sync does not give a lost picture back to the account.
+// legacy walls that already lost pictures read as unavailable; a sync does not give a lost picture back to the account;
+// and pruned inline art can be hydrated safely from authorized /api/files or /api/creative server refs (and never from
+// unauthorized, revoked, missing, tampered, or cross-project refs).
 
 class FakeStorage {
   limit = Infinity; // total characters the store holds
@@ -36,6 +39,14 @@ const versions = await import("../src/customer/studio/versions/versions.ts");
 const sync = await import("../src/customer/account/sync.ts");
 
 const img = (tag, size = 2000) => `data:image/png;base64,${tag}${"A".repeat(size)}`;
+const REAL_PNG_BYTES = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR4nGP8z8Dwn4GBgYGJAQoAHhgCAh6X4CYAAAAASUVORK5CYII=",
+  "base64",
+);
+const REAL_PNG_SHA = createHash("sha256").update(REAL_PNG_BYTES).digest("hex");
+const REAL_PNG_REF = `/api/files/${REAL_PNG_SHA}.png`;
+const REAL_PNG_DATA = `data:image/png;base64,${REAL_PNG_BYTES.toString("base64")}`;
+
 const version = (id, n, art = {}) => ({
   id,
   ...(n ? { parentId: `v${n - 1}` } : {}),
@@ -63,6 +74,7 @@ beforeEach(() => {
   localStorage.mode = "ok";
   localStorage.removeItem("ticketstub.wall.v1");
   localStorage.removeItem("ticketstub.wall.deleted.v1");
+  retention.forgetArtifactRefs();
 });
 
 describe("version art across save, reload and restore", () => {
@@ -194,5 +206,258 @@ describe("legacy walls and sync", () => {
     const lost = retention.releaseOldest([a], 1)[0];
     const other = { ...stub("b", 3) };
     assert.equal(retention.retainArt(lost, other), lost);
+  });
+});
+
+describe("authorized server artifact ref validation and hydration", () => {
+  test("strictly validates /api/files and /api/creative artifact refs and rejects traversal or untrusted URLs", () => {
+    assert.deepEqual(retention.parseServerFileRef(REAL_PNG_REF), {
+      url: REAL_PNG_REF,
+      name: `${REAL_PNG_SHA}.png`,
+      sha256: REAL_PNG_SHA,
+      ext: "png",
+      mime: "image/png",
+    });
+    for (const bad of [
+      undefined,
+      null,
+      "",
+      "https://evil.example/a.png",
+      "//evil.example/a.png",
+      "/api/files/../../package.json",
+      `/api/files/${REAL_PNG_SHA}.svg`,
+      `/api/files/${REAL_PNG_SHA.toUpperCase()}.png`,
+      `${REAL_PNG_REF}?token=leak`,
+      `${REAL_PNG_REF}#frag`,
+      "data:image/png;base64,AAAA",
+    ]) {
+      assert.equal(retention.parseServerFileRef(bad), null, `refuses ${String(bad)}`);
+    }
+
+    assert.equal(
+      retention.creativeArtifactToFileRef({ artifact_id: "art-1", content_hash: `sha256:${REAL_PNG_SHA}`, media_type: "image/png" }),
+      REAL_PNG_REF,
+    );
+    assert.equal(
+      retention.creativeArtifactToFileRef({ artifact_id: "art-1", content_hash: "PENDING_artifact_hash", media_type: "image/png" }),
+      null,
+    );
+    assert.equal(
+      retention.creativeArtifactToFileRef({ artifact_id: "art-1", content_hash: `sha256:${REAL_PNG_SHA}`, media_type: "image/svg+xml" }),
+      null,
+    );
+  });
+
+  test("releaseOldest remembers a content-addressed /api/files candidate in memory without bloating storage", () => {
+    const base = stub("real-png", 2);
+    base.versions[0].art.src = REAL_PNG_DATA;
+    const pruned = retention.releaseOldest([base], 1)[0];
+    assert.equal(art(pruned, "v0").src, undefined);
+    assert.equal(retention.artUnavailable(art(pruned, "v0")), true);
+    assert.equal(retention.knownArtifactRef("real-png", "v0"), REAL_PNG_REF);
+    assert.equal(Object.hasOwn(art(pruned, "v0"), "artifactRef"), false);
+  });
+
+  test("hydrates pruned inline art from authorized server wall (/api/files) and applies to view without mutating selection", async () => {
+    const base = stub("srv-1", 2);
+    const pruned = retention.releaseOldest([{ ...base, versions: [{ ...base.versions[0], art: { ...base.versions[0].art, src: REAL_PNG_DATA } }, base.versions[1]] }], 1)[0];
+    // Simulate a fresh tab after reload (in-memory cache cleared): must fetch via wallLookup + /api/files
+    retention.forgetArtifactRefs();
+
+    const fetched = [];
+    const fakeFetch = async (url, init) => {
+      fetched.push({ url, credentials: init?.credentials });
+      if (url === "/api/wall/sync") {
+        const remote = JSON.parse(JSON.stringify(base));
+        remote.versions[0].art.src = REAL_PNG_REF;
+        return new Response(JSON.stringify({ stubs: [remote], deleted: [], now: 1 }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url === REAL_PNG_REF) {
+        return new Response(REAL_PNG_BYTES, { status: 200, headers: { "content-type": "image/png" } });
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const resolutions = await retention.resolveStubVersionArtifacts(pruned, { signedIn: true, fetchImpl: fakeFetch });
+    assert.equal(resolutions.v0.status, "resolved");
+    assert.equal(resolutions.v0.serverRef, REAL_PNG_REF);
+    assert.equal(resolutions.v0.src, REAL_PNG_DATA);
+    assert.ok(fetched.some((f) => f.url === "/api/wall/sync" && f.credentials === "same-origin"));
+    assert.ok(fetched.some((f) => f.url === REAL_PNG_REF && f.credentials === "same-origin"));
+
+    const hydrated = retention.applyResolvedArtifacts(pruned, resolutions);
+    assert.equal(hydrated.currentVersionId, pruned.currentVersionId, "never moves selection");
+    assert.equal(art(hydrated, "v0").kind, "image");
+    assert.equal(art(hydrated, "v0").src, REAL_PNG_DATA);
+    assert.equal(retention.artUnavailable(art(hydrated, "v0")), false);
+    assert.deepEqual(versions.artLabel(art(pruned, "v0"), resolutions.v0), { text: "Generated art (restored from server)", sample: false });
+  });
+
+  test("hydrates pruned art from /api/creative list artifact metadata when scoped to the same project", async () => {
+    const base = stub("creative-1", 2);
+    const pruned = retention.releaseOldest([base], 1)[0];
+    retention.forgetArtifactRefs();
+
+    const fakeFetch = async (url, init) => {
+      if (url === "/api/wall/sync") {
+        return new Response(JSON.stringify({ stubs: [], deleted: [], now: 1 }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (url === "/api/creative") {
+        const body = JSON.parse(init.body);
+        assert.equal(body.projectId, "creative-1");
+        assert.equal(body.operation, "list");
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            result: {
+              items: [
+                {
+                  project_id: "other-project",
+                  design_version_id: "v0",
+                  artifact: { artifact_id: "wrong", content_hash: `sha256:${"b".repeat(64)}`, media_type: "image/png" },
+                },
+                {
+                  project_id: "creative-1",
+                  design_version_id: "v0",
+                  artifact: { artifact_id: "art-v0", content_hash: `sha256:${REAL_PNG_SHA}`, media_type: "image/png" },
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url === REAL_PNG_REF) {
+        return new Response(REAL_PNG_BYTES, { status: 200, headers: { "content-type": "image/png" } });
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const resolutions = await retention.resolveStubVersionArtifacts(pruned, {
+      signedIn: true,
+      useCreativeApi: true,
+      fetchImpl: fakeFetch,
+    });
+    assert.equal(resolutions.v0.status, "resolved");
+    assert.equal(resolutions.v0.src, REAL_PNG_DATA);
+  });
+
+  test("refuses 403 forbidden, 404 missing/revoked, hash mismatch, wrong MIME, and cross-project leakage", async () => {
+    const s = stub("sec-1", 4);
+    s.versions[0].art = { kind: "procedural", seed: 0, provenance: "live", unavailable: true };
+    s.versions[1].art = { kind: "image", src: REAL_PNG_REF, seed: 1, provenance: "live" };
+    s.versions[2].art = { kind: "image", src: `/api/files/${"c".repeat(64)}.png`, seed: 2, provenance: "live" };
+    s.versions[3].art = { kind: "image", src: "/api/files/../../etc/passwd", seed: 3, provenance: "live" };
+
+    let sawBadUrl = false;
+    const fakeFetch = async (url) => {
+      if (url.includes("..")) sawBadUrl = true;
+      if (url === "/api/wall/sync") {
+        // Cross-project stub and mismatched version identity must both be ignored!
+        const wrongProject = { ...stub("other-proj", 1), versions: [{ ...s.versions[0], art: { kind: "image", src: REAL_PNG_REF, seed: 0, provenance: "live" } }] };
+        const tamperedVersion = { ...stub("sec-1", 1), versions: [{ ...s.versions[0], art: { kind: "image", src: REAL_PNG_REF, seed: 999, provenance: "live" } }] };
+        return new Response(JSON.stringify({ stubs: [wrongProject, tamperedVersion], deleted: [], now: 1 }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url === REAL_PNG_REF) {
+        return new Response("forbidden", { status: 403 });
+      }
+      if (url === `/api/files/${"c".repeat(64)}.png`) {
+        return new Response("gone", { status: 404 });
+      }
+      return new Response("unexpected", { status: 500 });
+    };
+
+    const res = await retention.resolveStubVersionArtifacts(s, { signedIn: true, fetchImpl: fakeFetch });
+    assert.equal(sawBadUrl, false, "malformed ref never triggers fetch");
+    assert.equal(res.v0.status, "unavailable", "cross-project and mismatched-seed remote copies are ignored");
+    assert.equal(res.v1.status, "forbidden");
+    assert.equal(res.v1.src, undefined);
+    assert.equal(res.v2.status, "missing");
+    assert.equal(res.v2.src, undefined);
+    assert.equal(res.v3.status, "invalid");
+    assert.equal(res.v3.src, undefined);
+
+    assert.equal(versions.artLabel(s.versions[1].art, res.v1).text, "Generated art, access refused (sample shown)");
+    assert.equal(versions.artLabel(s.versions[1].art, res.v1).sample, true);
+    assert.equal(versions.artLabel(s.versions[2].art, res.v2).text, "Generated art, revoked or missing on server (sample shown)");
+    assert.ok(versions.versionStatusBadges(s, s.versions[1], null, res.v1).some((b) => b.kind === "forbidden"));
+    assert.ok(versions.versionStatusBadges(s, s.versions[2], null, res.v2).some((b) => b.kind === "missing"));
+
+    const view = retention.applyResolvedArtifacts(s, res);
+    assert.equal(art(view, "v1").src, undefined);
+    assert.equal(retention.artUnavailable(art(view, "v1")), true);
+    assert.equal(art(view, "v2").src, undefined);
+    assert.equal(retention.artUnavailable(art(view, "v2")), true);
+
+    // Hash mismatch / wrong MIME check
+    const corrupted = await retention.fetchAuthorizedArtifactFile(REAL_PNG_REF, "sec-1", "v1", async () => {
+      const otherBytes = Buffer.concat([REAL_PNG_BYTES.subarray(0, REAL_PNG_BYTES.length - 1), Buffer.from([0x00])]);
+      return new Response(otherBytes, { status: 200, headers: { "content-type": "image/png" } });
+    });
+    assert.equal(corrupted.status, "invalid");
+    assert.equal(corrupted.src, undefined);
+
+    const htmlSpoof = await retention.fetchAuthorizedArtifactFile(REAL_PNG_REF, "sec-1", "v1", async () =>
+      new Response("<script>alert(1)</script>", { status: 200, headers: { "content-type": "text/html" } }),
+    );
+    assert.equal(htmlSpoof.status, "invalid");
+  });
+
+  test("signed-out resolution makes zero network requests for unavailable local art", async () => {
+    const s = retention.releaseOldest([stub("signed-out", 2)], 1)[0];
+    let calls = 0;
+    const res = await retention.resolveStubVersionArtifacts(s, {
+      signedIn: false,
+      fetchImpl: async () => {
+        calls++;
+        throw new Error("should not fetch");
+      },
+    });
+    assert.equal(calls, 0);
+    assert.equal(res.v0.status, "unavailable");
+    assert.equal(res.v1.status, "inline");
+  });
+});
+
+describe("GT-06A pagination, fact revisions, and cross-tab selection conflict", () => {
+  test("paginates long version histories and locates the selected version page", () => {
+    const s = stub("pag", 15, "v2");
+    const list = versions.listVersions(s);
+    const p1 = versions.paginateVersions(list, 1, 10);
+    assert.equal(p1.totalItems, 15);
+    assert.equal(p1.totalPages, 2);
+    assert.equal(p1.items.length, 10);
+    assert.equal(p1.hasPrev, false);
+    assert.equal(p1.hasNext, true);
+    assert.equal(versions.findVersionPage(list, "v2", 10), 2);
+    const p2 = versions.paginateVersions(list, 2, 10);
+    assert.equal(p2.items.length, 5);
+    assert.equal(p2.startIndex, 11);
+    assert.equal(p2.endIndex, 15);
+  });
+
+  test("detects cross-tab selection conflicts without silently switching or leaking across projects", () => {
+    const s = stub("tab-1", 3, "v1");
+    const peerStub = { ...stub("tab-1", 3, "v2"), updatedAt: Date.now() };
+    peerStub.versions.push(version("v3", 3));
+    peerStub.currentVersionId = "v3";
+    assert.equal(versions.detectCrossTabSelectionConflict(s, JSON.stringify([stub("other", 2, "v0")])), null);
+    const conflict = versions.detectCrossTabSelectionConflict(s, JSON.stringify([peerStub]));
+    assert.ok(conflict);
+    assert.equal(conflict.remoteVersionId, "v3");
+
+    const kept = versions.keepCrossTabSelection(s, conflict);
+    assert.equal(kept.currentVersionId, "v1");
+    assert.ok(kept.versions.some((v) => v.id === "v3"), "preserves immutable versions from the peer tab");
+
+    const adopted = versions.adoptCrossTabSelection(s, conflict);
+    assert.equal(adopted.currentVersionId, "v3");
+    assert.equal(versions.adoptCrossTabSelection(stub("other", 2, "v1"), conflict).currentVersionId, "v1", "refuses cross-project conflict");
   });
 });

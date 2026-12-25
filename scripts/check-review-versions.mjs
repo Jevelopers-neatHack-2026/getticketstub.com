@@ -34,14 +34,26 @@ globalThis.fetch = () => { throw new Error("check-review-versions must not use t
 const at = (rel) => pathToFileURL(join(src, rel)).href;
 const fx = await import(at("customer/studio/facts/corrections.ts"));
 const ver = await import(at("customer/studio/versions/versions.ts"));
+const ret = await import(at("customer/studio/versions/retention.ts"));
 const ops = await import(at("customer/studio/editor/ops.ts"));
 const st = await import(at("customer/studio/store.ts"));
 const { PALE_HOURS, NEATHACK, newStub } = await import(at("customer/studio/fixtures.ts"));
+const { createHash } = await import("node:crypto");
 
 let passed = 0;
 const check = (name, fn) => {
   try {
     fn();
+    passed++;
+    console.log(`PASS ${name}`);
+  } catch (e) {
+    console.error(`FAIL ${name}\n  ${e.message}`);
+    process.exitCode = 1;
+  }
+};
+const checkAsync = async (name, fn) => {
+  try {
+    await fn();
     passed++;
     console.log(`PASS ${name}`);
   } catch (e) {
@@ -323,6 +335,117 @@ check("missing/unresolved required date blocks remix/print until a valid calenda
   const clear = fx.applyCorrection(withDate, { factId: "venue", value: "Civic Hall", now: T1 });
   assert.deepEqual(fx.requiredBlockers(clear), []);
   assert.deepEqual(fx.requiredBlockers(fx.undoCorrection(clear, "venue", T2)).map((b) => b.factId), ["venue"]);
+});
+
+// ---------- GT-06A: authorized server artifact ref resolution, refusal, retention & cross-tab selection ----------
+const PNG_BYTES = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR4nGP8z8Dwn4GBgYGJAQoAHhgCAh6X4CYAAAAASUVORK5CYII=",
+  "base64",
+);
+const PNG_SHA = createHash("sha256").update(PNG_BYTES).digest("hex");
+const PNG_REF = `/api/files/${PNG_SHA}.png`;
+const PNG_DATA = `data:image/png;base64,${PNG_BYTES.toString("base64")}`;
+
+await checkAsync("authorized /api/files and /api/creative artifact ref hydration restores pruned art without moving selection", async () => {
+  ret.forgetArtifactRefs();
+  let s = pale();
+  s = ops.addArtVersion(s, { kind: "image", src: PNG_DATA, seed: 42, provenance: "live" });
+  const vArtId = s.currentVersionId;
+  s = ops.setEdition(s, "letterpress");
+  const pruned = ret.releaseOldest([{ ...s, versions: s.versions.map((v) => (v.id === vArtId ? v : v)) }], 1)[0];
+  const target = pruned.versions.find((v) => v.id === vArtId);
+  assert.equal(ret.artUnavailable(target.art), true);
+  assert.equal(ret.knownArtifactRef(pruned.id, vArtId), PNG_REF);
+  ret.forgetArtifactRefs();
+
+  const mockFetch = async (url) => {
+    if (url === "/api/wall/sync") {
+      const serverCopy = clone(s);
+      serverCopy.versions = serverCopy.versions.map((v) => (v.id === vArtId ? { ...v, art: { ...v.art, src: PNG_REF } } : v));
+      return new Response(JSON.stringify({ stubs: [serverCopy], deleted: [], now: 1 }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (url === PNG_REF) return new Response(PNG_BYTES, { status: 200, headers: { "content-type": "image/png" } });
+    return new Response("not found", { status: 404 });
+  };
+  const resolved = await ret.resolveStubVersionArtifacts(pruned, { signedIn: true, fetchImpl: mockFetch });
+  assert.equal(resolved[vArtId].status, "resolved");
+  assert.equal(resolved[vArtId].src, PNG_DATA);
+  const view = ret.applyResolvedArtifacts(pruned, resolved);
+  assert.equal(view.currentVersionId, pruned.currentVersionId);
+  assert.equal(view.versions.find((v) => v.id === vArtId).art.src, PNG_DATA);
+
+  // Also test /api/creative fallback when wall sync returns no stub
+  ret.forgetArtifactRefs();
+  const creativeResolved = await ret.resolveStubVersionArtifacts(pruned, {
+    signedIn: true,
+    useCreativeApi: true,
+    fetchImpl: async (url) => {
+      if (url === "/api/wall/sync") return new Response(JSON.stringify({ stubs: [], deleted: [], now: 1 }), { status: 200, headers: { "content-type": "application/json" } });
+      if (url === "/api/creative") {
+        return new Response(
+          JSON.stringify({ ok: true, result: { items: [{ project_id: pruned.id, design_version_id: vArtId, artifact: { artifact_id: "a1", content_hash: `sha256:${PNG_SHA}`, media_type: "image/png" } }] } }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url === PNG_REF) return new Response(PNG_BYTES, { status: 200, headers: { "content-type": "image/png" } });
+      return new Response("not found", { status: 404 });
+    },
+  });
+  assert.equal(creativeResolved[vArtId].status, "resolved");
+  assert.equal(creativeResolved[vArtId].src, PNG_DATA);
+});
+
+await checkAsync("forbidden (403), missing/revoked (404), hash mismatch, and cross-project refs are refused cleanly", async () => {
+  ret.forgetArtifactRefs();
+  const s = pale();
+  const v0 = s.versions[0];
+  const withRefs = {
+    ...s,
+    versions: [
+      { ...v0, id: "v-403", art: { kind: "image", src: PNG_REF, seed: 1, provenance: "live" } },
+      { ...v0, id: "v-404", art: { kind: "image", src: `/api/files/${"d".repeat(64)}.png`, seed: 2, provenance: "live" } },
+      { ...v0, id: "v-bad", art: { kind: "image", src: "/api/files/../../etc/passwd", seed: 3, provenance: "live" } },
+      { ...v0, id: "v-unavail", art: { kind: "procedural", seed: 4, provenance: "live", unavailable: true } },
+    ],
+    currentVersionId: "v-403",
+  };
+  const res = await ret.resolveStubVersionArtifacts(withRefs, {
+    signedIn: true,
+    fetchImpl: async (url) => {
+      if (url === "/api/wall/sync") {
+        // Cross-project stub must be ignored
+        const other = { ...withRefs, id: "other-stub", versions: [{ ...withRefs.versions[3], art: { kind: "image", src: PNG_REF, seed: 4, provenance: "live" } }] };
+        return new Response(JSON.stringify({ stubs: [other], deleted: [], now: 1 }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (url === PNG_REF) return new Response("forbidden", { status: 403 });
+      if (url === `/api/files/${"d".repeat(64)}.png`) return new Response("missing", { status: 404 });
+      throw new Error(`unexpected fetch: ${url}`);
+    },
+  });
+  assert.equal(res["v-403"].status, "forbidden");
+  assert.equal(res["v-404"].status, "missing");
+  assert.equal(res["v-bad"].status, "invalid");
+  assert.equal(res["v-unavail"].status, "unavailable");
+  assert.match(ver.artLabel(withRefs.versions[0].art, res["v-403"]).text, /access refused/i);
+  assert.match(ver.artLabel(withRefs.versions[1].art, res["v-404"]).text, /revoked or missing/i);
+  assert.ok(ver.versionStatusBadges(withRefs, withRefs.versions[0], null, res["v-403"]).some((b) => b.kind === "forbidden"));
+  assert.ok(ver.versionStatusBadges(withRefs, withRefs.versions[1], null, res["v-404"]).some((b) => b.kind === "missing"));
+});
+
+check("pagination, fact-revision diff, and cross-tab selection conflict never silently switch or leak", () => {
+  const { s, v1, v3 } = history();
+  const sCorr = fx.applyCorrection(s, { factId: "date", value: "2024-10-13", now: new Date(Date.now() + 60_000) });
+  const diff = ver.compareFactRevisions(sCorr, v1, v3);
+  assert.ok(diff && diff.toRevision >= 1);
+  const page = ver.paginateVersions(ver.listVersions(s), 1, 2);
+  assert.equal(page.items.length, 2);
+  assert.equal(page.totalPages, 2);
+  const peer = { ...s, currentVersionId: v1 };
+  const conflict = ver.detectCrossTabSelectionConflict(s, JSON.stringify([peer]));
+  assert.ok(conflict && conflict.remoteVersionId === v1);
+  assert.equal(ver.keepCrossTabSelection(s, conflict).currentVersionId, v3);
+  assert.equal(ver.adoptCrossTabSelection(s, conflict).currentVersionId, v1);
+  assert.equal(ver.adoptCrossTabSelection({ ...s, id: "different-proj" }, conflict).currentVersionId, v3);
 });
 
 console.log(`\n${passed} checks passed${process.exitCode ? ", some failed" : ""}.`);
