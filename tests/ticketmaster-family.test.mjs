@@ -49,8 +49,9 @@ delete process.env.OPENAI_API_KEY;
 delete process.env.TICKETMASTER_API_KEY;
 
 const { POST } = await import("../src/app/api/research/route.ts");
+const { researchEvent } = await import("../src/customer/studio/research/client.ts");
 const { setTransport } = await import("../src/server/intake-url.ts");
-const { isRestrictedEvent } = await import("../src/customer/studio/research/access.ts");
+const { isRestrictedEvent, readManualFallback, restrictedMessageFor } = await import("../src/customer/studio/research/access.ts");
 const { parseTicketmasterUrl, isTicketWebHost, isTicketWebNonEvent } = await import("../src/customer/studio/research/ticketmaster.ts");
 const { memoryCollector, setOpsSink } = await import("../src/server/observability/sink.ts");
 const { EVENT_SPEC } = await import("../src/server/events.ts");
@@ -249,7 +250,11 @@ test("FrontGate storefront supports single-day Discovery, multi-day festival pic
   assert.equal(missBody.error.code, "access_restricted");
   assert.equal(missBody.fallback.provider, "frontgate");
   assert.equal(missBody.fallback.title, "Above and Beyond");
+  assert.equal(readManualFallback(missBody.fallback)?.title, "Above and Beyond");
   assert.ok(!missBody.fallback.url.includes("utm_source"));
+  assert.match(restrictedMessageFor("kkday"), /visit date|event or visit date/i);
+  assert.match(restrictedMessageFor("frontgate"), /FrontGate Tickets/i);
+  assert.match(restrictedMessageFor("universe"), /Universe event/i);
 });
 
 test("TicketWeb keeps generic JSON-LD parsing with boilerplate cleanup and telemetry schemas allow new Ticketmaster-family sources", async () => {
@@ -268,4 +273,21 @@ test("TicketWeb keeps generic JSON-LD parsing with boilerplate cleanup and telem
   assert.ok(EVENT_SPEC.research_started.source.includes("ticketweb"));
   assert.ok(OPS_SPEC.source_fetch.source.includes("universe"));
   assert.ok(OPS_SPEC.source_fetch.source.includes("frontgate"));
+});
+
+test("client researchEvent preserves server fallback suggestedTitle and provider-specific restrictedMessage", async () => {
+  setTransport(async () => new Response(fgtShellHtml, { status: 200 }));
+  const fgtServerRes = await POST(request("https://unmatched-fest.frontgatetickets.com/"));
+  const fgtPayload = await fgtServerRes.json();
+
+  globalThis.fetch = async () => new Response(JSON.stringify(fgtPayload), { status: 422, headers: { "content-type": "application/json" } });
+  await assert.rejects(
+    () => researchEvent({ url: "https://unmatched-fest.frontgatetickets.com/" }),
+    (err) => {
+      assert.equal(err.code, "access_restricted");
+      assert.equal(err.message, restrictedMessageFor("frontgate"));
+      assert.equal(err.fallback?.title, "Above and Beyond");
+      return true;
+    },
+  );
 });

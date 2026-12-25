@@ -6,7 +6,7 @@ import { normalizeEventFacts } from "../facts/identity";
 import { codeOf, messageFor } from "@/customer/feedback-messages/messages";
 import { track, type EventParams } from "@/customer/analytics/track";
 import { AGENT_SCHEMA, parsePlan, type AgentRequest, type AgentResponse } from "../agent/protocol";
-import { readManualFallback, providerLabel } from "./access";
+import { readManualFallback, restrictedMessageFor } from "./access";
 import type { ManualDetails } from "./manual";
 
 const READ_ERROR = "We couldn't read that link.";
@@ -88,7 +88,7 @@ function apiError(data: unknown, fallback: string): Error {
   const code = codeOf(data);
   if (code === "access_restricted") {
     const manual = readManualFallback((data as { fallback?: unknown })?.fallback);
-    const message = manual ? `${providerLabel(manual.provider)} doesn't let us read this page automatically. Enter the details to make your stub.` : messageFor(code).message;
+    const message = manual ? restrictedMessageFor(manual.provider) : messageFor(code).message;
     return Object.assign(new Error(message), { code, fallback: manual });
   }
   if (code === "multiple_events") {

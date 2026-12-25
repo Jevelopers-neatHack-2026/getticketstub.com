@@ -471,7 +471,7 @@ export function readManualFallback(value: unknown): ManualFallback | undefined {
   try {
     const url = new URL(v.url);
     if (!/^https?:$/.test(url.protocol) || url.username || url.password) return;
-    return manualFallback(url);
+    return manualFallback(url, v.title);
   } catch { return; }
 }
 
