@@ -325,7 +325,7 @@ try {
     await page.eval(`document.querySelector('input[inputmode="url"]').focus(); 0`);
     await page.type("not-a-valid-url");
     await page.eval(`[...document.querySelectorAll("button")].find(b => b.offsetParent !== null && /Make my stub/.test(b.textContent || ""))?.click(); 0`);
-    const invalid = await page.waitFor(`document.querySelector('input[inputmode="url"]')?.getAttribute("aria-invalid") === "true"`, 4000);
+    const invalid = await page.waitFor(`document.querySelector('input[inputmode="url"]')?.getAttribute("aria-invalid") === "true" && document.activeElement === document.querySelector('input[inputmode="url"]')`, 4000);
     const invalidInfo = await page.eval(`(() => { const inp = document.querySelector('input[inputmode="url"]'); const desc = inp?.getAttribute("aria-describedby"); const msg = desc ? document.getElementById(desc)?.textContent?.trim() : ""; return { invalid: inp?.getAttribute("aria-invalid"), value: inp?.value, msg, focused: document.activeElement === inp }; })()`);
     check(tag("invalid URL sets aria-invalid, describes error, keeps input and focus"), invalid && invalidInfo.value === "not-a-valid-url" && !!invalidInfo.msg && invalidInfo.focused, JSON.stringify(invalidInfo));
 
