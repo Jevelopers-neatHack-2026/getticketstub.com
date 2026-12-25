@@ -50,15 +50,23 @@ beforeEach(() => {
   globalThis.fetch = async () => { throw new Error('Unexpected upstream request'); };
 });
 afterEach(() => { globalThis.fetch = originalFetch; setOpsSink(undefined); });
-const request = (body) => new Request('http://localhost/api/research', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+let ipSeq = 0;
+const request = (body) => {
+  ipSeq++;
+  return new Request('http://localhost/api/research', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-real-ip': `198.51.${Math.floor(ipSeq / 250)}.${(ipSeq % 250) + 1}` },
+    body: JSON.stringify(body),
+  });
+};
 const manual = { title: 'Our night', dateISO: '2024-10-12', venue: 'The Hall', city: '' };
 
 test('provider recognition uses exact roots and subdomain boundaries', () => {
-  for (const [host, id] of [['axs.com','axs'],['www.seatgeek.com','seatgeek'],['stubhub.com','stubhub'],['ra.co','ra'],['www.residentadvisor.net','ra'],['eventim.de','eventim'],['seetickets.us','see_tickets'],['shotgun.live','shotgun'],['etix.com','etix'],['www.tixr.com','tixr'],['www.skiddle.com','skiddle']]) {
+  for (const [host, id] of [['axs.com','axs'],['www.seatgeek.com','seatgeek'],['seatgeek.ca','seatgeek'],['stubhub.com','stubhub_na'],['www.stubhub.ca','stubhub_na'],['www.viagogo.com','stubhub_na'],['www.viagogo.co.uk','stubhub_na'],['stubhub.co.uk','stubhub_intl'],['www.stubhub.ie','stubhub_intl'],['www.stubhub.de','stubhub_intl'],['www.stubhub.mx','stubhub_intl'],['ra.co','ra'],['www.residentadvisor.net','ra'],['www.eventim.de','eventim'],['www.eventim.at','eventim'],['www.eventim.us','eventim'],['seetickets.us','see_tickets'],['www.seetickets.fr','see_tickets'],['www.seetickets.nl','see_tickets'],['shotgun.live','shotgun'],['etix.com','etix'],['www.tixr.com','tixr'],['www.skiddle.com','skiddle'],['www.zeffy.com','zeffy'],['www.ticketsource.co.uk','ticketsource'],['www.ticketsource.us','ticketsource'],['www.ticketsource.eu','ticketsource'],['premier.ticketek.com.au','ticketek'],['www.ticketek.co.nz','ticketek'],['dubai.platinumlist.net','platinumlist'],['riyadh.platinumlist.net','platinumlist']]) {
     assert.equal(providerForUrl(new URL(`https://${host}/`))?.id, id);
     assert.equal(providerForUrl(new URL(`https://${host}.evil.example/`)), undefined);
   }
-  for (const host of ['evilra.co','ra.co.evil.com','unverified.ra.co','www.de.ra.co','de.ra.co.evil.com','ja.ra.co.evil.com','notaxs.com']) assert.equal(providerForUrl(new URL(`https://${host}/`)), undefined);
+  for (const host of ['evilra.co','ra.co.evil.com','unverified.ra.co','www.de.ra.co','de.ra.co.evil.com','ja.ra.co.evil.com','notaxs.com','notzeffy.com','ticketsource.com.evil.example','stubhub.com.au','www.stubhub.com.au','support.stubhub.ie','support.stubhub.com','evil.stubhub.com','www.seatgeek.ca','eventim.ch','www.eventim.ch','seetickets.de','www.seetickets.de','queue.platinumlist.net','ticketek.co.uk','evil.ticketek.com.au']) assert.equal(providerForUrl(new URL(`https://${host}/`)), undefined);
 });
 test('RA numeric event paths are recognised, non-events are not', () => {
   for (const path of ['/events/2200000','/events/2200000/?ref=x']) assert.ok(isRestrictedEvent(new URL(`https://ra.co${path}`)));
@@ -105,13 +113,277 @@ test('verified locale fallbacks preserve the event destination but drop tracking
 });
 for (const fixture of fixtures.cases) test(`${fixture.name} never reaches parsing or retry`, async () => {
   setTransport(async()=>{calls++;return new Response(fixture.body,{status:fixture.status,headers:fixture.headers});});
-  const res=await POST(request({url:'https://www.axs.com/events/42/our-night?secret=value'}));
+  const res=await POST(request({url:'https://www.skiddle.com/whats-on/London/The-Hall/our-night/42/?secret=value'}));
   const body=await res.json();
   assert.equal(res.status,422); assert.equal(body.error.code,'access_restricted');
-  assert.equal(body.fallback.provider,'axs'); assert.equal(body.fallback.title,'our night');
+  assert.equal(body.fallback.provider,'skiddle'); assert.equal(body.fallback.title,'');
   assert.equal(calls,1); assert.equal(sink.events.filter(e=>e.name==='source_parse').length,0);
   assert.ok(sink.events.some(e=>e.name==='source_fetch'&&e.fields.outcome==='access_restricted'));
   assert.ok(!JSON.stringify(sink.events).includes('our-night'));
+});
+
+test('SeatGeek, EVENTIM, and See Tickets short-circuit pre-fetch, canonicalize migration aliases, and classify resets/timeouts without retries', async () => {
+  const sgRes = await POST(request({ url: 'https://seatgeek.ca/our-night-tickets/toronto-2026-10-15-8-pm/concert/987654?aid=1' }));
+  assert.equal(sgRes.status, 422);
+  const sgBody = await sgRes.json();
+  assert.equal(sgBody.error.code, 'access_restricted');
+  assert.equal(sgBody.fallback.provider, 'seatgeek');
+  assert.equal(sgBody.fallback.title, 'our night');
+  assert.ok(!sgBody.fallback.url.includes('aid=1'));
+
+  const evRes = await POST(request({ url: 'https://www.eventim.de/event/indie-band-berlin-123456/?affiliate=foo' }));
+  assert.equal(evRes.status, 422);
+  const evBody = await evRes.json();
+  assert.equal(evBody.fallback.provider, 'eventim');
+  assert.equal(evBody.fallback.title, 'indie band berlin');
+
+  const stUs = await POST(request({ url: 'https://www.seetickets.us/event/summer-show/998877?utm=1' }));
+  assert.equal(stUs.status, 422);
+  const stUsBody = await stUs.json();
+  assert.equal(stUsBody.fallback.provider, 'see_tickets');
+  assert.equal(stUsBody.fallback.title, 'summer show');
+  assert.equal(stUsBody.fallback.url, 'https://www.eventim.us/event/summer-show/998877');
+
+  const stFr = await POST(request({ url: 'https://www.seetickets.fr/event/nuit-blanche/paris-hall/112233' }));
+  assert.equal(stFr.status, 422);
+  assert.equal((await stFr.json()).fallback.url, 'https://www.seetickets.com/fr/event/nuit-blanche/paris-hall/112233');
+
+  const stNl = await POST(request({ url: 'https://www.seetickets.nl/event/amsterdam-night/paradiso/445566' }));
+  assert.equal(stNl.status, 422);
+  assert.equal((await stNl.json()).fallback.url, 'https://www.seetickets.com/nl/event/amsterdam-night/paradiso/445566');
+
+  for (const nonEventUrl of [
+    'https://seatgeek.com/',
+    'https://seatgeek.com/our-night-tickets',
+    'https://seatgeek.com/venues/metro',
+    'https://www.eventim.com/',
+    'https://www.eventim.at/',
+    'https://www.eventim.de/artist/indie-band/',
+    'https://www.seetickets.com/',
+    'https://www.seetickets.com/fr/',
+    'https://www.seetickets.com/venues/paradiso',
+  ]) {
+    const refRes = await POST(request({ url: nonEventUrl }));
+    assert.equal(refRes.status, 422, nonEventUrl);
+    assert.equal((await refRes.json()).error.code, 'unsupported_url', nonEventUrl);
+  }
+  assert.equal(calls, 0);
+
+  // Resets and timeouts on a recognised restricted host must not retry or return a stub.
+  setTransport(async () => { calls++; throw new TypeError('fetch failed: HTTP/2 stream reset'); });
+  const resetRes = await POST(request({ url: 'https://www.skiddle.com/whats-on/London/The-Hall/our-night/42/' }));
+  assert.equal(resetRes.status, 422);
+  assert.equal((await resetRes.json()).error.code, 'access_restricted');
+  assert.equal(calls, 1);
+
+  calls = 0;
+  setTransport(async () => { calls++; throw new DOMException('timeout', 'TimeoutError'); });
+  const timeoutRes = await POST(request({ url: 'https://www.skiddle.com/whats-on/London/The-Hall/our-night/42/' }));
+  assert.equal(timeoutRes.status, 422);
+  assert.equal((await timeoutRes.json()).error.code, 'access_restricted');
+  assert.equal(calls, 1);
+});
+
+test('Ticketek and Platinumlist short-circuit pre-fetch, refuse non-events, and intercept Queue-it redirects before queue token reuse', async () => {
+  const tkAu = await POST(request({ url: 'https://premier.ticketek.com.au/shows/show.aspx?sh=TAYLOR26&utm_source=ig' }));
+  assert.equal(tkAu.status, 422);
+  const tkAuBody = await tkAu.json();
+  assert.equal(tkAuBody.error.code, 'access_restricted');
+  assert.equal(tkAuBody.fallback.provider, 'ticketek');
+  assert.equal(tkAuBody.fallback.title, '');
+  assert.equal(tkAuBody.fallback.url, 'https://premier.ticketek.com.au/shows/show.aspx?sh=TAYLOR26');
+
+  const tkNz = await POST(request({ url: 'https://premier.ticketek.co.nz/shows/show.aspx?sh=ALLBLACKS26' }));
+  assert.equal(tkNz.status, 422);
+  assert.equal((await tkNz.json()).fallback.provider, 'ticketek');
+
+  const plDubai = await POST(request({ url: 'https://dubai.platinumlist.net/event-tickets/95432/desert-beats-live?ref=ad' }));
+  assert.equal(plDubai.status, 422);
+  const plBody = await plDubai.json();
+  assert.equal(plBody.error.code, 'access_restricted');
+  assert.equal(plBody.fallback.provider, 'platinumlist');
+  assert.equal(plBody.fallback.title, 'desert beats live');
+  assert.ok(!plBody.fallback.url.includes('ref=ad'));
+
+  const plRiyadh = await POST(request({ url: 'https://riyadh.platinumlist.net/event-tickets/11223/soundstorm-2026' }));
+  assert.equal(plRiyadh.status, 422);
+  assert.equal((await plRiyadh.json()).fallback.provider, 'platinumlist');
+
+  for (const nonEventUrl of [
+    'https://premier.ticketek.com.au/',
+    'https://www.ticketek.com.au/venues/sydney-opera-house',
+    'https://premier.ticketek.com.au/shows/show.aspx',
+    'https://dubai.platinumlist.net/event',
+    'https://dubai.platinumlist.net/attractions/desert-safari',
+    'https://riyadh.platinumlist.net/tours/city-tour',
+  ]) {
+    const refRes = await POST(request({ url: nonEventUrl }));
+    assert.equal(refRes.status, 422, nonEventUrl);
+    assert.equal((await refRes.json()).error.code, 'unsupported_url', nonEventUrl);
+  }
+  assert.equal(calls, 0);
+
+  // A Queue-it waiting-room redirect is intercepted before transport (0 requests to queue.platinumlist.net).
+  const requested = [];
+  setTransport(async (requestedUrl) => {
+    requested.push(requestedUrl.href);
+    return new Response(null, {
+      status: 302,
+      headers: { location: 'https://queue.platinumlist.net/?c=platinumlist&e=protectallsite&queueittoken=secret' },
+    });
+  });
+  const queueRes = await POST(request({ url: 'https://example.com/platinumlist-redirect' }));
+  assert.equal(queueRes.status, 422);
+  assert.equal((await queueRes.json()).error.code, 'access_restricted');
+  assert.deepEqual(requested, ['https://example.com/platinumlist-redirect']);
+  assert.ok(sink.events.some((e) => e.name === 'source_fetch' && e.fields.outcome === 'access_restricted'));
+});
+
+test('StubHub NA / viagogo and StubHub International are disjoint, short-circuit pre-fetch, and exclude .com.au', async () => {
+  const naCases = [
+    ['https://www.stubhub.com/our-night-tickets/event/42/?secret=value', 'our night tickets'],
+    ['https://www.stubhub.ca/jazz-fest-tickets/event/100', 'jazz fest tickets'],
+    ['https://www.viagogo.com/Concert-Tickets/Rock-and-Pop/Indie-Band-Tickets/E-123456?utm=1', 'Indie Band Tickets'],
+    ['https://www.viagogo.co.uk/Sports-Tickets/Football/Arsenal-Tickets/E-999', 'Arsenal Tickets'],
+  ];
+  for (const [url, title] of naCases) {
+    const res = await POST(request({ url }));
+    assert.equal(res.status, 422, url);
+    const body = await res.json();
+    assert.equal(body.error.code, 'access_restricted', url);
+    assert.equal(body.fallback.provider, 'stubhub_na', url);
+    assert.equal(body.fallback.title, title, url);
+    assert.ok(!body.fallback.url.includes('secret') && !body.fallback.url.includes('utm'));
+  }
+
+  const intlHosts = [
+    'stubhub.ie', 'stubhub.co.uk', 'stubhub.es', 'stubhub.dk', 'stubhub.fi', 'stubhub.gr',
+    'stubhub.fr', 'stubhub.it', 'stubhub.pt', 'stubhub.pl', 'stubhub.se', 'stubhub.nl',
+    'stubhub.lu', 'stubhub.cz', 'stubhub.be', 'stubhub.co.at', 'stubhub.de', 'stubhub.mx',
+  ];
+  for (const host of intlHosts) {
+    const res = await POST(request({ url: `https://www.${host}/city-derby-tickets/event/555` }));
+    assert.equal(res.status, 422, host);
+    const body = await res.json();
+    assert.equal(body.error.code, 'access_restricted', host);
+    assert.equal(body.fallback.provider, 'stubhub_intl', host);
+    assert.equal(body.fallback.title, 'city derby tickets', host);
+  }
+  for (const langUrl of [
+    'https://www.stubhub.lu/de/summer-show/event/123',
+    'https://www.stubhub.be/fr/concert-nuit/billets/456',
+    'https://www.stubhub.es/concierto-madrid/entradas/789',
+  ]) {
+    const res = await POST(request({ url: langUrl }));
+    assert.equal(res.status, 422, langUrl);
+    assert.equal((await res.json()).fallback.provider, 'stubhub_intl', langUrl);
+  }
+  for (const sluglessUrl of [
+    'https://www.stubhub.de/de/event/123',
+    'https://www.stubhub.be/fr/billets/456',
+  ]) {
+    const res = await POST(request({ url: sluglessUrl }));
+    assert.equal(res.status, 422, sluglessUrl);
+    const body = await res.json();
+    assert.equal(body.fallback.provider, 'stubhub_intl', sluglessUrl);
+    assert.equal(body.fallback.title, '', sluglessUrl);
+  }
+
+  for (const nonEventUrl of [
+    'https://www.stubhub.com/',
+    'https://www.stubhub.com/performer/1234',
+    'https://www.viagogo.com/Concert-Tickets',
+    'https://www.stubhub.co.uk/',
+    'https://www.stubhub.de/search?q=berlin',
+    'https://www.stubhub.lu/de',
+  ]) {
+    const res = await POST(request({ url: nonEventUrl }));
+    assert.equal(res.status, 422, nonEventUrl);
+    assert.equal((await res.json()).error.code, 'unsupported_url', nonEventUrl);
+  }
+  assert.equal(calls, 0);
+});
+
+test('AXS, Shotgun, Etix, and Tixr event links short-circuit before fetch and prefill slugs while non-events refuse', async () => {
+  const cases = [
+    ['axs', 'https://www.axs.com/uk/events/42/our-night?secret=x', 'our night', [
+      'https://www.axs.com/', 'https://www.axs.com/venues/123', 'https://www.axs.com/artists/456',
+    ]],
+    ['shotgun', 'https://shotgun.live/en/events/midnight-warehouse?utm=1', 'midnight warehouse', [
+      'https://shotgun.live/', 'https://shotgun.live/events', 'https://shotgun.live/artists/dj-x', 'https://shotgun.live/venues/club-y',
+    ]],
+    ['etix', 'https://www.etix.com/ticket/p/123456/summer-gala?cobrand=x', 'summer gala', [
+      'https://www.etix.com/', 'https://www.etix.com/ticket/online/', 'https://www.etix.com/ticket/v/999/the-hall',
+    ]],
+    ['tixr', 'https://www.tixr.com/groups/ernestpromotionsuk/events/autumn-jam-98765?ref=abc', 'autumn jam', [
+      'https://www.tixr.com/', 'https://www.tixr.com/groups/ernestpromotionsuk', 'https://www.tixr.com/creators/demo',
+    ]],
+  ];
+  for (const [provider, eventUrl, expectedTitle, nonEvents] of cases) {
+    const res = await POST(request({ url: eventUrl }));
+    assert.equal(res.status, 422, eventUrl);
+    const body = await res.json();
+    assert.equal(body.error.code, 'access_restricted', eventUrl);
+    assert.equal(body.fallback.provider, provider, eventUrl);
+    assert.equal(body.fallback.title, expectedTitle, eventUrl);
+    assert.ok(!body.fallback.url.includes('secret') && !body.fallback.url.includes('utm') && !body.fallback.url.includes('ref'));
+    for (const nonEventUrl of nonEvents) {
+      const refRes = await POST(request({ url: nonEventUrl }));
+      assert.equal(refRes.status, 422, nonEventUrl);
+      assert.equal((await refRes.json()).error.code, 'unsupported_url', nonEventUrl);
+    }
+  }
+  const etixPerfRes = await POST(request({ url: 'https://www.etix.com/ticket/online/performanceSearch.jsp?performance_id=777&utm=1' }));
+  assert.equal(etixPerfRes.status, 422);
+  const etixPerfBody = await etixPerfRes.json();
+  assert.equal(etixPerfBody.error.code, 'access_restricted');
+  assert.equal(etixPerfBody.fallback.url, 'https://www.etix.com/ticket/online/performanceSearch.jsp?performance_id=777');
+  assert.equal(calls, 0);
+});
+
+test('Zeffy and TicketSource short-circuit before fetch, canonicalize TicketSource .us/.eu, and refuse non-events', async () => {
+  const zeffySlug = await POST(request({ url: 'https://www.zeffy.com/en-US/ticketing/charity-gala?utm=1' }));
+  assert.equal(zeffySlug.status, 422);
+  const zeffyBody = await zeffySlug.json();
+  assert.equal(zeffyBody.error.code, 'access_restricted');
+  assert.equal(zeffyBody.fallback.provider, 'zeffy');
+  assert.equal(zeffyBody.fallback.title, 'charity gala');
+  assert.ok(!zeffyBody.fallback.url.includes('utm'));
+
+  const zeffyUuid = await POST(request({ url: 'https://www.zeffy.com/fr-CA/ticketing/123e4567-e89b-12d3-a456-426614174000' }));
+  assert.equal(zeffyUuid.status, 422);
+  assert.equal((await zeffyUuid.json()).fallback.title, '');
+
+  const tsUs = await POST(request({ url: 'https://www.ticketsource.us/the-org/indie-night/t-xyz123?ref=x' }));
+  assert.equal(tsUs.status, 422);
+  const tsUsBody = await tsUs.json();
+  assert.equal(tsUsBody.error.code, 'access_restricted');
+  assert.equal(tsUsBody.fallback.provider, 'ticketsource');
+  assert.equal(tsUsBody.fallback.title, 'indie night');
+  assert.equal(tsUsBody.fallback.url, 'https://www.ticketsource.com/the-org/indie-night/t-xyz123');
+
+  const tsEu = await POST(request({ url: 'https://www.ticketsource.eu/whats-on/london/the-hall/summer-fest/e-abc123' }));
+  assert.equal(tsEu.status, 422);
+  const tsEuBody = await tsEu.json();
+  assert.equal(tsEuBody.fallback.title, 'summer fest');
+  assert.equal(tsEuBody.fallback.url, 'https://www.ticketsource.com/whats-on/london/the-hall/summer-fest/e-abc123');
+
+  for (const nonEventUrl of [
+    'https://www.zeffy.com/',
+    'https://www.zeffy.com/home/',
+    'https://www.zeffy.com/en-US/donation-form/annual-fund',
+    'https://www.zeffy.com/en-US/fundraising/spring-drive',
+    'https://www.zeffy.com/en-US/team/volunteers',
+    'https://www.ticketsource.co.uk/',
+    'https://www.ticketsource.co.uk/the-org',
+    'https://www.ticketsource.co.uk/whats-on/london/the-hall',
+    'https://www.ticketsource.com/features',
+  ]) {
+    const refRes = await POST(request({ url: nonEventUrl }));
+    assert.equal(refRes.status, 422, nonEventUrl);
+    assert.equal((await refRes.json()).error.code, 'unsupported_url', nonEventUrl);
+  }
+  assert.equal(calls, 0);
 });
 test('unknown blocked provider gets a generic actionable fallback',async()=>{
   setTransport(async()=>new Response('<title>Access Denied</title>',{status:403}));

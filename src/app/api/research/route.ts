@@ -9,7 +9,7 @@ import { lookupTicketmaster, parseTicketmasterUrl, type TicketmasterUrl, type Tm
 import { buildEventIntelligencePackage } from "@/customer/studio/research/ticketmasterPackage";
 import { BlockedDestinationError, fetchPublic, INTAKE_LIMITS, parseIntakeUrl, readCapped, UNSUPPORTED_FIELDS, type IntakeRejection } from "@/server/intake-url";
 import { annotate, fetchFailure, observeRoute, providerObserver, recordParse, sourceTimer, type SourceName, type SourceOutcome } from "@/server/observability/measure";
-import { AccessRestrictedError, isAccessChallenge, isRestrictedEvent, manualFallback, providerLabel, restrictedNonEventRefusal } from "@/customer/studio/research/access";
+import { AccessRestrictedError, isAccessChallenge, isRestrictedEvent, isWaitingRoomHost, manualFallback, providerForUrl, providerLabel, restrictedNonEventRefusal } from "@/customer/studio/research/access";
 import { eventFromManual, readManualDetails } from "@/customer/studio/research/manual";
 import { supportsEnrichedFact } from "@/customer/studio/research/factEvidence";
 import { analyzeJsonLdEvents, decodeHtmlEntities } from "@/customer/studio/research/jsonLd";
@@ -76,10 +76,12 @@ function searchFixtures(query: string): EventData[] {
 // ---------- Page fetch + parse ----------
 
 async function fetchPage(url: string, destinationAllowed?: (url: URL) => boolean): Promise<string> {
+  const restrictedHost = Boolean(providerForUrl(new URL(url)));
   // Event sites sometimes reset a connection or return a transient 5xx. Retry once so a brief
-  // upstream wobble does not turn into an unreadable-link response; timeouts and 4xx stay final.
+  // upstream wobble does not turn into an unreadable-link response; timeouts, 4xx, and known blocked hosts stay final.
   for (let attempt = 0; attempt < 2; attempt++) {
     const done = sourceTimer("event_page");
+    let waitingRoomRedirect = false;
     let res: Response;
     try {
       // The only page fetch for user links: each hop is checked and the socket is pinned to a validated address.
@@ -87,12 +89,22 @@ async function fetchPage(url: string, destinationAllowed?: (url: URL) => boolean
         headers: { "user-agent": UA, accept: "text/html,application/xhtml+xml" },
         signal: AbortSignal.timeout(8000),
         cache: "no-store",
-      }, destinationAllowed);
+      }, (destination) => {
+        if (isWaitingRoomHost(destination)) {
+          waitingRoomRedirect = true;
+          return false;
+        }
+        return destinationAllowed ? destinationAllowed(destination) : true;
+      });
     } catch (error) {
+      if (waitingRoomRedirect) {
+        done("access_restricted");
+        throw new AccessRestrictedError();
+      }
       const outcome = fetchFailure(error);
       done(outcome);
       if (error instanceof BlockedDestinationError) throw error; // a refused destination is never retried
-      if (attempt === 0 && outcome === "network_error") continue;
+      if (attempt === 0 && !restrictedHost && outcome === "network_error") continue;
       throw error;
     }
     if (isAccessChallenge(res.status, res.headers)) {
@@ -103,7 +115,7 @@ async function fetchPage(url: string, destinationAllowed?: (url: URL) => boolean
     if (res.status >= 500) {
       done("http_error", res.status);
       await res.body?.cancel().catch(() => {});
-      if (attempt === 0) continue;
+      if (attempt === 0 && !restrictedHost) continue;
       throw new Error(`HTTP ${res.status}`);
     }
     let text: string;
@@ -111,7 +123,7 @@ async function fetchPage(url: string, destinationAllowed?: (url: URL) => boolean
       text = await readCapped(res, INTAKE_LIMITS.pageBytes);
     } catch (error) {
       done(fetchFailure(error));
-      if (attempt === 0 && fetchFailure(error) === "network_error") continue;
+      if (attempt === 0 && !restrictedHost && fetchFailure(error) === "network_error") continue;
       throw error;
     }
     if (isAccessChallenge(res.status, res.headers, text)) {
@@ -665,6 +677,7 @@ export const POST = route(observeRoute("research", async (req: Request) => {
     return NextResponse.json(withTm(event));
   } catch (error) {
     if (error instanceof AccessRestrictedError) return restricted(req, url);
+    if (providerForUrl(url) && ["network_error", "timeout"].includes(fetchFailure(error))) return restricted(req, url);
     const failure = providerFailure(error);
     if (failure) return providerEnvelope(failure);
     // A redirect or resolved address that left the public web is refused, not papered over with a slug guess.
