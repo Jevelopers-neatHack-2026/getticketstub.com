@@ -330,7 +330,7 @@ export function extractRosterParticipants(rows: string[][], map: BulkColumnMap):
       seat: read(r, map.seat) || undefined,
       extra: read(r, map.extra) || undefined,
       quantity,
-      included: true,
+      included: name.length > 0,
       address: {
         recipient: read(r, map.recipient) || name || undefined,
         line1: read(r, map.line1),

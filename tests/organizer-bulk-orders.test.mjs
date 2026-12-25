@@ -101,6 +101,24 @@ test("parses organizer bulk CSV and preserves distinct rows even with shared nam
 
   const sampleParticipants = extractRosterParticipants(rows, map);
   assert.ok(sampleParticipants.length >= 2);
+
+  // Blank-name CSV rows default to excluded so existing 4-row/1-blank-name organizer CSVs stay printable
+  const withBlank = extractRosterParticipants(
+    [["Ada", "A1"], ["Ben", "B2"], ["Cy", "C3"], ["", "D4"]],
+    autoMatchBulkColumns(["name", "seat"]),
+  );
+  assert.deepEqual(withBlank.map((p) => p.included), [true, true, true, false]);
+  const blankQuote = buildBulkOrderQuote({
+    participants: withBlank,
+    deliveryMode: "shared",
+    sharedAddress: SANDBOX_SHARED_ADDRESS,
+    material: "card",
+    finish: "matte",
+  });
+  assert.equal(blankQuote.valid, true);
+  assert.equal(blankQuote.includedCount, 3);
+  assert.equal(blankQuote.excludedCount, 1);
+  assert.equal(blankQuote.totalTickets, 3);
 });
 
 test("validates shipping addresses across supported destinations and rejects malformed or unsupported ones", () => {
