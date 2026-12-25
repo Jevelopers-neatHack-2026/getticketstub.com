@@ -43,6 +43,86 @@ const { EDITIONS } = await import("../src/customer/studio/types.ts");
 const { toggleKept } = await import("../src/customer/studio/editor/ops.ts");
 const { isFactIncluded, includedExtraFacts } = await import("../src/customer/studio/facts/inclusion.ts");
 const { FactInclusion } = await import("../src/customer/studio/facts/FactsReview.tsx");
+const { AgentChat } = await import("../src/customer/studio/agent/AgentChat.tsx");
+const { AgentNotes } = await import("../src/customer/studio/agent/AgentNotes.tsx");
+
+const mockGeneration = {
+  subscribe: () => () => {},
+  version: () => 0,
+  get: () => null,
+  start: async () => ({ started: false, op: { phase: "failed" } }),
+};
+
+test("AgentChat uses Add to stub / Remove from stub with truthful status and core-fact protection", () => {
+  const facts = [
+    { id: "venue", label: "Hall", value: "Hall", source: "ticket", confidence: 0.9, provenance: "simulated", kept: false },
+    { id: "date", label: "12 Oct", value: "2024-10-12", source: "ticket", confidence: 0.6, alternatives: ["2024-10-12", "2024-10-11"], provenance: "simulated", kept: true },
+    { id: "run", label: "Night 2 of 3", value: "Night 2 of 3", source: "setlist.fm", confidence: 0.95, provenance: "simulated", kept: true },
+    { id: "opener", label: "Opener: Velvet Coast", value: "Velvet Coast", source: "setlist.fm", confidence: 0.85, provenance: "simulated", kept: false },
+    { id: "weather", label: "17°C · rain", value: "17°C", source: "Open-Meteo", confidence: 0.9, provenance: "live", kept: true },
+    { id: "teams", label: "Teams: pending", value: "pending", source: "event page", confidence: 0.3, provenance: "pending", kept: false },
+  ];
+  const stub = newStub(event(facts), "agent-chat-inclusion");
+  stub.personal.hiddenFields = ["weather"];
+  const html = renderToStaticMarkup(createElement(AgentChat, { stub, onChange() {}, generation: mockGeneration }));
+
+  assert.doesNotMatch(html, /Keep on stub|>Kept</);
+  assert.match(html, /Choose which extra facts appear on your stub/);
+  assert.match(html, /1 extra fact selected/);
+
+  // Core facts show Included by default with no inclusion button.
+  assert.match(html, /Included by default/);
+  assert.doesNotMatch(html, /Add to stub: Hall|Remove from stub: Hall|Add to stub: 12 Oct|Remove from stub: 12 Oct/);
+
+  // Hidden core detail truthfully reports Core detail hidden or missing.
+  const hiddenCore = structuredClone(stub);
+  hiddenCore.personal.hiddenFields = ["venue", "weather"];
+  const hiddenCoreHtml = renderToStaticMarkup(createElement(AgentChat, { stub: hiddenCore, onChange() {}, generation: mockGeneration }));
+  assert.match(hiddenCoreHtml, /Core detail hidden or missing/);
+
+  // Selected optional fact shows Selected for stub + Remove from stub with aria-describedby and no aria-pressed.
+  assert.match(html, /Selected for stub/);
+  assert.match(html, /aria-label="Remove from stub: Night 2 of 3" aria-describedby="[^"]+"/);
+  assert.doesNotMatch(html, /aria-pressed="[^"]+"[^>]*aria-label="(?:Add to|Remove from) stub/);
+  assert.doesNotMatch(html, /aria-label="(?:Add to|Remove from) stub:[^"]*"[^>]*aria-pressed=/);
+
+  // Unselected and hidden optional facts both show Not selected + Add to stub.
+  assert.match(html, /Not selected/);
+  assert.match(html, /aria-label="Add to stub: Opener: Velvet Coast"/);
+  assert.match(html, /aria-label="Add to stub: 17°C · rain"/);
+
+  // Pending optional fact renders no inclusion toggle button.
+  assert.match(html, /Pending/);
+  assert.doesNotMatch(html, /Add to stub: Teams: pending|Remove from stub: Teams: pending/);
+
+  // Toggling opener updates the selected extra fact count truthfully.
+  const updated = toggleKept(stub, "opener");
+  const updatedHtml = renderToStaticMarkup(createElement(AgentChat, { stub: updated, onChange() {}, generation: mockGeneration }));
+  assert.match(updatedHtml, /2 extra facts selected/);
+});
+
+test("AgentNotes aligns intro summary with included extra facts and never prompts legacy Keep copy", () => {
+  const facts = [
+    { id: "venue", label: "Hall", value: "Hall", source: "ticket", confidence: 0.95, provenance: "simulated", kept: true },
+    { id: "run", label: "Night 2 of 3", value: "Night 2 of 3", source: "setlist.fm", confidence: 0.95, provenance: "simulated", kept: true },
+    { id: "weather", label: "17°C · rain", value: "17°C", source: "Open-Meteo", confidence: 0.95, provenance: "live", kept: true },
+    { id: "opener", label: "Opener: Velvet Coast", value: "Velvet Coast", source: "setlist.fm", confidence: 0.95, provenance: "simulated", kept: false },
+  ];
+  const stub = newStub(event(facts), "agent-notes-inclusion");
+  stub.personal.hiddenFields = ["weather"];
+  const html = renderToStaticMarkup(createElement(AgentNotes, {
+    stub,
+    onChange() {},
+    generation: mockGeneration,
+    onAsk() {},
+    onShowBack() {},
+    variant: "card",
+    skipQuestions: true,
+  }));
+  assert.match(html, /Night 2 of 3/);
+  assert.doesNotMatch(html, /17°C · rain/);
+  assert.doesNotMatch(html, /Keep it on the stub|Keep it/);
+});
 
 test("mixed confidence A/B/C preserves identity and source order on each face of every edition", () => {
   const facts = [

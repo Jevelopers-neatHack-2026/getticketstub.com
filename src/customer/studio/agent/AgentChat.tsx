@@ -7,11 +7,14 @@ import { factKey, resolveFact } from "../facts/identity";
 // unless the server has a model; the mark legend says which one it is.
 
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import type { Fact, Provenance, Stub } from "../types";
+import type { Provenance, Stub } from "../types";
 import { failureCopy, planAgent } from "../research/client";
 import { MarkLegend, PaperButton, SourceMark, Tag, Tags } from "@/customer/desk/Desk";
 import { haptic, play } from "@/customer/studio/feedback";
 import { activeCorrection, applyCorrection, isIsoDate, requiredBlockers } from "../facts/corrections";
+import { includedExtraFacts, isCoreFact, isFactIncluded } from "../facts/inclusion";
+import { FactInclusion } from "../facts/FactsReview";
+import { toggleKept, toggleProjectFact } from "../editor/ops";
 import { clock, errorCode, flow, since } from "@/customer/flows/events";
 import { announce } from "@/customer/a11y/announce";
 import { MESSAGE_CODES } from "@/customer/feedback-messages/messages";
@@ -122,14 +125,11 @@ export function AgentChat(props: {
     onChangeRef.current(next);
   };
 
-  const updateFact = (ref: string, patch: Partial<Fact>) => {
-    const s = stubRef.current;
-    const target = resolveFact(s.event.facts, ref);
-    if (!target) return;
-    const facts = s.event.facts.map(f => f === target ? { ...f, ...patch } : f);
-    const event = { ...s.event, facts };
-    if (target?.id === "date" && patch.value && /^\d{4}-\d{2}-\d{2}$/.test(patch.value)) event.dateISO = patch.value;
-    commit({ ...s, event });
+  const toggleFact = (projectId: string, factId: string) => {
+    const current = stubRef.current;
+    if (!current) return;
+    const next = toggleProjectFact(current, projectId, factId);
+    if (next !== current) commit(next);
   };
 
   const pickAlternative = (ref: string, alt: string) => {
@@ -235,15 +235,17 @@ export function AgentChat(props: {
     await turn(undefined, results);
   };
   const addWeather = () => {
-    const facts = stubRef.current.event.facts;
-    const i = facts.findIndex((f) => f.id === "weather");
-    const f = facts[i];
-    if (!f || f.provenance === "pending") {
+    const current = stubRef.current;
+    const f = current.event.facts.find((x) => x.id === "weather");
+    if (!f || f.provenance === "pending" || !f.value.trim()) {
       flow("agent_message", { intent: "weather", result: "pending" });
       say("No weather for this date yet. It stays pending until we can confirm it.", "simulated", "pending");
       return;
     }
-    updateFact(factKey(facts[i]), { kept: true });
+    if (!isFactIncluded(current, f)) {
+      const next = toggleKept(current, factKey(f));
+      if (next !== current) commit(next);
+    }
     flow("agent_message", { intent: "weather", result: "rules" });
     say(`Added the weather: ${f.label}. Source: ${f.source}.`, "simulated", f.provenance);
   };
@@ -293,7 +295,7 @@ export function AgentChat(props: {
 
   const state = summarize(stub);
   const facts = stub.event.facts;
-  const keptCount = facts.filter((f) => f.kept).length;
+  const selectedExtraCount = includedExtraFacts(stub).length;
 
   const live = messages.some((m) => m.role === "agent" && m.kind === "text" && m.by === "live");
   const marks: (Provenance | "sandbox")[] = [...new Set<Provenance | "sandbox">([...facts.map((f) => f.provenance), live ? "live" : "simulated"])];
@@ -314,22 +316,25 @@ export function AgentChat(props: {
               <div key={m.id} className={`${styles.msg} ${styles.agent}`}>
                 <p>
                   {facts.length
-                    ? `Found ${facts.length} ${facts.length === 1 ? "fact" : "facts"} for ${stub.event.title}. Keep the ones you want printed on your stub.`
+                    ? `Found ${facts.length} ${facts.length === 1 ? "fact" : "facts"} for ${stub.event.title}. Choose which extra facts appear on your stub.`
                     : `No facts found for ${stub.event.title} yet.`}
                 </p>
                 <ul className={styles.facts}>
                   {facts.map((f) => {
                     const unsure = f.confidence < 0.8 && f.provenance !== "pending" && !activeCorrection(stub, factKey(f));
+                    const canInclude = isCoreFact(f) || (f.provenance !== "pending" && !!f.value.trim());
                     return (
                       <li key={factKey(f)} className={styles.fact} data-unsure={unsure || undefined}>
-                        <div className={styles.factRow}>
+                        <div className={styles.factRow} style={{ flexWrap: "wrap" }}>
                           <span className={styles.factLabel}>
                             {f.label}
                             <SourceMark p={f.provenance} />
                           </span>
-                          <Tag pressed={!!f.kept} disabled={f.provenance === "pending"} onClick={() => updateFact(factKey(f), { kept: !f.kept })}>
-                            {f.kept ? "Kept" : "Keep on stub"}
-                          </Tag>
+                          {canInclude ? (
+                            <FactInclusion stub={stub} fact={f} onToggleFact={toggleFact} />
+                          ) : (
+                            <span className={styles.meta}>{f.provenance === "pending" ? "Pending" : "Not selected"}</span>
+                          )}
                         </div>
                         <div className={styles.meta}>
                           {f.sourceUrl ? (
@@ -366,7 +371,7 @@ export function AgentChat(props: {
                   })}
                 </ul>
                 <div className={styles.meta}>
-                  <span>{keptCount} kept</span>
+                  <span>{selectedExtraCount} extra {selectedExtraCount === 1 ? "fact" : "facts"} selected</span>
                 </div>
               </div>
             );

@@ -10,6 +10,7 @@ import "./analytics-hooks.mjs";
 
 const fx = await import("../src/customer/studio/facts/corrections.ts");
 const identity = await import("../src/customer/studio/facts/identity.ts");
+const inclusion = await import("../src/customer/studio/facts/inclusion.ts");
 const commerce = await import("../src/customer/pages/commerce.ts");
 const capabilities = await import("../src/customer/pages/capabilities.ts");
 const { NEATHACK, PALE_HOURS, newStub } = await import("../src/customer/studio/fixtures.ts");
@@ -124,6 +125,7 @@ test("AgentNotes gates the art remix note on requiredBlockers and unlocks once r
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
     "../facts/corrections": fx,
     "../facts/identity": identity,
+    "../facts/inclusion": inclusion,
     "../types": types,
     "../generation/useGeneration": { useGenerationOp: () => undefined },
     "../generation/producers": { remixProducer: (...args) => () => args },

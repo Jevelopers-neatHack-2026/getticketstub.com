@@ -416,6 +416,14 @@ test("applying goes through corrections, editions and the stub's own settings", 
   assert.equal(applyToStub(s, { type: "set_material", material: "framed" }).stub.material, "framed");
   assert.equal(applyToStub(s, { type: "set_finish", finish: "holo" }).stub.finish, "holo");
   assert.equal(applyToStub(s, { type: "set_fact", field: "keep", value: "opener" }).stub.event.facts.find((f) => f.id === "opener").kept, true);
+  const hiddenOpener = stub();
+  hiddenOpener.personal.hiddenFields = ["opener", "facts"];
+  const unhidden = applyToStub(hiddenOpener, { type: "set_fact", field: "keep", value: "opener" });
+  assert.equal(unhidden.ok, true);
+  assert.deepEqual(unhidden.stub.personal.hiddenFields, []);
+  const pendingStub = stub();
+  pendingStub.event.facts.push({ id: "teams", label: "Teams: pending", value: "pending", source: "page", confidence: 0.3, provenance: "pending" });
+  assert.deepEqual(applyToStub(pendingStub, { type: "set_fact", field: "keep", value: "teams" }), { ok: false, code: "invalid_value" });
   assert.equal(applyToStub(s, { type: "set_fact", field: "keep", value: "nope" }).code, "not_found");
   assert.equal(applyToStub(s, { type: "set_text", field: "subtitle", value: "Night 3 of 3" }).stub.event.subtitle, "Night 3 of 3");
   assert.equal(applyToStub(s, { type: "set_text", field: "title", value: "Pale Hours Live" }).stub.corrections.length, 1);
