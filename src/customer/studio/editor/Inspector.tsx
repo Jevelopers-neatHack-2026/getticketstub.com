@@ -13,6 +13,8 @@ import { TypographyPanel } from "./TypographyPanel";
 import { includedExtraFacts } from "../facts/inclusion";
 import { FactsReview, openCount } from "../facts/FactsReview";
 import { VersionsPanel } from "../versions/VersionsPanel";
+import type { CrossTabSelectionConflict } from "../versions/versions";
+import type { GenerationController } from "../generation/operations";
 import { MaterialPicker } from "./MaterialPicker";
 import { SizePicker } from "./SizePicker";
 import { OwnAssetPanel } from "./OwnAssetPanel";
@@ -29,8 +31,27 @@ function Chevron() {
 }
 
 /** A paper panel that folds. The heading is a button; the body opens with the paper. */
-export function DeskPanel({ title, meta, defaultOpen = true, children }: { title: string; meta?: ReactNode; defaultOpen?: boolean; children: ReactNode }) {
-  const [open, setOpen] = useState(defaultOpen);
+export function DeskPanel({
+  title,
+  meta,
+  defaultOpen = true,
+  open: controlledOpen,
+  onOpenChange,
+  children,
+}: {
+  title: string;
+  meta?: ReactNode;
+  defaultOpen?: boolean;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  children: ReactNode;
+}) {
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
+  const open = controlledOpen !== undefined ? controlledOpen : uncontrolledOpen;
+  const setOpen = (next: boolean) => {
+    if (controlledOpen === undefined) setUncontrolledOpen(next);
+    onOpenChange?.(next);
+  };
   const id = useId();
   return (
     <section className={styles.panel} data-open={open}>
@@ -64,6 +85,12 @@ interface Props {
   onToggleFact: (projectId: string, factId: string) => void;
   onDeselect: () => void;
   onRemix: () => void;
+  generation?: GenerationController;
+  selectionConflict?: CrossTabSelectionConflict | null;
+  onAdoptConflict?: () => void;
+  onKeepConflict?: () => void;
+  versionsOpen?: boolean;
+  onVersionsOpenChange?: (open: boolean) => void;
 }
 
 /** Shared 44 px+ controls for title font, size, colour, foil, and subtitle/fact visibility (desktop Inspector & phone sheet). */
@@ -169,7 +196,20 @@ export function TitleStyleControls({
   );
 }
 
-export function Inspector({ stub, selected: sel, onChange, onToggleFact, onDeselect, onRemix }: Props) {
+export function Inspector({
+  stub,
+  selected: sel,
+  onChange,
+  onToggleFact,
+  onDeselect,
+  onRemix,
+  generation,
+  selectionConflict,
+  onAdoptConflict,
+  onKeepConflict,
+  versionsOpen,
+  onVersionsOpenChange,
+}: Props) {
   const hidden = stub.personal.hiddenFields;
   const [editText, setEditText] = useState(false);
   const selTypoField = sel === "title" || sel === "subtitle" || sel === "facts" ? sel : undefined;
@@ -245,8 +285,27 @@ export function Inspector({ stub, selected: sel, onChange, onToggleFact, onDesel
         <FactsReview stub={stub} onChange={onChange} onToggleFact={onToggleFact} />
       </DeskPanel>
 
-      <DeskPanel title="Versions" meta={<span className={`${styles.num} ${styles.plain}`}>{stub.versions.filter((v) => !v.id.startsWith("preview-")).length} made</span>} defaultOpen={false}>
-        <VersionsPanel stub={stub} onChange={onChange} layout="side" />
+      <DeskPanel
+        title="Versions"
+        meta={
+          <span className={`${styles.num} ${styles.plain}`}>
+            {stub.versions.filter((v) => !v.id.startsWith("preview-")).length} made
+            {selectionConflict ? " · Conflict" : ""}
+          </span>
+        }
+        defaultOpen={false}
+        open={versionsOpen}
+        onOpenChange={onVersionsOpenChange}
+      >
+        <VersionsPanel
+          stub={stub}
+          onChange={onChange}
+          layout="side"
+          generation={generation}
+          selectionConflict={selectionConflict}
+          onAdoptConflict={onAdoptConflict}
+          onKeepConflict={onKeepConflict}
+        />
       </DeskPanel>
 
       <DeskPanel

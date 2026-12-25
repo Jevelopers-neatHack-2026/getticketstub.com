@@ -1,4 +1,5 @@
-/* Version history: list, compare, restore. Colour only from the desk tokens. */
+/* Version history: list, status badges, pagination, cross-tab conflict notice, compare (front/back + fact revisions), restore.
+   Colour only from the desk tokens. All badges maintain >= 4.5:1 WCAG AA contrast without looping animations. */
 
 .versions {
   display: grid;
@@ -29,8 +30,106 @@
   margin: 0;
   font: var(--type-label);
   color: var(--desk-ink-soft);
+  overflow-wrap: anywhere;
 }
 
+/* ---------- Cross-tab selection-conflict notice (GT-06A.5) ---------- */
+.conflict {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 6px;
+  background: var(--desk-paper-raised);
+  box-shadow: inset 0 0 0 2px var(--desk-error);
+}
+.conflictText {
+  margin: 0;
+  font: var(--type-ui);
+  font-size: 0.94rem;
+  color: var(--desk-ink);
+  overflow-wrap: anywhere;
+}
+.conflictActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: var(--desk-paper-raised);
+  box-shadow: inset 0 0 0 2px var(--desk-error);
+  color: var(--desk-ink);
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.bannerText {
+  margin: 0;
+  font: var(--type-label);
+  font-size: 0.88rem;
+  color: var(--desk-ink);
+  overflow-wrap: anywhere;
+  flex: 1 1 200px;
+}
+.bannerActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* ---------- Candidate & version status badges (GT-06A.1) ---------- */
+.badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font: var(--type-label);
+  font-weight: 600;
+  line-height: 1.25;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.badge[data-status="selected"] {
+  background: var(--desk-ink);
+  color: var(--desk-paper);
+}
+.badge[data-status="approved"] {
+  background: var(--desk-paper-raised);
+  color: var(--desk-ink);
+  box-shadow: inset 0 0 0 1.5px var(--desk-ink);
+}
+.badge[data-status="stale"] {
+  background: var(--desk-paper-raised);
+  color: var(--desk-error);
+  box-shadow: inset 0 0 0 1.5px var(--desk-error);
+}
+.badge[data-status="unavailable"] {
+  background: var(--desk-paper-sunk);
+  color: var(--desk-error);
+  border: 1.5px dashed var(--desk-error);
+}
+.badge[data-status="pending"] {
+  background: var(--desk-paper-sunk);
+  color: var(--desk-ink);
+  border: 1.5px dotted var(--desk-edge);
+}
+.badge[data-status="failed"] {
+  background: var(--desk-error);
+  color: var(--desk-paper-raised);
+}
+
+/* ---------- Version list ---------- */
 .list {
   list-style: none;
   margin: 0;
@@ -47,6 +146,19 @@
 }
 .row:first-child {
   border-top: 0;
+}
+.candidateRow {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  margin-bottom: 6px;
+  border-radius: 6px;
+  background: var(--desk-paper-sunk);
+  box-shadow: inset 0 0 0 1px var(--desk-edge);
+}
+.candidateRow[data-candidate-status="failed"] {
+  background: var(--desk-paper-raised);
+  box-shadow: inset 0 0 0 1.5px var(--desk-error);
 }
 .thumb {
   display: grid;
@@ -97,6 +209,27 @@
   background: color-mix(in srgb, var(--desk-ink) 3%, transparent);
 }
 
+/* ---------- History pagination (GT-06A.5) ---------- */
+.pagination {
+  display: grid;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--desk-rule);
+}
+.pageMeta {
+  margin: 0;
+  font: var(--type-label);
+  font-variant-numeric: tabular-nums;
+  color: var(--desk-ink-soft);
+}
+.pageButtons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ---------- Compare view (GT-06A.2 / .4) ---------- */
 .compare {
   display: grid;
   gap: 10px;
@@ -104,6 +237,10 @@
   border-radius: 6px;
   background: var(--desk-paper-sunk);
   box-shadow: inset 0 0 0 1px var(--desk-rule);
+}
+.compareControls {
+  display: grid;
+  gap: 8px;
 }
 .pair {
   display: grid;
@@ -128,6 +265,33 @@
 .fig .thumb,
 .fig .thumb > * {
   --stub-max: 120px;
+}
+.faceLabel {
+  font: var(--type-label);
+  font-weight: 600;
+  color: var(--desk-ink);
+}
+.factSummary {
+  display: grid;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 4px;
+  background: var(--desk-paper-raised);
+  box-shadow: inset 0 0 0 1px var(--desk-rule);
+}
+.factSummaryHead {
+  margin: 0;
+  font: var(--type-label);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--desk-ink);
+  overflow-wrap: anywhere;
+}
+.factSummaryText {
+  margin: 0;
+  font: var(--type-label);
+  color: var(--desk-ink-soft);
+  overflow-wrap: anywhere;
 }
 .changesHead {
   margin: 0;

@@ -33,8 +33,14 @@ import { MaterialFrame } from "./MaterialFrame";
 import { Inspector, TitleStyleControls } from "./Inspector";
 import { TypographyPanel } from "./TypographyPanel";
 import { FactsReview } from "../facts/FactsReview";
-import { VersionsPanel } from "../versions/VersionsPanel";
-import { sameArt } from "../versions/versions";
+import { CrossTabSelectionBanner, VersionsPanel } from "../versions/VersionsPanel";
+import {
+  adoptCrossTabSelection,
+  detectCrossTabSelectionConflict,
+  keepCrossTabSelection,
+  sameArt,
+  type CrossTabSelectionConflict,
+} from "../versions/versions";
 import { Tray } from "./Tray";
 import { FinishSheet, TearStage } from "./TearFlow";
 import { useIsClient, useMediaQuery } from "./useClient";
@@ -148,6 +154,8 @@ function EditorLoaded({ id }: { id: string }) {
   const [peek, setPeek] = useState(false);
   const [zoomed, setZoomed] = useState(false);
   const [panels, setPanels] = useState<Panels>(readPanels);
+  const [versionsOpen, setVersionsOpen] = useState(false);
+  const [selectionConflict, setSelectionConflict] = useState<CrossTabSelectionConflict | null>(null);
   const desktop = useMediaQuery("(min-width: 960px)");
 
   const areaRef = useRef<HTMLDivElement>(null);
@@ -188,6 +196,9 @@ function EditorLoaded({ id }: { id: string }) {
     stubRef.current = s;
     revisionRef.current++;
     setStub(s);
+    if (prev && prev.currentVersionId !== s.currentVersionId) {
+      setSelectionConflict(null);
+    }
     // persist: false is the generation controller refusing to write into a wall it cannot read
     const stored = opts?.persist === false ? false : upsertStub(s);
     // One event per committed change, named by what changed (never the values); a deal says how it was dealt.
@@ -249,15 +260,42 @@ function EditorLoaded({ id }: { id: string }) {
   useEffect(() => {
     // A removal is observed when it happens (local save, another tab, an account sync), not inferred later from a queue
     // that sync may already have emptied. Once seen, the operation is retired for good.
+    const checkCrossTabSelection = (raw: string | null) => {
+      const current = stubRef.current;
+      if (!current) return;
+      const conflict = detectCrossTabSelectionConflict(current, raw);
+      setSelectionConflict((prev) => {
+        if (
+          conflict &&
+          (!prev || prev.remoteVersionId !== conflict.remoteVersionId || prev.localVersionId !== conflict.localVersionId)
+        ) {
+          announce(
+            conflict.remoteHash
+              ? `Another tab selected version #${conflict.remoteHash}. Your selection #${conflict.localHash} was not changed.`
+              : `Another tab changed the selected version. Your selection #${conflict.localHash} was not changed.`,
+          );
+        }
+        return conflict;
+      });
+    };
     const observe = () => generation.observe();
+    const onWallSynced = () => {
+      generation.observe();
+      try {
+        checkCrossTabSelection(localStorage.getItem(WALL_STORAGE_KEY));
+      } catch {
+        /* storage unreadable: never silently change selection */
+      }
+    };
     // another tab's write: the event's own payload says whether the project was absent at THAT moment, even when it has been
     // restored under the same id by the time this (possibly delayed) event is handled
     const onStorage = (e: StorageEvent) => {
       if (e.key !== null && e.key !== WALL_STORAGE_KEY) return;
       generation.observeTransition(e.key === null ? () => "absent" : (id) => wallPresenceFromValue(e.newValue, id));
+      checkCrossTabSelection(e.key === null ? null : e.newValue);
     };
     window.addEventListener(WALL_CHANGED, observe);
-    window.addEventListener(WALL_SYNCED, observe);
+    window.addEventListener(WALL_SYNCED, onWallSynced);
     window.addEventListener("storage", onStorage);
     window.addEventListener("focus", observe);
     // Subscribe before attach: attach may adopt a persisted pending/ready operation as interrupted and emit immediately.
@@ -280,7 +318,7 @@ function EditorLoaded({ id }: { id: string }) {
     generation.attach();
     return () => {
       window.removeEventListener(WALL_CHANGED, observe);
-      window.removeEventListener(WALL_SYNCED, observe);
+      window.removeEventListener(WALL_SYNCED, onWallSynced);
       window.removeEventListener("storage", onStorage);
       window.removeEventListener("focus", observe);
       unsub();
@@ -366,6 +404,39 @@ function EditorLoaded({ id }: { id: string }) {
     setPanels(next);
     writePanels(next);
   }, []);
+
+  const adoptConflict = useCallback(() => {
+    const current = stubRef.current;
+    if (!current || !selectionConflict) return;
+    const next = adoptCrossTabSelection(current, selectionConflict);
+    setSelectionConflict(null);
+    if (next !== current) {
+      update(next);
+      announce(
+        selectionConflict.remoteHash
+          ? `Switched to version #${selectionConflict.remoteHash} from the other tab.`
+          : "Switched to the version selected in the other tab.",
+      );
+    }
+  }, [selectionConflict, update]);
+
+  const keepConflict = useCallback(() => {
+    const current = stubRef.current;
+    if (!current || !selectionConflict) return;
+    const next = keepCrossTabSelection(current, selectionConflict);
+    setSelectionConflict(null);
+    update(next);
+    announce(`Kept version #${selectionConflict.localHash} selected in this tab.`);
+  }, [selectionConflict, update]);
+
+  const reviewConflictInVersions = useCallback(() => {
+    if (desktop) {
+      if (!panels.insp) setPanelState({ ...panels, insp: true });
+      setVersionsOpen(true);
+    } else {
+      openSheet("versions");
+    }
+  }, [desktop, panels, setPanelState, openSheet]);
   const togglePanel = useCallback(
     (which: keyof Panels) => {
       flow("studio_panel", { panel: which === "rail" ? "rail" : "inspector", open: !panels[which] });
@@ -740,7 +811,15 @@ function EditorLoaded({ id }: { id: string }) {
       </PaperSheet>
       <PaperSheet title="Versions" open={sheet === "versions"} onClose={() => setSheet(null)}>
         <div className={styles.reviewSheet}>
-          <VersionsPanel stub={stub} onChange={update} layout="switch" />
+          <VersionsPanel
+            stub={stub}
+            onChange={update}
+            layout="switch"
+            generation={generation}
+            selectionConflict={selectionConflict}
+            onAdoptConflict={adoptConflict}
+            onKeepConflict={keepConflict}
+          />
         </div>
       </PaperSheet>
       <PaperSheet title="Typography" open={sheet === "typography"} onClose={() => setSheet(null)}>
@@ -857,6 +936,14 @@ function EditorLoaded({ id }: { id: string }) {
                 </div>
               </div>
 
+              {selectionConflict && !(panels.insp && versionsOpen) && (
+                <CrossTabSelectionBanner
+                  conflict={selectionConflict}
+                  onReview={reviewConflictInVersions}
+                  onKeep={keepConflict}
+                />
+              )}
+
               <GenerationStatus controller={generation} stubId={stub.id} onOpenRemix={() => openSheet("remix")} />
 
               <div className={styles.deskFooter}>
@@ -931,7 +1018,20 @@ function EditorLoaded({ id }: { id: string }) {
               </div>
               <div className={styles.inspBody} inert={!panels.insp}>
                 <div className={styles.inspectorScroll}>
-                  <Inspector stub={stub} selected={selected} onChange={update} onToggleFact={toggleFact} onDeselect={() => setSelected(null)} onRemix={() => openSheet("remix")} />
+                  <Inspector
+                    stub={stub}
+                    selected={selected}
+                    onChange={update}
+                    onToggleFact={toggleFact}
+                    onDeselect={() => setSelected(null)}
+                    onRemix={() => openSheet("remix")}
+                    generation={generation}
+                    selectionConflict={selectionConflict}
+                    onAdoptConflict={adoptConflict}
+                    onKeepConflict={keepConflict}
+                    versionsOpen={versionsOpen}
+                    onVersionsOpenChange={setVersionsOpen}
+                  />
                 </div>
                 <div className={styles.inspectorTray}>
                   <Tray stub={stub} onChange={update} onTear={onTear} compact onReviewFacts={() => openSheet("facts")} />
@@ -966,6 +1066,14 @@ function EditorLoaded({ id }: { id: string }) {
           {deck("lg")}
           {toolbar}
         </section>
+
+        {selectionConflict && sheet !== "versions" && (
+          <CrossTabSelectionBanner
+            conflict={selectionConflict}
+            onReview={reviewConflictInVersions}
+            onKeep={keepConflict}
+          />
+        )}
 
         <GenerationStatus controller={generation} stubId={stub.id} onOpenRemix={() => openSheet("remix")} />
 

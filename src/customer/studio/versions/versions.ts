@@ -1,8 +1,9 @@
-// Pure logic for the version history (GT-06A): how a version was made, comparing two in words, and restoring one.
+// Pure logic for the version history (GT-06A): how a version was made, comparing two in words, candidate status
+// badges, fact-revision summaries, pagination math, cross-tab selection conflict detection/resolution, and restoring one.
 // A DesignVersion is art plus edition. Restoring only changes which version is selected: it overwrites nothing and
 // generates nothing, and the next edit branches from the restored version because new versions take the selected one as parent.
-import type { ArtLayer, DesignVersion, Stub, VersionContext } from "../types";
-import { artUnavailable } from "./retention";
+import type { ArtLayer, Correction, DesignVersion, Stub, VersionContext } from "../types";
+import { artUnavailable, retainArt } from "./retention";
 import { sameStubSize, stubSizeLabel } from "../stub/sizes";
 
 /** A short, stable id for a version: a hash of what makes it what it is. Inline image data is hashed by its length and ends. */
@@ -148,4 +149,420 @@ export function compareVersions(stub: Stub, aId: string, bId: string): VersionCh
 export function selectedSummary(stub: Stub): { hash: string; text: string } {
   const v = stub.versions.find((x) => x.id === stub.currentVersionId) ?? stub.versions[0];
   return { hash: versionHash(v), text: `${v.edition} style, ${artLabel(v.art).text.toLowerCase()}, ${stub.material}, ${stub.finish}` };
+}
+
+/* ---------------- GT-06A.1: Candidate & version status badges ---------------- */
+
+export type VersionBadgeKind = "selected" | "approved" | "stale" | "unavailable" | "pending" | "failed";
+
+export interface VersionStatusBadge {
+  kind: VersionBadgeKind;
+  label: string;
+  description: string;
+}
+
+export interface ApprovalBadgeInput {
+  versionId: string;
+  purpose: "print.compose" | "artifact.download";
+  status: "active" | "revoked" | "expired" | "stale";
+  /** True when the live stub locally drifted from an active approval before sync. */
+  outOfDate?: boolean;
+}
+
+export interface GenerationCandidateInput {
+  runId: string;
+  sourceVersionId: string;
+  phase: "pending" | "ready" | "applied" | "failed" | "canceled" | "discarded" | "interrupted";
+  via?: "sheet" | "note" | "agent" | "photo";
+  vibe?: string;
+  code?: string;
+  message: string;
+  startedAt: number;
+  endedAt?: number;
+  fallback?: boolean;
+}
+
+export interface CandidateStatusItem {
+  runId: string;
+  status: "pending" | "failed";
+  badge: VersionStatusBadge;
+  parentId: string;
+  parentHash: string | null;
+  context: string;
+  detail: string;
+  at: string;
+}
+
+/** Distinct, truthful status badges for one saved design version (selected, approved, stale, unavailable). */
+export function versionStatusBadges(
+  stub: Stub,
+  v: DesignVersion,
+  approvals?: readonly ApprovalBadgeInput[] | null,
+): VersionStatusBadge[] {
+  const badges: VersionStatusBadge[] = [];
+  const isSelected = v.id === stub.currentVersionId;
+  if (isSelected) {
+    badges.push({
+      kind: "selected",
+      label: "Selected",
+      description: "Currently selected for print and checkout.",
+    });
+  }
+  const printApprovals = (approvals ?? []).filter((a) => a.purpose === "print.compose" && a.versionId === v.id);
+  const hasActiveCurrent = printApprovals.some((a) => a.status === "active" && !a.outOfDate && isSelected);
+  const hasStale = printApprovals.some(
+    (a) => a.status === "stale" || (a.status === "active" && (a.outOfDate === true || !isSelected)),
+  );
+  if (hasActiveCurrent) {
+    badges.push({
+      kind: "approved",
+      label: "Approved",
+      description: "Approved for print for this exact version, facts, and settings.",
+    });
+  } else if (hasStale) {
+    badges.push({
+      kind: "stale",
+      label: "Stale approval",
+      description: "A prior print approval for this version was superseded by newer changes and must be re-approved.",
+    });
+  }
+  if (artUnavailable(v.art)) {
+    badges.push({
+      kind: "unavailable",
+      label: "Art unavailable",
+      description: "Original artwork is not kept on this device; a sample preview is shown and cannot be approved as exact output.",
+    });
+  }
+  return badges;
+}
+
+/** Derives an explicit pending/failed candidate entry from the editor's active art-generation operation. */
+export function generationCandidateStatus(
+  stub: Stub,
+  op: GenerationCandidateInput | null | undefined,
+): CandidateStatusItem | null {
+  if (!op) return null;
+  if (op.phase !== "pending" && op.phase !== "ready" && op.phase !== "failed" && op.phase !== "interrupted") return null;
+  const parent = stub.versions.find((x) => x.id === op.sourceVersionId);
+  const parentHash = parent ? versionHash(parent) : null;
+  const context =
+    op.via === "photo"
+      ? "Adding your photo"
+      : op.vibe
+        ? `Remix, ${op.vibe} vibe`
+        : "Generating new art";
+  const at = new Date(op.endedAt ?? op.startedAt).toISOString();
+
+  if (op.phase === "pending") {
+    return {
+      runId: op.runId,
+      status: "pending",
+      badge: {
+        kind: "pending",
+        label: "Pending",
+        description: "New artwork is generating; your selected version stays active until it finishes.",
+      },
+      parentId: op.sourceVersionId,
+      parentHash,
+      context,
+      detail: op.message,
+      at,
+    };
+  }
+  if (op.phase === "ready") {
+    return {
+      runId: op.runId,
+      status: "pending",
+      badge: {
+        kind: "pending",
+        label: "Pending review",
+        description: "Generated artwork is ready to apply as a new version or discard without overwriting your selection.",
+      },
+      parentId: op.sourceVersionId,
+      parentHash,
+      context,
+      detail: op.message,
+      at,
+    };
+  }
+  return {
+    runId: op.runId,
+    status: "failed",
+    badge: {
+      kind: "failed",
+      label: op.phase === "interrupted" ? "Interrupted" : "Failed",
+      description:
+        op.phase === "interrupted"
+          ? "Art generation was interrupted before completing; no version was added."
+          : "Art generation failed; your saved versions were not changed.",
+    },
+    parentId: op.sourceVersionId,
+    parentHash,
+    context,
+    detail: op.message,
+    at,
+  };
+}
+
+/* ---------------- GT-06A.2 / .4: Fact-revision count & comparison summary ---------------- */
+
+function timestampAtOrBefore(a: string, b: string): boolean {
+  const ta = Date.parse(a);
+  const tb = Date.parse(b);
+  if (Number.isFinite(ta) && Number.isFinite(tb)) return ta <= tb;
+  return a <= b;
+}
+
+function orderedCorrections(stub: Stub): Correction[] {
+  const raw = stub.corrections ?? [];
+  if (raw.length <= 1) return [...raw];
+  return [...raw].sort((a, b) => {
+    const ta = Date.parse(a.at);
+    const tb = Date.parse(b.at);
+    if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return ta - tb;
+    return a.at < b.at ? -1 : a.at > b.at ? 1 : 0;
+  });
+}
+
+/**
+ * Fact-package revision number for a version: 0 for original researched facts, +1 for each append-only
+ * correction/confirmation/undo entry recorded on or before that version (the selected version reflects the stub now).
+ */
+export function factRevisionForVersion(stub: Stub, v: DesignVersion): number {
+  const listAll = orderedCorrections(stub);
+  if (listAll.length === 0) return 0;
+  if (v.id === stub.currentVersionId) return listAll.length;
+  let count = 0;
+  for (const c of listAll) {
+    if (timestampAtOrBefore(c.at, v.createdAt)) count++;
+  }
+  return count;
+}
+
+export interface FactRevisionComparison {
+  fromVersionId: string;
+  toVersionId: string;
+  fromRevision: number;
+  toRevision: number;
+  correctionDelta: number;
+  correctionsBetween: Array<{ id: string; factId: string; kind: Correction["kind"]; label: string }>;
+  keptAdded: string[] | null;
+  keptRemoved: string[] | null;
+  totalChanges: number;
+  summary: string;
+}
+
+/** Summarizes fact-package revisions and kept-fact changes between two versions without guessing missing context. */
+export function compareFactRevisions(stub: Stub, aId: string, bId: string): FactRevisionComparison | null {
+  const a = stub.versions.find((v) => v.id === aId);
+  const b = stub.versions.find((v) => v.id === bId);
+  if (!a || !b) return null;
+
+  const all = orderedCorrections(stub);
+  const fromRevision = factRevisionForVersion(stub, a);
+  const toRevision = factRevisionForVersion(stub, b);
+  const lo = Math.min(fromRevision, toRevision);
+  const hi = Math.max(fromRevision, toRevision);
+  const correctionsBetween = all.slice(lo, hi).map((c) => ({
+    id: c.id,
+    factId: c.factId,
+    kind: c.kind,
+    label: c.corrected.label || c.original.label || c.factId,
+  }));
+  const correctionDelta = correctionsBetween.length;
+
+  const ca = a.id === stub.currentVersionId ? contextOf(stub) : a.context;
+  const cb = b.id === stub.currentVersionId ? contextOf(stub) : b.context;
+  const keptAdded = ca && cb ? cb.keptFacts.filter((f) => !ca.keptFacts.includes(f)) : null;
+  const keptRemoved = ca && cb ? ca.keptFacts.filter((f) => !cb.keptFacts.includes(f)) : null;
+  const keptDelta = (keptAdded?.length ?? 0) + (keptRemoved?.length ?? 0);
+  const totalChanges = correctionDelta + keptDelta;
+
+  const details: string[] = [];
+  if (correctionDelta > 0) {
+    const items = correctionsBetween.map((c) => `${c.label} ${c.kind === "undo" ? "undone" : c.kind === "confirm" ? "confirmed" : "corrected"}`);
+    details.push(`${correctionDelta} fact ${correctionDelta === 1 ? "update" : "updates"} (${items.join(", ")})`);
+  }
+  if (keptAdded === null || keptRemoved === null) {
+    details.push("kept-fact list not recorded for older version");
+  } else {
+    if (keptAdded.length > 0) details.push(`${keptAdded.length} kept ${keptAdded.length === 1 ? "fact" : "facts"} added (${list(keptAdded)})`);
+    if (keptRemoved.length > 0) details.push(`${keptRemoved.length} kept ${keptRemoved.length === 1 ? "fact" : "facts"} removed (${list(keptRemoved)})`);
+  }
+  const detailText = details.length > 0 ? details.join("; ") : "no fact changes between these versions";
+  const summary = `Fact revisions: rev ${fromRevision} → rev ${toRevision} (${detailText}).`;
+
+  return {
+    fromVersionId: a.id,
+    toVersionId: b.id,
+    fromRevision,
+    toRevision,
+    correctionDelta,
+    correctionsBetween,
+    keptAdded,
+    keptRemoved,
+    totalChanges,
+    summary,
+  };
+}
+
+/* ---------------- GT-06A.5: History pagination math ---------------- */
+
+export const DEFAULT_VERSION_PAGE_SIZE = 5;
+
+export interface VersionPage<T = DesignVersion> {
+  items: T[];
+  page: number;
+  pageSize: number;
+  totalItems: number;
+  totalPages: number;
+  startIndex: number;
+  endIndex: number;
+  hasPrev: boolean;
+  hasNext: boolean;
+}
+
+/** Bounded 1-indexed pagination for version histories (clamps out-of-range page numbers safely). */
+export function paginateVersions<T>(
+  items: readonly T[],
+  page: number,
+  pageSize = DEFAULT_VERSION_PAGE_SIZE,
+): VersionPage<T> {
+  const safeSize = Number.isInteger(pageSize) && pageSize > 0 ? pageSize : DEFAULT_VERSION_PAGE_SIZE;
+  const totalItems = items.length;
+  const totalPages = Math.max(1, Math.ceil(totalItems / safeSize));
+  const safePage = Number.isFinite(page) ? Math.min(totalPages, Math.max(1, Math.trunc(page))) : 1;
+  const offset = (safePage - 1) * safeSize;
+  const slice = items.slice(offset, offset + safeSize);
+  return {
+    items: slice,
+    page: safePage,
+    pageSize: safeSize,
+    totalItems,
+    totalPages,
+    startIndex: totalItems === 0 ? 0 : offset + 1,
+    endIndex: offset + slice.length,
+    hasPrev: safePage > 1,
+    hasNext: safePage < totalPages,
+  };
+}
+
+/** Returns the 1-indexed page containing `versionId` within an ordered version list (defaults to 1). */
+export function findVersionPage(
+  items: readonly DesignVersion[],
+  versionId: string,
+  pageSize = DEFAULT_VERSION_PAGE_SIZE,
+): number {
+  const safeSize = Number.isInteger(pageSize) && pageSize > 0 ? pageSize : DEFAULT_VERSION_PAGE_SIZE;
+  const index = items.findIndex((v) => v.id === versionId);
+  return index >= 0 ? Math.floor(index / safeSize) + 1 : 1;
+}
+
+/* ---------------- GT-06A.5: Cross-tab selection-conflict detection & resolution ---------------- */
+
+export interface CrossTabSelectionConflict {
+  stubId: string;
+  localVersionId: string;
+  localHash: string;
+  remoteVersionId: string;
+  remoteHash: string | null;
+  remoteStub: Stub;
+  remoteVersionAvailable: boolean;
+  detectedAt: number;
+}
+
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function isReadableVersion(value: unknown): value is DesignVersion {
+  return (
+    isObjectRecord(value) &&
+    typeof value.id === "string" &&
+    value.id.length > 0 &&
+    typeof value.edition === "string" &&
+    isObjectRecord(value.art) &&
+    typeof value.art.kind === "string" &&
+    typeof value.createdAt === "string"
+  );
+}
+
+/**
+ * Inspects a raw `ticketstub.wall.v1` storage payload from another tab and reports when that tab changed the
+ * selected version for `localStub.id`. Ignores unrelated projects, malformed payloads, and identical selections.
+ * Never mutates `localStub`.
+ */
+export function detectCrossTabSelectionConflict(
+  localStub: Stub,
+  rawWallValue: string | null,
+  now = Date.now(),
+): CrossTabSelectionConflict | null {
+  if (!rawWallValue) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawWallValue);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed)) return null;
+  const peer = parsed.find((item) => isObjectRecord(item) && item.id === localStub.id);
+  if (!isObjectRecord(peer)) return null;
+  if (typeof peer.currentVersionId !== "string" || peer.currentVersionId.length === 0) return null;
+  if (!Array.isArray(peer.versions) || peer.versions.length === 0) return null;
+  if (peer.currentVersionId === localStub.currentVersionId) return null;
+
+  const localVer = localStub.versions.find((v) => v.id === localStub.currentVersionId) ?? localStub.versions[0];
+  const remoteVer = peer.versions.find((v) => isReadableVersion(v) && v.id === peer.currentVersionId) as DesignVersion | undefined;
+
+  return {
+    stubId: localStub.id,
+    localVersionId: localStub.currentVersionId,
+    localHash: versionHash(localVer),
+    remoteVersionId: peer.currentVersionId,
+    remoteHash: remoteVer ? versionHash(remoteVer) : null,
+    remoteStub: peer as unknown as Stub,
+    remoteVersionAvailable: !!remoteVer,
+    detectedAt: now,
+  };
+}
+
+function mergeImmutableHistory(primary: Stub, secondary: Stub): Stub {
+  const seenVersionIds = new Set(primary.versions.map((v) => v.id));
+  const extraVersions = (secondary.versions ?? []).filter((v) => isReadableVersion(v) && !seenVersionIds.has(v.id));
+  const withVersions = extraVersions.length > 0 ? { ...primary, versions: [...primary.versions, ...extraVersions] } : primary;
+  const withRetainedArt = retainArt(withVersions, secondary);
+
+  const secondaryCorrections = secondary.corrections ?? [];
+  if (secondaryCorrections.length === 0) return withRetainedArt;
+  const primaryCorrections = withRetainedArt.corrections ?? [];
+  const seenCorrectionIds = new Set(primaryCorrections.map((c) => c.id));
+  const extraCorrections = secondaryCorrections.filter((c) => !seenCorrectionIds.has(c.id));
+  if (extraCorrections.length === 0) return withRetainedArt;
+  const mergedCorrections = [...primaryCorrections, ...extraCorrections].sort((a, b) =>
+    a.at < b.at ? -1 : a.at > b.at ? 1 : 0,
+  );
+  return { ...withRetainedArt, corrections: mergedCorrections };
+}
+
+/**
+ * Explicitly switches to the other tab's selected version after the user confirms, preserving every immutable
+ * version and correction from both tabs without overwriting history. Refuses cross-project or unavailable targets.
+ */
+export function adoptCrossTabSelection(localStub: Stub, conflict: CrossTabSelectionConflict): Stub {
+  if (conflict.stubId !== localStub.id || conflict.remoteStub.id !== localStub.id) return localStub;
+  if (!conflict.remoteVersionAvailable) return localStub;
+  const merged = mergeImmutableHistory(localStub, conflict.remoteStub);
+  if (!merged.versions.some((v) => v.id === conflict.remoteVersionId)) return localStub;
+  if (merged.currentVersionId === conflict.remoteVersionId && merged === localStub) return localStub;
+  return { ...merged, currentVersionId: conflict.remoteVersionId };
+}
+
+/**
+ * Explicitly keeps this tab's selected version while still preserving any new immutable versions or corrections
+ * created in the other tab.
+ */
+export function keepCrossTabSelection(localStub: Stub, conflict: CrossTabSelectionConflict): Stub {
+  if (conflict.stubId !== localStub.id || conflict.remoteStub.id !== localStub.id) return localStub;
+  const merged = mergeImmutableHistory(localStub, conflict.remoteStub);
+  return merged.currentVersionId === localStub.currentVersionId ? merged : { ...merged, currentVersionId: localStub.currentVersionId };
 }
