@@ -211,3 +211,97 @@ Registered in `src/customer/studio/research/adapters/index.ts` alongside `ticket
 - **Punto Ticket (#208 — `puntoticket.ts`, `fixtures/research/puntoticket/`):**
   - Recognizes `puntoticket.com` and `www.puntoticket.com` single-segment event slugs (`/{slug}`) while refusing `/`, `/todos`, `/teatro`, `/musica`, `/evento`, and other reserved category/calendar paths pre-fetch.
   - Maps Schema.org `Event` JSON-LD in `America/Santiago` with `Punto Ticket` provenance and lineup (`faith-no-more-2027.html`), and rejects calendar, category, and null-JSON-LD HTML (`todos-calendar.html`, `teatro.synthetic.html`, `the-gathering-2026-null-ld.html`) without falling back to title stubs.
+
+## Support Matrix Summary Table (#152)
+
+Last updated: **2026-12-25**. Covers all `#152` open-question domains/short links/APIs alongside current application support buckets, dated evidence, and production parity status.
+
+### Short-link redirect probes (`2026-12-25`)
+
+Polite single-request header probes (`curl -sSIL -m 10 -A "TicketStubResearch/0.1"`, 1 request each, 2026-12-25):
+
+| Short-link host | Observed redirect chain (`2026-12-25`) | Hops | Application status |
+| --- | --- | ---: | --- |
+| `meetu.ps` (#148, #152) | `https://meetu.ps/` -> `301` -> `https://www.meetup.com/` (`200`) | 1 | Unmapped (`meetu.ps` event short-code resolution still unverified; `#148` notes unmapped). |
+| `fb.me` (#150, #152) | `https://fb.me/` -> `302` -> `https://www.facebook.com/` (`200`) | 1 | Unmapped (destination `facebook.com` remains blocked on Meta terms decision `#150`). |
+| `link.dice.fm` (#147, #152) | `https://link.dice.fm/` -> `307` -> `https://dice.fm` (`200`) | 1 | Mapped in `dice.ts` (3-hop validated redirect cap). |
+| `buytickets.at` (#160, #152) | `https://buytickets.at/` -> `301` -> `https://www.tickettailor.com/events/` -> `301` -> `https://www.tickettailor.com/discover` (`200`) | 2 (root) | Mapped in `tickettailor.ts` (`buytickets.at/{org}/{id}` 1-hop `301` -> `www.tickettailor.com/events/{org}/{id}` locally canonicalized). |
+| `on.fgtix.com` (#158, #143) | 2026-10-14 probe: valid link `301` -> FrontGate storefront; root `302` -> `tradablebits.com` | 1 | Mapped in `route.ts` (`resolveFrontGateShortLink`, 3-hop cap, rejects non-FrontGate targets). |
+| `qkt.io` (#177) | 2026-10-14 / 2026-12-24 probe: `302` -> `www.quicket.co.za` (Cloudflare 403) | 1 | Mapped in `quicket.ts` (canonicalized post-resolve to `www.quicket.co.za/events/{id}`). |
+| `luma.link`, `o.lu.ma` (#142) | Luma help docs (personal per-guest email/message short links) | — | Refused pre-fetch in `luma.ts` (`"That's a personal Luma link..."`). |
+| `bnds.us` (#166, #152) | Unverified | — | Unmapped until live short-link resolution is separately verified. |
+
+### Production parity (#152)
+
+- **Status:** `pending owner-authorized GoDaddy host probe` (local/CI checks run offline against saved fixtures or via dev-machine `curl` probes; Node `fetchPublic` parity on the GoDaddy production host for at least one `generic parser` / `dedicated adapter` page and one `manual fallback (bot-blocked)` provider has not yet been executed).
+
+### Unified Domain Support Matrix
+
+| Domain / Platform (#Issue) | Support Bucket | Dated Evidence / Fixtures | Production Parity |
+| --- | --- | --- | --- |
+| `ticketmaster.*`, `livenation.*` (#143) | `dedicated adapter` | Ticketmaster Discovery API v2 (`ticketmaster.ts`, `scripts/smoke-ticketmaster.mjs`, `tests/ticketmaster-family.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `universe.com` (#157 / #143) | `dedicated adapter` (Discovery `source=universe`; `access_restricted` fallback) | Synthetic JS-shell & Discovery fixtures (`fixtures/research/universe/`, `scripts/fixtures/universe-discovery-event.json`, `tests/ticketmaster-family.test.mjs`; live API-key spike open) | pending owner-authorized GoDaddy host probe |
+| `frontgatetickets.com`, `on.fgtix.com` (#158 / #143) | `dedicated adapter` (Discovery `source=frontgate`; `short-link redirect` for `on.fgtix.com`) | Synthetic storefront & festival Discovery fixtures (`fixtures/research/frontgate/`, `scripts/fixtures/frontgate-*.json`, `tests/ticketmaster-family.test.mjs`; live API-key spike open) | pending owner-authorized GoDaddy host probe |
+| `ticketweb.com`, `.ca`, `.uk` (#143) | `generic parser` | Synthetic fixture + boilerplate cleanup (`fixtures/research/generic/ticketweb.synthetic.html`, `tests/ticketmaster-family.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `luma.com`, `lu.ma` (#142) | `dedicated adapter` (`luma.link` / `o.lu.ma` pre-fetch refused) | Live 2026-12-24 capture (`fixtures/research/luma/online-neathack.html`, `tests/luma.test.mjs`, `scripts/smoke-luma.mjs`; Luma Plus API excluded, terms gate open) | pending owner-authorized GoDaddy host probe |
+| `eventbrite.*` (26 country TLDs, #146) | `dedicated adapter` | Live 2026-12-24 (`brooklyn-tech-expo.html`) + API retirement spike recorded (`fixtures/research/eventbrite/`, `tests/eventbrite.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `dice.fm`, `link.dice.fm` (#147) | `dedicated adapter` + `short-link redirect` | Live (`free-single-artist.html`) + 2026-12-25 `link.dice.fm` `307` probe (`fixtures/research/dice/`, `tests/dice.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `meetup.com` (`meetu.ps` unmapped, #148) | `dedicated adapter` (`meetu.ps` `short-link redirect` checked) | Live 2026-12-24 (`american-sign-museum.html`, `homepage-listing.html`) + GraphQL OAuth note + 2026-12-25 `meetu.ps` `301` probe (`tests/meetup.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `posh.vip` (#149) | `dedicated adapter` | Live 2026-12-24 (`impact-nye.html`, `fixtures/research/posh/`, `tests/posh.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `partiful.com` (#156, #152) | `dedicated adapter` (private/404 manual fallback) | Live home + synthetic fixtures (`fixtures/research/partiful/`, `tests/partiful.test.mjs`; terms review & private-link live check open) | pending owner-authorized GoDaddy host probe |
+| `tickettailor.com`, `buytickets.at` (#160) | `dedicated adapter` + `short-link redirect` | Live 2026-12-24 (`minetymusic.html`) + 2026-12-25 `buytickets.at` `301` probe (`fixtures/research/tickettailor/`, `tests/tickettailor.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `events.humanitix.com` (#161) | `dedicated adapter` | Live 2026-12-24 (`ernest-aines.html`, `landing-us.html`, `fixtures/research/humanitix/`, `tests/humanitix.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `ti.to` (`.tito.page` unmapped, #163, #152) | `dedicated adapter` | Live 2026-12-24 (`scipy2026.html`, `black-is-tech.html`; `.tito.page` 404 probe; `tests/tito.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `bandsintown.com` (`bnds.us` unmapped, #166, #152) | `dedicated adapter` (CF 403 `access_restricted` fallback) | 2026-10-14 / 2026-12-24 CF 403 notes + synthetic fixtures (`fixtures/research/bandsintown/`, `tests/bandsintown.test.mjs`; artist-only API excluded) | pending owner-authorized GoDaddy host probe |
+| `songkick.com` (#167) | `dedicated adapter` | Synthetic fixtures (`fixtures/research/songkick/`, `tests/songkick.test.mjs`, `tests/generic-research.test.mjs`; live `/festivals/` check pending) | pending owner-authorized GoDaddy host probe |
+| `feverup.com` (#174) | `dedicated adapter` | Live 2026-12-24 (`861005` gift-card capture) + synthetic (`fixtures/research/fever/`, `tests/fever.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `events.ticketleap.com`, `www.ticketleap.events` (#162) | `dedicated adapter` | Live 2026-12-24 login shell + synthetic (`fixtures/research/ticketleap/`, `tests/ticketleap.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `events.leapevents.com`, `showclix.com` (#173) | `dedicated adapter` | Live 2026-12-24 (`under-the-big-sky-2026.capture.html`, `fixtures/research/leap/`, `tests/leap.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `fatsoma.com` (#190) | `dedicated adapter` | Live 2026-12-24 (`manchester-halloween.capture.html`, `tests/fatsoma.test.mjs`, `tests/generic-research.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `my.weezevent.com` (#193) | `dedicated adapter` | Live 2026-12-24 (`reims2026.capture.html`, `fixtures/research/weezevent/`, `tests/weezevent.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `district.in`, `district.ae` (#194) | `dedicated adapter` (`/movies`/`/dining` refused) | Live 2026-12-24 (`shreya-ghoshal.capture.html`, `al-rafaelo-dubai.capture.html`, `tests/district.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `*.ticketspice.com` (#168) | `dedicated adapter` | Capture-shape + synthetic (`fixtures/research/ticketspice/`, `tests/ticketspice.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `*.eventcreate.com` (#169) | `dedicated adapter` | Capture-shape + synthetic (`fixtures/research/eventcreate/`, `tests/eventcreate.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `*.simpletix.com` (#170) | `dedicated adapter` | Capture-shape + synthetic (`fixtures/research/simpletix/`, `tests/simpletix.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `onthestage.com`, `.tickets` (#171) | `dedicated adapter` | Synthetic fixtures (`fixtures/research/onthestage/`, `tests/onthestage.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `trybooking.com`, `.co.nz`, `.co.uk` (#175) | `dedicated adapter` | Capture-shape + synthetic (`fixtures/research/trybooking/`, `tests/trybooking.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `quicket.co.za`, `.com`, `qkt.io` (#177) | `dedicated adapter` (CF 403 `access_restricted` fallback) + `short-link redirect` | Live 2026-12-24 CF 403 probes + synthetic (`fixtures/research/quicket/`, `tests/quicket.test.mjs`, `tests/research-access.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `peatix.com` (#187) | `dedicated adapter` (CloudFront 403 fallback) | Live 2026-12-24 CloudFront 403 probe + synthetic (`fixtures/research/peatix/`, `tests/peatix.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `ticketino.com` (#180) | `dedicated adapter` | Synthetic + live listing refusals (`fixtures/research/ticketino/`, `tests/ticketino.test.mjs`, `tests/generic-research.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `moshtix.com.au`, `.co.nz` (#185) | `dedicated adapter` | Saved live captures (`au-folk-awards.html`, `au-home.html`, `tests/moshtix.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `oztix.com.au`, `tickets.oztix.com.au` (#186) | `dedicated adapter` (JS-shell manual fallback) | Saved shells (`home-shell.html`, `legacy-redirect-shell.html`, `tests/oztix.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `sympla.com.br`, `bileto.sympla.com.br` (#188) | `dedicated adapter` | Saved home/fixtures (`fixtures/research/sympla/`, `tests/sympla.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `showpass.com` (#189) | `dedicated adapter` | Synthetic fixtures (`fixtures/research/showpass/`, `tests/showpass.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `fienta.com` (#195) | `dedicated adapter` | Saved live + home (`ai-accelerator.html`, `home.html`, `tests/fienta.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `world.nol.com` (#197) | `dedicated adapter` | Saved live + home (`plave-incheon.html`, `home.html`, `tests/nolworld.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `*.ticketbud.com`, `ticketbud.com` (#199) | `dedicated adapter` | Saved search + synthetic (`fixtures/research/ticketbud/`, `tests/ticketbud.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `eventbee.com` (#200) | `dedicated adapter` | Saved live + promo (`blood-bite.html`, `usa-promotion.html`, `tests/eventbee.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `*.ticketco.events` (#201) | `dedicated adapter` | Saved fixtures (`fixtures/research/ticketco/`, `tests/ticketco.test.mjs`, `tests/generic-research.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `ticketpass.org` (#202) | `dedicated adapter` | Saved home + synthetic (`home.html`, `fixtures/research/ticketpass/`, `tests/ticketpass.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `eplus.jp` (#203) | `dedicated adapter` | Saved live + catalogue (`arknights-4635300001.html`, `sf-event-catalogue.html`, `tests/eplus.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `t.pia.jp` (#204) | `dedicated adapter` | Saved live + home (`bundle-b2451557.html`, `home.html`, `tests/ticketpia.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `thaiticketmajor.com` (#205) | `dedicated adapter` | 2026-12-24 403 probe + synthetic (`fixtures/research/thaiticketmajor/`, `tests/thaiticketmajor.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `ticketmelon.com` (`queue.ticketmelon.com`, #206) | `dedicated adapter` | Saved live + synthetic (`bodyslam-sg.html`, `fixtures/research/ticketmelon/`, `tests/ticketmelon.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `sistic.com.sg` (#179) | `dedicated adapter` (manual fallback when dateless) | Synthetic fixtures (`fixtures/research/sistic/`, `tests/sistic.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `puntoticket.com` (#208) | `dedicated adapter` | Saved live + calendar (`faith-no-more-2027.html`, `todos-calendar.html`, `tests/puntoticket.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `vividseats.com` & general `https://` Schema.org pages (#151) | `generic parser` | `extract` + `tests/generic-research.test.mjs` (`vividseats.synthetic.html`, generic regression suite) | pending owner-authorized GoDaddy host probe |
+| `axs.com` (#153) | `manual fallback (bot-blocked)` | 2026-10-14 CF 403 probe + `access.ts` (`tests/research-access.test.mjs`, country TLDs unverified) | pending owner-authorized GoDaddy host probe |
+| `seatgeek.com`, `seatgeek.ca` (#182) | `manual fallback (bot-blocked)` | `access.ts` (`www.seatgeek.ca` NXDOMAIN excluded) + API terms gate (`tests/research-access.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `stubhub.com`/`.ca`, `viagogo.com`/`.co.uk` (#183) | `manual fallback (bot-blocked)` | DataDome 403 + Catalog API gate (`access.ts`, `tests/research-access.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `stubhub.*` (18 EU/MX domains, #184) | `manual fallback (bot-blocked)` | Akamai 403 + `stubhub.com.au` unverified/excluded (`access.ts`, `tests/research-access.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `ra.co`, `residentadvisor.net`, `de.ra.co`, `ja.ra.co` (#155) | `manual fallback (bot-blocked)` | Terms review + 2026-10-20 probe (`access.ts`, `tests/research-access.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `eventim.*`, `seetickets.*` (#178) | `manual fallback (bot-blocked)` | 2026-12-24 HTTP/2 reset & 403 probes (`eventim.ch` & `seetickets.de` excluded; `tests/research-access.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `shotgun.live` (#159) | `manual fallback (bot-blocked)` | 2026-10-14 Vercel 429 (`x-vercel-mitigated`) (`access.ts`, `tests/research-access.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `etix.com` (#164, #152) | `manual fallback (bot-blocked)` | 2026-10-14 AWS WAF 202 (`x-amzn-waf-action`) + Partner Terms (`access.ts`, `tests/research-access.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `tixr.com` (#154, #152) | `manual fallback (bot-blocked)` | 2026-10-14 DataDome 403 (`x-datadome`) (`access.ts`, `tests/research-access.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `skiddle.com` (#145) | `manual fallback (bot-blocked)` | Commercial API approval gate (`access.ts`, `tests/research-access.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `zeffy.com` (#165) | `manual fallback (bot-blocked)` | Cloudflare 403 (`access.ts`, `tests/research-access.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `ticketsource.co.uk`/`.com`/`.us`/`.eu` (#172) | `manual fallback (bot-blocked)` | 2026-12-24 Cloudflare 403 (`access.ts`, `tests/research-access.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `ticketek.com.au`, `.co.nz` (#176) | `manual fallback (bot-blocked)` | 2026-12-24 403 & 2026-10-14 resets (`UK`/`SG`/`MY`/`PH` domains unverified; `tests/research-access.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `platinumlist.net` (`queue.platinumlist.net`, #207) | `manual fallback (bot-blocked)` | 2026-12-24 CF 403 & Queue-it waiting-room interception (`access.ts`, `tests/research-access.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `klook.com` (#181) | `manual fallback (bot-blocked)` | DataDome 403 (`access.ts`, `tests/research-access.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `kkday.com` (#192) | `manual fallback (bot-blocked)` | Cloudflare 403 (`access.ts`, `tests/research-access.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `in.bookmyshow.com` (#191) | `manual fallback (bot-blocked)` (`/movies/` refused) | Cloudflare 403 (`access.ts`, `tests/research-access.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `billetto.*` (15 domains, `go.billetto.com`, #196) | `manual fallback (bot-blocked)` (`go.billetto.com` refused) | 2026-12-24 CloudFront 403 (`access.ts`, `tests/research-access.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `kktix.com`, `*.kktix.cc` (#198) | `manual fallback (bot-blocked)` | 2026-12-24 Cloudflare 403 (`access.ts`, `tests/research-access.test.mjs`) | pending owner-authorized GoDaddy host probe |
+| `facebook.com/events/*` (`fb.me`, #150, #152) | `unimplemented (Meta terms decision pending)` | 2026-10-14 captcha/`og:` note + 2026-12-25 `fb.me` `302` probe; no Facebook code/adapter pending legal decision | pending owner-authorized GoDaddy host probe |
