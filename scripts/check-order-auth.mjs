@@ -190,7 +190,8 @@ async function main() {
   const oa = srcOf("src/server/order-authorization.ts");
   check("static: the consumer port is off (503 consumer_unavailable) whenever no usable key is set, in every mode", /consumer_unavailable/.test(oa) && /FIXTURE-ONLY/.test(oa) && /!k \|\| k\.length < 32/.test(oa) && !/isLiveRuntime/.test(oa));
   check("static: the consumer key is never CONTEXT_SECRET and never the published fixture key", /k === ctx/.test(oa) && !oa.includes(keyFile.consumerKey));
-  check("separate: no order, checkout, commerce or approval code reads an order authorization", !/order-auth|OrderAuth|order_auth/.test(srcOf("src/app/api/orders/route.ts") + srcOf("src/customer/pages/commerce.ts") + srcOf("src/server/approval.ts") + srcOf("src/server/approval-token.ts")));
+  check("separate: approval code never reads an order authorization, and order/commerce code never reads an approval", !/order-auth|OrderAuth|order_auth/.test(srcOf("src/server/approval.ts") + srcOf("src/server/approval-token.ts")) && !/approval/i.test(srcOf("src/app/api/orders/route.ts") + srcOf("src/customer/pages/commerce.ts")));
+  check("wired: CheckoutClient and useOrderFlow execute explicit /api/order-authorizations confirmation with requiredBlockers and digital vs physical handoff", /\/api\/order-authorizations/.test(srcOf("src/customer/account/useOrderFlow.ts")) && /confirm:\s*true/.test(srcOf("src/customer/account/useOrderFlow.ts")) && /requiredBlockers/.test(srcOf("src/app/checkout/[id]/CheckoutClient.tsx")) && /handoffSummaryFor/.test(srcOf("src/app/checkout/[id]/CheckoutClient.tsx")) && /Physical print handoff/.test(srcOf("src/app/checkout/[id]/CheckoutClient.tsx")) && /Digital delivery handoff/.test(srcOf("src/app/checkout/[id]/CheckoutClient.tsx")) && /digital_delivery/.test(srcOf("src/customer/pages/commerce.ts")) && /physical_fulfillment/.test(srcOf("src/customer/pages/commerce.ts")));
   check("separate: the order authorization never infers anything from an approval's purposes (it names print.compose and checks the approval's current state)", /purpose !== "print\.compose"/.test(oa));
 
   // ---------------------------------------------------------------- the live server
@@ -539,11 +540,129 @@ async function main() {
   check("membership: after the account signs out everywhere, revalidate says stale (the approval it references is stale too, so stale_approval or stale)", cm.status === 200 && outEverywhere.status === 200 && ["stale", "stale_approval"].includes(reasonOf(await reval(im.json.token, expectOf(im.json.authorization, { claimReference: cm.json.claimReference })))));
   check("membership: and verify of that token is refused the same way", ["stale", "stale_approval"].includes(reasonOf(await verify(im.json.token, expectOf(im.json.authorization)))) || reasonOf(await verify(im.json.token, expectOf(im.json.authorization))) === "already_claimed");
 
-  // --- the order route is untouched by an authorization
-  const order = { stubIds: [S.id], lines: [{ title: "Print", material: "print", finish: "matte", size: "classic", totalMinor: 5500 }], totalMinor: 5500, method: "card", email: emailA };
-  const plain = await A.api("POST", "/api/orders", { order });
-  const withAuth = await A.api("POST", "/api/orders", { order, authorizationToken: i1.json.token, authorizationId: au1.id });
-  check("separate: an authorization attached to an order changes nothing about it (same answer without it)", plain.status === withAuth.status && plain.json?.error?.code === withAuth.json?.error?.code, `${plain.status} vs ${withAuth.status}`);
+  // --- the order route enforces attached order authorizations and binds handoff metadata
+  const orderFor = (stubId, over = {}) => ({
+    stubIds: [stubId],
+    lines: [{ title: "Print", material: "print", finish: "matte", size: "classic", totalMinor: 5500 }],
+    capabilityVersion: CAPABILITY_VERSION,
+    quoteId: quoteIdFor("print", "matte", "classic", 1),
+    totalMinor: 5500,
+    currency: "USD",
+    method: "card",
+    email: emailA,
+    ...over,
+  });
+  const ordersBefore = (await A.api("GET", "/api/orders")).json.orders.length;
+  const plain = await A.api("POST", "/api/orders", { order: orderFor(S.id) });
+  check("orders: sandbox order without attached authorization still places", plain.status === 200 && typeof plain.json?.order?.id === "string");
+
+  const oaOrder = await issueFresh("ord-bind");
+  const validOrdPayload = orderFor(oaOrder.s.id, {
+    handoff: {
+      channel: "physical_fulfillment",
+      provider: "sandbox",
+      summary: "Physical print fulfillment route (sandbox fixture — no supplier dispatch)",
+      destinationRef: oaOrder.rec.terms.destination.ref,
+      destinationDigest: oaOrder.rec.terms.destination.digest,
+    },
+  });
+  const boundOrderRes = await A.api("POST", "/api/orders", {
+    order: validOrdPayload,
+    attemptId: `att_${run}_valid_00001`,
+    orderAuthorization: { token: oaOrder.token, authorizationId: oaOrder.rec.id, orderRef: oaOrder.rec.terms.orderRef },
+  });
+  check(
+    "orders: valid attached orderAuthorization places order and binds handoff metadata",
+    boundOrderRes.status === 200 &&
+      boundOrderRes.json?.order?.handoff?.authorizationId === oaOrder.rec.id &&
+      boundOrderRes.json?.order?.handoff?.actionId === oaOrder.rec.actionId &&
+      boundOrderRes.json?.order?.handoff?.orderRef === oaOrder.rec.terms.orderRef &&
+      boundOrderRes.json?.order?.handoff?.channel === "physical_fulfillment",
+    boundOrderRes.text.slice(0, 200),
+  );
+
+  // Digital handoff binding
+  const digStub = await fresh(A, { material: "digital", finish: "matte" });
+  const digAuth = await issue(A, body(digStub, {
+    quote: { id: quoteIdFor("digital", "matte", "file", 1), amountMinor: 900, currency: "USD" },
+    destination: { ref: `dst_dig_${run}_1`, digest: sha(`dig-${run}`) },
+    idempotencyKey: `issue_${run}_dig1`,
+    orderRef: `ord_${run}_dig1`,
+  }));
+  const digOrdRes = await A.api("POST", "/api/orders", {
+    order: {
+      stubIds: [digStub.id],
+      lines: [{ title: "Digital", material: "digital", finish: "matte", size: "file", totalMinor: 900 }],
+      capabilityVersion: CAPABILITY_VERSION,
+      quoteId: quoteIdFor("digital", "matte", "file", 1),
+      totalMinor: 900,
+      currency: "USD",
+      method: "card",
+      email: emailA,
+      handoff: {
+        channel: "digital_delivery",
+        provider: "sandbox",
+        summary: "Digital PNG & wallet pass delivery (no physical shipment)",
+        destinationRef: digAuth.json.authorization.terms.destination.ref,
+        destinationDigest: digAuth.json.authorization.terms.destination.digest,
+      },
+    },
+    attemptId: `att_${run}_dig_000001`,
+    orderAuthorization: { token: digAuth.json.token, authorizationId: digAuth.json.authorization.id, orderRef: digAuth.json.authorization.terms.orderRef },
+  });
+  check(
+    "orders: digital order binds digital_delivery handoff and authorizationId",
+    digOrdRes.status === 200 && digOrdRes.json?.order?.handoff?.channel === "digital_delivery" && digOrdRes.json?.order?.handoff?.authorizationId === digAuth.json.authorization.id,
+    digOrdRes.text.slice(0, 200),
+  );
+
+  // Refusals: claimed, revoked, changed terms, wrong account, forged, unauthenticated
+  const countBeforeRefusals = (await A.api("GET", "/api/orders")).json.orders.length;
+  const claimedOrd = await A.api("POST", "/api/orders", {
+    order: orderFor(S.id),
+    orderAuthorization: { token: i1.json.token, authorizationId: au1.id, orderRef: au1.terms.orderRef },
+  });
+  const revForOrd = await issueFresh("ord-rev");
+  await A.api("POST", "/api/order-authorizations/revoke", { stubId: revForOrd.s.id, authorizationId: revForOrd.rec.id });
+  const revokedOrd = await A.api("POST", "/api/orders", {
+    order: orderFor(revForOrd.s.id),
+    orderAuthorization: { token: revForOrd.token, authorizationId: revForOrd.rec.id, orderRef: revForOrd.rec.terms.orderRef },
+  });
+  const changedOrd = await A.api("POST", "/api/orders", {
+    order: orderFor(oaOrder.s.id, { totalMinor: 9900 }),
+    orderAuthorization: { token: oaOrder.token, authorizationId: oaOrder.rec.id, orderRef: oaOrder.rec.terms.orderRef },
+  });
+  const wrongOwnerOrd = await A.api("POST", "/api/orders", {
+    order: orderFor(SB.id),
+    orderAuthorization: { token: bOwn.json.token, authorizationId: bOwn.json.authorization.id },
+  });
+  const forgedOrd = await A.api("POST", "/api/orders", {
+    order: orderFor(oaOrder.s.id),
+    orderAuthorization: { token: `${oaOrder.token.slice(0, -2)}ZZ`, authorizationId: oaOrder.rec.id },
+  });
+  const anonOrd = await anon.api("POST", "/api/orders", {
+    order: orderFor(oaOrder.s.id),
+    orderAuthorization: { token: oaOrder.token, authorizationId: oaOrder.rec.id },
+  });
+  const countAfterRefusals = (await A.api("GET", "/api/orders")).json.orders.length;
+  check(
+    "orders: claimed, revoked, changed-terms, foreign, forged and unauthenticated orderAuthorizations are refused and place zero orders",
+    claimedOrd.status === 409 &&
+      claimedOrd.json?.error?.code === "authorization_invalid" &&
+      revokedOrd.status === 403 &&
+      revokedOrd.json?.error?.code === "authorization_invalid" &&
+      changedOrd.status === 403 &&
+      changedOrd.json?.error?.code === "authorization_invalid" &&
+      wrongOwnerOrd.status === 403 &&
+      wrongOwnerOrd.json?.error?.code === "authorization_invalid" &&
+      forgedOrd.status === 403 &&
+      forgedOrd.json?.error?.code === "authorization_invalid" &&
+      anonOrd.status === 401 &&
+      anonOrd.json?.error?.code === "unauthorized" &&
+      countAfterRefusals === countBeforeRefusals &&
+      countBeforeRefusals === ordersBefore + 3,
+    JSON.stringify({ claimed: claimedOrd.status, revoked: revokedOrd.status, changed: changedOrd.status, wrong: wrongOwnerOrd.status, forged: forgedOrd.status, anon: anonOrd.status, before: countBeforeRefusals, after: countAfterRefusals }),
+  );
 
   // --- approval remains separate: revoking the approval stales the authorization, and an approval alone buys nothing
   const ap = await fresh();

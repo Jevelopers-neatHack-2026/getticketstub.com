@@ -2,14 +2,281 @@
 // Placing an order with honest progress: the local record lands first, then the server is told. `placed` is
 // null while the request is out (see `progress` for sending, "Still working..." and unknown), and carries a
 // `code` when the response could not confirm it; `retry` sends the same attempt again (no second local copy).
+// When an order requires explicit /api/order-authorizations confirmation (GT-07.4–GT-07.5), authorization is
+// confirmed and verified against the current quote, design version, and handoff terms before any order is placed.
 import { useRef, useState } from "react";
+import { codeOf, messageFor } from "@/customer/feedback-messages/messages";
 import { useProgress } from "@/customer/feedback-messages/progress";
-import { goToCheckout, isPayable, newAttemptId, placeOrder, resendOrder, type Placed } from "./orders";
+import {
+  OrderBlocked,
+  addOrderStored,
+  boundAuthorizationMatches,
+  dropOrder,
+  handoffSummaryFor,
+  type BoundOrderAuthorization,
+  type Order,
+} from "@/customer/pages/commerce";
+import { type PrintSize } from "@/customer/pages/capabilities";
+import { count, errorCode, flow } from "@/customer/flows/events";
+import type { Finish, Material } from "@/customer/studio/types";
+import { ApiError, type ApprovalInfo } from "./api";
+import { goToCheckout, isPayable, newAttemptId, placeOrder, reportOrder, resendOrder, type Placed } from "./orders";
+import { SAVING_OFF_CODE, isSavingOff, markSavingOff } from "./saving";
+
+type Draft = Omit<Order, "id" | "mode" | "createdAt">;
+
+export interface ServerOrderAuthView {
+  authorization: {
+    id: string;
+    actionId: string;
+    project?: { kind: string; id: string };
+    provider: "sandbox" | "prodigi";
+    issuedAt: string;
+    expiresAt: string;
+    terms: {
+      orderRef: string;
+      sku: string | null;
+      options: { variantId: string; material: string; finish: string; size: string; quantity: number };
+      quote: { id: string; amountMinor: number; currency: string };
+      destination: { ref: string; digest: string };
+      design: { versionId: string };
+      approvalId: string;
+      capabilityVersion: string;
+    };
+  };
+  status: "active" | "claimed" | "revoked" | "expired" | "stale";
+  revokedAt: string | null;
+  claimedAt: string | null;
+  token: string;
+}
+
+export interface OrderAuthFlowInput {
+  requireAuthorization: boolean;
+  stubId: string;
+  approvalId?: string;
+  expectedVersionId: string;
+  material: Material;
+  finish: Finish;
+  size: PrintSize;
+  quantity: number;
+  provider: "sandbox" | "prodigi";
+  quote: { id: string; amountMinor: number; currency: "USD" };
+  destination: { ref: string; digest: string };
+  capabilityVersion: string;
+  existing?: BoundOrderAuthorization | null;
+  onAuthorized?: (auth: BoundOrderAuthorization) => void;
+  onDenied?: (code: string, message: string) => void;
+}
+
+const HARD_AUTH_DENIALS = new Set([
+  "authorization_invalid",
+  "authorization_conflict",
+  "approval_invalid",
+  "approval_required",
+  "variant_not_orderable",
+  "signing_unavailable",
+  "unauthorized",
+  "forbidden",
+  "not_found",
+  "bad_origin",
+  "bad_request",
+]);
+
+async function callJson<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method,
+      credentials: "same-origin",
+      headers: body === undefined ? undefined : { "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    throw new ApiError("network", messageFor("network").message);
+  }
+  let data: unknown = null;
+  try {
+    data = await res.json();
+  } catch {
+    /* non-JSON response */
+  }
+  if (!res.ok) {
+    const err = (data as { error?: { code?: string; message?: string } } | null)?.error;
+    if (err?.code === SAVING_OFF_CODE) markSavingOff();
+    throw new ApiError(err?.code ?? "unavailable", err?.message ?? messageFor(err?.code ?? "unavailable").message, res.status);
+  }
+  if (!data || typeof data !== "object") {
+    throw new ApiError("unavailable", messageFor("unavailable").message, res.status);
+  }
+  return data as T;
+}
+
+export function toBoundAuthorization(view: ServerOrderAuthView): BoundOrderAuthorization | null {
+  if (view.status !== "active" || typeof view.token !== "string" || !view.token) return null;
+  const a = view.authorization;
+  if (!a || !a.terms) return null;
+  return {
+    authorizationId: a.id,
+    actionId: a.actionId,
+    orderRef: a.terms.orderRef,
+    provider: a.provider,
+    token: view.token,
+    issuedAt: a.issuedAt,
+    expiresAt: a.expiresAt,
+    stubId: a.project?.id ?? "",
+    versionId: a.terms.design.versionId,
+    material: a.terms.options.material as Material,
+    finish: a.terms.options.finish as Finish,
+    size: a.terms.options.size as PrintSize,
+    quantity: a.terms.options.quantity,
+    quoteId: a.terms.quote.id,
+    amountMinor: a.terms.quote.amountMinor,
+    currency: "USD",
+    capabilityVersion: a.terms.capabilityVersion,
+    destination: { ref: a.terms.destination.ref, digest: a.terms.destination.digest },
+    designGrantId: a.terms.approvalId,
+  };
+}
+
+function viewToBound(view: ServerOrderAuthView, stubId: string): BoundOrderAuthorization | null {
+  const b = toBoundAuthorization(view);
+  return b ? { ...b, stubId } : null;
+}
+
+/** Reads the owner's current approvals and order authorizations for one stub (fails soft when signed out or unsynced). */
+export async function fetchOrderStanding(stubId: string): Promise<{ approvals: ApprovalInfo[] | null; authorizations: ServerOrderAuthView[] | null }> {
+  if (isSavingOff()) return { approvals: null, authorizations: null };
+  const [aprRes, authRes] = await Promise.allSettled([
+    callJson<{ approvals: ApprovalInfo[] }>("GET", `/api/approvals?project=stub:${encodeURIComponent(stubId)}`),
+    callJson<{ authorizations: ServerOrderAuthView[] }>("GET", `/api/order-authorizations?project=stub:${encodeURIComponent(stubId)}`),
+  ]);
+  return {
+    approvals: aprRes.status === "fulfilled" && Array.isArray(aprRes.value.approvals) ? aprRes.value.approvals : null,
+    authorizations: authRes.status === "fulfilled" && Array.isArray(authRes.value.authorizations) ? authRes.value.authorizations : null,
+  };
+}
+
+/** Issues an explicit order authorization via POST /api/order-authorizations (confirm: true) and verifies every bound term. */
+export async function issueOrderConfirmation(input: Omit<OrderAuthFlowInput, "requireAuthorization" | "existing" | "onAuthorized" | "onDenied">, attemptId: string): Promise<BoundOrderAuthorization> {
+  if (isSavingOff()) {
+    throw new ApiError(SAVING_OFF_CODE, messageFor(SAVING_OFF_CODE).message, 503);
+  }
+  if (!input.approvalId) {
+    throw new ApiError("approval_invalid", messageFor("approval_invalid").message, 409);
+  }
+  const orderRef = `ord_${attemptId.slice(0, 24)}`;
+  const idemKey = `issue_${attemptId.slice(0, 24)}_${input.material}_${input.finish}_${input.size}`.slice(0, 128);
+  const view = await callJson<ServerOrderAuthView & { created?: boolean }>("POST", "/api/order-authorizations", {
+    stubId: input.stubId,
+    approvalId: input.approvalId,
+    expectedVersionId: input.expectedVersionId,
+    orderRef,
+    quantity: input.quantity,
+    provider: input.provider,
+    quote: input.quote,
+    destination: input.destination,
+    idempotencyKey: idemKey,
+    confirm: true,
+  });
+  const bound = viewToBound(view, input.stubId);
+  if (
+    !bound ||
+    !boundAuthorizationMatches(bound, {
+      stubId: input.stubId,
+      versionId: input.expectedVersionId,
+      material: input.material,
+      finish: input.finish,
+      size: input.size,
+      quantity: input.quantity,
+      quoteId: input.quote.id,
+      amountMinor: input.quote.amountMinor,
+      currency: input.quote.currency,
+      capabilityVersion: input.capabilityVersion,
+      provider: input.provider,
+      destination: input.destination,
+      designGrantId: input.approvalId,
+    })
+  ) {
+    throw new ApiError("authorization_invalid", messageFor("authorization_invalid").message, 403);
+  }
+  return bound;
+}
+
+/** Revokes an existing order authorization so it can no longer be used for dispatch or checkout. */
+export async function revokeOrderConfirmation(stubId: string, authorizationId: string): Promise<{ ok: true; already: boolean }> {
+  return callJson<{ ok: true; revoked: true; already: boolean }>("POST", "/api/order-authorizations/revoke", {
+    stubId,
+    authorizationId,
+  });
+}
+
+async function postAuthorizedOrder(
+  draft: Draft,
+  attemptId: string,
+  auth: BoundOrderAuthorization,
+): Promise<Placed> {
+  const boundDraft: Draft = {
+    ...draft,
+    handoff: handoffSummaryFor(auth.material, {
+      provider: auth.provider,
+      destinationRef: auth.destination.ref,
+      destinationDigest: auth.destination.digest,
+      authorizationId: auth.authorizationId,
+      actionId: auth.actionId,
+      orderRef: auth.orderRef,
+      authorizedAt: auth.issuedAt,
+      expiresAt: auth.expiresAt,
+    }),
+  };
+  let made: { order: Order; stored: boolean };
+  try {
+    made = addOrderStored(boundDraft);
+  } catch (e) {
+    if (e instanceof OrderBlocked) {
+      flow("sandbox_order", { method: "card", result: "blocked", line_count: count(boundDraft.lines.length), capability: "sandbox", error_code: "variant_not_orderable" });
+    }
+    throw e;
+  }
+  const local = made.order;
+  if (isSavingOff()) {
+    dropOrder(local.id);
+    throw new ApiError(SAVING_OFF_CODE, messageFor(SAVING_OFF_CODE).message, 503);
+  }
+  try {
+    const { order, checkoutUrl } = await callJson<{ order: Order; checkoutUrl?: string }>("POST", "/api/orders", {
+      order: boundDraft,
+      attemptId,
+      orderAuthorization: {
+        token: auth.token,
+        authorizationId: auth.authorizationId,
+        orderRef: auth.orderRef,
+      },
+    });
+    if (checkoutUrl) {
+      dropOrder(local.id);
+      return { order, receipt: false, checkoutUrl, attemptId };
+    }
+    reportOrder(boundDraft, "server", made.stored);
+    return { order, receipt: !!boundDraft.email, attemptId };
+  } catch (e) {
+    const code = codeOf(e);
+    const unpaid = isPayable(boundDraft);
+    if (unpaid || HARD_AUTH_DENIALS.has(code)) {
+      dropOrder(local.id);
+    }
+    if (HARD_AUTH_DENIALS.has(code)) {
+      throw e;
+    }
+    reportOrder(boundDraft, "local", made.stored && !unpaid, e);
+    return { order: local, receipt: false, code, attemptId };
+  }
+}
 
 export function useOrderFlow() {
   const { state, run } = useProgress();
   const [placed, setPlaced] = useState<Placed | null>(null);
   const [held, setHeld] = useState<Placed | null>(null);
+  const [authorizing, setAuthorizing] = useState(false);
 
   // What the caller does once the order is placed (empty the cart, tear the stub). Never run for a checkout that is
   // still to be paid: the buyer may come back from the provider with nothing bought. For an order that could be paid
@@ -18,6 +285,7 @@ export function useOrderFlow() {
   const payable = useRef(false);
   // One id per checkout attempt, kept until the order is placed, so a double press or a retry can't start a second checkout.
   const attempt = useRef<string | undefined>(undefined);
+  const heldAuth = useRef<BoundOrderAuthorization | null>(null);
 
   function settle(p: Placed | undefined) {
     if (!p) return;
@@ -28,23 +296,127 @@ export function useOrderFlow() {
       afterPlaced.current = undefined;
     }
     // A closed checkout can't be retried: the next press starts a fresh attempt.
-    if (!p.code || p.code === "checkout_closed") attempt.current = undefined;
+    if (!p.code || p.code === "checkout_closed") {
+      attempt.current = undefined;
+      heldAuth.current = null;
+    }
     setHeld(p);
     setPlaced(p);
   }
-  function place(draft: Parameters<typeof placeOrder>[0], onPlaced?: () => void) {
+
+  async function authorize(input: Omit<OrderAuthFlowInput, "requireAuthorization" | "existing" | "onAuthorized" | "onDenied">): Promise<{ ok: true; authorization: BoundOrderAuthorization } | { ok: false; code: string; message: string }> {
+    setAuthorizing(true);
+    attempt.current ??= newAttemptId();
+    try {
+      const authorization = await issueOrderConfirmation(input, attempt.current);
+      return { ok: true, authorization };
+    } catch (e) {
+      const code = codeOf(e);
+      const message = e instanceof ApiError && e.message ? e.message : messageFor(code).message;
+      attempt.current = undefined;
+      return { ok: false, code, message };
+    } finally {
+      setAuthorizing(false);
+    }
+  }
+
+  function place(draft: Draft, onPlaced?: () => void, authInput?: OrderAuthFlowInput) {
     afterPlaced.current = onPlaced;
     payable.current = isPayable(draft);
     attempt.current ??= newAttemptId();
     const attemptId = attempt.current;
     setPlaced(null);
-    void run(() => placeOrder(draft, attemptId)).then(settle);
+
+    if (!authInput?.requireAuthorization) {
+      heldAuth.current = null;
+      void run(() => placeOrder(draft, attemptId)).then(settle);
+      return;
+    }
+
+    setAuthorizing(true);
+    void run(async () => {
+      try {
+        let auth = authInput.existing ?? null;
+        const matches = boundAuthorizationMatches(auth, {
+          stubId: authInput.stubId,
+          versionId: authInput.expectedVersionId,
+          material: authInput.material,
+          finish: authInput.finish,
+          size: authInput.size,
+          quantity: authInput.quantity,
+          quoteId: authInput.quote.id,
+          amountMinor: authInput.quote.amountMinor,
+          currency: authInput.quote.currency,
+          capabilityVersion: authInput.capabilityVersion,
+          provider: authInput.provider,
+          destination: authInput.destination,
+          designGrantId: authInput.approvalId,
+        });
+        if (!matches) {
+          auth = await issueOrderConfirmation(authInput, attemptId);
+          authInput.onAuthorized?.(auth);
+        }
+        heldAuth.current = auth;
+        return await postAuthorizedOrder(draft, attemptId, auth!);
+      } catch (e) {
+        const code = codeOf(e);
+        const message = e instanceof ApiError && e.message ? e.message : messageFor(code).message;
+        attempt.current = undefined;
+        heldAuth.current = null;
+        afterPlaced.current = undefined;
+        authInput.onDenied?.(code, message);
+        throw e;
+      } finally {
+        setAuthorizing(false);
+      }
+    }).then(settle);
   }
+
   const retry = held?.code
     ? () => {
         setPlaced(null);
+        const auth = heldAuth.current;
+        if (auth) {
+          void run(async () => {
+            const { order } = held;
+            try {
+              const { order: sent, checkoutUrl } = await callJson<{ order: Order; checkoutUrl?: string }>("POST", "/api/orders", {
+                order: {
+                  stubIds: order.stubIds,
+                  lines: order.lines,
+                  capabilityVersion: order.capabilityVersion,
+                  totalMinor: order.totalMinor,
+                  currency: order.currency,
+                  quoteId: order.quoteId,
+                  method: order.method,
+                  email: order.email,
+                  handoff: order.handoff,
+                },
+                attemptId: held.attemptId,
+                orderAuthorization: {
+                  token: auth.token,
+                  authorizationId: auth.authorizationId,
+                  orderRef: auth.orderRef,
+                },
+              });
+              flow("sandbox_order_retry", { result: "server" });
+              return checkoutUrl ? { order: sent, receipt: false, checkoutUrl, attemptId: held.attemptId } : { order: sent, receipt: !!order.email, attemptId: held.attemptId };
+            } catch (e) {
+              const code = codeOf(e);
+              if (HARD_AUTH_DENIALS.has(code)) {
+                heldAuth.current = null;
+                attempt.current = undefined;
+                dropOrder(order.id);
+              }
+              flow("sandbox_order_retry", { result: "local", error_code: errorCode(e) });
+              return { order, receipt: false, code, attemptId: held.attemptId };
+            }
+          }).then(settle);
+          return;
+        }
         void run(() => resendOrder(held)).then(settle);
       }
     : undefined;
-  return { placed, progress: state, place, retry };
+
+  return { placed, progress: state, authorizing, place, authorize, retry };
 }

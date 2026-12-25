@@ -493,3 +493,526 @@ test("re-review nit: ORDER_AUTH_CONSUMER_KEY equal to CONTEXT_SECRET, as the sam
     if (saved.c === undefined) delete process.env.CONTEXT_SECRET; else process.env.CONTEXT_SECRET = saved.c;
   }
 });
+
+// ---- GT-07.4 / GT-07.5 client/flow authorization binding, denial refusal & digital vs physical handoff UX
+
+import vm from "node:vm";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
+import "./analytics-hooks.mjs";
+
+const commerce = await import("../src/customer/pages/commerce.ts");
+const capabilities = await import("../src/customer/pages/capabilities.ts");
+const fx = await import("../src/customer/studio/facts/corrections.ts");
+const types = await import("../src/customer/studio/types.ts");
+const { PALE_HOURS, newStub } = await import("../src/customer/studio/fixtures.ts");
+const messages = await import("../src/customer/feedback-messages/messages.ts");
+
+function createUiHookHost() {
+  let index = 0;
+  let dirty = false;
+  const cells = [];
+  const effects = [];
+  const react = {
+    useState(initial) {
+      const i = index++;
+      if (!(i in cells)) cells[i] = typeof initial === "function" ? initial() : initial;
+      return [cells[i], (next) => { cells[i] = typeof next === "function" ? next(cells[i]) : next; dirty = true; }];
+    },
+    useRef(initial) { const i = index++; return cells[i] ??= { current: initial }; },
+    useMemo(fn) { return fn(); },
+    useCallback(fn) { return fn; },
+    useEffect(fn, deps) {
+      const i = index++;
+      const prev = cells[i];
+      if (!prev || !deps || deps.some((v, j) => prev.deps?.[j] !== v)) {
+        effects.push(() => { prev?.cleanup?.(); cells[i] = { deps, cleanup: fn() }; });
+      }
+    },
+  };
+  const renderWith = (fn) => {
+    let tree;
+    do {
+      dirty = false;
+      index = 0;
+      tree = fn();
+      effects.splice(0).forEach((eff) => eff());
+    } while (dirty);
+    return tree;
+  };
+  return { react, renderWith };
+}
+
+function uiDescendants(node) {
+  if (Array.isArray(node)) return node.flatMap(uiDescendants);
+  if (!node || typeof node !== "object") return [];
+  return [node, ...uiDescendants(node.props?.children)];
+}
+
+function nodeText(node) {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(nodeText).join("");
+  if (node && typeof node === "object" && node.props) return nodeText(node.props.children);
+  return "";
+}
+
+test("commerce helpers: sha256HexUtf8, buildOrderDestination, handoffSummaryFor and boundAuthorizationMatches", () => {
+  for (const sample of ["", "hello", "ticketstub:handoff:digital_delivery:stub-1", "Café €10 🎟️"]) {
+    assert.equal(commerce.sha256HexUtf8(sample), createHash("sha256").update(sample, "utf8").digest("hex"));
+  }
+
+  const digDest = commerce.buildOrderDestination("stub 1/a", "digital", "matte", "file");
+  const phyDest = commerce.buildOrderDestination("stub 1/a", "print", "matte", "classic");
+  assert.match(digDest.ref, /^dst_dig_[\w.:-]{1,120}$/);
+  assert.match(phyDest.ref, /^dst_phy_[\w.:-]{1,120}$/);
+  assert.match(digDest.digest, /^[a-f0-9]{64}$/);
+  assert.match(phyDest.digest, /^[a-f0-9]{64}$/);
+  assert.notEqual(digDest.digest, phyDest.digest);
+
+  const digHandoff = commerce.handoffSummaryFor("digital", { destinationRef: digDest.ref, destinationDigest: digDest.digest });
+  const phyHandoff = commerce.handoffSummaryFor("print", { destinationRef: phyDest.ref, destinationDigest: phyDest.digest });
+  assert.equal(digHandoff.channel, "digital_delivery");
+  assert.equal(digHandoff.provider, "direct_digital");
+  assert.match(digHandoff.summary, /no physical shipment/i);
+  assert.equal(phyHandoff.channel, "physical_fulfillment");
+  assert.equal(phyHandoff.provider, "sandbox");
+  assert.match(phyHandoff.summary, /Physical print fulfillment/i);
+
+  const now = Date.parse("2026-10-12T12:00:00.000Z");
+  const bound = {
+    authorizationId: "oau_1",
+    actionId: "act_1",
+    orderRef: "ord_12345678",
+    provider: "sandbox",
+    token: "tok.1.2",
+    issuedAt: new Date(now - 10_000).toISOString(),
+    expiresAt: new Date(now + 600_000).toISOString(),
+    stubId: "stub-1",
+    versionId: "v1",
+    material: "print",
+    finish: "matte",
+    size: "classic",
+    quantity: 1,
+    quoteId: capabilities.quoteIdFor("print", "matte", "classic", 1),
+    amountMinor: 5500,
+    currency: "USD",
+    capabilityVersion: capabilities.CAPABILITY_VERSION,
+    destination: phyDest,
+    designGrantId: "apr_1",
+  };
+  const baseExpect = {
+    stubId: "stub-1",
+    versionId: "v1",
+    material: "print",
+    finish: "matte",
+    size: "classic",
+    quantity: 1,
+    quoteId: bound.quoteId,
+    amountMinor: 5500,
+    currency: "USD",
+    capabilityVersion: capabilities.CAPABILITY_VERSION,
+    provider: "sandbox",
+    destination: phyDest,
+    designGrantId: "apr_1",
+    nowMs: now,
+  };
+  assert.equal(commerce.boundAuthorizationMatches(bound, baseExpect), true);
+  assert.equal(commerce.boundAuthorizationMatches(bound, { ...baseExpect, nowMs: Date.parse(bound.expiresAt) }), false);
+  assert.equal(commerce.boundAuthorizationMatches(bound, { ...baseExpect, finish: "foil" }), false);
+  assert.equal(commerce.boundAuthorizationMatches(bound, { ...baseExpect, amountMinor: 5501 }), false);
+  assert.equal(commerce.boundAuthorizationMatches(bound, { ...baseExpect, versionId: "v2" }), false);
+  assert.equal(commerce.boundAuthorizationMatches(bound, { ...baseExpect, designGrantId: "apr_other" }), false);
+  assert.equal(commerce.boundAuthorizationMatches(bound, { ...baseExpect, capabilityVersion: "old" }), false);
+});
+
+function loadOrderFlowWith(reactHost, { fetchImpl, storageMap = new Map() } = {}) {
+  const jsx = (type, props) => ({ type, props });
+  const transpile = (rel) =>
+    ts.transpileModule(readFileSync(new URL(rel, import.meta.url), "utf8"), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+    }).outputText;
+
+  const savingMod = { SAVING_OFF_CODE: "storage_unavailable", isSavingOff: () => false, markSavingOff() {} };
+  const apiMod = {
+    ApiError: class ApiError extends Error {
+      constructor(code, message, status = 0) {
+        super(message);
+        this.code = code;
+        this.status = status;
+      }
+    },
+  };
+  const progressExports = {};
+  vm.runInNewContext(transpile("../src/customer/feedback-messages/progress.tsx"), {
+    exports: progressExports,
+    require: (name) => {
+      if (name === "react") return reactHost.react;
+      if (name === "react/jsx-runtime") return { jsx, jsxs: jsx, Fragment: "Fragment" };
+      if (name === "./messages") return messages;
+      if (name === "@/customer/a11y/announce") return { useAnnounce() {} };
+      if (name === "@/customer/desk/Desk") return { PaperButton: "PaperButton", TearLink: "TearLink" };
+      if (name.endsWith(".css")) return { default: {} };
+      return {};
+    },
+    setTimeout,
+    clearTimeout,
+  });
+
+  const ordersExports = {};
+  vm.runInNewContext(transpile("../src/customer/account/orders.ts"), {
+    exports: ordersExports,
+    require: (name) => {
+      if (name === "@/customer/pages/commerce") return commerce;
+      if (name === "@/customer/pages/capabilities") return capabilities;
+      if (name === "@/customer/feedback-messages/messages") return messages;
+      if (name === "@/customer/flows/events") return { count: (n) => n, errorCode: (e) => e?.code ?? "unknown", flow() {}, major: (n) => n / 100 };
+      if (name === "./api") return { api: { order: async () => { throw new Error("unexpected legacy api.order call"); } } };
+      if (name === "./saving") return savingMod;
+      return {};
+    },
+    crypto,
+    window: { location: { assign() {} } },
+  });
+
+  const flowExports = {};
+  vm.runInNewContext(transpile("../src/customer/account/useOrderFlow.ts"), {
+    exports: flowExports,
+    require: (name) => {
+      if (name === "react") return reactHost.react;
+      if (name === "@/customer/feedback-messages/messages") return messages;
+      if (name === "@/customer/feedback-messages/progress") return progressExports;
+      if (name === "@/customer/pages/commerce") return commerce;
+      if (name === "@/customer/pages/capabilities") return capabilities;
+      if (name === "@/customer/flows/events") return { count: (n) => n, errorCode: (e) => e?.code ?? "unknown", flow() {} };
+      if (name === "./api") return apiMod;
+      if (name === "./orders") return ordersExports;
+      if (name === "./saving") return savingMod;
+      return {};
+    },
+    fetch: fetchImpl,
+    localStorage: {
+      getItem: (k) => storageMap.get(k) ?? null,
+      setItem: (k, v) => storageMap.set(k, v),
+      removeItem: (k) => storageMap.delete(k),
+    },
+    crypto,
+  });
+  return flowExports;
+}
+
+test("useOrderFlow executes /api/order-authorizations before /api/orders and refuses order placement on denial", async () => {
+  const host = createUiHookHost();
+  const calls = [];
+  const storageMap = new Map();
+  let denyAuth = false;
+  let dropOrderOnce = false;
+  const dest = commerce.buildOrderDestination("stub-flow-1", "print", "matte", "classic");
+  const q = commerce.quote("print", "matte", "classic");
+
+  const flowMod = loadOrderFlowWith(host, {
+    storageMap,
+    fetchImpl: async (url, init = {}) => {
+      const body = init.body ? JSON.parse(init.body) : null;
+      calls.push({ url, method: init.method ?? "GET", body });
+      if (url === "/api/order-authorizations") {
+        if (denyAuth) {
+          return new Response(JSON.stringify({ error: { code: "approval_invalid", message: "That approval doesn't cover this order." } }), { status: 409 });
+        }
+        return new Response(
+          JSON.stringify({
+            status: "active",
+            created: true,
+            token: "tok.auth.sig",
+            authorization: {
+              id: "oau_flow_1",
+              actionId: "act_flow_1",
+              project: { kind: "stub", id: "stub-flow-1" },
+              provider: "sandbox",
+              issuedAt: new Date().toISOString(),
+              expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
+              terms: {
+                orderRef: body.orderRef,
+                sku: null,
+                options: { variantId: "print.classic.matte", material: "print", finish: "matte", size: "classic", quantity: 1 },
+                quote: body.quote,
+                destination: body.destination,
+                design: { versionId: "v1" },
+                approvalId: body.approvalId,
+                capabilityVersion: q.capabilityVersion,
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === "/api/orders") {
+        if (dropOrderOnce) {
+          dropOrderOnce = false;
+          throw new TypeError("network drop");
+        }
+        return new Response(JSON.stringify({ order: { ...body.order, id: "ord_srv_1", mode: "sandbox", createdAt: new Date().toISOString() } }), { status: 200 });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    },
+  });
+
+  // 1. Denied authorization -> zero /api/orders calls and zero local orders stored.
+  denyAuth = true;
+  const deniedEvents = [];
+  let hook = host.renderWith(() => flowMod.useOrderFlow());
+  const draft = {
+    stubIds: ["stub-flow-1"],
+    lines: [{ title: "Show", material: "print", finish: "matte", size: "classic", totalMinor: q.totalMinor, variantStatus: q.variantStatus }],
+    capabilityVersion: q.capabilityVersion,
+    totalMinor: q.totalMinor,
+    currency: "USD",
+    quoteId: q.quoteId,
+    method: "card",
+    email: "owner@example.test",
+    handoff: commerce.handoffSummaryFor("print", { destinationRef: dest.ref, destinationDigest: dest.digest }),
+  };
+  const authOpts = {
+    requireAuthorization: true,
+    stubId: "stub-flow-1",
+    approvalId: "apr_flow_1",
+    expectedVersionId: "v1",
+    material: "print",
+    finish: "matte",
+    size: "classic",
+    quantity: 1,
+    provider: "sandbox",
+    quote: { id: q.quoteId, amountMinor: q.totalMinor, currency: "USD" },
+    destination: dest,
+    capabilityVersion: q.capabilityVersion,
+    onDenied: (code, msg) => deniedEvents.push({ code, msg }),
+  };
+  hook.place(draft, () => { throw new Error("onPlaced must not fire on denial"); }, authOpts);
+  await new Promise((r) => setTimeout(r, 20));
+  hook = host.renderWith(() => flowMod.useOrderFlow());
+  assert.deepEqual(calls.map((c) => c.url), ["/api/order-authorizations"]);
+  assert.equal(calls[0].body.confirm, true);
+  assert.equal(storageMap.get(commerce.ORDERS_KEY), undefined, "refused authorization must store zero local orders");
+  assert.equal(deniedEvents.length, 1);
+  assert.equal(deniedEvents[0].code, "approval_invalid");
+  assert.equal(hook.placed, null);
+
+  // 2. Approved authorization + dropped /api/orders -> retry reuses same attemptId and same orderAuthorization.
+  calls.length = 0;
+  denyAuth = false;
+  dropOrderOnce = true;
+  let placedCount = 0;
+  hook.place(draft, () => { placedCount++; }, authOpts);
+  await new Promise((r) => setTimeout(r, 25));
+  hook = host.renderWith(() => flowMod.useOrderFlow());
+  assert.deepEqual(calls.map((c) => c.url), ["/api/order-authorizations", "/api/orders"]);
+  assert.equal(calls[1].body.orderAuthorization.authorizationId, "oau_flow_1");
+  assert.equal(calls[1].body.order.handoff.authorizationId, "oau_flow_1");
+  assert.equal(hook.placed.code, "network");
+  assert.equal(typeof hook.retry, "function");
+
+  hook.retry();
+  await new Promise((r) => setTimeout(r, 25));
+  hook = host.renderWith(() => flowMod.useOrderFlow());
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2].url, "/api/orders");
+  assert.equal(calls[2].body.attemptId, calls[1].body.attemptId);
+  assert.equal(calls[2].body.orderAuthorization.authorizationId, "oau_flow_1");
+  assert.equal(hook.placed.code, undefined);
+  assert.equal(placedCount, 1);
+});
+
+test("CheckoutClient shows digital vs physical handoff, binds order confirmation, invalidates on term/expiry changes, and blocks stale approvals", async () => {
+  const pale = newStub(structuredClone(PALE_HOURS), "pale-oa");
+  pale.material = "print";
+  pale.finish = "matte";
+  const paleDefaultSize = commerce.defaultSize(pale);
+  const currentStub = pale;
+  const host = createUiHookHost();
+  const jsx = (type, props) => ({ type, props });
+  const primitives = new Proxy({}, { get: (_, name) => (name === "ui" ? { status: "status", err: "err", muted: "muted" } : name) });
+
+  const standingReplies = {
+    approvals: [
+      {
+        approval: {
+          id: "apr_pale_active",
+          purpose: "print.compose",
+          issuedAt: new Date().toISOString(),
+          expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+          binding: {
+            versionId: pale.currentVersionId,
+            composition: {
+              edition: types.currentVersion(pale).edition,
+              material: "print",
+              finish: "matte",
+              size: paleDefaultSize,
+            },
+          },
+        },
+        status: "active",
+        revokedAt: null,
+        summary: null,
+        drift: null,
+      },
+    ],
+    authorizations: [],
+  };
+
+  const calls = [];
+  const ordersPlaced = [];
+  const flowMod = loadOrderFlowWith(host, {
+    fetchImpl: async (url, init = {}) => {
+      const body = init.body ? JSON.parse(init.body) : null;
+      calls.push({ url, method: init.method ?? "GET", body });
+      if (url.startsWith("/api/approvals")) return new Response(JSON.stringify({ approvals: standingReplies.approvals }), { status: 200 });
+      if (url.startsWith("/api/order-authorizations/revoke")) return new Response(JSON.stringify({ ok: true, revoked: true, already: false }), { status: 200 });
+      if (url.startsWith("/api/order-authorizations?")) return new Response(JSON.stringify({ authorizations: standingReplies.authorizations }), { status: 200 });
+      if (url === "/api/order-authorizations") {
+        return new Response(
+          JSON.stringify({
+            status: "active",
+            created: true,
+            token: "tok.ui.1",
+            authorization: {
+              id: "oau_ui_1",
+              actionId: "act_ui_1",
+              project: { kind: "stub", id: pale.id },
+              provider: "sandbox",
+              issuedAt: new Date().toISOString(),
+              expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
+              terms: {
+                orderRef: body.orderRef,
+                sku: null,
+                options: { variantId: `${currentStub.material}.${paleDefaultSize}.matte`, material: currentStub.material, finish: currentStub.finish, size: paleDefaultSize, quantity: 1 },
+                quote: body.quote,
+                destination: body.destination,
+                design: { versionId: body.expectedVersionId },
+                approvalId: body.approvalId,
+                capabilityVersion: capabilities.CAPABILITY_VERSION,
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === "/api/orders") {
+        ordersPlaced.push(body);
+        return new Response(JSON.stringify({ order: { ...body.order, id: "ord_ui_1", mode: "sandbox", createdAt: new Date().toISOString() } }), { status: 200 });
+      }
+      throw new Error(`Unexpected url ${url}`);
+    },
+  });
+
+  const savedFetch = globalThis.fetch;
+  globalThis.fetch = async (...args) => {
+    const [url, init = {}] = args;
+    const body = init.body ? JSON.parse(init.body) : null;
+    calls.push({ url, method: init.method ?? "GET", body });
+    if (String(url).startsWith("/api/approvals")) return new Response(JSON.stringify({ approvals: standingReplies.approvals }), { status: 200 });
+    if (String(url).startsWith("/api/order-authorizations?")) return new Response(JSON.stringify({ authorizations: standingReplies.authorizations }), { status: 200 });
+    if (String(url).startsWith("/api/order-authorizations/revoke")) return new Response(JSON.stringify({ ok: true, revoked: true, already: false }), { status: 200 });
+    throw new Error(`Unexpected global fetch ${url}`);
+  };
+  try {
+    let fakeNow = Date.now();
+    const exported = {};
+    const modules = {
+      react: host.react,
+      "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
+      "@/customer/desk/Desk": primitives,
+      "@/customer/studio/stub/StubView": primitives,
+      "@/customer/studio/editor/MaterialFrame": primitives,
+      "@/customer/studio/editor/MaterialPicker": {
+        ...primitives,
+        pickMaterial: (s, m) => ({ ...s, material: m }),
+        pickFinish: (s, f) => ({ ...s, finish: f }),
+      },
+      "@/customer/studio/feedback": { haptic() {}, play() {} },
+      "@/customer/studio/store": { getStub: () => currentStub, upsertStub: () => true },
+      "@/customer/studio/types": types,
+      "@/customer/pages/ui": primitives,
+      "@/customer/pages/share": { formatDate: (d) => d ?? "" },
+      "@/customer/account/Receipt": { ...primitives, useReceiptEmail: () => ({ email: "owner@example.test", signedIn: true, savingOff: false, problem: "" }), askToSignIn: () => false },
+      "@/customer/account/useOrderFlow": flowMod,
+      "@/customer/pages/commerce": commerce,
+      "@/customer/pages/capabilities": capabilities,
+      "@/customer/cart/cartStore": { addToCartAndFly() {} },
+      "@/customer/pages/useMounted": { useMounted: () => true, nowMs: () => fakeNow },
+      "@/customer/flows/events": { flow() {}, major: (n) => n / 100, variantId: (...v) => v.join("_") },
+      "@/customer/studio/facts/corrections": fx,
+    };
+    vm.runInNewContext(
+      ts.transpileModule(readFileSync(new URL("../src/app/checkout/[id]/CheckoutClient.tsx", import.meta.url), "utf8"), {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+      }).outputText,
+      {
+        exports: exported,
+        require: (name) => (name.endsWith(".css") ? { default: {} } : modules[name] ?? primitives),
+        window: { setInterval, clearInterval },
+        document: { getElementById: () => ({ focus() {} }) },
+        fetch: globalThis.fetch,
+        Date: Object.assign(function (...a) { return a.length ? new Date(...a) : new Date(fakeNow); }, { parse: Date.parse, UTC: Date.UTC, now: () => fakeNow }),
+        setInterval: () => 0,
+        clearInterval: () => {},
+      },
+    );
+
+    let tree = host.renderWith(() => exported.default({ id: pale.id }));
+    await new Promise((r) => setTimeout(r, 15));
+    tree = host.renderWith(() => exported.default({ id: pale.id }));
+
+    // Physical handoff panel & explicit confirmation button are rendered.
+    const panel = uiDescendants(tree).find((n) => n.props?.["data-handoff"]);
+    assert.equal(panel.props["data-handoff"], "physical_fulfillment");
+    assert.match(nodeText(panel), /Physical print handoff/);
+    assert.match(nodeText(panel), /Destination ref dst_phy_/);
+
+    const confirmBtn = uiDescendants(tree).find((n) => n.type === "PaperButton" && nodeText(n.props.children).includes("Confirm & authorize order"));
+    assert.ok(confirmBtn, "expected explicit Confirm & authorize order control");
+    await confirmBtn.props.onClick();
+    tree = host.renderWith(() => exported.default({ id: pale.id }));
+    assert.ok(uiDescendants(tree).find((n) => n.props?.["data-order-auth-status"] === "active"), "expected active authorization badge");
+
+    // Revoking active confirmation clears it and disables Pay until confirmed again.
+    const revokeBtn = uiDescendants(tree).find((n) => n.type === "TearLink" && nodeText(n.props.children).includes("Revoke confirmation"));
+    assert.ok(revokeBtn, "expected Revoke confirmation control");
+    await revokeBtn.props.onClick();
+    tree = host.renderWith(() => exported.default({ id: pale.id }));
+    assert.equal(uiDescendants(tree).find((n) => n.props?.["data-order-auth-status"] === "active"), undefined);
+    assert.equal(uiDescendants(tree).find((n) => n.type === "Stamp").props.disabled, true, "revoked confirmation must disable Pay");
+
+    // Re-confirm, then change material -> invalidates authorization AND marks approval mismatched (no silent resubmission, Pay blocked).
+    const reconfirmBtn = uiDescendants(tree).find((n) => n.type === "PaperButton" && nodeText(n.props.children).includes("Confirm & authorize order"));
+    await reconfirmBtn.props.onClick();
+    tree = host.renderWith(() => exported.default({ id: pale.id }));
+    const materialTabs = uiDescendants(tree).find((n) => n.type === "PunchTabs" && n.props.label === "Material");
+    materialTabs.props.onChange("digital");
+    tree = host.renderWith(() => exported.default({ id: pale.id }));
+    const digPanel = uiDescendants(tree).find((n) => n.props?.["data-handoff"]);
+    assert.equal(digPanel.props["data-handoff"], "digital_delivery");
+    assert.match(nodeText(digPanel), /Digital delivery handoff/);
+    assert.match(nodeText(digPanel), /Order confirmation cleared because the material changed/);
+    assert.equal(uiDescendants(tree).find((n) => n.props?.["data-order-auth-status"] === "blocked") !== undefined, true);
+    const blockedPay = uiDescendants(tree).find((n) => n.type === "Stamp");
+    assert.equal(blockedPay.props.disabled, true);
+    blockedPay.props.onClick();
+    assert.equal(ordersPlaced.length, 0, "mismatched/invalidated approval must place zero orders");
+
+    // Switch back to print matte -> active approval matches again, re-confirm, then Pay places authorized order.
+    materialTabs.props.onChange("print");
+    tree = host.renderWith(() => exported.default({ id: pale.id }));
+    const confirmBtn2 = uiDescendants(tree).find((n) => n.type === "PaperButton" && nodeText(n.props.children).includes("Confirm & authorize order"));
+    await confirmBtn2.props.onClick();
+    tree = host.renderWith(() => exported.default({ id: pale.id }));
+    const readyPay = uiDescendants(tree).find((n) => n.type === "Stamp");
+    assert.equal(readyPay.props.disabled, false);
+    readyPay.props.onClick();
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(ordersPlaced.length, 1);
+    assert.equal(ordersPlaced[0].orderAuthorization.authorizationId, "oau_ui_1");
+    assert.equal(ordersPlaced[0].order.handoff.channel, "physical_fulfillment");
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
+});

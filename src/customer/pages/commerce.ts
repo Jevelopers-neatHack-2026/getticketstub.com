@@ -136,6 +136,21 @@ export function quote(material: Material, finish: Finish, size: PrintSize, qty =
   return { quoteId, capabilityVersion: CAPABILITY_VERSION, variantStatus: variant?.status ?? "unavailable", sku: variant?.sku ?? null, currency: "USD", material, finish, size, itemMinor, finishMinor, shippingMinor, totalMinor: itemMinor + finishMinor + shippingMinor, expiresAt: Date.now() + 15 * 60_000 };
 }
 
+export type OrderHandoffChannel = "digital_delivery" | "physical_fulfillment";
+
+export interface OrderHandoffSummary {
+  channel: OrderHandoffChannel;
+  provider: "sandbox" | "prodigi" | "direct_digital";
+  summary: string;
+  destinationRef?: string;
+  destinationDigest?: string;
+  authorizationId?: string;
+  actionId?: string;
+  orderRef?: string;
+  authorizedAt?: string;
+  expiresAt?: string;
+}
+
 export interface Order {
   id: string;
   mode: "sandbox";
@@ -149,6 +164,8 @@ export interface Order {
   quoteId?: string; // the quote the order was priced from, when there is one
   method: "apple-pay" | "google-pay" | "card" | "gift-print" | "organizer-print";
   email?: string;
+  /** Explicit digital vs physical handoff summary and optional bound order-authorization reference. */
+  handoff?: OrderHandoffSummary;
   /** Sandbox/mock bulk shipment breakdown when placed as an organizer batch order (#67). */
   bulk?: BulkOrderSummary;
   /** Set by the server when the order is paid through a provider. Absent on sandbox orders, which charge nothing. */
@@ -300,4 +317,160 @@ export function cartItemFromStub(stub: Stub, material: Material, finish: Finish,
 /** True when the cart was stored. */
 export function addToCart(item: CartItem): boolean {
   return saveCart([...loadCart().filter((c) => c.stubId !== item.stubId), item]);
+}
+
+// ---- Order handoff & order-authorization binding helpers (GT-07) ----
+
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+/** Synchronous UTF-8 SHA-256 hex digest for browser & isomorphic client contexts (zero Node dependencies). */
+export function sha256HexUtf8(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  const bitLen = bytes.length * 8;
+  const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;
+  const buf = new Uint8Array(paddedLen);
+  buf.set(bytes);
+  buf[bytes.length] = 0x80;
+  const view = new DataView(buf.buffer);
+  view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+  view.setUint32(paddedLen - 4, bitLen >>> 0, false);
+
+  const h = new Uint32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]);
+  const w = new Uint32Array(64);
+  const rotr = (x: number, n: number) => (x >>> n) | (x << (32 - n));
+
+  for (let off = 0; off < paddedLen; off += 64) {
+    for (let i = 0; i < 16; i++) w[i] = view.getUint32(off + i * 4, false);
+    for (let i = 16; i < 64; i++) {
+      const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+      const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+    let [a, b, c, d, e, f, g, hh] = h;
+    for (let i = 0; i < 64; i++) {
+      const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (hh + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) >>> 0;
+      hh = g; g = f; f = e; e = (d + temp1) >>> 0;
+      d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
+    }
+    h[0] = (h[0] + a) >>> 0; h[1] = (h[1] + b) >>> 0; h[2] = (h[2] + c) >>> 0; h[3] = (h[3] + d) >>> 0;
+    h[4] = (h[4] + e) >>> 0; h[5] = (h[5] + f) >>> 0; h[6] = (h[6] + g) >>> 0; h[7] = (h[7] + hh) >>> 0;
+  }
+  return Array.from(h, (x) => x.toString(16).padStart(8, "0")).join("");
+}
+
+export function handoffChannelFor(material: Material): OrderHandoffChannel {
+  return material === "digital" ? "digital_delivery" : "physical_fulfillment";
+}
+
+/** Opaque destination reference & digest for order authorization; never contains a street address, email or PII. */
+export function buildOrderDestination(stubId: string, material: Material, finish: Finish, size: PrintSize): { ref: string; digest: string } {
+  const channel = handoffChannelFor(material);
+  const safeStub = stubId.replace(/[^\w.:-]/g, "_").slice(0, 48) || "stub";
+  const prefix = channel === "digital_delivery" ? "dst_dig_" : "dst_phy_";
+  const ref = `${prefix}${safeStub}_${material}_${finish}_${size}`.slice(0, 128);
+  const digest = sha256HexUtf8(`ticketstub:handoff:${channel}:${stubId}:${material}:${finish}:${size}:${CAPABILITY_VERSION}`);
+  return { ref, digest };
+}
+
+export function handoffSummaryFor(
+  material: Material,
+  opts?: {
+    provider?: "sandbox" | "prodigi" | "direct_digital";
+    destinationRef?: string;
+    destinationDigest?: string;
+    authorizationId?: string;
+    actionId?: string;
+    orderRef?: string;
+    authorizedAt?: string;
+    expiresAt?: string;
+  },
+): OrderHandoffSummary {
+  const channel = handoffChannelFor(material);
+  const provider = opts?.provider ?? (channel === "digital_delivery" ? "direct_digital" : "sandbox");
+  const summary =
+    channel === "digital_delivery"
+      ? "Digital PNG & wallet pass delivery (no physical shipment)"
+      : provider === "prodigi"
+        ? "Physical print fulfillment route (Prodigi)"
+        : "Physical print fulfillment route (sandbox fixture — no supplier dispatch)";
+  return {
+    channel,
+    provider,
+    summary,
+    ...(opts?.destinationRef ? { destinationRef: opts.destinationRef } : {}),
+    ...(opts?.destinationDigest ? { destinationDigest: opts.destinationDigest } : {}),
+    ...(opts?.authorizationId ? { authorizationId: opts.authorizationId } : {}),
+    ...(opts?.actionId ? { actionId: opts.actionId } : {}),
+    ...(opts?.orderRef ? { orderRef: opts.orderRef } : {}),
+    ...(opts?.authorizedAt ? { authorizedAt: opts.authorizedAt } : {}),
+    ...(opts?.expiresAt ? { expiresAt: opts.expiresAt } : {}),
+  };
+}
+
+export interface BoundOrderAuthorization {
+  authorizationId: string;
+  actionId: string;
+  orderRef: string;
+  provider: "sandbox" | "prodigi";
+  token: string;
+  issuedAt: string;
+  expiresAt: string;
+  stubId: string;
+  versionId: string;
+  material: Material;
+  finish: Finish;
+  size: PrintSize;
+  quantity: number;
+  quoteId: string;
+  amountMinor: number;
+  currency: "USD";
+  capabilityVersion: string;
+  destination: { ref: string; digest: string };
+  designGrantId: string;
+}
+
+export interface OrderAuthorizationExpectation {
+  stubId: string;
+  versionId: string;
+  material: Material;
+  finish: Finish;
+  size: PrintSize;
+  quantity: number;
+  quoteId: string;
+  amountMinor: number;
+  currency: "USD";
+  capabilityVersion: string;
+  provider: "sandbox" | "prodigi";
+  destination?: { ref: string; digest: string };
+  designGrantId?: string;
+  nowMs?: number;
+}
+
+/** Verifies a bound order authorization matches every current term and is not expired. */
+export function boundAuthorizationMatches(auth: BoundOrderAuthorization | null | undefined, expect: OrderAuthorizationExpectation): boolean {
+  if (!auth) return false;
+  const now = expect.nowMs ?? Date.now();
+  const exp = Date.parse(auth.expiresAt);
+  if (!Number.isFinite(exp) || exp <= now) return false;
+  if (auth.stubId !== expect.stubId || auth.versionId !== expect.versionId) return false;
+  if (auth.material !== expect.material || auth.finish !== expect.finish || auth.size !== expect.size || auth.quantity !== expect.quantity) return false;
+  if (auth.quoteId !== expect.quoteId || auth.amountMinor !== expect.amountMinor || auth.currency !== expect.currency) return false;
+  if (auth.capabilityVersion !== expect.capabilityVersion || auth.provider !== expect.provider) return false;
+  if (expect.designGrantId && auth.designGrantId !== expect.designGrantId) return false;
+  if (expect.destination && (auth.destination.ref !== expect.destination.ref || auth.destination.digest !== expect.destination.digest)) return false;
+  return true;
 }
