@@ -105,7 +105,7 @@ const isWebKitOnly = () => /AppleWebKit/.test(navigator.userAgent) && !/Chrome|C
 
 /** Renders one face of the stub to a PNG blob. Throws an Error with a catalog `code` when it can't. */
 export async function renderStubPng(stub: Stub, side: StubSide = "front"): Promise<Blob> {
-  if ((await checkFactFit(stub)).some((f) => f.state === "blocked")) throw coded("fact_layout_overflow");
+  if ((await checkFactFit(stub)).some((f) => f.state !== "visible")) throw coded("fact_layout_overflow");
   if ((await checkTypographyFit(stub)).approvalBlocked) throw coded("fact_layout_overflow");
   if (!validateOwnAssetsForOutput(stub).ok) throw coded("bad_image");
   if (typeof document === "undefined") throw coded("unknown");

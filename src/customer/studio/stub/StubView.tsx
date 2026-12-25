@@ -7,8 +7,8 @@ import { factKey } from "../facts/identity";
 // Back (flipped): setlist / score / cast / programme by event.type, note, friends, "Memory page" QR, Ts stamp.
 /* eslint-disable @next/next/no-img-element */
 import { useCallback, useId, useMemo, useRef, type CSSProperties, type MouseEvent, type ReactNode } from "react";
-import { activeCorrection } from "../facts/corrections";
 import { includedExtraFacts } from "../facts/inclusion";
+import { isFromOpenMeteo, planBackFacts } from "../facts/fit";
 import { currentVersion, type ArtLayer, type Edition, type Fact, type Stub } from "../types";
 import { EDITION_META, type EditionMeta } from "./editions";
 import { resolveFieldTypography } from "./fonts";
@@ -110,7 +110,7 @@ interface Ctx {
 
 function Pick({ c, el, className, children }: { c: Ctx; el: StubElement; className?: string; children: ReactNode }) {
   const selected = c.selected === el;
-  const typoAttr = el === "title" || el === "subtitle" ? { "data-typo-field": el, dir: "auto" as const } : {};
+  const typoAttr = el === "title" || el === "subtitle" ? { "data-typo-field": el, "data-clip-guard": el, dir: "auto" as const } : {};
   if (!c.onSelect) return <span className={cx(s.pick, className)} {...typoAttr}>{children}</span>;
   return (
     <button
@@ -183,12 +183,6 @@ function Chip({ c, f }: { c: Ctx; f: Fact }) {
   );
 }
 
-// Open-Meteo weather is CC BY 4.0: wherever it shows, on screen or in print, its credit sits next to it (#48).
-// "live" matters: demo and pending weather also name Open-Meteo as their source. A value the person typed over the
-// research is theirs, not Open-Meteo's. Public projections carry no correction history, so there it stays credited.
-const fromOpenMeteo = (stub: Stub) => (f: Fact) =>
-  f.id === "weather" && f.provenance === "live" && f.source.startsWith("Open-Meteo") && activeCorrection(stub, factKey(f))?.kind !== "correct";
-
 function WeatherCredit() {
   return <span className={s.weatherCredit}>Weather data by Open-Meteo.com</span>;
 }
@@ -217,7 +211,7 @@ function Facts({ c, className, sep = " · ", upper }: { c: Ctx; className?: stri
           ))}
         </span>
       ))}
-      {c.facts.some(fromOpenMeteo(c.stub)) && <WeatherCredit />}
+      {c.facts.some(isFromOpenMeteo(c.stub)) && <WeatherCredit />}
     </div>
   );
 }
@@ -349,10 +343,10 @@ function ResearchedFront({ c }: { c: Ctx }) {
   return (
     <>
       <ArtBox c={c} />
-      <div className={s.type}>
+      <div className={s.type} data-safe-area="front">
         <Title c={c} />
         <Subtitle c={c} />
-        {meta && <span className={s.meta} data-typo-field="meta" dir="auto">{meta}</span>}
+        {meta && <span className={s.meta} data-typo-field="meta" data-clip-guard="meta" dir="auto">{meta}</span>}
         <span className={s.rule} aria-hidden="true" />
         <Facts c={c} />
         <Admit c={c} />
@@ -383,8 +377,8 @@ function LetterpressFront({ c }: { c: Ctx }) {
         </span>
       )}
       <ArtBox c={c} />
-      <div className={s.type}>
-        {meta && <span className={s.meta} data-typo-field="meta" dir="auto">{meta}</span>}
+      <div className={s.type} data-safe-area="front">
+        {meta && <span className={s.meta} data-typo-field="meta" data-clip-guard="meta" dir="auto">{meta}</span>}
         <Title c={c} />
         <Subtitle c={c} />
         {e.seat && c.show("seat") && <span className={s.seat}>{e.seat}</span>}
@@ -405,12 +399,12 @@ function RisoFront({ c }: { c: Ctx }) {
   return (
     <>
       <ArtBox c={c} />
-      <div className={s.type}>
+      <div className={s.type} data-safe-area="front">
         <div className={s.risoBlock}>
           <Title c={c} />
         </div>
         <Subtitle c={c} />
-        {meta && <span className={s.meta} data-typo-field="meta" dir="auto">{meta}</span>}
+        {meta && <span className={s.meta} data-typo-field="meta" data-clip-guard="meta" dir="auto">{meta}</span>}
         <Facts c={c} sep=" / " />
         <Admit c={c} />
       </div>
@@ -434,10 +428,10 @@ function MinimalFront({ c }: { c: Ctx }) {
       )}
       <ArtBox c={c} />
       <span className={s.minBlock} aria-hidden="true" />
-      <div className={s.type}>
+      <div className={s.type} data-safe-area="front">
         <Title c={c} />
         <Subtitle c={c} />
-        {meta && <span className={s.meta} data-typo-field="meta" dir="auto">{meta}</span>}
+        {meta && <span className={s.meta} data-typo-field="meta" data-clip-guard="meta" dir="auto">{meta}</span>}
         <Facts c={c} sep="  /  " />
         <Admit c={c} />
       </div>
@@ -455,7 +449,7 @@ function ClassicFront({ c }: { c: Ctx }) {
   if (e.seat && c.show("seat")) rows.push(["Seat", e.seat]);
   return (
     <>
-      <div className={s.type}>
+      <div className={s.type} data-safe-area="front">
         <div className={s.clHead} aria-hidden="true">
           <span>Admit one</span>
           <span>No {no}</span>
@@ -467,7 +461,7 @@ function ClassicFront({ c }: { c: Ctx }) {
             {rows.map(([k, v]) => (
               <div key={k} style={{ display: "contents" }}>
                 <dt>{k}</dt>
-                <dd>{v}</dd>
+                <dd data-clip-guard="meta">{v}</dd>
               </div>
             ))}
           </dl>
@@ -523,12 +517,20 @@ function QrPlaceholder({ seed }: { seed: string }) {
 
 function BackList({ c }: { c: Ctx }) {
   const e = c.stub.event;
-  const cap = c.meta.orientation === "landscape" ? 7 : 9;
+  const backPlan = planBackFacts(c.stub);
+  const cap = backPlan.capacity;
+  const excludedAttr = backPlan.excluded.length ? backPlan.excluded.map((x) => `${x.id}:${x.reason}`).join(",") : undefined;
+  const listAttrs = {
+    "data-back-list": "",
+    "data-back-capacity": cap,
+    ...(backPlan.occupiedBy ? { "data-back-occupied": backPlan.occupiedBy } : {}),
+    ...(excludedAttr ? { "data-excluded-facts": excludedAttr } : {}),
+  };
   if (e.type === "concert" && e.setlist?.length) {
     return (
-      <ol className={s.backList}>
+      <ol className={s.backList} {...listAttrs}>
         {e.setlist.slice(0, cap).map((song, i) => (
-          <li key={i} className={song.starred ? s.starred : undefined}>
+          <li key={i} className={song.starred ? s.starred : undefined} data-clip-guard="back_item">
             <span className={s.backIdx}>{String(i + 1).padStart(2, "0")}</span>
             <span>{song.title}</span>
             {song.starred && (
@@ -544,7 +546,7 @@ function BackList({ c }: { c: Ctx }) {
   if (e.type === "game" && e.score) {
     const sc = e.score;
     return (
-      <div className={s.backList}>
+      <div className={s.backList} {...listAttrs}>
         <div className={s.score}>
           <span className={s.scoreNum}>
             {sc.homeScore}–{sc.awayScore}
@@ -553,7 +555,7 @@ function BackList({ c }: { c: Ctx }) {
         </div>
         <ul className={s.backList}>
           {sc.moments.slice(0, cap - 2).map((m, i) => (
-            <li key={i} className={m.starred ? s.starred : undefined}>
+            <li key={i} className={m.starred ? s.starred : undefined} data-clip-guard="back_item">
               <span className={s.backIdx}>{m.minute}</span>
               <span>{m.text}</span>
               {m.starred && (
@@ -569,9 +571,9 @@ function BackList({ c }: { c: Ctx }) {
   }
   if (e.type === "show" && e.cast?.length) {
     return (
-      <ul className={s.backList}>
+      <ul className={s.backList} {...listAttrs}>
         {e.cast.slice(0, cap).map((p, i) => (
-          <li key={i} className={p.starred ? s.starred : undefined}>
+          <li key={i} className={p.starred ? s.starred : undefined} data-clip-guard="back_item">
             <span>{p.name}</span>
             {p.starred && (
               <span className={s.star} aria-label="starred">
@@ -583,22 +585,28 @@ function BackList({ c }: { c: Ctx }) {
       </ul>
     );
   }
-  const shown = e.programme?.length ? [] : includedExtraFacts(c.stub);
-  // The list clips at its last row, so the credit takes a row of the cap rather than overflowing. Weather that would
-  // land in that last row, with no room left for its credit, is left off the back instead.
-  const om = fromOpenMeteo(c.stub);
-  const credited = shown.slice(0, cap - 1).some(om);
-  const listed = shown.slice(0, credited || (shown[cap - 1] && om(shown[cap - 1])) ? cap - 1 : cap);
-  const items = e.programme?.length ? e.programme.slice(0, cap) : listed.map((f) => f.label);
+  if (e.programme?.length) {
+    const overflow = e.programme.length > cap ? e.programme.length - cap : undefined;
+    return (
+      <ul className={s.backList} {...listAttrs} data-programme-overflow={overflow}>
+        {e.programme.slice(0, cap).map((p, i) => (
+          <li key={i} data-clip-guard="back_item">
+            <span className={s.backIdx}>·</span>
+            <span>{p}</span>
+          </li>
+        ))}
+      </ul>
+    );
+  }
   return (
-    <ul className={s.backList}>
-      {items.map((p, i) => (
-        <li key={!e.programme?.length && listed[i] ? factKey(listed[i]) : i}>
+    <ul className={s.backList} {...listAttrs}>
+      {backPlan.listed.map((f) => (
+        <li key={factKey(f)} data-fact-row="">
           <span className={s.backIdx}>·</span>
-          <span data-fact-id={!e.programme?.length ? (listed[i] ? factKey(listed[i]) : undefined) : undefined}>{p}</span>
+          <span data-fact-id={factKey(f)}>{f.label}</span>
         </li>
       ))}
-      {credited && (
+      {backPlan.credited && (
         <li>
           <WeatherCredit />
         </li>
@@ -622,7 +630,7 @@ function Back({ c }: { c: Ctx }) {
       <BackList c={c} />
       {(note || friends.length > 0) && (
         <div style={{ display: "flex", flexDirection: "column", gap: "calc(1.6 * var(--u))", minWidth: 0 }}>
-          {note && <p className={s.note}>&ldquo;{note}&rdquo;</p>}
+          {note && <p className={s.note} data-clip-guard="note">&ldquo;{note}&rdquo;</p>}
           {friends.length > 0 && (
             <div className={s.friends} aria-label={`With ${friends.map((f) => f.name).join(", ")}`}>
               {friends.slice(0, 6).map((f, i) => (
@@ -741,6 +749,7 @@ export function StubView({ stub, flipped = false, still, tilt = false, size = "m
     .filter(Boolean)
     .join(". ");
   const descId = useId();
+  const backPlan = useMemo(() => planBackFacts(stub), [stub]);
 
   return (
     <figure
@@ -751,6 +760,8 @@ export function StubView({ stub, flipped = false, still, tilt = false, size = "m
       data-edition={edition}
       data-size={size}
       data-orientation={orientation}
+      data-back-occupied={backPlan.occupiedBy ?? undefined}
+      data-back-excluded-count={backPlan.excluded.length || undefined}
       data-template={stubSize?.templateId}
       data-perforation={stubSize?.perforation && stubSize.perforation !== "none" ? stubSize.perforation : undefined}
       data-guest={stub.personal.guestName ? "" : undefined}

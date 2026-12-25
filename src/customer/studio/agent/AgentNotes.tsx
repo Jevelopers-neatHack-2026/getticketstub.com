@@ -24,6 +24,7 @@ import styles from "./AgentNotes.module.css";
 
 interface Answer {
   label: string;
+  ariaLabel?: string;
   /** Marks the answer that is already true (an alternative that is the current value). */
   pressed?: boolean;
   disabled?: boolean;
@@ -195,11 +196,11 @@ export function AgentNotes({ stub, onChange, generation, onAsk, onShowBack, vari
         id,
         body: (
           <>
-            Found <FactMark f={f} /> from {f.source}. Add it to the stub?
+            Found <FactMark f={f} /> from {f.source}. Add to stub?
           </>
         ),
         answers: [
-          { label: "Add to stub", run: answer(id, () => commit(toggleKept(stub, factKey(f)))) },
+          { label: "Add to stub", ariaLabel: `Add to stub: ${f.label}`, run: answer(id, () => commit(toggleKept(stub, factKey(f)))) },
           { label: "Skip", run: answer(id, () => {}) },
         ],
       });
@@ -393,7 +394,7 @@ function NoteCard({
       {note.custom ?? (
         <Tags label="Answers">
           {note.answers.map((a) => (
-            <Tag key={a.label} pressed={a.pressed} disabled={busy || a.disabled} onClick={a.run}>
+            <Tag key={a.label} aria-label={a.ariaLabel} pressed={a.pressed} disabled={busy || a.disabled} onClick={a.run}>
               {a.label}
             </Tag>
           ))}

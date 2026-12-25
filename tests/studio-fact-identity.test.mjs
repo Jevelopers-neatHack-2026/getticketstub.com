@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import "./analytics-hooks.mjs";
 const { uniqueFacts, normalizeStubFacts, factKey, sourceEvent } = await import("../src/customer/studio/facts/identity.ts");
@@ -7,7 +8,7 @@ const { toggleKept, toggleProjectFact, setHidden, setFactValue } = await import(
 const { activeCorrection, entries, applyCorrection, undoCorrection, openQuestions, unresolvedHistory, questionKey } = await import("../src/customer/studio/facts/corrections.ts");
 const { loadWall, writeWall, encodeStub, decodeStub } = await import("../src/customer/studio/store.ts");
 const { foldWall } = await import("../src/customer/account/sync.ts");
-const { includedExtraFacts } = await import("../src/customer/studio/facts/inclusion.ts");
+const { isCoreFact, isFactIncluded, includedExtraFacts } = await import("../src/customer/studio/facts/inclusion.ts");
 const { toCreativeBrief, toBriefCreatePayload, toEditPlan } = await import("../src/customer/studio/creative/adapter.ts");
 const { studioControls } = await import("../src/customer/studio/creative/controls.ts");
 const { summarize, describeAction, describeDone, parseRequest, AGENT_SCHEMA } = await import("../src/customer/studio/agent/protocol.ts");
@@ -197,4 +198,52 @@ test("unusable or duplicate source IDs create no agent aliases and refuse action
   assert.deepEqual(s,before);
   const capped = stub([...Array.from({length:20},()=>fact("", "Unavailable")),fact("fact","Visible literal")]);
   assert.deepEqual(summarize(capped).facts.map(f=>f.id),["fact"],"omission happens before the summary cap");
+});
+
+test("fact inclusion handles core details, unsure optional removal, pending rows, and hidden overrides", () => {
+  const dateFact = { id: "date", label: "10 Oct", value: "2026-10-10", source: "ticket", confidence: 0.9, provenance: "simulated", kept: false };
+  const unsureOptional = { id: "weather", label: "12°C · rain", value: "12°C", source: "Open-Meteo", confidence: 0.5, provenance: "simulated", kept: true, alternatives: ["12°C", "15°C"] };
+  const pendingOptional = { id: "doors", label: "Doors: pending", value: "pending", source: "venue", confidence: 0.2, provenance: "pending", kept: false };
+  const hiddenOptional = { id: "stage", label: "Main Stage", value: "Main Stage", source: "venue", confidence: 0.95, provenance: "simulated", kept: true };
+  const s = stub([dateFact, unsureOptional, pendingOptional, hiddenOptional]);
+  const hiddenKey = factKey(s.event.facts[3]);
+  const withHidden = setHidden(s, hiddenKey, true);
+
+  assert.equal(isCoreFact(withHidden.event.facts[0]), true);
+  assert.equal(isFactIncluded(withHidden, withHidden.event.facts[0]), true);
+  assert.equal(toggleKept(withHidden, factKey(withHidden.event.facts[0])), withHidden);
+  assert.equal(isFactIncluded(withHidden, withHidden.event.facts[2]), false);
+  assert.equal(toggleKept(withHidden, factKey(withHidden.event.facts[2])), withHidden);
+  assert.equal(isFactIncluded(withHidden, withHidden.event.facts[3]), false);
+
+  // Removing an unsure optional fact hides it from inclusion while keeping its record and open question intact.
+  const unsureKey = factKey(withHidden.event.facts[1]);
+  const removedUnsure = toggleKept(withHidden, unsureKey);
+  assert.equal(isFactIncluded(removedUnsure, removedUnsure.event.facts[1]), false);
+  assert.equal(openQuestions(removedUnsure).some((q) => questionKey(q) === unsureKey), true);
+
+  // Re-adding a hidden optional fact clears its hidden override and restores inclusion.
+  const restoredHidden = toggleKept(removedUnsure, hiddenKey);
+  assert.equal(isFactIncluded(restoredHidden, restoredHidden.event.facts[3]), true);
+  assert.equal(includedExtraFacts(restoredHidden).map(factKey).includes(hiddenKey), true);
+});
+
+test("AgentChat and AgentNotes unify fact inclusion to Add/Remove from stub without aria-pressed", () => {
+  const agentChat = readFileSync(new URL("../src/customer/studio/agent/AgentChat.tsx", import.meta.url), "utf8");
+  const agentNotes = readFileSync(new URL("../src/customer/studio/agent/AgentNotes.tsx", import.meta.url), "utf8");
+  const factsReview = readFileSync(new URL("../src/customer/studio/facts/FactsReview.tsx", import.meta.url), "utf8");
+
+  assert.match(factsReview, /"Remove from stub" : "Add to stub"/);
+  assert.match(agentChat, /<FactInclusion/);
+  assert.match(agentChat, /includedExtraFacts/);
+  assert.doesNotMatch(agentChat, /Keep on stub/);
+  assert.doesNotMatch(agentChat, /pressed=\{!!f\.kept\}/);
+
+  assert.match(agentNotes, /Add to stub\?/);
+  assert.match(agentNotes, /label:\s*"Add to stub"/);
+  assert.match(agentNotes, /ariaLabel:\s*`Add to stub: \$\{f\.label\}`/);
+  assert.match(agentNotes, /!isCoreFact\(f\)/);
+  assert.match(agentNotes, /!isFactIncluded\(stub,\s*f\)/);
+  assert.doesNotMatch(agentNotes, /Keep it on the stub\?/);
+  assert.doesNotMatch(agentNotes, /label:\s*"Keep it"/);
 });

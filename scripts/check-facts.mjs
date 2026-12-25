@@ -15,9 +15,10 @@ const check = (name, ok) => { assert.ok(ok, name); passed++; console.log(`PASS $
 try {
   const page = await browser.newPage({ width: 1280, height: 900 });
   await page.goto(base + '/make');
-  const seed = async (count, edition, long = false, collision = false) => {
+  const seed = async (count, edition, long = false, collision = false, extra = {}) => {
     const facts = Array.from({ length: count }, (_, i) => ({ id: `f${i}`, label: long ? `Fact ${i} ${'long text '.repeat(100)}` : `Fact ${i}`, value: `Value ${i}`, source: 'offline fixture', confidence: .9, provenance: 'simulated', kept: true }));
-    const stub = newStub({ type: 'concert', title: 'Offline fit test', venue: 'Hall', dateISO: '2026-10-10', setlist: [{ title: 'Occupied back' }], facts }, 'fact-browser');
+    const event = { type: 'concert', title: 'Offline fit test', venue: 'Hall', dateISO: '2026-10-10', setlist: [{ title: 'Occupied back' }], facts, ...extra };
+    const stub = newStub(event, 'fact-browser');
     stub.versions[0].edition = edition;
     if (collision) { stub.event.facts[1].id = stub.event.facts[0].id; stub.event.facts.forEach(f=>delete f.clientEntityKey); }
     await page.eval(`localStorage.setItem('ticketstub.wall.v1', ${JSON.stringify(JSON.stringify([stub]))})`);
@@ -127,6 +128,23 @@ try {
   await click('Download PNG');
   check('clipped selected facts block PNG export with recovery guidance', await page.waitFor(`document.body.textContent.includes('Some selected facts do not fit completely.')`,10000));
   if (evidenceDir) await page.screenshot(join(evidenceDir, 'overflow-refused.png'));
+  // Occupied back (programme) + overflowing front facts surfaces back-occupied exclusion and blocks export.
+  await seed(10, 'minimal', true, false, { type: 'generic', setlist: undefined, programme: ['Opening keynote', 'Panel'] });
+  check('programme-occupied back surfaces explicit exclusion reason for overflowing facts', await page.waitFor(`document.body.textContent.includes('These facts do not fit completely:') && document.body.textContent.includes('back occupied by programme')`, 10000));
+  await click('Download PNG');
+  check('programme-occupied overflow blocks PNG export', await page.waitFor(`document.body.textContent.includes('Some selected facts do not fit completely.')`, 10000));
+  // >9 portrait back facts (unoccupied back) surfaces explicit capacity exclusion.
+  await seed(11, 'minimal', true, false, { type: 'generic', setlist: undefined, programme: undefined });
+  check('>9 portrait back facts surface explicit capacity exclusion', await page.waitFor(`document.body.textContent.includes('These facts do not fit completely:') && document.body.textContent.includes('9-row back capacity')`, 10000));
+  // Open-Meteo credit on last row (9th fact on portrait) excludes weather from back cleanly and warns explicitly.
+  const omFacts = [
+    ...Array.from({ length: 8 }, (_, i) => ({ id: `f${i}`, label: `Long fact ${i} ${'detail '.repeat(35)}`, value: `Value ${i}`, source: 'offline fixture', confidence: .9, provenance: 'simulated', kept: true })),
+    { id: 'weather', label: `12°C rain ${'forecast '.repeat(30)}`, value: '12°C', source: 'Open-Meteo', confidence: .95, provenance: 'live', kept: true },
+  ];
+  await seed(0, 'minimal', false, false, { type: 'generic', setlist: undefined, programme: undefined, facts: omFacts });
+  check('last-row Open-Meteo credit exclusion is surfaced explicitly and blocks export', await page.waitFor(`document.body.textContent.includes('These facts do not fit completely:') && document.body.textContent.includes('Open-Meteo credit takes the last back row')`, 10000));
+  await click('Download PNG');
+  check('Open-Meteo last-row excluded fact blocks PNG export', await page.waitFor(`document.body.textContent.includes('Some selected facts do not fit completely.')`, 10000));
   // Real production React account UI, with explicit synthetic auth/sync transport and a failed browser cache.
   const accountPage = await browser.newPage({ width: 1280, height: 900 });
   await accountPage.send('Page.addScriptToEvaluateOnNewDocument', { source: `

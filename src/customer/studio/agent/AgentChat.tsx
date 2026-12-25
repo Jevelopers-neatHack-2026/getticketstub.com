@@ -131,7 +131,6 @@ export function AgentChat(props: {
     const next = toggleProjectFact(current, projectId, factId);
     if (next !== current) commit(next);
   };
-
   const pickAlternative = (ref: string, alt: string) => {
     const current = stubRef.current;
     const f = resolveFact(current.event.facts, ref);
