@@ -820,6 +820,77 @@ test("useOrderFlow executes /api/order-authorizations before /api/orders and ref
   assert.equal(calls[2].body.orderAuthorization.authorizationId, "oau_flow_1");
   assert.equal(hook.placed.code, undefined);
   assert.equal(placedCount, 1);
+
+  // 3. Approved authorization -> /api/orders drops once -> retry hits 403 authorization_invalid ->
+  // must clear held/placed & retry, drop local copy, invoke onDenied, and NEVER fall back to resendOrder without authorization.
+  calls.length = 0;
+  deniedEvents.length = 0;
+  dropOrderOnce = true;
+  let rejectOrderAuth = false;
+  const flowMod2 = loadOrderFlowWith(host, {
+    storageMap,
+    fetchImpl: async (url, init = {}) => {
+      const body = init.body ? JSON.parse(init.body) : null;
+      calls.push({ url, method: init.method ?? "GET", body });
+      if (url === "/api/order-authorizations") {
+        return new Response(
+          JSON.stringify({
+            status: "active",
+            created: true,
+            token: "tok.auth.sig2",
+            authorization: {
+              id: "oau_flow_2",
+              actionId: "act_flow_2",
+              project: { kind: "stub", id: "stub-flow-1" },
+              provider: "sandbox",
+              issuedAt: new Date().toISOString(),
+              expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
+              terms: {
+                orderRef: body.orderRef,
+                sku: null,
+                options: { variantId: "print.classic.matte", material: "print", finish: "matte", size: "classic", quantity: 1 },
+                quote: body.quote,
+                destination: body.destination,
+                design: { versionId: "v1" },
+                approvalId: body.approvalId,
+                capabilityVersion: q.capabilityVersion,
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === "/api/orders") {
+        if (dropOrderOnce) {
+          dropOrderOnce = false;
+          throw new TypeError("network drop");
+        }
+        if (rejectOrderAuth) {
+          return new Response(JSON.stringify({ error: { code: "authorization_invalid", message: "That order confirmation doesn't cover this purchase any more." } }), { status: 403 });
+        }
+        return new Response(JSON.stringify({ order: { ...body.order, id: "ord_srv_2", mode: "sandbox", createdAt: new Date().toISOString() } }), { status: 200 });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    },
+  });
+  let hook2 = host.renderWith(() => flowMod2.useOrderFlow());
+  storageMap.delete(commerce.ORDERS_KEY);
+  hook2.place(draft, () => { throw new Error("onPlaced must not fire on retry denial"); }, authOpts);
+  await new Promise((r) => setTimeout(r, 25));
+  hook2 = host.renderWith(() => flowMod2.useOrderFlow());
+  assert.equal(hook2.placed.code, "network");
+  assert.equal(typeof hook2.retry, "function");
+
+  rejectOrderAuth = true;
+  hook2.retry();
+  await new Promise((r) => setTimeout(r, 25));
+  hook2 = host.renderWith(() => flowMod2.useOrderFlow());
+  assert.equal(hook2.placed, null, "hard authorization denial on retry must clear placed");
+  assert.equal(hook2.retry, undefined, "hard authorization denial on retry must clear retry (never fall back to resendOrder)");
+  assert.equal(deniedEvents.length, 1);
+  assert.equal(deniedEvents[0].code, "authorization_invalid");
+  assert.deepEqual(JSON.parse(storageMap.get(commerce.ORDERS_KEY) ?? "[]"), [], "hard denial on retry must drop local order");
+  assert.equal(calls.filter((c) => c.url === "/api/orders").length, 2, "must not submit a third unauthorized order");
 });
 
 test("CheckoutClient shows digital vs physical handoff, binds order confirmation, invalidates on term/expiry changes, and blocks stale approvals", async () => {
@@ -861,40 +932,50 @@ test("CheckoutClient shows digital vs physical handoff, binds order confirmation
 
   const calls = [];
   const ordersPlaced = [];
+  const issuedByKey = new Map();
+  let authCounter = 0;
   const flowMod = loadOrderFlowWith(host, {
     fetchImpl: async (url, init = {}) => {
       const body = init.body ? JSON.parse(init.body) : null;
       calls.push({ url, method: init.method ?? "GET", body });
       if (url.startsWith("/api/approvals")) return new Response(JSON.stringify({ approvals: standingReplies.approvals }), { status: 200 });
-      if (url.startsWith("/api/order-authorizations/revoke")) return new Response(JSON.stringify({ ok: true, revoked: true, already: false }), { status: 200 });
+      if (url.startsWith("/api/order-authorizations/revoke")) {
+        for (const rec of issuedByKey.values()) {
+          if (rec.authorization.id === body.authorizationId) rec.status = "revoked";
+        }
+        return new Response(JSON.stringify({ ok: true, revoked: true, already: false }), { status: 200 });
+      }
       if (url.startsWith("/api/order-authorizations?")) return new Response(JSON.stringify({ authorizations: standingReplies.authorizations }), { status: 200 });
       if (url === "/api/order-authorizations") {
-        return new Response(
-          JSON.stringify({
-            status: "active",
-            created: true,
-            token: "tok.ui.1",
-            authorization: {
-              id: "oau_ui_1",
-              actionId: "act_ui_1",
-              project: { kind: "stub", id: pale.id },
-              provider: "sandbox",
-              issuedAt: new Date().toISOString(),
-              expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
-              terms: {
-                orderRef: body.orderRef,
-                sku: null,
-                options: { variantId: `${currentStub.material}.${paleDefaultSize}.matte`, material: currentStub.material, finish: currentStub.finish, size: paleDefaultSize, quantity: 1 },
-                quote: body.quote,
-                destination: body.destination,
-                design: { versionId: body.expectedVersionId },
-                approvalId: body.approvalId,
-                capabilityVersion: capabilities.CAPABILITY_VERSION,
-              },
+        // Real server behavior: same idempotencyKey returns the existing row (including revoked!), never a fresh active row.
+        if (issuedByKey.has(body.idempotencyKey)) {
+          return new Response(JSON.stringify({ ...issuedByKey.get(body.idempotencyKey), created: false }), { status: 200 });
+        }
+        const id = `oau_ui_${++authCounter}`;
+        const row = {
+          status: "active",
+          token: `tok.ui.${authCounter}`,
+          authorization: {
+            id,
+            actionId: `act_ui_${authCounter}`,
+            project: { kind: "stub", id: pale.id },
+            provider: "sandbox",
+            issuedAt: new Date().toISOString(),
+            expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
+            terms: {
+              orderRef: body.orderRef,
+              sku: null,
+              options: { variantId: `${currentStub.material}.${paleDefaultSize}.matte`, material: currentStub.material, finish: currentStub.finish, size: paleDefaultSize, quantity: 1 },
+              quote: body.quote,
+              destination: body.destination,
+              design: { versionId: body.expectedVersionId },
+              approvalId: body.approvalId,
+              capabilityVersion: capabilities.CAPABILITY_VERSION,
             },
-          }),
-          { status: 200 },
-        );
+          },
+        };
+        issuedByKey.set(body.idempotencyKey, row);
+        return new Response(JSON.stringify({ ...row, created: true }), { status: 200 });
       }
       if (url === "/api/orders") {
         ordersPlaced.push(body);
@@ -911,7 +992,12 @@ test("CheckoutClient shows digital vs physical handoff, binds order confirmation
     calls.push({ url, method: init.method ?? "GET", body });
     if (String(url).startsWith("/api/approvals")) return new Response(JSON.stringify({ approvals: standingReplies.approvals }), { status: 200 });
     if (String(url).startsWith("/api/order-authorizations?")) return new Response(JSON.stringify({ authorizations: standingReplies.authorizations }), { status: 200 });
-    if (String(url).startsWith("/api/order-authorizations/revoke")) return new Response(JSON.stringify({ ok: true, revoked: true, already: false }), { status: 200 });
+    if (String(url).startsWith("/api/order-authorizations/revoke")) {
+      for (const rec of issuedByKey.values()) {
+        if (rec.authorization.id === body.authorizationId) rec.status = "revoked";
+      }
+      return new Response(JSON.stringify({ ok: true, revoked: true, already: false }), { status: 200 });
+    }
     throw new Error(`Unexpected global fetch ${url}`);
   };
   try {
@@ -999,7 +1085,7 @@ test("CheckoutClient shows digital vs physical handoff, binds order confirmation
     blockedPay.props.onClick();
     assert.equal(ordersPlaced.length, 0, "mismatched/invalidated approval must place zero orders");
 
-    // Switch back to print matte -> active approval matches again, re-confirm, then Pay places authorized order.
+    // Switch back to print matte -> active approval matches again, re-confirm (with a fresh idempotencyKey), then Pay places authorized order.
     materialTabs.props.onChange("print");
     tree = host.renderWith(() => exported.default({ id: pale.id }));
     const confirmBtn2 = uiDescendants(tree).find((n) => n.type === "PaperButton" && nodeText(n.props.children).includes("Confirm & authorize order"));
@@ -1010,8 +1096,129 @@ test("CheckoutClient shows digital vs physical handoff, binds order confirmation
     readyPay.props.onClick();
     await new Promise((r) => setTimeout(r, 25));
     assert.equal(ordersPlaced.length, 1);
-    assert.equal(ordersPlaced[0].orderAuthorization.authorizationId, "oau_ui_1");
+    assert.equal(ordersPlaced[0].orderAuthorization.authorizationId, "oau_ui_3");
     assert.equal(ordersPlaced[0].order.handoff.channel, "physical_fulfillment");
+    const authCalls = calls.filter((c) => c.url === "/api/order-authorizations");
+    assert.equal(new Set(authCalls.map((c) => c.body.idempotencyKey)).size, 3, "each re-confirmation must use a fresh idempotencyKey");
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
+});
+
+test("CheckoutClient live-mode digital checkout with active print.compose approval skips sandbox authorization and places digital order", async () => {
+  const dig = newStub(structuredClone(PALE_HOURS), "pale-live-dig");
+  dig.material = "digital";
+  dig.finish = "matte";
+  const host = createUiHookHost();
+  const jsx = (type, props) => ({ type, props });
+  const primitives = new Proxy({}, { get: (_, name) => (name === "ui" ? { status: "status", err: "err", muted: "muted" } : name) });
+
+  const approvals = [
+    {
+      approval: {
+        id: "apr_live_dig",
+        purpose: "print.compose",
+        issuedAt: new Date().toISOString(),
+        expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+        binding: {
+          versionId: dig.currentVersionId,
+          composition: { edition: types.currentVersion(dig).edition, material: "digital", finish: "matte", size: "file" },
+        },
+      },
+      status: "active",
+      revokedAt: null,
+      summary: null,
+      drift: null,
+    },
+  ];
+  const calls = [];
+  const ordersPlaced = [];
+  const flowMod = loadOrderFlowWith(host, {
+    fetchImpl: async (url, init = {}) => {
+      const body = init.body ? JSON.parse(init.body) : null;
+      calls.push({ url, method: init.method ?? "GET", body });
+      if (url.startsWith("/api/approvals")) return new Response(JSON.stringify({ approvals }), { status: 200 });
+      if (url.startsWith("/api/order-authorizations?")) return new Response(JSON.stringify({ authorizations: [] }), { status: 200 });
+      if (url === "/api/order-authorizations") throw new Error("live-mode digital checkout must not request sandbox order-authorization");
+      throw new Error(`Unexpected flowMod fetch ${url}`);
+    },
+  });
+  const liveFlow = {
+    ...flowMod,
+    useOrderFlow: () => ({
+      placed: null,
+      progress: {},
+      authorizing: false,
+      place: (draft, _onPlaced, authOpts) => {
+        assert.equal(authOpts, undefined, "live-mode digital checkout must not require sandbox authorization");
+        ordersPlaced.push(draft);
+      },
+      authorize: async () => { throw new Error("live-mode digital must not call authorize"); },
+      resetAttempt() {},
+      retry() {},
+    }),
+  };
+
+  const savedFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    calls.push({ url });
+    if (String(url).startsWith("/api/approvals")) return new Response(JSON.stringify({ approvals }), { status: 200 });
+    if (String(url).startsWith("/api/order-authorizations?")) return new Response(JSON.stringify({ authorizations: [] }), { status: 200 });
+    throw new Error(`Unexpected global fetch ${url}`);
+  };
+  try {
+    const now = Date.now();
+    const exported = {};
+    const modules = {
+      react: host.react,
+      "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
+      "@/customer/desk/Desk": primitives,
+      "@/customer/studio/stub/StubView": primitives,
+      "@/customer/studio/editor/MaterialFrame": primitives,
+      "@/customer/studio/editor/MaterialPicker": primitives,
+      "@/customer/studio/feedback": { haptic() {}, play() {} },
+      "@/customer/studio/store": { getStub: () => dig, upsertStub: () => true },
+      "@/customer/studio/types": types,
+      "@/customer/pages/ui": primitives,
+      "@/customer/pages/share": { formatDate: (d) => d ?? "" },
+      "@/customer/account/Receipt": { ...primitives, useReceiptEmail: () => ({ email: "owner@example.test", signedIn: true, savingOff: false, problem: "" }), askToSignIn: () => false },
+      "@/customer/account/useOrderFlow": liveFlow,
+      "@/customer/pages/commerce": commerce,
+      "@/customer/pages/capabilities": { ...capabilities, runtimeMode: () => "live" },
+      "@/customer/cart/cartStore": { addToCartAndFly() {} },
+      "@/customer/pages/useMounted": { useMounted: () => true, nowMs: () => now },
+      "@/customer/flows/events": { flow() {}, major: (n) => n / 100, variantId: (...v) => v.join("_") },
+      "@/customer/studio/facts/corrections": fx,
+    };
+    vm.runInNewContext(
+      ts.transpileModule(readFileSync(new URL("../src/app/checkout/[id]/CheckoutClient.tsx", import.meta.url), "utf8"), {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+      }).outputText,
+      {
+        exports: exported,
+        require: (name) => (name.endsWith(".css") ? { default: {} } : modules[name] ?? primitives),
+        window: { setInterval, clearInterval },
+        document: { getElementById: () => ({ focus() {} }) },
+        fetch: globalThis.fetch,
+        Date: Object.assign(function (...a) { return a.length ? new Date(...a) : new Date(now); }, { parse: Date.parse, UTC: Date.UTC, now: () => now }),
+        setInterval: () => 0,
+        clearInterval: () => {},
+      },
+    );
+
+    let tree = host.renderWith(() => exported.default({ id: dig.id }));
+    await new Promise((r) => setTimeout(r, 15));
+    tree = host.renderWith(() => exported.default({ id: dig.id }));
+
+    assert.ok(uiDescendants(tree).find((n) => n.props?.["data-order-auth-status"] === "direct_digital"), "expected live-mode direct digital notice");
+    assert.equal(uiDescendants(tree).find((n) => n.type === "PaperButton" && nodeText(n.props.children).includes("Confirm & authorize order")), undefined);
+    const payBtn = uiDescendants(tree).find((n) => n.type === "Stamp");
+    assert.equal(payBtn.props.disabled, false);
+    payBtn.props.onClick();
+    assert.equal(ordersPlaced.length, 1);
+    assert.equal(ordersPlaced[0].handoff.channel, "digital_delivery");
+    assert.equal(ordersPlaced[0].handoff.provider, "direct_digital");
+    assert.equal(calls.some((c) => c.url === "/api/order-authorizations"), false);
   } finally {
     globalThis.fetch = savedFetch;
   }
