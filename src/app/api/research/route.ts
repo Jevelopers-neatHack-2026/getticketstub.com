@@ -75,8 +75,27 @@ function searchFixtures(query: string): EventData[] {
 
 // ---------- Page fetch + parse ----------
 
-async function fetchPage(url: string, destinationAllowed?: (url: URL) => boolean): Promise<string> {
+class AdapterRedirectNotEventError extends Error {
+  constructor(message: string) {
+    super(message);
+  }
+}
+
+class AdapterHttpStatusError extends Error {
+  constructor(readonly status: number, readonly sourceName: string) {
+    super(`HTTP ${status}`);
+  }
+}
+
+async function fetchPage(url: string, adapter?: MatchedEventAdapter): Promise<string> {
   const restrictedHost = Boolean(providerForUrl(new URL(url)));
+  const destinationAllowed = adapter
+    ? (dest: URL) => {
+        const msg = adapter.redirectNotEventMessage?.(dest);
+        if (msg) throw new AdapterRedirectNotEventError(msg);
+        return adapter.destinationAllowed ? adapter.destinationAllowed(dest) : true;
+      }
+    : undefined;
   // Event sites sometimes reset a connection or return a transient 5xx. Retry once so a brief
   // upstream wobble does not turn into an unreadable-link response; timeouts, 4xx, and known blocked hosts stay final.
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -102,8 +121,8 @@ async function fetchPage(url: string, destinationAllowed?: (url: URL) => boolean
         throw new AccessRestrictedError();
       }
       const outcome = fetchFailure(error);
-      done(outcome);
-      if (error instanceof BlockedDestinationError) throw error; // a refused destination is never retried
+      done(error instanceof AdapterRedirectNotEventError ? "no_match" : outcome);
+      if (error instanceof AdapterRedirectNotEventError || error instanceof BlockedDestinationError) throw error; // a refused destination is never retried
       if (attempt === 0 && !restrictedHost && outcome === "network_error") continue;
       throw error;
     }
@@ -116,6 +135,7 @@ async function fetchPage(url: string, destinationAllowed?: (url: URL) => boolean
       done("http_error", res.status);
       await res.body?.cancel().catch(() => {});
       if (attempt === 0 && !restrictedHost) continue;
+      if (adapter) throw new AdapterHttpStatusError(res.status, adapter.sourceName);
       throw new Error(`HTTP ${res.status}`);
     }
     let text: string;
@@ -132,6 +152,7 @@ async function fetchPage(url: string, destinationAllowed?: (url: URL) => boolean
     }
     if (!res.ok) {
       done("http_error", res.status);
+      if (adapter) throw new AdapterHttpStatusError(res.status, adapter.sourceName);
       throw new Error(`HTTP ${res.status}`);
     }
     done("ok", res.status);
@@ -218,14 +239,18 @@ function shortDate(iso: string): string {
 
 type ExtractResult =
   | { kind: "ok"; parser: "schema_org" | "title"; event: EventData; text: string; dateConfidence: number }
+  | { kind: "not_event"; message: string }
   | { kind: "multi_event" }
   | undefined;
 
 function extract(html: string, url: string, adapter?: MatchedEventAdapter): ExtractResult {
   const text = pageText(html);
   if (adapter) {
-    const event = adapter.extract(html, url);
-    return event ? { kind: "ok", parser: "schema_org", event, text, dateConfidence: 0.9 } : undefined;
+    const res = adapter.extract(html, url);
+    if (!res) return undefined;
+    if (res.kind === "not_event") return { kind: "not_event", message: res.message };
+    if (res.kind === "ok") return { kind: "ok", parser: "schema_org", event: res.event, text, dateConfidence: 0.9 };
+    // "fallback_title": continue into the standard low-confidence title parser below.
   }
   const analysis = analyzeJsonLdEvents(html, url);
   if (analysis.kind === "multi_event") return { kind: "multi_event" };
@@ -650,8 +675,8 @@ export const POST = route(observeRoute("research", async (req: Request) => {
   }
   const withTm = <T extends object>(e: T): T | (T & { ticketmaster: TicketmasterMeta }) => (tmMeta ? { ...e, ticketmaster: tmMeta } : e);
 
-  // Demo keywords / known demo URLs return the fixture with its provenance as set.
-  const fixture = tmLink ? undefined : matchFixture(raw);
+  // Demo keywords / known demo URLs return the fixture unless a live platform adapter handles this URL.
+  const fixture = tmLink || (live && adapter) ? undefined : matchFixture(raw);
   if (fixture) {
     await recordEvent(req, "research_started", { source: "fixture", facts: fixture.facts.length });
     const e = clone(fixture);
@@ -697,8 +722,12 @@ export const POST = route(observeRoute("research", async (req: Request) => {
     await recordEvent(req, "research_started", { source: isTicketWebHost(url.hostname) ? "ticketweb" : "link" });
   }
   try {
-    const html = await fetchPage(url.toString(), adapter?.destinationAllowed);
+    const html = await fetchPage(url.toString(), adapter);
     const ex = extract(html, url.toString(), adapter);
+    if (ex?.kind === "not_event") {
+      recordParse({ parser: "none", facts: 0, date: false });
+      return intakeRefusal(req, 422, "unsupported_url", ex.message);
+    }
     if (ex?.kind === "multi_event") {
       recordParse({ parser: "none", facts: 0, date: false });
       return intakeRefusal(req, 422, "unsupported_url", "This page lists several events. Open one and copy its link.");
@@ -722,31 +751,57 @@ export const POST = route(observeRoute("research", async (req: Request) => {
     if (!event.dateISO) {
       event.facts.push({ id: "date", label: "Date: pending", value: "pending", source: "event page", sourceUrl: url.toString(), confidence: 0.2, provenance: "pending" });
     }
+    const isOnlineOnly = event.facts.some((f) => f.id === "attendance" && f.value === "Online");
     const tasks: Promise<unknown>[] = [];
-    if (event.city && event.dateISO) {
-      tasks.push(
-        weatherFact(event.city, event.dateISO, ex.dateConfidence)
-          .then((f) => f && event.facts.push(f))
-          .catch(() => undefined),
-      );
-    } else {
-      event.facts.push({ id: "weather", label: "Weather: pending", value: "Needs a city and a date", source: "Open-Meteo", confidence: 0.2, provenance: "pending" });
+    if (!isOnlineOnly) {
+      if (event.city && event.dateISO) {
+        tasks.push(
+          weatherFact(event.city, event.dateISO, ex.dateConfidence)
+            .then((f) => f && event.facts.push(f))
+            .catch(() => undefined),
+        );
+      } else {
+        event.facts.push({ id: "weather", label: "Weather: pending", value: "Needs a city and a date", source: "Open-Meteo", confidence: 0.2, provenance: "pending" });
+      }
     }
     tasks.push(llmFacts(event, ex.text, url.toString(), req.signal).then((fs) => event.facts.push(...fs)));
     await Promise.all(tasks);
-    if (!event.facts.some((f) => f.id === "weather")) {
+    if (!isOnlineOnly && !event.facts.some((f) => f.id === "weather")) {
       event.facts.push({ id: "weather", label: "Weather: pending", value: "Weather lookup unavailable", source: "Open-Meteo", confidence: 0.2, provenance: "pending" });
     }
     annotate({ facts: event.facts.length });
     return NextResponse.json(withTm(event));
   } catch (error) {
+    if (error instanceof AdapterRedirectNotEventError) return intakeRefusal(req, 422, "unsupported_url", error.message);
     if (error instanceof AccessRestrictedError) return restricted(req, url, { tmMeta });
+    if (error instanceof AdapterHttpStatusError) {
+      if (error.status === 404) {
+        return intakeRefusal(req, 404, "not_found", `We couldn't find that ${error.sourceName} event. Check the link or copy a fresh one from the event page.`);
+      }
+      if (error.status === 403 || error.status === 429) {
+        annotate({ code: "access_restricted", fallback: "manual" });
+        await recordEvent(req, "intake_rejected", { code: "access_restricted", provider: "unknown" });
+        return errorJson(422, "access_restricted", `${error.sourceName} didn't let us read this page right now. Try again in a moment or enter the event details manually.`);
+      }
+      annotate({ code: "unreadable_link" });
+      await recordEvent(req, "intake_rejected", { code: "unreadable_link" });
+      return errorJson(422, "unreadable_link", `${error.sourceName} is temporarily unavailable. Try again in a moment.`);
+    }
     if (tmLink?.platform === "universe" || tmLink?.platform === "frontgate") return restricted(req, url, { tmMeta });
     if (providerForUrl(url) && ["network_error", "timeout"].includes(fetchFailure(error))) return restricted(req, url);
     const failure = providerFailure(error);
     if (failure) return providerEnvelope(failure);
     // A redirect or resolved address that left the public web is refused, not papered over with a slug guess.
-    if (error instanceof BlockedDestinationError && error.reason !== "dns_failed") return intakeRefusal(req, 422, "unsupported_url", URL_REFUSAL.blocked_destination);
+    if (error instanceof BlockedDestinationError && error.reason !== "dns_failed") {
+      return intakeRefusal(
+        req,
+        422,
+        "unsupported_url",
+        error.reason === "too_many_redirects"
+          ? "That link redirected too many times before reaching the event page. Copy the final event page link instead."
+          : URL_REFUSAL.blocked_destination,
+      );
+    }
     return tmFallback();
   }
 }));

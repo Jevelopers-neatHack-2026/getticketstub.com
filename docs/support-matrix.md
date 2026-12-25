@@ -51,3 +51,20 @@ Historical block observations are retained in #144 (2026-10-14) and the [attribu
 The fixtures in `fixtures/research/access-challenges.json` are **synthetic**, authored 2026-10-21 from the reported/documented markers, not captured provider pages. `tests/research-access.test.mjs` exercises the real route with offline transport: provider roots/lookalikes, RA no-fetch behavior, challenge refusal before parsing, retry suppression, unknown-provider copy, manual input and URL boundaries, safe telemetry, and weather isolation.
 
 Run the pinned Node 22.23.3 toolchain: `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`. The browser check `node scripts/check-manual-entry.mjs` uses the production build and locally intercepted API fixtures at phone and desktop sizes; it does not contact providers. Record these results with the PR and final revision. Hosted Preview/production and paid providers are separate acceptance surfaces and are not claimed by local or CI checks.
+
+## Dedicated Schema.org Adapters (Batch B1: #142 Luma, #146 Eventbrite, #147 DICE)
+
+Registered in `src/customer/studio/research/adapters/index.ts` alongside `ticketino.ts` (PR #222 / #151), using safe public HTTP fetching (`fetchPublic` with SSRF checks and 3-hop redirect ceiling) and shared JSON-LD parsing (`jsonLd.ts`, `adapters/schemaOrg.ts`):
+
+- **Luma (#142 — `luma.ts`, `fixtures/research/luma/`, `scripts/smoke-luma.mjs`):**
+  - Exact hosts `luma.com`, `www.luma.com`, `lu.ma`, `www.lu.ma`; query strings/fragments stripped and `lu.ma` / `/e/evt-*` canonicalized to `https://luma.com/...` before fetching so redirects remain within 3 hops.
+  - Pre-fetch refusal for `/join/...` and personal short-links (`luma.link`, `o.lu.ma`), plus directory/calendar/user/create paths (`discover`, `user/...`, `create`, `home`). Post-fetch `ItemList` / multi-event pages also refuse rather than falling back to title-only stubs.
+  - Online events (`OnlineEventAttendanceMode` or `location: "Online"` seen on live capture `online-neathack.html`, 2026-12-24) suppress weather geocoding and map `Hosted by`, `date_range`, `offers`, `eventStatus`, and unverified cover image `ReviewAsset` (`status: "unknown"`).
+  - **Owner terms gate:** Before enabling live Luma ingestion in production, complete owner review of `https://luma.com/terms` for automated page reading and cover-image policy; if restricted, remove/gate `lumaAdapter` in `adapters/index.ts`.
+- **Eventbrite (#146 — `eventbrite.ts`, `fixtures/research/eventbrite/`):**
+  - Recognizes official bare/`www` hosts across 26 verified Eventbrite country TLDs (`.com`, `.co.uk`, `.ie`, `.ca`, `.com.au`, `.co.nz`, `.de`, `.at`, `.ch`, `.fr`, `.be`, `.nl`, `.es`, `.pt`, `.it`, `.dk`, `.se`, `.fi`, `.com.br`, `.com.ar`, `.com.mx`, `.cl`, `.com.co`, `.com.pe`, `.hk`, `.sg`), canonicalizing event URLs to `https://www.eventbrite.com/e/{id}` and deduplicating via `normalizeIntakeUrlKey`.
+  - Pre-fetch refusal for `/o/` organizer pages, `/d/` discovery/city directories, `/b/`, `/ttd/`, and `/search`.
+  - **API spike recorded:** Eventbrite retired public event search (`GET /v3/events/search/`) in Dec 2019 and scopes `GET /v3/events/{id}/` to authorized organizer tokens, while public event pages serve HTTP 200 Schema.org JSON-LD (`BusinessEvent` verified 2026-12-24 in `brooklyn-tech-expo.html`). Page parsing is primary without requiring an API key.
+- **DICE (#147 — `dice.ts`, `fixtures/research/dice/`):**
+  - Recognizes `dice.fm`, `www.dice.fm`, and verified short-link host `link.dice.fm` (single polite probe on 2026-12-24 observed `307 Temporary Redirect` -> `https://dice.fm`; `dice.fm/event/{hex24}` observed `308` 1-hop -> canonical slug URL in `free-single-artist.html`). Redirects leaving `dice.fm` or landing on browse/artist/venue pages are refused.
+  - Maps `MusicEvent` performers (`lineup`, headliner first), `doorTime` (`doors`), venue/city/country, `AggregateOffer`/`Offer` pricing/sold-out state, and `eventStatus`, refusing missing JSON-LD or non-event pages without title fallback.
