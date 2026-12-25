@@ -1,0 +1,169 @@
+import type { EventData, EventType, Fact } from "../types";
+import { localCalendarDate } from "./dates";
+import { analyzeJsonLdEvents, decodeHtmlEntities } from "./jsonLd";
+import { cleanEventName } from "./names";
+
+const HOSTS = new Set(["oztix.com.au", "www.oztix.com.au", "tickets.oztix.com.au"]);
+const TIME_ZONE = "Australia/Sydney";
+
+const RESERVED_SEGMENTS = new Set([
+  "search",
+  "about",
+  "contact",
+  "help",
+  "privacy",
+  "terms",
+  "news",
+  "festivals",
+  "venues",
+  "login",
+  "signup",
+  "account",
+  "api",
+]);
+
+export const OZTIX_NOT_EVENT_MESSAGE =
+  "Open a single Oztix event page and copy its link. Home, search, and about pages cannot make a dated stub.";
+
+export interface OztixEventLink {
+  kind: "event";
+  id: string;
+  legacy: boolean;
+  canonicalId: string;
+  url: string;
+}
+
+export type OztixUrlMatch = OztixEventLink | { kind: "not_event"; message: string };
+
+/** Classify and canonicalize Oztix current and legacy ticket URLs offline. */
+export function parseOztixUrl(input: string | URL): OztixUrlMatch | undefined {
+  let url: URL;
+  try {
+    url = input instanceof URL ? input : new URL(/^[a-z][a-z0-9+.-]*:/i.test(input) ? input : `https://${input}`);
+  } catch {
+    return undefined;
+  }
+  if (!/^https?:$/.test(url.protocol) || url.username || url.password || (url.port && url.port !== "80" && url.port !== "443")) {
+    return undefined;
+  }
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  if (!HOSTS.has(host)) return undefined;
+
+  if (/%(?:2f|5c|00)/i.test(url.pathname)) {
+    return { kind: "not_event", message: OZTIX_NOT_EVENT_MESSAGE };
+  }
+  const segments = url.pathname.split("/").filter(Boolean);
+  if (segments.length === 0) {
+    return { kind: "not_event", message: OZTIX_NOT_EVENT_MESSAGE };
+  }
+
+  // Legacy tickets.oztix.com.au/outlet/event/{id}
+  if (segments.length === 3 && segments[0].toLowerCase() === "outlet" && segments[1].toLowerCase() === "event") {
+    const id = segments[2];
+    if (/^[A-Za-z0-9-]{4,64}$/.test(id)) {
+      return {
+        kind: "event",
+        id,
+        legacy: host === "tickets.oztix.com.au",
+        canonicalId: `oztix:event:${id.toLowerCase()}`,
+        url: `https://${host}/outlet/event/${id}`,
+      };
+    }
+  }
+
+  if (host === "tickets.oztix.com.au") {
+    return { kind: "not_event", message: OZTIX_NOT_EVENT_MESSAGE };
+  }
+
+  if (RESERVED_SEGMENTS.has(segments[0].toLowerCase())) {
+    return { kind: "not_event", message: OZTIX_NOT_EVENT_MESSAGE };
+  }
+
+  if (segments.length === 2 && (segments[0].toLowerCase() === "events" || segments[0].toLowerCase() === "tickets")) {
+    const slug = segments[1];
+    return {
+      kind: "event",
+      id: slug,
+      legacy: false,
+      canonicalId: `oztix:event:${slug.toLowerCase()}`,
+      url: `https://www.oztix.com.au/${segments[0].toLowerCase()}/${slug}`,
+    };
+  }
+
+  return { kind: "not_event", message: OZTIX_NOT_EVENT_MESSAGE };
+}
+
+type Json = Record<string, unknown>;
+const str = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? decodeHtmlEntities(v) : undefined);
+const shortDate = (date: string) =>
+  new Date(`${date}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+
+function schemaTypes(node: Json): string[] {
+  const raw = node["@type"];
+  return (Array.isArray(raw) ? raw : [raw])
+    .filter((t): t is string => typeof t === "string")
+    .map((t) => t.replace(/^https?:\/\/schema\.org\//, ""));
+}
+
+function inferType(types: string[], text: string): EventType {
+  if (types.some((t) => /MusicEvent|Festival/.test(t))) return "concert";
+  if (types.some((t) => /SportsEvent/.test(t))) return "game";
+  if (types.some((t) => /TheaterEvent|ComedyEvent|DanceEvent|ScreeningEvent/.test(t))) return "show";
+  if (/\bconcert\b|\btour\b|\bfestival\b|\bgig\b/i.test(text)) return "concert";
+  return "generic";
+}
+
+export type OztixExtractResult =
+  | { kind: "ok"; event: EventData }
+  | { kind: "not_event"; message: string }
+  | { kind: "access_restricted"; message: string }
+  | undefined;
+
+/** Extract Oztix structured Event JSON-LD if present; never let the JS shell title become a stub. */
+export function oztixEvent(html: string, link: OztixEventLink): OztixExtractResult {
+  const analysis = analyzeJsonLdEvents(html, link.url);
+  if (analysis.kind === "multi_event") {
+    return { kind: "not_event", message: OZTIX_NOT_EVENT_MESSAGE };
+  }
+  if (analysis.kind === "event") {
+    const node = analysis.node;
+    const rawName = str(node.name);
+    const title = rawName ? cleanEventName(rawName) : undefined;
+    const dateISO = localCalendarDate(node.startDate, TIME_ZONE);
+    if (title && dateISO) {
+      const loc = Array.isArray(node.location) ? node.location[0] : node.location;
+      const place = loc && typeof loc === "object" ? (loc as Json) : undefined;
+      const venue = typeof loc === "string" ? str(loc) : str(place?.name);
+      const addr = place?.address && typeof place.address === "object" ? (place.address as Json) : undefined;
+      const city = str(addr?.addressLocality);
+      const country = str(
+        typeof addr?.addressCountry === "object" && addr.addressCountry ? (addr.addressCountry as Json).name : addr?.addressCountry,
+      );
+      const fact = (id: string, label: string, value = label, kept?: boolean): Fact => ({
+        id,
+        label,
+        value,
+        source: "Oztix",
+        sourceUrl: link.url,
+        confidence: 0.9,
+        provenance: "live",
+        ...(kept ? { kept: true } : {}),
+      });
+      const facts: Fact[] = [fact("date", shortDate(dateISO), dateISO, true)];
+      const endISO = localCalendarDate(node.endDate, TIME_ZONE);
+      if (endISO && endISO > dateISO) {
+        facts.push(fact("date_range", `${shortDate(dateISO)} – ${shortDate(endISO)}`, `${dateISO} – ${endISO}`));
+      }
+      if (venue) facts.push(fact("venue", venue));
+      if (city) facts.push(fact("city", city));
+      if (country) facts.push(fact("country", country));
+      const type = inferType(schemaTypes(node), `${title} ${str(node.description) ?? ""}`);
+      return { kind: "ok", event: { type, title, venue, city, dateISO, sourceUrl: link.url, facts } };
+    }
+  }
+
+  return {
+    kind: "access_restricted",
+    message: "Oztix event pages require a browser to load event details. Enter the event details to make your stub.",
+  };
+}

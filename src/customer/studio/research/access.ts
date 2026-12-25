@@ -320,6 +320,9 @@ export const PROVIDERS: readonly RestrictedProviderSpec[] = [
   { id: "nolworld", label: "NOL World", hosts: ["world.nol.com"], subdomains: false, attributionOnly: true },
   { id: "eplus", label: "eplus", hosts: ["eplus.jp", "www.eplus.jp"], subdomains: false, attributionOnly: true },
   { id: "thaiticketmajor", label: "ThaiTicketMajor", hosts: ["thaiticketmajor.com", "www.thaiticketmajor.com", "booking.thaiticketmajor.com"], subdomains: false, attributionOnly: true },
+  { id: "oztix", label: "Oztix", hosts: ["oztix.com.au", "www.oztix.com.au", "tickets.oztix.com.au"], subdomains: false, attributionOnly: true },
+  { id: "ticketco", label: "TicketCo", hosts: ["ticketco.events"], subdomains: true, attributionOnly: true },
+  { id: "ticketpass", label: "Ticketpass", hosts: ["ticketpass.org", "www.ticketpass.org"], subdomains: false, attributionOnly: true },
 ];
 
 export type { ProviderId };
@@ -491,7 +494,7 @@ export class AccessRestrictedError extends Error {
 
 export function isWaitingRoomHost(url: URL): boolean {
   const host = url.hostname.toLowerCase().replace(/\.$/, "");
-  return host === "queue.platinumlist.net" || host.endsWith(".queue-it.net");
+  return host === "queue.platinumlist.net" || host.endsWith(".queue-it.net") || host.startsWith("queue.");
 }
 
 /** Strong challenge markers only; an ordinary error or event mentioning Cloudflare is insufficient. */

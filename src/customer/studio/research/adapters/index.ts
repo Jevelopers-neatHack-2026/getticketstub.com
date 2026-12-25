@@ -34,11 +34,16 @@ import { parseOnTheStageUrl, onTheStageEvent } from "../onthestage";
 import { parseTryBookingUrl, tryBookingEvent } from "../trybooking";
 import { parseQuicketUrl, quicketEvent, QUICKET_BLOCKED_MESSAGE } from "../quicket";
 import { parsePeatixUrl, peatixEvent, PEATIX_BLOCKED_MESSAGE } from "../peatix";
+import { oztixEvent, parseOztixUrl } from "../oztix";
+import { parseTicketCoUrl, ticketcoEvent } from "../ticketco";
+import { parseTicketpassUrl, ticketpassEvent } from "../ticketpass";
 
 export type AdapterExtractResult =
   | { kind: "ok"; event: EventData; dateConfidence?: number }
   | { kind: "not_event"; message: string }
   | { kind: "private_manual"; message: string }
+  | { kind: "not_found"; message?: string }
+  | { kind: "access_restricted"; message?: string; suggestedTitle?: string }
   | { kind: "fallback_title" }
   | undefined;
 
@@ -1003,6 +1008,84 @@ const peatixAdapter: ResearchAdapter = {
   },
 };
 
+const oztixAdapter: ResearchAdapter = {
+  id: "oztix",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseOztixUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind === "not_event") return parsed;
+    return {
+      kind: "event",
+      adapter: {
+        id: "oztix",
+        url: parsed.url,
+        sourceName: "Oztix",
+        destinationAllowed: (destination) => {
+          const next = parseOztixUrl(destination);
+          return next?.kind === "event";
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseOztixUrl(destination);
+          return next?.kind === "not_event" ? next.message : undefined;
+        },
+        extract: (html) => oztixEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const ticketcoAdapter: ResearchAdapter = {
+  id: "ticketco",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseTicketCoUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind === "not_event") return parsed;
+    return {
+      kind: "event",
+      adapter: {
+        id: "ticketco",
+        url: parsed.url,
+        sourceName: "TicketCo",
+        destinationAllowed: (destination) => {
+          const next = parseTicketCoUrl(destination);
+          return next?.kind === "event";
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseTicketCoUrl(destination);
+          return next?.kind === "not_event" ? next.message : undefined;
+        },
+        extract: (html) => ticketcoEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const ticketpassAdapter: ResearchAdapter = {
+  id: "ticketpass",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseTicketpassUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind === "not_event") return parsed;
+    return {
+      kind: "event",
+      adapter: {
+        id: "ticketpass",
+        url: parsed.url,
+        sourceName: "Ticketpass",
+        destinationAllowed: (destination) => {
+          const next = parseTicketpassUrl(destination);
+          return next?.kind === "event";
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseTicketpassUrl(destination);
+          return next?.kind === "not_event" ? next.message : undefined;
+        },
+        extract: (html) => ticketpassEvent(html, parsed),
+      },
+    };
+  },
+};
+
 export const RESEARCH_ADAPTERS: readonly ResearchAdapter[] = [
   ticketinoAdapter,
   showpassAdapter,
@@ -1038,6 +1121,9 @@ export const RESEARCH_ADAPTERS: readonly ResearchAdapter[] = [
   tryBookingAdapter,
   quicketAdapter,
   peatixAdapter,
+  oztixAdapter,
+  ticketcoAdapter,
+  ticketpassAdapter,
 ];
 
 /** Match the first dedicated platform adapter for a public URL, if any. */

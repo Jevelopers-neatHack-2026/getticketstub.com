@@ -246,6 +246,8 @@ type ExtractResult =
   | { kind: "ok"; parser: "schema_org" | "title"; event: EventData; text: string; dateConfidence: number }
   | { kind: "not_event"; message: string }
   | { kind: "private_manual"; message: string }
+  | { kind: "not_found"; message?: string }
+  | { kind: "access_restricted"; message?: string; suggestedTitle?: string }
   | { kind: "multi_event" }
   | undefined;
 
@@ -256,6 +258,8 @@ function extract(html: string, url: string, adapter?: MatchedEventAdapter): Extr
     if (!res) return undefined;
     if (res.kind === "not_event") return { kind: "not_event", message: res.message };
     if (res.kind === "private_manual") return { kind: "private_manual", message: res.message };
+    if (res.kind === "not_found") return { kind: "not_found", message: res.message };
+    if (res.kind === "access_restricted") return { kind: "access_restricted", message: res.message, suggestedTitle: res.suggestedTitle };
     if (res.kind === "ok") return { kind: "ok", parser: "schema_org", event: res.event, text, dateConfidence: res.dateConfidence ?? 0.9 };
     // "fallback_title": continue into the standard low-confidence title parser below.
   }
@@ -502,15 +506,16 @@ function adapterFallback(url: URL, adapter?: MatchedEventAdapter, suggestedTitle
 async function restricted(
   req: Request,
   url: URL,
-  opts: { tmMeta?: TicketmasterMeta; suggestedTitle?: string; adapter?: MatchedEventAdapter } = {},
+  opts: { tmMeta?: TicketmasterMeta; suggestedTitle?: string; adapter?: MatchedEventAdapter; customMessage?: string } = {},
 ) {
   const fallback = adapterFallback(url, opts.adapter, opts.suggestedTitle);
   annotate({ code: "access_restricted", provider: fallback.provider, fallback: "manual" });
   await recordEvent(req, "intake_rejected", { code: "access_restricted", provider: fallback.provider });
   const message =
-    fallback.provider === "unknown" && opts.adapter?.fallbackMessage
+    opts.customMessage ??
+    (fallback.provider === "unknown" && opts.adapter?.fallbackMessage
       ? opts.adapter.fallbackMessage
-      : restrictedMessageFor(fallback.provider);
+      : restrictedMessageFor(fallback.provider));
   return errorJson(422, "access_restricted", message, {
     fallback,
     ...(opts.tmMeta ? { ticketmaster: opts.tmMeta } : {}),
@@ -748,6 +753,14 @@ export const POST = route(observeRoute("research", async (req: Request) => {
     if (ex?.kind === "not_event") {
       recordParse({ parser: "none", facts: 0, date: false });
       return intakeRefusal(req, 422, "unsupported_url", ex.message);
+    }
+    if (ex?.kind === "not_found") {
+      recordParse({ parser: "none", facts: 0, date: false });
+      return intakeRefusal(req, 404, "not_found", ex.message ?? `We couldn't find that ${adapter?.sourceName ?? "event"} event. Check the link or copy a fresh one from the event page.`);
+    }
+    if (ex?.kind === "access_restricted") {
+      recordParse({ parser: "none", facts: 0, date: false });
+      return restricted(req, url, { tmMeta, suggestedTitle: ex.suggestedTitle, adapter, customMessage: ex.message });
     }
     if (ex?.kind === "private_manual") {
       recordParse({ parser: "none", facts: 0, date: false });

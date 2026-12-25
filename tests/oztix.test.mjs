@@ -1,0 +1,136 @@
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, test } from "node:test";
+import { registerHooks } from "node:module";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import ts from "typescript";
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "next/server") return nextResolve("next/server.js", context);
+    if (specifier === "server-only") return { url: "data:text/javascript,export{}", shortCircuit: true };
+    if (specifier.startsWith("@/")) {
+      const base = fileURLToPath(new URL(`../src/${specifier.slice(2)}`, import.meta.url));
+      for (const candidate of [`${base}.ts`, `${base}/index.ts`, `${base}.mjs`, base]) {
+        if (existsSync(candidate)) return { url: pathToFileURL(candidate).href, shortCircuit: true };
+      }
+    }
+    if (specifier.startsWith(".") && context.parentURL) {
+      for (const suffix of [".ts", "/index.ts", ""]) {
+        const url = new URL(`${specifier}${suffix}`, context.parentURL);
+        if (existsSync(fileURLToPath(url))) return { url: url.href, shortCircuit: true };
+      }
+    }
+    return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (url.endsWith(".ts")) {
+      return {
+        format: "module",
+        shortCircuit: true,
+        source: ts.transpileModule(readFileSync(fileURLToPath(url), "utf8"), {
+          compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+        }).outputText,
+      };
+    }
+    return nextLoad(url, context);
+  },
+});
+
+const scratch = mkdtempSync(join(tmpdir(), "ticketstub-oztix-"));
+process.env.TICKETSTUB_DB = join(scratch, "test.sqlite");
+process.env.TICKETSTUB_FILES = join(scratch, "files");
+process.env.TICKETSTUB_RUNTIME_MODE = "live";
+process.env.TICKETSTUB_RESEARCH_PROVIDER = "anthropic";
+delete process.env.ANTHROPIC_API_KEY;
+delete process.env.OPENAI_API_KEY;
+delete process.env.TICKETMASTER_API_KEY;
+
+const { POST } = await import("../src/app/api/research/route.ts");
+const { setTransport } = await import("../src/server/intake-url.ts");
+const { parseOztixUrl } = await import("../src/customer/studio/research/oztix.ts");
+
+const fixture = (name) => readFileSync(new URL(`../fixtures/research/oztix/${name}`, import.meta.url), "utf8");
+const request = (url) =>
+  new Request("http://localhost/api/research", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ url }),
+  });
+
+const oldFetch = globalThis.fetch;
+let pageCalls;
+
+beforeEach(() => {
+  pageCalls = [];
+  process.env.TICKETSTUB_RUNTIME_MODE = "live";
+  setTransport(async (u) => {
+    pageCalls.push(u.href);
+    throw new Error("Unexpected page request");
+  });
+  globalThis.fetch = async (u) => {
+    assert.match(String(u), /^https:\/\/(?:customer-)?geocoding-api\.open-meteo\.com\//);
+    return Response.json({ results: [] });
+  };
+});
+
+afterEach(() => {
+  globalThis.fetch = oldFetch;
+  setTransport();
+});
+
+test("recognizes Oztix event and legacy hosts and refuses home, search, about, and lookalikes", () => {
+  const cur = parseOztixUrl("https://oztix.com.au/events/midnight-oil-tour?utm=1");
+  assert.equal(cur?.kind, "event");
+  assert.equal(cur.url, "https://www.oztix.com.au/events/midnight-oil-tour");
+
+  const leg = parseOztixUrl("https://tickets.oztix.com.au/outlet/event/6f8e2e5c-1234-4abc-9def-0123456789ab");
+  assert.equal(leg?.kind, "event");
+  assert.equal(leg.legacy, true);
+
+  for (const url of [
+    "https://www.oztix.com.au/",
+    "https://www.oztix.com.au/search/?q=rock",
+    "https://www.oztix.com.au/about/",
+    "https://tickets.oztix.com.au/",
+  ]) {
+    assert.equal(parseOztixUrl(url)?.kind, "not_event", url);
+  }
+  for (const url of [
+    "https://oztix.com.au.evil.example/events/show",
+    "https://notoztix.com.au/events/show",
+    "https://oztix.co.nz/events/show",
+  ]) {
+    assert.equal(parseOztixUrl(url), undefined, url);
+  }
+});
+
+test("home, search, and legacy redirect to home shell never yield 'Oztix · Built on partnerships' as a stub", async () => {
+  for (const url of ["https://www.oztix.com.au/", "https://www.oztix.com.au/search/?q=folk", "https://www.oztix.com.au/about/", "https://tickets.oztix.com.au/"]) {
+    const res = await POST(request(url));
+    assert.equal(res.status, 422, url);
+    assert.equal((await res.json()).error.code, "unsupported_url", url);
+  }
+  assert.equal(pageCalls.length, 0);
+
+  // Legacy event link redirecting to www.oztix.com.au/ home is refused before fetching home.
+  setTransport(async (u) => {
+    pageCalls.push(u.href);
+    return new Response(null, { status: 302, headers: { location: "https://www.oztix.com.au/" } });
+  });
+  let res = await POST(request("https://tickets.oztix.com.au/outlet/event/6f8e2e5c-1234"));
+  assert.equal(res.status, 422);
+  assert.equal((await res.json()).error.code, "unsupported_url");
+  assert.equal(pageCalls.length, 1);
+
+  // Direct JS shell response on an event path returns access_restricted manual fallback, never a false stub.
+  setTransport(async () => new Response(fixture("legacy-redirect-shell.html")));
+  res = await POST(request("https://www.oztix.com.au/events/some-js-shell-event"));
+  assert.equal(res.status, 422);
+  const body = await res.json();
+  assert.equal(body.error.code, "access_restricted");
+  assert.equal(body.fallback.provider, "oztix");
+  assert.ok(!JSON.stringify(body).includes("Built on partnerships"));
+});

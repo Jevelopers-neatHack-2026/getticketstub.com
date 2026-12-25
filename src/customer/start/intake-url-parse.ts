@@ -1,12 +1,8 @@
-import { parseEplusUrl } from "@/customer/studio/research/eplus";
-import { parseThaiTicketMajorUrl } from "@/customer/studio/research/thaiticketmajor";
-import { parseTicketSpiceUrl } from "@/customer/studio/research/ticketspice";
-import { parseEventCreateUrl } from "@/customer/studio/research/eventcreate";
-import { parseSimpleTixUrl } from "@/customer/studio/research/simpletix";
-import { parseOnTheStageUrl } from "@/customer/studio/research/onthestage";
-import { parseTryBookingUrl } from "@/customer/studio/research/trybooking";
 import { parseQuicketUrl } from "@/customer/studio/research/quicket";
 import { parsePeatixUrl } from "@/customer/studio/research/peatix";
+import { parseOztixUrl } from "@/customer/studio/research/oztix";
+import { parseTicketCoUrl } from "@/customer/studio/research/ticketco";
+import { parseTicketpassUrl } from "@/customer/studio/research/ticketpass";
 
 // Client-safe URL intake parsing, validation and normalization equivalent to src/server/intake-url.ts.
 // Must contain no server-only or Node built-in imports so browser intake screens can validate before dispatch.
@@ -188,22 +184,14 @@ export function parseIntakeUrlClient(input: string): UrlCheck {
 
 /** Canonical deduplication key: platform canonical URL when known, else normalized scheme/host/port/path/query. */
 export function normalizeIntakeUrlKey(url: URL): string {
-  const ttm = parseThaiTicketMajorUrl(url);
-  if (ttm?.kind === "event") return ttm.url;
-  const ticketSpice = parseTicketSpiceUrl(url);
-  if (ticketSpice?.kind === "event") return ticketSpice.url;
-  const eventCreate = parseEventCreateUrl(url);
-  if (eventCreate?.kind === "event") return eventCreate.url;
-  const simpleTix = parseSimpleTixUrl(url);
-  if (simpleTix?.kind === "event") return simpleTix.url;
-  const onTheStage = parseOnTheStageUrl(url);
-  if (onTheStage?.kind === "event") return onTheStage.canonicalUrl;
-  const tryBooking = parseTryBookingUrl(url);
-  if (tryBooking?.kind === "event") return tryBooking.url;
-  const quicket = parseQuicketUrl(url);
-  if (quicket?.kind === "event" && !quicket.shortLink) return quicket.canonicalUrl;
   const peatix = parsePeatixUrl(url);
   if (peatix?.kind === "event") return peatix.url;
+  const oztix = parseOztixUrl(url);
+  if (oztix?.kind === "event") return oztix.url;
+  const ticketco = parseTicketCoUrl(url);
+  if (ticketco?.kind === "event") return ticketco.url;
+  const ticketpass = parseTicketpassUrl(url);
+  if (ticketpass?.kind === "event") return ticketpass.url;
 
   const u = new URL(url.href);
   u.hash = "";
