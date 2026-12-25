@@ -6,9 +6,10 @@ export interface RestrictedProviderSpec {
   label: string;
   hosts: readonly string[];
   subdomains: boolean;
+  hostMatch?: (host: string) => boolean;
   /** When set, matching URLs short-circuit before fetching and non-matching URLs are refused. */
   eventMatch?: (url: URL) => boolean;
-  nonEventMessage?: string;
+  nonEventMessage?: string | ((url: URL) => string);
   restrictedMessage?: string;
 }
 
@@ -34,6 +35,26 @@ const STUBHUB_INTL_DOMAINS = [
 ] as const;
 
 const STUBHUB_INTL_HOSTS = STUBHUB_INTL_DOMAINS.flatMap((d) => [d, `www.${d}`]);
+
+const BILLETTO_DOMAINS = [
+  "billetto.com",
+  "billetto.co.uk",
+  "billetto.dk",
+  "billetto.se",
+  "billetto.no",
+  "billetto.fi",
+  "billetto.de",
+  "billetto.at",
+  "billetto.be",
+  "billetto.nl",
+  "billetto.fr",
+  "billetto.es",
+  "billetto.pt",
+  "billetto.it",
+  "billetto.ie",
+] as const;
+
+const BILLETTO_HOSTS = [...BILLETTO_DOMAINS.flatMap((d) => [d, `www.${d}`]), "go.billetto.com"];
 
 export const PROVIDERS: readonly RestrictedProviderSpec[] = [
   {
@@ -219,6 +240,42 @@ export const PROVIDERS: readonly RestrictedProviderSpec[] = [
     nonEventMessage: "Use a KKday dated event or attraction ticket link (/product/...), not a destination guide, blog, transport pass, transfer, SIM, or hotel page.",
     restrictedMessage: "KKday doesn't let us read this page automatically. Enter the event or visit date and details to make your stub.",
   },
+  {
+    id: "bookmyshow",
+    label: "BookMyShow",
+    hosts: ["in.bookmyshow.com"],
+    subdomains: false,
+    eventMatch: (url) => /^\/(?:[^/]+\/)?(?:events|plays|sports|activities|comedy)\/[^/]+\/ET[A-Za-z0-9]+\/?$/i.test(url.pathname),
+    nonEventMessage: (url) =>
+      /^\/(?:[^/]+\/)?(?:movies|buytickets|cinemas)(?:\/|$)/i.test(url.pathname)
+        ? "Movies aren't supported yet on BookMyShow. Use a live event, play, comedy, or sport link."
+        : "Use a BookMyShow live event, play, comedy, or sport link, not a home, city, or listing page.",
+  },
+  {
+    id: "billetto",
+    label: "Billetto",
+    hosts: BILLETTO_HOSTS,
+    subdomains: false,
+    eventMatch: (url) =>
+      url.hostname.toLowerCase().replace(/\.$/, "") !== "go.billetto.com" &&
+      /^\/e\/[^/]+-\d+\/?$/i.test(url.pathname),
+    nonEventMessage: "Use a Billetto event link (/e/...), not a home, chooser, or go.billetto.com marketing page.",
+  },
+  {
+    id: "kktix",
+    label: "KKTIX",
+    hosts: ["kktix.com", "www.kktix.com", "kktix.cc"],
+    subdomains: true,
+    hostMatch: (host) =>
+      host === "kktix.com" ||
+      host === "www.kktix.com" ||
+      host === "kktix.cc" ||
+      (/^[a-z0-9-]+\.kktix\.cc$/.test(host) && host !== "www.kktix.cc" && host !== "support.kktix.cc"),
+    eventMatch: (url) =>
+      url.hostname.toLowerCase().replace(/\.$/, "") !== "kktix.cc" &&
+      /^\/events\/[^/]+\/?$/.test(url.pathname),
+    nonEventMessage: "Use a KKTIX event link (/events/...), not an organiser home page or listing.",
+  },
 ];
 
 export type { ProviderId };
@@ -231,7 +288,11 @@ export interface ManualFallback {
 
 export function providerForUrl(url: URL) {
   const host = url.hostname.toLowerCase().replace(/\.$/, "");
-  return PROVIDERS.find((p) => p.hosts.some((root) => host === root || (p.subdomains && host.endsWith(`.${root}`))));
+  return PROVIDERS.find((p) =>
+    p.hostMatch
+      ? p.hostMatch(host)
+      : p.hosts.some((root) => host === root || (p.subdomains && host.endsWith(`.${root}`))),
+  );
 }
 
 export function providerLabel(id: ProviderId): string {
@@ -253,7 +314,8 @@ export function isRestrictedEvent(url: URL): boolean {
 export function restrictedNonEventRefusal(url: URL): string | undefined {
   const provider = providerForUrl(url);
   if (!provider?.eventMatch || provider.eventMatch(url)) return undefined;
-  return provider.nonEventMessage ?? `Use a ${provider.label} event link, not a listing or profile page.`;
+  const msg = typeof provider.nonEventMessage === "function" ? provider.nonEventMessage(url) : provider.nonEventMessage;
+  return msg ?? `Use a ${provider.label} event link, not a listing or profile page.`;
 }
 
 export function manualFallback(url: URL): ManualFallback {
@@ -340,6 +402,15 @@ export function manualFallback(url: URL): ManualFallback {
   if (provider === "kkday") {
     slug = url.pathname.match(/^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?product\/\d+-([^/]+?)\/?$/i)?.[1] ?? "";
   }
+  if (provider === "bookmyshow") {
+    slug = url.pathname.match(/\/(?:events|plays|sports|activities|comedy)\/([^/]+)\/ET[A-Za-z0-9]+\/?$/i)?.[1] ?? "";
+  }
+  if (provider === "billetto") {
+    slug = url.pathname.match(/^\/e\/([^/]+?)(?:-tickets)?-\d+\/?$/i)?.[1] ?? "";
+  }
+  if (provider === "kktix") {
+    slug = url.pathname.match(/^\/events\/([^/]+?)\/?$/)?.[1] ?? "";
+  }
   try { slug = decodeURIComponent(slug); } catch { slug = ""; }
   const title = slug.replace(/[-_]+/g, " ").replace(/[\x00-\x1f\x7f]/g, "").slice(0, 200).trim();
   return { kind: "manual_event", provider, url: clean.href, title };
@@ -379,5 +450,6 @@ export function isAccessChallenge(status: number, headers: Headers, text = ""): 
     || (status === 403 && /<title[^>]*>\s*Ticketek Australia\s*<\/title>/i.test(page))
     || /(?:captcha-delivery\.com|geo\.captcha-delivery\.com|challenges\.cloudflare\.com|awswaf\.com\/|static\.arkoselabs\.com)/i.test(page)
     || /(?:Checking your browser before accessing|Enable JavaScript and cookies to continue|id=["'](?:challenge-form|cf-challenge-running)["']|class=["'][^"']*cf-browser-verification|_cf_chl_opt)/i.test(page)
+    || (status === 403 && /The request could not be satisfied/i.test(page) && /cloudfront/i.test(page))
     || ((status === 403 || status === 429) && /(?:unusual traffic|sorry, you have been blocked|akamai.*(?:access denied|reference #))/i.test(page));
 }
