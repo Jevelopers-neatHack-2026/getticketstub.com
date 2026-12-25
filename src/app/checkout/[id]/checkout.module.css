@@ -39,13 +39,138 @@
 }
 .head {
   display: grid;
-  gap: 6px;
+  gap: 8px;
+}
+.headTop {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
 }
 .title {
   font: var(--type-h1);
   font-variation-settings: "SOFT" 30, "opsz" 72;
   letter-spacing: -0.02em;
   text-wrap: balance;
+}
+.deliveryBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font: var(--type-label);
+  line-height: 1.25;
+  letter-spacing: 0.02em;
+  border: 1px solid currentColor;
+}
+.deliveryDigital {
+  color: #1b4965;
+  background: var(--desk-paper-raised);
+}
+.deliveryPhysical {
+  color: #7c2d12;
+  background: var(--desk-paper-sunk);
+}
+.deliveryNote {
+  margin: 0;
+  font: var(--type-label);
+  color: var(--desk-ink-soft);
+  text-wrap: pretty;
+}
+.handoff {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  background: var(--desk-paper-raised);
+  border: 1px solid var(--desk-rule);
+  border-radius: 6px;
+  min-width: 0;
+}
+.handoffList {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  min-width: 0;
+}
+.handoffRow {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.handoffRow dt {
+  font: var(--type-label);
+  font-variant-caps: all-small-caps;
+  font-size: 0.88rem;
+  letter-spacing: 0.06em;
+  color: var(--desk-ink-soft);
+}
+.handoffRow dd {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  font: var(--type-ui);
+  min-width: 0;
+}
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.88em;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  min-width: 0;
+}
+.metaId {
+  font: var(--type-label);
+  color: var(--desk-ink-soft);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.metaNote {
+  flex-basis: 100%;
+  font: var(--type-label);
+  color: var(--desk-ink-soft);
+  text-wrap: pretty;
+  min-width: 0;
+}
+.statusBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font: var(--type-label);
+  line-height: 1.25;
+  border: 1px solid currentColor;
+}
+.statusApproved {
+  color: #1b5e20;
+  background: rgb(27 94 32 / 0.08);
+}
+.statusUnapproved {
+  color: var(--desk-ink);
+  background: var(--desk-paper-sunk);
+  border-color: var(--desk-edge);
+}
+.statusStale {
+  color: var(--desk-error);
+  background: rgb(168 61 31 / 0.08);
+}
+.quoteIdWrap {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  color: var(--desk-ink);
+  min-width: 0;
+}
+.quoteIdLabel {
+  font: var(--type-label);
+  font-variant-caps: all-small-caps;
+  letter-spacing: 0.06em;
+  color: var(--desk-ink-soft);
 }
 .group {
   display: grid;
