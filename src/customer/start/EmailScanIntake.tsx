@@ -10,9 +10,9 @@ import { EDITIONS, MATERIALS, type Edition, type Material } from "@/customer/stu
 import {
   buildMailReviewBatch,
   cancelQueuedRows,
-  candidateToEventData,
   markBatchQueued,
   patchBatchRow,
+  resolveMailCandidateEvent,
   retryableRowIds,
   saveMailCandidateStub,
   setAllMailSelection,
@@ -276,15 +276,7 @@ export function EmailScanIntake(props: {
 
       setBatch((prev) => (prev ? patchBatchRow(prev, row.id, { status: "processing" }) : prev));
       try {
-        let event = candidateToEventData(row);
-        if (row.eventUrl && row.sourceType === "link") {
-          try {
-            event = await researchEvent({ url: row.eventUrl });
-          } catch {
-            // In demo mode, external URLs fall back to sanitized mailbox-extracted metadata.
-            event = candidateToEventData(row);
-          }
-        }
+        const event = await resolveMailCandidateEvent(row, researchEvent);
         if (!activeRef.current) break;
         const saved = saveMailCandidateStub(event, freshId(), prefs);
         if (!saved.stored) {

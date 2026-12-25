@@ -270,3 +270,56 @@ test("client deduplication, multi-ticket preservation, review/edit, selection, a
   assert.equal(retryIds.includes(secondId), true, "failed item is retryable");
   assert.ok(retryIds.length === readyIds.length - 1, "cancelled items remain resumable");
 });
+
+test("resolveMailCandidateEvent preserves seat on link research and skips research when editedByUser is true", async () => {
+  const linkRow = {
+    id: "msg_01_pale#1",
+    sourceRef: "mock_gmail:msg_01_pale#1",
+    sourceType: "link",
+    providerMessageLabel: "Order confirmed",
+    title: "The Pale Hours",
+    dateISO: "2026-10-12",
+    venue: "Rosewood Hall",
+    seat: "Sec A · Row 4 · Seat 12",
+    eventUrl: "https://example.com/events/pale-hours",
+    confidence: 0.96,
+    needsReview: false,
+    dedupeKey: "url:https://example.com/events/pale-hours|sec a · row 4 · seat 12",
+    status: "ready",
+    selected: true,
+  };
+
+  let researchCalls = 0;
+  const researchedNoSeat = await mailClient.resolveMailCandidateEvent(linkRow, async () => {
+    researchCalls++;
+    return {
+      type: "concert",
+      title: "The Pale Hours (Researched)",
+      venue: "Rosewood Hall",
+      dateISO: "2024-10-12",
+      facts: [{ id: "run", label: "Night 2", value: "Night 2", source: "setlist.fm", confidence: 0.95, provenance: "simulated", kept: true }],
+    };
+  });
+  assert.equal(researchCalls, 1);
+  assert.equal(researchedNoSeat.title, "The Pale Hours (Researched)");
+  assert.equal(researchedNoSeat.seat, "Sec A · Row 4 · Seat 12");
+  assert.ok(researchedNoSeat.facts.some((f) => f.id === "seat" && f.value === "Sec A · Row 4 · Seat 12"));
+
+  // Edited link candidate skips researchEvent so manual edits are never overwritten.
+  const editedBatch = mailClient.updateMailCandidate(
+    mailClient.buildMailReviewBatch([linkRow], []),
+    linkRow.id,
+    { title: "My Edited Pale Hours", dateISO: "2026-10-15", venue: "My Hall", seat: "VIP 1" },
+  );
+  const editedRow = editedBatch.rows[0];
+  let skippedCalls = 0;
+  const resolvedEdited = await mailClient.resolveMailCandidateEvent(editedRow, async () => {
+    skippedCalls++;
+    throw new Error("should not call researchEvent when editedByUser is true");
+  });
+  assert.equal(skippedCalls, 0);
+  assert.equal(resolvedEdited.title, "My Edited Pale Hours");
+  assert.equal(resolvedEdited.dateISO, "2026-10-15");
+  assert.equal(resolvedEdited.venue, "My Hall");
+  assert.equal(resolvedEdited.seat, "VIP 1");
+});

@@ -259,6 +259,36 @@ export function retryableRowIds(batch: MailReviewBatch): string[] {
   return batch.rows.filter((r) => r.status === "failed" || r.status === "cancelled").map((r) => r.id);
 }
 
+/**
+ * Resolves the EventData for one mail candidate.
+ * User-corrected rows skip remote research so manual edits are never overwritten;
+ * unedited link rows merge researched metadata while preserving extracted seat details.
+ */
+export async function resolveMailCandidateEvent(
+  row: Pick<MailCandidate, "title" | "dateISO" | "venue" | "city" | "seat" | "eventUrl" | "sourceType" | "confidence" | "editedByUser">,
+  researchFn: (input: { url: string }) => Promise<EventData>,
+): Promise<EventData> {
+  const fallback = candidateToEventData(row);
+  if (row.editedByUser || !row.eventUrl || row.sourceType !== "link") {
+    return fallback;
+  }
+  try {
+    const researched = await researchFn({ url: row.eventUrl });
+    const seat = researched.seat?.trim() ? researched.seat : row.seat?.trim();
+    if (!seat) return researched;
+    const hasSeatFact = researched.facts.some((f) => f.id === "seat");
+    const facts = hasSeatFact
+      ? researched.facts
+      : [
+          ...researched.facts,
+          { id: "seat", label: "Seat", value: seat, source: "mailbox scan (demo)", confidence: row.confidence, provenance: "simulated" as const, kept: true },
+        ];
+    return { ...researched, seat, facts };
+  } catch {
+    return fallback;
+  }
+}
+
 /** Persist one batch stub with the user's shared batch design preferences without duplicating existing wall stubs. */
 export function saveMailCandidateStub(
   event: EventData,
