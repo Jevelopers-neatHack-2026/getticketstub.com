@@ -278,6 +278,16 @@ test('StubHub NA / viagogo and StubHub International are disjoint, short-circuit
     assert.equal(res.status, 422, langUrl);
     assert.equal((await res.json()).fallback.provider, 'stubhub_intl', langUrl);
   }
+  for (const sluglessUrl of [
+    'https://www.stubhub.de/de/event/123',
+    'https://www.stubhub.be/fr/billets/456',
+  ]) {
+    const res = await POST(request({ url: sluglessUrl }));
+    assert.equal(res.status, 422, sluglessUrl);
+    const body = await res.json();
+    assert.equal(body.fallback.provider, 'stubhub_intl', sluglessUrl);
+    assert.equal(body.fallback.title, '', sluglessUrl);
+  }
 
   for (const nonEventUrl of [
     'https://www.stubhub.com/',
@@ -323,9 +333,11 @@ test('AXS, Shotgun, Etix, and Tixr event links short-circuit before fetch and pr
       assert.equal((await refRes.json()).error.code, 'unsupported_url', nonEventUrl);
     }
   }
-  const etixPerfRes = await POST(request({ url: 'https://www.etix.com/ticket/online/performanceSearch.jsp?performance_id=777' }));
+  const etixPerfRes = await POST(request({ url: 'https://www.etix.com/ticket/online/performanceSearch.jsp?performance_id=777&utm=1' }));
   assert.equal(etixPerfRes.status, 422);
-  assert.equal((await etixPerfRes.json()).error.code, 'access_restricted');
+  const etixPerfBody = await etixPerfRes.json();
+  assert.equal(etixPerfBody.error.code, 'access_restricted');
+  assert.equal(etixPerfBody.fallback.url, 'https://www.etix.com/ticket/online/performanceSearch.jsp?performance_id=777');
   assert.equal(calls, 0);
 });
 
@@ -364,6 +376,7 @@ test('Zeffy and TicketSource short-circuit before fetch, canonicalize TicketSour
     'https://www.zeffy.com/en-US/team/volunteers',
     'https://www.ticketsource.co.uk/',
     'https://www.ticketsource.co.uk/the-org',
+    'https://www.ticketsource.co.uk/whats-on/london/the-hall',
     'https://www.ticketsource.com/features',
   ]) {
     const refRes = await POST(request({ url: nonEventUrl }));

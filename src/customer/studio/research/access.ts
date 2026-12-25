@@ -158,7 +158,7 @@ export const PROVIDERS: readonly RestrictedProviderSpec[] = [
     subdomains: true,
     eventMatch: (url) =>
       /^\/whats-on\/[^/]+\/[^/]+\/[^/]+\/[^/]+\/?$/.test(url.pathname) ||
-      /^\/(?!home(?:\/|$)|features(?:\/|$)|pricing(?:\/|$)|blog(?:\/|$)|login(?:\/|$)|help(?:\/|$)|support(?:\/|$)|about(?:\/|$)|contact(?:\/|$))[^/]+\/(?:e-[A-Za-z0-9]+|[^/]+\/[A-Za-z0-9_-]+)\/?$/.test(url.pathname),
+      /^\/(?!whats-on(?:\/|$)|home(?:\/|$)|features(?:\/|$)|pricing(?:\/|$)|blog(?:\/|$)|login(?:\/|$)|help(?:\/|$)|support(?:\/|$)|about(?:\/|$)|contact(?:\/|$))[^/]+\/(?:e-[A-Za-z0-9]+|[^/]+\/[A-Za-z0-9_-]+)\/?$/.test(url.pathname),
     nonEventMessage: "Use a TicketSource event link, not an organizer or marketing page.",
   },
   {
@@ -243,6 +243,10 @@ export function manualFallback(url: URL): ManualFallback {
     const sh = url.searchParams.get("sh");
     if (sh && /^[A-Za-z0-9_-]{2,40}$/.test(sh)) clean.search = `?sh=${encodeURIComponent(sh)}`;
   }
+  if (provider === "etix" && clean.pathname === "/ticket/online/performanceSearch.jsp") {
+    const pid = url.searchParams.get("performance_id");
+    if (pid && /^\d+$/.test(pid)) clean.search = `?performance_id=${pid}`;
+  }
   if (provider === "see_tickets") {
     const lowerHost = clean.hostname.toLowerCase();
     if (lowerHost === "seetickets.us" || lowerHost === "www.seetickets.us") {
@@ -280,7 +284,8 @@ export function manualFallback(url: URL): ManualFallback {
       "";
   }
   if (provider === "stubhub_intl") {
-    slug = url.pathname.match(/^\/(?:(?:de|fr)\/)?([^/]+)\/(?:event|entradas|billets|biglietti)\/\d+/i)?.[1] ?? "";
+    const unprefixed = url.pathname.replace(/^\/(?:de|fr)(?=\/)/i, "");
+    slug = unprefixed.match(/^\/([^/]+)\/(?:event|entradas|billets|biglietti)\/\d+/i)?.[1] ?? "";
   }
   if (provider === "shotgun") slug = url.pathname.match(/^\/(?:[a-z]{2}\/)?events\/([^/]+)\/?$/)?.[1] ?? "";
   if (provider === "etix") slug = url.pathname.match(/^\/ticket\/p\/\d+\/([^/]+)/)?.[1] ?? "";
