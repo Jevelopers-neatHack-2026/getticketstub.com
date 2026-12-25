@@ -408,15 +408,50 @@
 }
 
 .badge_invalid,
-.badge_failed {
+.badge_failed,
+.badge_needs_review,
+.badge_unsupported {
   border-color: var(--desk-error);
   color: var(--desk-error);
 }
 
 .badge_done,
-.badge_reopened {
+.badge_reopened,
+.badge_completed {
   border-color: var(--desk-ink);
   background: var(--desk-paper-sunk);
+}
+
+.badge_cancelled {
+  border-style: dashed;
+  color: var(--desk-ink-soft);
+}
+
+.mailControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.mailSelect {
+  min-height: 44px;
+  padding: 6px 10px;
+  border: 1px solid var(--desk-edge);
+  border-radius: 4px;
+  background: var(--desk-paper);
+  color: var(--desk-ink);
+  font: var(--type-body);
+}
+
+.mailCheck {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 8px;
+  font: var(--type-label);
+  color: var(--desk-ink);
 }
 
 .rowBody {

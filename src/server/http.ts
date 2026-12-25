@@ -41,6 +41,7 @@ const API_ROUTE_LABELS = [
   ["events", "events"],
   ["gift", "gift"],
   ["health", "health"],
+  ["mail-intake", "mail_intake"],
   ["order-authorizations", "order_authorizations"],
   ["order-authorizations/claim", "order_auth_claim"],
   ["order-authorizations/claims/lookup", "order_auth_claim_lookup"],

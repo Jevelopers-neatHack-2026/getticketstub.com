@@ -27,6 +27,7 @@ import {
   type PrintInput,
 } from "./make";
 import { BatchIntake } from "./BatchIntake";
+import { EmailScanIntake } from "./EmailScanIntake";
 import { count, errorCode, flow } from "@/customer/flows/events";
 import { useIdleSway } from "./useIdleSway";
 import { useReducedMotion } from "@/customer/landing/MotionContext";
@@ -69,6 +70,7 @@ export function StudioStart({ fill = false }: { fill?: boolean } = {}) {
   const [job, setJob] = useState<Job | null>(null);
   const [manual, setManual] = useState<ManualFallback | undefined>();
   const [batchMode, setBatchMode] = useState<{ summary: BatchSummary | null; rawText: string } | null>(null);
+  const [mailMode, setMailMode] = useState(false);
   const phaseRef = useRef(phase);
   useEffect(() => {
     phaseRef.current = phase;
@@ -302,7 +304,15 @@ export function StudioStart({ fill = false }: { fill?: boolean } = {}) {
               <StubView stub={sample} size="lg" tilt className={s.bigStub} />
             </div>
 
-            {batchMode ? (
+            {mailMode ? (
+              <EmailScanIntake
+                titleId={titleId}
+                onExit={() => {
+                  setMailMode(false);
+                  requestAnimationFrame(() => inputRef.current?.focus());
+                }}
+              />
+            ) : batchMode ? (
               <BatchIntake
                 entry={entry}
                 titleId={titleId}
@@ -414,6 +424,17 @@ export function StudioStart({ fill = false }: { fill?: boolean } = {}) {
                   onClick={() => setBatchMode({ summary: null, rawText: "" })}
                 >
                   Paste several links
+                </TearLink>
+                <TearLink
+                  type="button"
+                  className={s.modeLink}
+                  disabled={phase !== "idle"}
+                  onClick={() => {
+                    setBatchMode(null);
+                    setMailMode(true);
+                  }}
+                >
+                  Scan email
                 </TearLink>
               </div>
 

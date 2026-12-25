@@ -78,6 +78,7 @@ Guard behavior is route-specific. `checkOrigin`, checks that reject only a prese
 | `/api/organizer/events` | POST | account | |
 | `/api/orders` | GET, POST, PATCH | create: public with email; read/recover shipment: account (`order.read`) | sandbox orders only (incl. bulk shipment recovery) |
 | `/api/research` | POST | public | demo: fixtures only, arbitrary URLs refused (422). live: Ticketmaster / provider paths |
+| `/api/mail-intake` | GET, POST, DELETE | account | mock-adapter demo mailbox connect/scan/revoke boundary (`mock_gmail`); credentials stay on server |
 | `/api/art` | POST | public, quota by account, device and IP | demo: `simulated` art |
 | `/api/creative` | POST | project-scoped caller (`creativeHostForRequest`) | invokes bounded creative host; unexpected failures return content-free `503 creative_unavailable` |
 | `/api/agent` | POST | action protocol and live legacy path: require `agent.use`; non-live legacy path returns 204 before capability enforcement | non-live action protocol returns JSON from the deterministic rules planner, which may propose typed actions; legacy `{ event, message }` returns 204 |
