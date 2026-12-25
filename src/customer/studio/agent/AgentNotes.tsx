@@ -1,5 +1,5 @@
 "use client";
-import { questionKey } from "../facts/corrections";
+import { blockerMessage, openQuestions, questionKey, requiredBlockers } from "../facts/corrections";
 import { factKey, resolveFact } from "../facts/identity";
 // The agent as notes. It writes short notes about the stub: one card under it on a phone, and on the
 // desktop one small taped card pinned in the corner of the cutting mat (it folds to a tab while the
@@ -19,13 +19,13 @@ import { MarkLegend, SourceMark, Tag, Tags } from "@/customer/desk/Desk";
 import { CloseIcon } from "@/customer/desk/icons";
 import { toggleKept } from "../editor/ops";
 import { FactQuestion } from "../facts/FactsReview";
-import { openQuestions } from "../facts/corrections";
 import styles from "./AgentNotes.module.css";
 
 interface Answer {
   label: string;
   /** Marks the answer that is already true (an alternative that is the current value). */
   pressed?: boolean;
+  disabled?: boolean;
   run: () => void;
 }
 interface Note {
@@ -95,7 +95,7 @@ export function AgentNotes({ stub, onChange, generation, onAsk, onShowBack, vari
   };
 
   const remix = () => {
-    if (busy) return;
+    if (busy || requiredBlockers(stub).length > 0) return;
     play("remix");
     // sound, announcement and status come from the editor's controller; the note just leaves once the art is applied or waiting
     generation
@@ -205,12 +205,16 @@ export function AgentNotes({ stub, onChange, generation, onAsk, onShowBack, vari
     });
 
   // 5. The art.
+  const blockers = requiredBlockers(stub);
+  const blockedNote = blockerMessage(blockers);
+  const blockedByFacts = blockers.length > 0;
   notes.push({
     id: "art",
-    body: <>Want the art moodier? I keep your text and edits.</>,
+    body: blockedNote ? <>Want the art moodier? {blockedNote}</> : <>Want the art moodier? I keep your text and edits.</>,
     answers: [
       {
         label: busy === "art" ? "Remixing…" : "Make it moodier",
+        disabled: blockedByFacts,
         run: remix,
       },
       { label: "Not now", run: answer("art", () => {}) },
@@ -388,7 +392,7 @@ function NoteCard({
       {note.custom ?? (
         <Tags label="Answers">
           {note.answers.map((a) => (
-            <Tag key={a.label} pressed={a.pressed} disabled={busy} onClick={a.run}>
+            <Tag key={a.label} pressed={a.pressed} disabled={busy || a.disabled} onClick={a.run}>
               {a.label}
             </Tag>
           ))}
