@@ -90,6 +90,7 @@ Guard behavior is route-specific. `checkOrigin`, checks that reject only a prese
 | `/api/payments/stripe/webhook`, `/api/payments/dodo/webhook` | POST | Stripe / Dodo webhook signature | verifies signature and fetches session/payment back from provider before forward-only settlement; `503 payments_off` when unconfigured |
 | `/api/admin/dashboard`, `/api/admin/backup`, `/api/admin/harness` | GET, GET/POST, GET/POST | staff (`admin.view`); non-staff gets 404 | uncached admin display projection, local SQLite/art backup manifests, and agent-harness outbox status/drain |
 | `/api/files/[name]` | GET | owner or active share / public wall / claim | private-by-default; `no-store`; 404 after share revoke unless otherwise active |
+| `/api/assets`, `/api/assets/[id]` | GET/POST, GET/DELETE | authenticated account or device guest (`organizer_event` requires signed-in account); non-owner gets 404 | owner-scoped PNG/JPEG/WebP asset upload, versioned replacement, removal/revocation, and usage-permission records |
 | `/api/dev/email-preview` | GET | dev only; 404 in production | |
 | `/api/fulfillment/prodigi/callbacks/[token]` | POST | Prodigi (capability token in the path) | off unless `TICKETSTUB_PRODIGI_CALLBACKS=sandbox`: 404. A wrong token is a 404. Callbacks are untrusted hints; only an authenticated read changes state. See `docs/operations/prodigi-callbacks-runbook.md` |
 

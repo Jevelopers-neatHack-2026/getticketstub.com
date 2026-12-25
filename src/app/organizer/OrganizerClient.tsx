@@ -5,6 +5,8 @@ import d from "@/customer/desk/Desk.module.css";
 import { StubView } from "@/customer/studio/stub/StubView";
 import { FIELD_LABELS, checkBatchTypography } from "@/customer/studio/stub/fonts";
 import { TypographyPanel } from "@/customer/studio/editor/TypographyPanel";
+import { validateBatchOwnAssets } from "@/customer/studio/assets/assets";
+import { OwnAssetPanel } from "@/customer/studio/editor/OwnAssetPanel";
 import { haptic, play } from "@/customer/studio/feedback";
 import { VariantNote } from "@/customer/studio/editor/MaterialPicker";
 import { EDITIONS, MATERIALS, formatMoney, withGuestName, type Edition, type Finish, type Material, type Stub, type TypographyField } from "@/customer/studio/types";
@@ -223,6 +225,7 @@ export default function OrganizerClient() {
     [guests, design, material, finish],
   );
   const batchTypography = useMemo(() => checkBatchTypography(guestStubs), [guestStubs]);
+  const batchAssetCheck = useMemo(() => validateBatchOwnAssets(guestStubs), [guestStubs]);
 
   const sampleGuest = guests[0] ?? SAMPLE_GUEST;
   const inspect = step === 2 && guestStubs.length ? Math.min(page, guestStubs.length - 1) : -1;
@@ -589,6 +592,17 @@ export default function OrganizerClient() {
                   }}
                 />
               </div>
+
+              <Rule kind="perf" />
+
+              <div className={s.group}>
+                <span className="desk-label">Logo, artwork & background assets</span>
+                <OwnAssetPanel
+                  stub={preview}
+                  scope="organizer_event"
+                  onChange={(next) => patch({ ownAssets: next.ownAssets, assetOverlay: next.personal.assetOverlay })}
+                />
+              </div>
             </div>
           ) : null}
 
@@ -694,6 +708,22 @@ export default function OrganizerClient() {
                   Typography check passed across all {n} guest stubs.
                 </p>
               )}
+              {!batchAssetCheck.ok ? (
+                <div className={ui.err} role="status" data-announce>
+                  <p>Uploaded asset check blocked {batchAssetCheck.blocked.length} stub reference(s):</p>
+                  <ul>
+                    {batchAssetCheck.blocked.slice(0, 6).map((b, idx) => (
+                      <li key={`${b.rowIndex}-${b.assetId}-${idx}`}>
+                        Row {b.rowIndex + 1} ({b.guestName}): {b.message} {b.suggestion}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : batchAssetCheck.warnings.length > 0 ? (
+                <p className={ui.status} role="status">
+                  {batchAssetCheck.warnings[0].message} {batchAssetCheck.warnings[0].suggestion}
+                </p>
+              ) : null}
               <div className={s.contact} role="group" aria-label="Contact sheet of every guest's stub">
                 <p className={`desk-label ${s.contactHead}`}>
                   <span>Contact sheet</span>

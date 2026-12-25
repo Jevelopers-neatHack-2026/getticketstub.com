@@ -1,0 +1,348 @@
+"use client";
+import { useId, useRef, useState } from "react";
+import { PaperButton, PunchTabs, TearLink } from "@/customer/desk/Desk";
+import type { OwnAssetCropMode, OwnAssetRecord, OwnAssetRole, Stub } from "../types";
+import {
+  ASSET_POLICY,
+  applyOwnAsset,
+  removeOwnAsset,
+  replaceOwnAsset,
+  revokeOwnAsset,
+  sha256HexBytes,
+  updateOwnAssetPlacement,
+  validateOwnAssetCandidate,
+  validateOwnAssetsForOutput,
+} from "../assets/assets";
+import styles from "./OwnAssetPanel.module.css";
+
+interface Props {
+  stub: Stub;
+  onChange: (s: Stub) => void;
+  scope: "organizer_event" | "personal_stub";
+  lockedLogo?: boolean;
+}
+
+const ROLE_OPTIONS: { value: OwnAssetRole; label: string }[] = [
+  { value: "overlay", label: "Overlay / Logo" },
+  { value: "background", label: "Background" },
+  { value: "artwork", label: "Artwork" },
+];
+
+const CROP_OPTIONS: { value: OwnAssetCropMode; label: string }[] = [
+  { value: "contain", label: "Contain" },
+  { value: "cover", label: "Cover" },
+  { value: "crop", label: "Crop" },
+];
+
+function fileToDataUrl(bytes: Uint8Array, mime: string): Promise<string> {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Could not encode uploaded asset."));
+    reader.onload = () => resolve(String(reader.result));
+    reader.readAsDataURL(new Blob([copy], { type: mime }));
+  });
+}
+
+export function OwnAssetPanel({ stub, onChange, scope, lockedLogo }: Props) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const id = useId();
+  const [role, setRole] = useState<OwnAssetRole>(stub.personal.assetOverlay?.role ?? "overlay");
+  const [rightsConfirmed, setRightsConfirmed] = useState(true);
+  const [replaceId, setReplaceId] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [lastFile, setLastFile] = useState<File | null>(null);
+
+  const assets = stub.ownAssets ?? [];
+  const activeOverlay = stub.personal.assetOverlay;
+  const outputCheck = validateOwnAssetsForOutput(stub);
+
+  const handleFile = async (file: File | undefined, replacingId: string | null) => {
+    if (!file) return;
+    setLastFile(file);
+    setError(null);
+    if (!rightsConfirmed) {
+      setError("Confirm usage rights before uploading your asset.");
+      return;
+    }
+    setBusy(true);
+    setStatus("Validating image format, size, and dimensions…");
+    try {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      const checked = validateOwnAssetCandidate({
+        bytes: buf,
+        declaredMime: file.type || undefined,
+        targetWidthIn: stub.personal.stubSize?.widthIn ?? 2,
+      });
+      if (!checked.ok) {
+        setError(checked.message);
+        setStatus("");
+        setBusy(false);
+        return;
+      }
+
+      const dataUrl = await fileToDataUrl(buf, checked.header.mime);
+      const hash = await sha256HexBytes(buf);
+      const nowIso = new Date().toISOString();
+
+      let uploaded: OwnAssetRecord | null = null;
+      setStatus("Uploading to owner-scoped storage…");
+      try {
+        const res = await fetch("/api/assets", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            dataUrl,
+            name: file.name,
+            declaredMime: checked.header.mime,
+            scope,
+            ownerDeclaredRights: true,
+            ...(replacingId ? { replaceAssetId: replacingId } : {}),
+            ...(stub.personal.stubSize ? { targetWidthIn: stub.personal.stubSize.widthIn } : {}),
+          }),
+        });
+        if (res.ok) {
+          const payload = (await res.json()) as { asset?: OwnAssetRecord };
+          if (payload.asset) uploaded = payload.asset;
+        } else if (res.status === 400 || res.status === 413) {
+          const errPayload = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
+          throw new Error(errPayload?.error?.message ?? "Server rejected uploaded asset.");
+        }
+      } catch (uploadErr) {
+        if (uploadErr instanceof Error && /rejected|limit|format|dimension|PNG/i.test(uploadErr.message)) {
+          throw uploadErr;
+        }
+        // Offline / local guest draft fallback retains client-validated data URL until synced.
+      }
+
+      const record: OwnAssetRecord = uploaded ?? {
+        id: replacingId ?? `ast_${Math.random().toString(36).slice(2, 10)}`,
+        version: 1,
+        assetHash: hash,
+        name: file.name.slice(0, 120) || "asset",
+        mime: checked.header.mime,
+        width: checked.header.width,
+        height: checked.header.height,
+        bytes: buf.byteLength,
+        hasTransparency: checked.header.hasTransparency,
+        src: dataUrl,
+        origin: "user_provided",
+        usagePermission: {
+          granted: true,
+          ownerDeclaredRights: true,
+          scope,
+          recordedAt: nowIso,
+          generativeRefAllowed: false,
+        },
+        lowPrintRes: checked.lowPrintRes,
+        status: "active",
+        createdAt: nowIso,
+      };
+
+      const nextStub = replacingId
+        ? replaceOwnAsset(stub, replacingId, record)
+        : applyOwnAsset(stub, record, role);
+      onChange(nextStub);
+      setStatus(
+        checked.lowPrintRes
+          ? `Saved ${record.name} v${record.version} (low print resolution: ${record.width}×${record.height} px).`
+          : `Saved ${record.name} v${record.version} (${record.width}×${record.height} px).`,
+      );
+      setReplaceId(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Upload failed. Check the file and try again.");
+      setStatus("");
+    } finally {
+      setBusy(false);
+      if (inputRef.current) inputRef.current.value = "";
+    }
+  };
+
+  return (
+    <div className={styles.panel}>
+      <p className={styles.hint}>
+        Supported: PNG (transparency), JPEG, WebP · up to {ASSET_POLICY.maxBytes / (1024 * 1024)} MB · {ASSET_POLICY.minWidthPx}–{ASSET_POLICY.maxWidthPx} px (150+ DPI recommended for print). Uploaded assets stay preserved as supplied and are never redrawn automatically.
+      </p>
+
+      <label className={styles.checkRow} htmlFor={`${id}-rights`}>
+        <input
+          id={`${id}-rights`}
+          type="checkbox"
+          checked={rightsConfirmed}
+          onChange={(e) => setRightsConfirmed(e.target.checked)}
+        />
+        <span>I hold rights to use this asset on these stubs.</span>
+      </label>
+
+      <div className={styles.uploadRow}>
+        <PunchTabs label="Asset placement role" options={ROLE_OPTIONS} value={role} onChange={setRole} />
+      </div>
+
+      <div className={styles.uploadRow}>
+        <PaperButton
+          type="button"
+          disabled={busy || (lockedLogo && role === "overlay")}
+          onClick={() => {
+            setReplaceId(null);
+            inputRef.current?.click();
+          }}
+        >
+          {busy ? "Uploading…" : "Upload image asset"}
+        </PaperButton>
+        <input
+          ref={inputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp"
+          aria-label="Upload PNG, JPEG, or WebP asset"
+          className={styles.hiddenInput}
+          onChange={(e) => void handleFile(e.currentTarget.files?.[0], replaceId)}
+        />
+      </div>
+
+      {status ? (
+        <p className={styles.hint} role="status">
+          {status}
+        </p>
+      ) : null}
+
+      {error ? (
+        <div className={styles.error} role="alert">
+          <p>{error}</p>
+          {lastFile ? (
+            <TearLink type="button" onClick={() => void handleFile(lastFile, replaceId)}>
+              Retry upload
+            </TearLink>
+          ) : null}
+        </div>
+      ) : null}
+
+      {assets.length > 0 ? (
+        <div className={styles.assetList} aria-label="Uploaded assets">
+          {assets.map((asset) => (
+            <div key={asset.id} className={styles.assetCard}>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={asset.src} alt={asset.name} className={styles.thumb} />
+              <div className={styles.meta}>
+                <strong>
+                  {asset.name} · v{asset.version} ({asset.status})
+                </strong>
+                <span>
+                  {asset.width}×{asset.height} px · {asset.hasTransparency ? "transparent alpha" : "opaque"} · #{asset.assetHash.slice(0, 8)}
+                </span>
+                {asset.lowPrintRes ? <span>Warning: below 150 DPI print resolution threshold.</span> : null}
+              </div>
+              <div className={styles.actions}>
+                <PaperButton
+                  type="button"
+                  disabled={busy || asset.status !== "active" || (lockedLogo && role === "overlay")}
+                  onClick={() => onChange(applyOwnAsset(stub, asset, role))}
+                >
+                  Apply as {role}
+                </PaperButton>
+                <TearLink
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setReplaceId(asset.id);
+                    inputRef.current?.click();
+                  }}
+                >
+                  Replace
+                </TearLink>
+                {asset.status === "active" ? (
+                  <>
+                    <TearLink type="button" onClick={() => onChange(removeOwnAsset(stub, asset.id))}>
+                      Remove
+                    </TearLink>
+                    <TearLink type="button" onClick={() => onChange(revokeOwnAsset(stub, asset.id))}>
+                      Revoke
+                    </TearLink>
+                  </>
+                ) : null}
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {activeOverlay ? (
+        <div className={styles.controls}>
+          <span className="desk-label">Placement & fit ({activeOverlay.role})</span>
+          <PunchTabs
+            label="Asset crop and fit mode"
+            options={CROP_OPTIONS}
+            value={activeOverlay.crop.mode}
+            onChange={(mode) => onChange(updateOwnAssetPlacement(stub, { crop: { ...activeOverlay.crop, mode } }))}
+          />
+          <label className={styles.rangeRow} htmlFor={`${id}-scale`}>
+            <span>Scale</span>
+            <input
+              id={`${id}-scale`}
+              type="range"
+              min={ASSET_POLICY.placementBounds.scalePctMin}
+              max={ASSET_POLICY.placementBounds.scalePctMax}
+              value={activeOverlay.scalePct}
+              onChange={(e) => onChange(updateOwnAssetPlacement(stub, { scalePct: Number(e.target.value) }))}
+            />
+            <span>{activeOverlay.scalePct}%</span>
+          </label>
+          <label className={styles.rangeRow} htmlFor={`${id}-x`}>
+            <span>Position X</span>
+            <input
+              id={`${id}-x`}
+              type="range"
+              min={0}
+              max={100}
+              value={activeOverlay.xPct}
+              onChange={(e) => onChange(updateOwnAssetPlacement(stub, { xPct: Number(e.target.value) }))}
+            />
+            <span>{activeOverlay.xPct}%</span>
+          </label>
+          <label className={styles.rangeRow} htmlFor={`${id}-y`}>
+            <span>Position Y</span>
+            <input
+              id={`${id}-y`}
+              type="range"
+              min={0}
+              max={100}
+              value={activeOverlay.yPct}
+              onChange={(e) => onChange(updateOwnAssetPlacement(stub, { yPct: Number(e.target.value) }))}
+            />
+            <span>{activeOverlay.yPct}%</span>
+          </label>
+          <label className={styles.rangeRow} htmlFor={`${id}-zoom`}>
+            <span>Crop zoom</span>
+            <input
+              id={`${id}-zoom`}
+              type="range"
+              min={ASSET_POLICY.placementBounds.cropZoomMin}
+              max={ASSET_POLICY.placementBounds.cropZoomMax}
+              value={activeOverlay.crop.zoom}
+              onChange={(e) =>
+                onChange(updateOwnAssetPlacement(stub, { crop: { ...activeOverlay.crop, zoom: Number(e.target.value) } }))
+              }
+            />
+            <span>{activeOverlay.crop.zoom}%</span>
+          </label>
+        </div>
+      ) : null}
+
+      {outputCheck.blocked.map((issue) => (
+        <p key={issue.assetId} className={styles.error} role="status">
+          {issue.message} {issue.suggestion}
+        </p>
+      ))}
+      {outputCheck.warnings.map((warn) => (
+        <p key={`w-${warn.assetId}`} className={styles.warn} role="status">
+          {warn.message} {warn.suggestion}
+        </p>
+      ))}
+      <p className={styles.hint}>
+        Replacing or removing an asset updates the design revision and requires fresh print approval before export or ordering.
+      </p>
+    </div>
+  );
+}
