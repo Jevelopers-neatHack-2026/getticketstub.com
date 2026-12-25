@@ -28,22 +28,42 @@ function fact(f: Fact): Fact {
 }
 
 function event(e: EventData): EventData {
-  const out: EventData = { type: e.type, title: String(e.title).slice(0, 300), facts: Array.isArray(e.facts) ? e.facts.slice(0, 200).map(fact) : [] };
+  const safeEvent = e && typeof e === "object" ? e : ({ type: "generic", title: "", facts: [] } as EventData);
+  const out: EventData = {
+    type: safeEvent.type,
+    title: String(safeEvent.title ?? "").slice(0, 300),
+    facts: Array.isArray(safeEvent.facts) ? safeEvent.facts.slice(0, 200).filter((x): x is Fact => !!x && typeof x === "object").map(fact) : [],
+  };
   for (const k of ["subtitle", "venue", "city", "dateISO", "seat", "sourceUrl"] as const) {
-    const v = str(e[k]);
+    const v = str(safeEvent[k]);
     if (v !== undefined) out[k] = v;
   }
-  if (Array.isArray(e.setlist)) out.setlist = e.setlist.slice(0, 200).map((s) => ({ title: String(s.title).slice(0, 200), ...(s.starred ? { starred: true } : {}) }));
-  if (Array.isArray(e.cast)) out.cast = e.cast.slice(0, 200).map((s) => ({ name: String(s.name).slice(0, 200), ...(s.starred ? { starred: true } : {}) }));
-  if (Array.isArray(e.programme)) out.programme = strs(e.programme, 200);
-  if (e.score && typeof e.score === "object") {
-    const sc = e.score;
+  if (Array.isArray(safeEvent.setlist)) {
+    out.setlist = safeEvent.setlist
+      .slice(0, 200)
+      .filter((s): s is NonNullable<EventData["setlist"]>[number] => !!s && typeof s === "object")
+      .map((s) => ({ title: String(s.title ?? "").slice(0, 200), ...(s.starred ? { starred: true } : {}) }));
+  }
+  if (Array.isArray(safeEvent.cast)) {
+    out.cast = safeEvent.cast
+      .slice(0, 200)
+      .filter((s): s is NonNullable<EventData["cast"]>[number] => !!s && typeof s === "object")
+      .map((s) => ({ name: String(s.name ?? "").slice(0, 200), ...(s.starred ? { starred: true } : {}) }));
+  }
+  if (Array.isArray(safeEvent.programme)) out.programme = strs(safeEvent.programme, 200);
+  if (safeEvent.score && typeof safeEvent.score === "object") {
+    const sc = safeEvent.score;
     out.score = {
-      home: String(sc.home).slice(0, 100),
-      away: String(sc.away).slice(0, 100),
+      home: String(sc.home ?? "").slice(0, 100),
+      away: String(sc.away ?? "").slice(0, 100),
       homeScore: num(sc.homeScore) ?? 0,
       awayScore: num(sc.awayScore) ?? 0,
-      moments: Array.isArray(sc.moments) ? sc.moments.slice(0, 200).map((m) => ({ minute: String(m.minute).slice(0, 20), text: String(m.text).slice(0, 300), ...(m.starred ? { starred: true } : {}) })) : [],
+      moments: Array.isArray(sc.moments)
+        ? sc.moments
+            .slice(0, 200)
+            .filter((m) => !!m && typeof m === "object")
+            .map((m) => ({ minute: String(m.minute ?? "").slice(0, 20), text: String(m.text ?? "").slice(0, 300), ...(m.starred ? { starred: true } : {}) }))
+        : [],
     };
   }
   return out;
@@ -103,7 +123,12 @@ function publicOwnAsset(a: OwnAssetRecord): OwnAssetRecord | null {
 /** The part of a stub a link holder may see. No friends, note, photos or claim set. */
 export function publicStub(s: Stub): Stub {
   const p = s.personal;
-  const baseVersions = Array.isArray(s.versions) ? s.versions.slice(0, 50).map(version) : [];
+  const baseVersions = Array.isArray(s.versions)
+    ? s.versions
+        .slice(0, 50)
+        .filter((v): v is DesignVersion => !!v && typeof v === "object" && !!v.art && typeof v.art === "object")
+        .map(version)
+    : [];
   const currentVersionId = String(s.currentVersionId ?? "");
   const stubStub = { versions: baseVersions, currentVersionId, personal: { stubSize: p?.stubSize } } as Pick<Stub, "versions" | "currentVersionId" | "personal">;
   const validTypo = p?.typography !== undefined ? validateTypographySettings(p.typography, stubStub) : null;

@@ -38,6 +38,8 @@ const sync = await import("../src/customer/account/sync.ts");
 const { mergePeerStub } = await import("../src/customer/studio/wall-merge.ts");
 const { newStub, PALE_HOURS } = await import("../src/customer/studio/fixtures.ts");
 const { getStorage } = await import("../src/server/index.ts");
+const { openDatabase, SqliteStorage } = await import("../src/server/sqlite.ts");
+const { publicStub } = await import("../src/server/project.ts");
 const { hashToken } = await import("../src/server/crypto.ts");
 const { POST: POST_WALL_SYNC } = await import("../src/app/api/wall/sync/route.ts");
 
@@ -446,4 +448,131 @@ test("organizer claim bumps server wall_revision so concurrent sync hits 409 and
   const body = await res.json();
   assert.equal(body.revision, 2);
   assert.ok(body.stubs.some((s) => s.id === "claimed-1"));
+});
+
+test("POST /api/wall/sync rejects corrupted or partial stub and deleted payloads without mutating server state", async () => {
+  const { cookie } = await makeAccountSession();
+  const base = makeStub("valid-base", 200);
+  const seed = await POST_WALL_SYNC(syncReq({ stubs: [base], deleted: [] }, cookie));
+  assert.equal(seed.status, 200);
+  const beforeRev = (await seed.json()).revision;
+
+  const badBodies = [
+    { stubs: [], deleted: ["bad id with space"] },
+    { stubs: [{ ...base, versions: [] }], deleted: [] },
+    { stubs: [{ ...base, currentVersionId: "absent-version" }], deleted: [] },
+    { stubs: [{ ...base, versions: [base.versions[0], base.versions[0]] }], deleted: [] },
+    { stubs: [{ ...base, versions: [{ id: "v0", edition: "classic", art: null, createdAt: base.createdAt }] }], deleted: [] },
+    { stubs: [{ ...base, event: { type: "concert", title: "Missing facts" } }], deleted: [] },
+    { stubs: [{ ...base, personal: { titleFont: 0, titleColor: "#000", foilTitle: false } }], deleted: [] },
+    { stubs: [{ ...base, wallAngle: Number.NaN }], deleted: [] },
+    { stubs: [{ ...base, corrections: [{ id: "", factId: "venue", at: "2026-10-12T00:00:00.000Z" }] }], deleted: [] },
+  ];
+  for (const body of badBodies) {
+    const res = await POST_WALL_SYNC(syncReq(body, cookie));
+    assert.equal(res.status, 400, `expected 400 for ${JSON.stringify(body).slice(0, 80)}, got ${res.status}`);
+  }
+
+  const after = await (await POST_WALL_SYNC(syncReq({ stubs: [], deleted: [] }, cookie))).json();
+  assert.equal(after.revision, beforeRev);
+  assert.equal(after.stubs.length, 1);
+  assert.equal(after.stubs[0].id, "valid-base");
+});
+
+test("re-deleting a recreated incarnation bumps tombstone incarnation and blocks stale deletes", async () => {
+  const { cookie } = await makeAccountSession();
+  globalThis.fetch = async (url, init) => POST_WALL_SYNC(syncReq(JSON.parse(init.body), cookie));
+
+  assert.equal(store.upsertStub(makeStub("reinc", 100)), true);
+  assert.equal((await sync.syncNow()).ok, true);
+  assert.equal(store.removeStub("reinc"), true);
+  assert.equal((await sync.syncNow()).ok, true);
+
+  // Recreate at incarnation 2 and sync.
+  assert.equal(store.upsertStub({ ...makeStub("reinc", 200), versions: [makeVersion("v-inc2", 2)], currentVersionId: "v-inc2" }), true);
+  assert.equal((await sync.syncNow()).ok, true);
+
+  // Stale incarnation 1 delete cannot delete live incarnation 2.
+  const staleDel = await POST_WALL_SYNC(syncReq({ stubs: [], deleted: ["reinc"], incarnations: { reinc: 1 } }, cookie));
+  assert.equal(staleDel.status, 200);
+  const staleDelJson = await staleDel.json();
+  assert.equal(staleDelJson.stubs.length, 1);
+  assert.equal(staleDelJson.incarnations.reinc, 2);
+
+  // Deleting incarnation 2 advances server tombstone incarnation to 2.
+  assert.equal(store.removeStub("reinc"), true);
+  assert.equal((await sync.syncNow()).ok, true);
+  const finalJson = await (await POST_WALL_SYNC(syncReq({ stubs: [], deleted: [] }, cookie))).json();
+  assert.deepEqual(finalJson.stubs, []);
+  assert.deepEqual(finalJson.deleted, ["reinc"]);
+  assert.equal(finalJson.incarnations.reinc, 2);
+});
+
+test("in-flight recreate + re-delete retains newer tombstone and syncNow rejects invalid SyncReply metadata", async () => {
+  const { account, cookie } = await makeAccountSession();
+  assert.equal(store.upsertStub(makeStub("race-del", 100)), true);
+  globalThis.fetch = async (url, init) => POST_WALL_SYNC(syncReq(JSON.parse(init.body), cookie));
+  assert.equal((await sync.syncNow()).ok, true);
+
+  assert.equal(store.removeStub("race-del"), true);
+  let raced = false;
+  globalThis.fetch = async (url, init) => {
+    const res = await POST_WALL_SYNC(syncReq(JSON.parse(init.body), cookie));
+    if (!raced) {
+      raced = true;
+      assert.equal(store.upsertStub(makeStub("race-del", Date.now() + 50)), true);
+      assert.equal(store.removeStub("race-del"), true);
+    }
+    return res;
+  };
+  assert.equal((await sync.syncNow()).ok, true);
+  assert.deepEqual(store.loadDeleted(), ["race-del"]);
+  assert.equal(store.readWallMeta().meta.incarnations["race-del"], 2);
+
+  assert.equal((await sync.syncNow()).ok, true);
+  assert.deepEqual(store.loadDeleted(), []);
+  assert.equal((await storage.getWallStub(account.id, "race-del")), null);
+
+  // Corrupted SyncReply revision / incarnations must fail closed without poisoning WALL_META_KEY.
+  const metaBefore = tabBytes.get(META);
+  for (const badReply of [
+    { stubs: [], deleted: [], now: 1, revision: -1 },
+    { stubs: [], deleted: [], now: 1, incarnations: { "race-del": 0 } },
+  ]) {
+    globalThis.fetch = async () => Response.json(badReply);
+    const r = await sync.syncNow();
+    assert.equal(r.ok, false);
+    assert.equal(tabBytes.get(META), metaBefore);
+  }
+});
+
+test("server DB reopen preserves wall_revision, incarnations, and tombstones; deleted account fails closed with 401", async () => {
+  const { account, cookie } = await makeAccountSession();
+  const s = makeStub("persist-1", 100);
+  const r1 = await storage.syncWall(account.id, [s], [], 100);
+  assert.equal(r1.revision, 1);
+  const r2 = await storage.syncWall(account.id, [], ["persist-1"], 200);
+  assert.equal(r2.revision, 2);
+
+  // Reopen SQLite file simulating server restart.
+  const reopenedDb = openDatabase(process.env.TICKETSTUB_DB);
+  try {
+    const reopenedStorage = new SqliteStorage(reopenedDb);
+    const state = await reopenedStorage.syncWall(account.id, [], [], 300);
+    assert.equal(state.revision, 2);
+    assert.deepEqual(state.deleted, ["persist-1"]);
+    assert.equal(state.incarnations["persist-1"], 1);
+  } finally {
+    reopenedDb.close();
+  }
+
+  // publicStub tolerates malformed legacy version/setlist entries without throwing.
+  const projected = publicStub({ ...s, versions: [null, ...s.versions], event: { ...s.event, setlist: [null, { title: "Encore" }] } });
+  assert.equal(projected.versions.length, 1);
+  assert.equal(projected.event.setlist.length, 1);
+
+  // Deleted account fails closed with 401 on POST /api/wall/sync.
+  await storage.deleteAccount(account.id, account.email);
+  const deletedRes = await POST_WALL_SYNC(syncReq({ stubs: [], deleted: [] }, cookie));
+  assert.equal(deletedRes.status, 401);
 });

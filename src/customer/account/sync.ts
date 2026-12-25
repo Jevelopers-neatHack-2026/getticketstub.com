@@ -114,8 +114,22 @@ function mergeIncarnations(
   return merged;
 }
 
+function validIncarnations(incarnations: unknown): boolean {
+  if (incarnations === undefined) return true;
+  if (!incarnations || typeof incarnations !== "object" || Array.isArray(incarnations)) return false;
+  return Object.entries(incarnations).every(
+    ([id, inc]) => id.length >= 1 && id.length <= 128 && typeof inc === "number" && Number.isSafeInteger(inc) && inc >= 1,
+  );
+}
+
 function validReply(reply: SyncReply): boolean {
-  return readableWall(reply.stubs) && Array.isArray(reply.deleted) && reply.deleted.every((id) => typeof id === "string");
+  if (!readableWall(reply.stubs) || !Array.isArray(reply.deleted) || !reply.deleted.every((id) => typeof id === "string")) {
+    return false;
+  }
+  if (reply.revision !== undefined && (typeof reply.revision !== "number" || !Number.isSafeInteger(reply.revision) || reply.revision < 0)) {
+    return false;
+  }
+  return validIncarnations(reply.incarnations);
 }
 
 export interface SyncResult {
@@ -202,7 +216,7 @@ export function syncNow(): Promise<SyncResult> {
       let committed = false;
       let mergedCount = 0;
       let sawLocalMutation = false;
-      for (let localAttempt = 0; localAttempt < 2; localAttempt++) {
+      for (let localAttempt = 0; localAttempt < 3; localAttempt++) {
         const current = readWallSyncSnapshot();
         if (current.status !== "known") return failLocal(true, sendStubs.length);
         if (current.meta.localRevision !== initial.meta.localRevision) sawLocalMutation = true;
@@ -212,7 +226,12 @@ export function syncNow(): Promise<SyncResult> {
           localIncarnations: current.meta.incarnations,
           remoteIncarnations: reply.incarnations,
         });
-        const remainingDeleted = current.deleted.filter((id) => !sentSet.has(id));
+        const remainingDeleted = current.deleted.filter((id) => {
+          if (!sentSet.has(id)) return true;
+          const sentInc = sendIncarnations[id] ?? 1;
+          const curInc = current.meta.incarnations[id] ?? 1;
+          return curInc > sentInc;
+        });
         const nextMeta: WallMeta = {
           localRevision: current.meta.localRevision,
           ...(reply.revision !== undefined

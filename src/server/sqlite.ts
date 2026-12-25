@@ -10,6 +10,7 @@ import { mergePeerStub } from "@/customer/studio/wall-merge";
 import { enforceTypographyLocks } from "@/customer/studio/stub/fonts";
 
 export class LockedTypographyError extends Error {}
+export class AccountNotFoundError extends Error {}
 import { EVENT_RETENTION_MS, EVENT_SCHEMA, type StoredEvent, type TicketstubEvent } from "./events";
 import { migrate } from "./migrations";
 import { publicStub } from "./project";
@@ -286,7 +287,8 @@ export class SqliteStorage implements Storage {
   async syncWallCas(accountId: string, stubs: Stub[], deleted: string[], now: number, opts?: WallSyncOptions): Promise<WallSyncOutcome> {
     return this.tx(() => {
       const acc = this.get("SELECT wall_revision FROM accounts WHERE id = ?", accountId);
-      const currentRevision = Number(acc?.wall_revision ?? 0);
+      if (!acc) throw new AccountNotFoundError("Account does not exist.");
+      const currentRevision = Number(acc.wall_revision ?? 0);
       if (opts?.expectedRevision !== undefined && opts.expectedRevision !== currentRevision) {
         return { ok: false, reason: "revision_conflict", current: this.readWall(accountId) };
       }
@@ -369,14 +371,15 @@ export class SqliteStorage implements Storage {
       }
       const tomb = this.db.prepare(
         "INSERT INTO wall_stubs (account_id, stub_id, updated_at, deleted, data, incarnation, revision) VALUES (?, ?, ?, 1, '{}', ?, ?) " +
-          "ON CONFLICT (account_id, stub_id) DO UPDATE SET updated_at = excluded.updated_at, deleted = 1, data = '{}', incarnation = excluded.incarnation, revision = excluded.revision WHERE deleted = 0",
+          "ON CONFLICT (account_id, stub_id) DO UPDATE SET updated_at = excluded.updated_at, deleted = 1, data = '{}', incarnation = excluded.incarnation, revision = excluded.revision " +
+          "WHERE deleted = 0 OR excluded.incarnation > incarnation",
       );
       for (const id of tombstoning) {
         const cur = existing.get(id);
         const incomingDelInc = opts?.incarnations?.[id];
         if (cur && !cur.deleted && incomingDelInc !== undefined && incomingDelInc < cur.incarnation) continue;
         const inc = Math.max(cur?.incarnation ?? 1, incomingDelInc !== undefined ? Math.floor(incomingDelInc) : 1);
-        if (!cur || !cur.deleted) {
+        if (!cur || !cur.deleted || inc > cur.incarnation) {
           tomb.run(accountId, id, now, inc, nextRevision);
           existing.set(id, { updatedAt: now, deleted: true, incarnation: inc, raw: "{}" });
           mutated = true;

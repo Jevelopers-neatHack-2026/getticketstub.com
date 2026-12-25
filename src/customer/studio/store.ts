@@ -57,7 +57,9 @@ export function loadDeleted(): string[] {
 /** True when the ids were written. A false is already reported (without the ids). */
 export function saveDeleted(ids: string[]): boolean {
   try {
-    if (pendingWallMutation()) return false;
+    if (pendingWallMutation() || !Array.isArray(ids) || !ids.every((id) => typeof id === "string" && id.length > 0 && id.length <= 128)) {
+      return false;
+    }
     const rawDeleted = localStorage.getItem(DELETED_KEY);
     const rawMeta = localStorage.getItem(WALL_META_KEY);
     const curMeta = metaFromValue(rawMeta);
@@ -310,9 +312,18 @@ export function writeWall(stubs: Stub[]): boolean {
 
 /** As writeWall, plus how many older pictures had to be released to fit (0 when everything was kept). */
 export function writeWallDetailed(stubs: Stub[]): { ok: boolean; released: number } {
+  let rawWall: string | null;
+  let rawMeta: string | null;
+  try {
+    rawWall = localStorage.getItem(KEY);
+    rawMeta = localStorage.getItem(WALL_META_KEY);
+  } catch (e) {
+    storageFailure("wall", "read", e);
+    return { ok: false, released: 0 };
+  }
   const metaRead = readWallMeta();
   if (readWall().status !== "known" || metaRead.status !== "known" || !readableWall(stubs)) return { ok: false, released: 0 };
-  return writeWallWithMeta(stubs, metaRead.meta);
+  return writeWallWithMeta(stubs, metaRead.meta, { wall: rawWall, meta: rawMeta });
 }
 
 function writeWallWithMeta(
