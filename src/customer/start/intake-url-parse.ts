@@ -1,8 +1,28 @@
+import { parseLumaUrl } from "@/customer/studio/research/luma";
+import { parseEventbriteUrl } from "@/customer/studio/research/eventbrite";
+import { parseDiceUrl } from "@/customer/studio/research/dice";
+import { parseMeetupUrl } from "@/customer/studio/research/meetup";
+import { parsePoshUrl } from "@/customer/studio/research/posh";
+import { parsePartifulUrl } from "@/customer/studio/research/partiful";
+import { parseTicketTailorUrl } from "@/customer/studio/research/tickettailor";
+import { parseHumanitixUrl } from "@/customer/studio/research/humanitix";
+import { parseTitoUrl } from "@/customer/studio/research/tito";
+import { parseBandsintownUrl } from "@/customer/studio/research/bandsintown";
+import { parseSongkickUrl } from "@/customer/studio/research/songkick";
+import { parseFeverUrl } from "@/customer/studio/research/fever";
+import { parseTicketLeapUrl } from "@/customer/studio/research/ticketleap";
+import { parseLeapUrl } from "@/customer/studio/research/leap";
+import { parseFatsomaUrl } from "@/customer/studio/research/fatsoma";
+import { parseWeezeventUrl } from "@/customer/studio/research/weezevent";
 import { parseDistrictUrl } from "@/customer/studio/research/district";
 import { parseFientaUrl } from "@/customer/studio/research/fienta";
 import { parsePuntoticketUrl } from "@/customer/studio/research/puntoticket";
 import { parseTicketbudUrl } from "@/customer/studio/research/ticketbud";
 import { parseEventbeeUrl } from "@/customer/studio/research/eventbee";
+import { parseMoshtixUrl } from "@/customer/studio/research/moshtix";
+import { parseNolWorldUrl } from "@/customer/studio/research/nolworld";
+import { parseEplusUrl } from "@/customer/studio/research/eplus";
+import { parseThaiTicketMajorUrl } from "@/customer/studio/research/thaiticketmajor";
 
 // Client-safe URL intake parsing, validation and normalization equivalent to src/server/intake-url.ts.
 // Must contain no server-only or Node built-in imports so browser intake screens can validate before dispatch.
@@ -184,6 +204,38 @@ export function parseIntakeUrlClient(input: string): UrlCheck {
 
 /** Canonical deduplication key: platform canonical URL when known, else normalized scheme/host/port/path/query. */
 export function normalizeIntakeUrlKey(url: URL): string {
+  const luma = parseLumaUrl(url);
+  if (luma?.kind === "event") return luma.url;
+  const eb = parseEventbriteUrl(url);
+  if (eb?.kind === "event") return eb.url;
+  const dice = parseDiceUrl(url);
+  if (dice?.kind === "event" && !dice.shortLink) return dice.url;
+  const meetup = parseMeetupUrl(url);
+  if (meetup?.kind === "event") return meetup.url;
+  const posh = parsePoshUrl(url);
+  if (posh?.kind === "event") return posh.url;
+  const partiful = parsePartifulUrl(url);
+  if (partiful?.kind === "event") return partiful.url;
+  const tt = parseTicketTailorUrl(url);
+  if (tt?.kind === "event") return tt.url;
+  const hum = parseHumanitixUrl(url);
+  if (hum?.kind === "event") return hum.url;
+  const tito = parseTitoUrl(url);
+  if (tito?.kind === "event") return tito.url;
+  const bandsintown = parseBandsintownUrl(url);
+  if (bandsintown?.kind === "event") return bandsintown.canonicalUrl;
+  const songkick = parseSongkickUrl(url);
+  if (songkick?.kind === "event") return songkick.canonicalUrl;
+  const fever = parseFeverUrl(url);
+  if (fever?.kind === "event") return fever.url;
+  const ticketLeap = parseTicketLeapUrl(url);
+  if (ticketLeap?.kind === "event") return ticketLeap.url;
+  const leap = parseLeapUrl(url);
+  if (leap?.kind === "event") return leap.url;
+  const fatsoma = parseFatsomaUrl(url);
+  if (fatsoma?.kind === "event") return fatsoma.canonicalUrl;
+  const weezevent = parseWeezeventUrl(url);
+  if (weezevent?.kind === "event") return weezevent.canonicalUrl;
   const district = parseDistrictUrl(url);
   if (district?.kind === "event") return district.url;
   const fienta = parseFientaUrl(url);
@@ -194,6 +246,14 @@ export function normalizeIntakeUrlKey(url: URL): string {
   if (ticketbud?.kind === "event") return ticketbud.url;
   const eventbee = parseEventbeeUrl(url);
   if (eventbee?.kind === "event") return eventbee.canonicalUrl;
+  const moshtix = parseMoshtixUrl(url);
+  if (moshtix?.kind === "event") return moshtix.url;
+  const nolworld = parseNolWorldUrl(url);
+  if (nolworld?.kind === "event") return nolworld.canonicalUrl;
+  const eplus = parseEplusUrl(url);
+  if (eplus?.kind === "event") return eplus.url;
+  const ttm = parseThaiTicketMajorUrl(url);
+  if (ttm?.kind === "event") return ttm.url;
 
   const u = new URL(url.href);
   u.hash = "";

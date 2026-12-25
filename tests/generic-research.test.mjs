@@ -185,6 +185,10 @@ for (const [file, url, expected] of [
   ["../puntoticket/santander-arena.synthetic.html", "https://www.puntoticket.com/the-gathering-2026", { title: "The Gathering en Santander Arena", dateISO: "2026-10-17", venue: "Santander Arena", city: "Santiago" }],
   ["../ticketbud/milwaukee-krampusnacht.synthetic.html", "https://milwaukeekrampusnacht.ticketbud.com/milwaukee-krampusnacht-2026", { title: "Milwaukee Krampusnacht 2026", dateISO: "2026-12-05", venue: "Brewery District", city: "Milwaukee" }],
   ["../eventbee/blood-bite.html", "https://www.eventbee.com/v/blood-bite-a-vampire-masquerade/event?eid=279423392", { title: "Blood & Bite: A Vampire Masquerade", dateISO: "2026-10-17", venue: "The Mothership", city: "Troy" }],
+  ["../moshtix/au-folk-awards.html", "https://www.moshtix.com.au/v2/event/australian-folk-music-awards-2026/196961", { title: "AUSTRALIAN FOLK MUSIC AWARDS 2026", dateISO: "2026-10-21", venue: "Brunswick Ballroom", city: "Melbourne" }],
+  ["../nolworld/plave-incheon.html", "https://world.nol.com/en/ticket/places/26000643/products/26008189", { title: "2026 PLAVE World Tour [KEEP IT MANIC] in Incheon", dateISO: "2026-09-12", venue: "Incheon Munhak Main Stadium", city: "Incheon" }],
+  ["../eplus/four-performances.synthetic.html", "https://eplus.jp/sf/detail/0228060001", { title: "米村でんじろう でんじろう先生のドキドキわくわくサイエンスショーPart2", dateISO: "2026-10-25", venue: "ザ･ヒロサワ･シティ会館 大ホール", city: "筑西市" }],
+  ["../thaiticketmajor/bigbang-bangkok.synthetic.html", "https://www.thaiticketmajor.com/concert/bigbang-2026-2027-world-tour-xx-cosmos-in-bangkok.html", { title: "BIGBANG 2026-2027 WORLD TOUR < XX : COSMOS > IN BANGKOK", dateISO: "2026-11-07", venue: "ราชมังคลากีฬาสถาน", city: "Bangkok" }],
 ]) test(`platform regression fixture ${file} parses offline`, async () => {
   setTransport(async () => new Response(fixture(file)));
   const res = await POST(request(url));
