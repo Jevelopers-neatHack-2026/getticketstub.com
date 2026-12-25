@@ -4,6 +4,9 @@ import { parseDiceUrl } from "@/customer/studio/research/dice";
 import { parseMeetupUrl } from "@/customer/studio/research/meetup";
 import { parsePoshUrl } from "@/customer/studio/research/posh";
 import { parsePartifulUrl } from "@/customer/studio/research/partiful";
+import { parseTicketTailorUrl } from "@/customer/studio/research/tickettailor";
+import { parseHumanitixUrl } from "@/customer/studio/research/humanitix";
+import { parseTitoUrl } from "@/customer/studio/research/tito";
 
 // Client-safe URL intake parsing, validation and normalization equivalent to src/server/intake-url.ts.
 // Must contain no server-only or Node built-in imports so browser intake screens can validate before dispatch.
@@ -197,6 +200,12 @@ export function normalizeIntakeUrlKey(url: URL): string {
   if (posh?.kind === "event") return posh.url;
   const partiful = parsePartifulUrl(url);
   if (partiful?.kind === "event") return partiful.url;
+  const tt = parseTicketTailorUrl(url);
+  if (tt?.kind === "event") return tt.url;
+  const hum = parseHumanitixUrl(url);
+  if (hum?.kind === "event") return hum.url;
+  const tito = parseTitoUrl(url);
+  if (tito?.kind === "event") return tito.url;
 
   const u = new URL(url.href);
   u.hash = "";

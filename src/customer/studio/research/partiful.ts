@@ -1,83 +1,10 @@
 import type { EventData } from "../types";
 import { analyzeJsonLdEvents } from "./jsonLd";
 import { cleanStr, extractMetaTag, extractTitleTag, mapSchemaOrgEvent, type Json } from "./adapters/schemaOrg";
-import { isValidTimeZone } from "./dates";
+import { resolveEventTimeZone } from "./adapters/timezones";
 
 const PARTIFUL_HOSTS = new Set(["partiful.com", "www.partiful.com"]);
 const EVENT_PATH_RE = /^\/e\/([A-Za-z0-9_-]{4,64})\/?$/;
-
-const US_REGION_TZ: Record<string, string> = {
-  CA: "America/Los_Angeles",
-  CALIFORNIA: "America/Los_Angeles",
-  OR: "America/Los_Angeles",
-  OREGON: "America/Los_Angeles",
-  WA: "America/Los_Angeles",
-  WASHINGTON: "America/Los_Angeles",
-  NV: "America/Los_Angeles",
-  NEVADA: "America/Los_Angeles",
-  CO: "America/Denver",
-  COLORADO: "America/Denver",
-  AZ: "America/Phoenix",
-  ARIZONA: "America/Phoenix",
-  UT: "America/Denver",
-  NM: "America/Denver",
-  IL: "America/Chicago",
-  ILLINOIS: "America/Chicago",
-  TX: "America/Chicago",
-  TEXAS: "America/Chicago",
-  MN: "America/Chicago",
-  WI: "America/Chicago",
-  LA: "America/Chicago",
-  TN: "America/Chicago",
-  MO: "America/Chicago",
-  NY: "America/New_York",
-  "NEW YORK": "America/New_York",
-  MA: "America/New_York",
-  MASSACHUSETTS: "America/New_York",
-  PA: "America/New_York",
-  NJ: "America/New_York",
-  CT: "America/New_York",
-  DC: "America/New_York",
-  FL: "America/New_York",
-  FLORIDA: "America/New_York",
-  GA: "America/New_York",
-  VA: "America/New_York",
-  NC: "America/New_York",
-  MD: "America/New_York",
-  OH: "America/New_York",
-  MI: "America/New_York",
-  HI: "Pacific/Honolulu",
-  AK: "America/Anchorage",
-};
-
-const CITY_OR_COUNTRY_TZ: Record<string, string> = {
-  "LOS ANGELES": "America/Los_Angeles",
-  "SAN FRANCISCO": "America/Los_Angeles",
-  SEATTLE: "America/Los_Angeles",
-  "NEW YORK": "America/New_York",
-  BROOKLYN: "America/New_York",
-  CHICAGO: "America/Chicago",
-  AUSTIN: "America/Chicago",
-  DENVER: "America/Denver",
-  TORONTO: "America/Toronto",
-  VANCOUVER: "America/Vancouver",
-  LONDON: "Europe/London",
-  GB: "Europe/London",
-  UK: "Europe/London",
-  BERLIN: "Europe/Berlin",
-  DE: "Europe/Berlin",
-  PARIS: "Europe/Paris",
-  FR: "Europe/Paris",
-  SYDNEY: "Australia/Sydney",
-  AU: "Australia/Sydney",
-  RIO: "America/Sao_Paulo",
-  "RIO DE JANEIRO": "America/Sao_Paulo",
-  BR: "America/Sao_Paulo",
-  SEOUL: "Asia/Seoul",
-  KR: "Asia/Seoul",
-  TOKYO: "Asia/Tokyo",
-  JP: "Asia/Tokyo",
-};
 
 export interface PartifulEventLink {
   kind: "event";
@@ -126,28 +53,17 @@ export function parsePartifulUrl(input: string | URL): PartifulUrlMatch | undefi
 }
 
 function resolvePartifulTimeZone(node: Json): string | undefined {
-  const direct = cleanStr(node.timeZone);
-  if (direct && isValidTimeZone(direct)) return direct;
-
   const loc = Array.isArray(node.location) ? node.location[0] : node.location;
   const addr = loc && typeof loc === "object" ? (loc as Json).address : undefined;
   const addrObj = addr && typeof addr === "object" ? (addr as Json) : undefined;
-  if (!addrObj) return undefined;
-
-  const region = cleanStr(addrObj.addressRegion)?.toUpperCase();
-  const city = cleanStr(addrObj.addressLocality)?.toUpperCase();
-  const country = cleanStr(
-    typeof addrObj.addressCountry === "object" && addrObj.addressCountry
-      ? (addrObj.addressCountry as Json).name
-      : addrObj.addressCountry,
-  )?.toUpperCase();
-
-  if (region && (!country || country === "US" || country === "USA" || country === "UNITED STATES")) {
-    if (US_REGION_TZ[region]) return US_REGION_TZ[region];
-  }
-  if (city && CITY_OR_COUNTRY_TZ[city]) return CITY_OR_COUNTRY_TZ[city];
-  if (country && CITY_OR_COUNTRY_TZ[country]) return CITY_OR_COUNTRY_TZ[country];
-  return undefined;
+  return resolveEventTimeZone({
+    explicit: cleanStr(node.timeZone),
+    region: addrObj ? cleanStr(addrObj.addressRegion) : undefined,
+    city: addrObj ? cleanStr(addrObj.addressLocality) : undefined,
+    country: addrObj
+      ? cleanStr(typeof addrObj.addressCountry === "object" && addrObj.addressCountry ? (addrObj.addressCountry as Json).name : addrObj.addressCountry)
+      : undefined,
+  });
 }
 
 export type PartifulExtractResult =
