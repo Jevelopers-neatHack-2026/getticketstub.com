@@ -323,6 +323,11 @@ export const PROVIDERS: readonly RestrictedProviderSpec[] = [
   { id: "oztix", label: "Oztix", hosts: ["oztix.com.au", "www.oztix.com.au", "tickets.oztix.com.au"], subdomains: false, attributionOnly: true },
   { id: "ticketco", label: "TicketCo", hosts: ["ticketco.events"], subdomains: true, attributionOnly: true },
   { id: "ticketpass", label: "Ticketpass", hosts: ["ticketpass.org", "www.ticketpass.org"], subdomains: false, attributionOnly: true },
+  { id: "sistic", label: "SISTIC", hosts: ["sistic.com.sg", "www.sistic.com.sg"], subdomains: false, attributionOnly: true },
+  { id: "sympla", label: "Sympla", hosts: ["sympla.com.br", "www.sympla.com.br", "bileto.sympla.com.br"], subdomains: false, attributionOnly: true },
+  { id: "showpass", label: "Showpass", hosts: ["showpass.com", "www.showpass.com"], subdomains: false, attributionOnly: true },
+  { id: "ticketpia", label: "Ticket Pia", hosts: ["t.pia.jp"], subdomains: false, attributionOnly: true },
+  { id: "ticketmelon", label: "Ticketmelon", hosts: ["ticketmelon.com", "www.ticketmelon.com"], subdomains: false, attributionOnly: true },
 ];
 
 export type { ProviderId };
@@ -389,6 +394,12 @@ export function manualFallback(url: URL, suggestedTitle?: string): ManualFallbac
   if (provider === "etix" && clean.pathname === "/ticket/online/performanceSearch.jsp") {
     const pid = url.searchParams.get("performance_id");
     if (pid && /^\d+$/.test(pid)) clean.search = `?performance_id=${pid}`;
+  }
+  if (provider === "ticketpia") {
+    const bundleCd = url.searchParams.get("eventBundleCd")?.trim();
+    if (bundleCd && /^[A-Za-z0-9_-]{3,32}$/.test(bundleCd)) {
+      clean.search = `?eventBundleCd=${encodeURIComponent(bundleCd)}`;
+    }
   }
   if (provider === "see_tickets") {
     const lowerHost = clean.hostname.toLowerCase();

@@ -789,8 +789,8 @@ export const POST = route(observeRoute("research", async (req: Request) => {
     const { event } = ex;
     annotate({ dependency: "page" });
 
-    if (!event.dateISO) {
-      event.facts.push({ id: "date", label: "Date: pending", value: "pending", source: "event page", sourceUrl: url.toString(), confidence: 0.2, provenance: "pending" });
+    if (!event.dateISO && !event.facts.some((f) => f.id === "date")) {
+      event.facts.push({ id: "date", label: "Date: pending", value: "pending", source: adapter?.sourceName ?? "event page", sourceUrl: url.toString(), confidence: 0.2, provenance: "pending" });
     }
     const isOnlineOnly = event.facts.some((f) => f.id === "attendance" && f.value === "Online");
     const tasks: Promise<unknown>[] = [];

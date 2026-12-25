@@ -3,6 +3,11 @@ import { parsePeatixUrl } from "@/customer/studio/research/peatix";
 import { parseOztixUrl } from "@/customer/studio/research/oztix";
 import { parseTicketCoUrl } from "@/customer/studio/research/ticketco";
 import { parseTicketpassUrl } from "@/customer/studio/research/ticketpass";
+import { parseSisticUrl } from "@/customer/studio/research/sistic";
+import { parseSymplaUrl } from "@/customer/studio/research/sympla";
+import { parseShowpassUrl } from "@/customer/studio/research/showpass";
+import { parseTicketPiaUrl } from "@/customer/studio/research/ticketpia";
+import { parseTicketmelonUrl } from "@/customer/studio/research/ticketmelon";
 
 // Client-safe URL intake parsing, validation and normalization equivalent to src/server/intake-url.ts.
 // Must contain no server-only or Node built-in imports so browser intake screens can validate before dispatch.
@@ -192,6 +197,16 @@ export function normalizeIntakeUrlKey(url: URL): string {
   if (ticketco?.kind === "event") return ticketco.url;
   const ticketpass = parseTicketpassUrl(url);
   if (ticketpass?.kind === "event") return ticketpass.url;
+  const sistic = parseSisticUrl(url);
+  if (sistic?.kind === "event") return sistic.url;
+  const sympla = parseSymplaUrl(url);
+  if (sympla?.kind === "event") return sympla.url;
+  const showpass = parseShowpassUrl(url);
+  if (showpass?.kind === "event") return showpass.url;
+  const ticketpia = parseTicketPiaUrl(url);
+  if (ticketpia?.kind === "event") return ticketpia.canonicalUrl;
+  const ticketmelon = parseTicketmelonUrl(url);
+  if (ticketmelon?.kind === "event") return ticketmelon.url;
 
   const u = new URL(url.href);
   u.hash = "";

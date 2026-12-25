@@ -263,3 +263,21 @@ test("demo mode returns demo_only with zero page fetches", async () => {
   assert.equal((await res.json()).error.code, "demo_only");
   assert.equal(pageCalls.length, 0);
 });
+
+test("Cloudflare 403 challenge attributes manual fallback to showpass without retrying", async () => {
+  setTransport(async (url) => {
+    pageCalls.push(url.href);
+    return new Response("<html><title>Just a moment...</title></html>", {
+      status: 403,
+      headers: { "cf-mitigated": "challenge" },
+    });
+  });
+
+  const res = await POST(request("https://www.showpass.com/calgary-tattoo-2026/?utm_source=private"));
+  assert.equal(res.status, 422);
+  const body = await res.json();
+  assert.equal(body.error.code, "access_restricted");
+  assert.equal(body.fallback.provider, "showpass");
+  assert.equal(body.fallback.url, "https://www.showpass.com/calgary-tattoo-2026/");
+  assert.equal(pageCalls.length, 1);
+});

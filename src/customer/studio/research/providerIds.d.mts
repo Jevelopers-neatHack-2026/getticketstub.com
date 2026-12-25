@@ -15,6 +15,11 @@ export declare const RESTRICTED_PROVIDER_IDS: readonly [
   "oztix",
   "ticketco",
   "ticketpass",
+  "sistic",
+  "sympla",
+  "showpass",
+  "ticketpia",
+  "ticketmelon",
 ];
 
 export type RestrictedProviderId = (typeof RESTRICTED_PROVIDER_IDS)[number];

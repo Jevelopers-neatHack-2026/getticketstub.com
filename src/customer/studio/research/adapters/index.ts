@@ -37,6 +37,10 @@ import { parsePeatixUrl, peatixEvent, PEATIX_BLOCKED_MESSAGE } from "../peatix";
 import { oztixEvent, parseOztixUrl } from "../oztix";
 import { parseTicketCoUrl, ticketcoEvent } from "../ticketco";
 import { parseTicketpassUrl, ticketpassEvent } from "../ticketpass";
+import { parseSisticUrl, sisticEvent } from "../sistic";
+import { parseSymplaUrl, symplaEvent } from "../sympla";
+import { parseTicketPiaUrl, ticketpiaEvent } from "../ticketpia";
+import { parseTicketmelonUrl, ticketmelonEvent } from "../ticketmelon";
 
 export type AdapterExtractResult =
   | { kind: "ok"; event: EventData; dateConfidence?: number }
@@ -1086,6 +1090,110 @@ const ticketpassAdapter: ResearchAdapter = {
   },
 };
 
+const sisticAdapter: ResearchAdapter = {
+  id: "sistic",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseSisticUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind === "not_event") return parsed;
+    return {
+      kind: "event",
+      adapter: {
+        id: "sistic",
+        url: parsed.url,
+        sourceName: "SISTIC",
+        destinationAllowed: (destination) => {
+          const next = parseSisticUrl(destination);
+          return next?.kind === "event" && next.code.toLowerCase() === parsed.code.toLowerCase();
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseSisticUrl(destination);
+          return next?.kind === "not_event" ? next.message : undefined;
+        },
+        extract: (html) => sisticEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const symplaAdapter: ResearchAdapter = {
+  id: "sympla",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseSymplaUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind === "not_event") return parsed;
+    return {
+      kind: "event",
+      adapter: {
+        id: "sympla",
+        url: parsed.url,
+        sourceName: "Sympla",
+        destinationAllowed: (destination) => {
+          const next = parseSymplaUrl(destination);
+          return next?.kind === "event" && next.id === parsed.id;
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseSymplaUrl(destination);
+          return next?.kind === "not_event" ? next.message : undefined;
+        },
+        extract: (html) => symplaEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const ticketpiaAdapter: ResearchAdapter = {
+  id: "ticketpia",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseTicketPiaUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind === "not_event") return parsed;
+    return {
+      kind: "event",
+      adapter: {
+        id: "ticketpia",
+        url: parsed.url,
+        sourceName: "Ticket Pia",
+        destinationAllowed: (destination) => {
+          const next = parseTicketPiaUrl(destination);
+          return next?.kind === "event" && next.code.toLowerCase() === parsed.code.toLowerCase();
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseTicketPiaUrl(destination);
+          return next?.kind === "not_event" ? next.message : undefined;
+        },
+        extract: (html) => ticketpiaEvent(html, parsed),
+      },
+    };
+  },
+};
+
+const ticketmelonAdapter: ResearchAdapter = {
+  id: "ticketmelon",
+  match(url: URL): AdapterMatch | undefined {
+    const parsed = parseTicketmelonUrl(url);
+    if (!parsed) return undefined;
+    if (parsed.kind === "not_event") return parsed;
+    return {
+      kind: "event",
+      adapter: {
+        id: "ticketmelon",
+        url: parsed.url,
+        sourceName: "Ticketmelon",
+        destinationAllowed: (destination) => {
+          const next = parseTicketmelonUrl(destination);
+          return next?.kind === "event";
+        },
+        redirectNotEventMessage: (destination) => {
+          const next = parseTicketmelonUrl(destination);
+          return next?.kind === "not_event" ? next.message : undefined;
+        },
+        extract: (html) => ticketmelonEvent(html, parsed),
+      },
+    };
+  },
+};
+
 export const RESEARCH_ADAPTERS: readonly ResearchAdapter[] = [
   ticketinoAdapter,
   showpassAdapter,
@@ -1124,6 +1232,10 @@ export const RESEARCH_ADAPTERS: readonly ResearchAdapter[] = [
   oztixAdapter,
   ticketcoAdapter,
   ticketpassAdapter,
+  sisticAdapter,
+  symplaAdapter,
+  ticketpiaAdapter,
+  ticketmelonAdapter,
 ];
 
 /** Match the first dedicated platform adapter for a public URL, if any. */
