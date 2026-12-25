@@ -8,6 +8,7 @@ import { useGenerationOp } from "../generation/useGeneration";
 import { captureFocusHandoff, type FocusHandoff } from "../generation/focus-handoff";
 import { photoProducer, remixProducer } from "../generation/producers";
 import { play } from "@/customer/studio/feedback";
+import { blockerMessage, requiredBlockers } from "../facts/corrections";
 import { listVersions, restoreVersion, sameArt, versionHash } from "../versions/versions";
 import { vibeOf } from "@/customer/flows/events";
 import styles from "./overlays.module.css";
@@ -21,6 +22,7 @@ interface PanelProps {
   generation: GenerationController;
   /** Opens the agent for a free-text description. */
   onDescribe: () => void;
+  onReviewFacts?: () => void;
   onDone?: () => void;
 }
 
@@ -48,7 +50,7 @@ function chipNames(versions: DesignVersion[]): string[] {
 }
 
 /** Vibe tags, a photo option and one action. Free text lives behind "Describe it instead". */
-export function RemixPanel({ stub, onChange, generation, onDescribe, onDone }: PanelProps) {
+export function RemixPanel({ stub, onChange, generation, onDescribe, onReviewFacts, onDone }: PanelProps) {
   const [vibe, setVibe] = useState<string | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
@@ -58,6 +60,9 @@ export function RemixPanel({ stub, onChange, generation, onDescribe, onDone }: P
   const names = chipNames(earlier);
   const op = useGenerationOp(generation, stub.id);
   const busy = op?.phase === "pending";
+  const blockers = requiredBlockers(stub);
+  const blockedNote = blockerMessage(blockers);
+  const blockedByFacts = blockers.length > 0;
   useLayoutEffect(() => {
     const intent = focusHandoff.current;
     focusHandoff.current = null;
@@ -73,6 +78,7 @@ export function RemixPanel({ stub, onChange, generation, onDescribe, onDone }: P
   }, [op, onDone]);
 
   const dispatch = (req: Parameters<GenerationController["start"]>[0]) => {
+    if (requiredBlockers(stub).length > 0) return;
     play("remix");
     focusHandoff.current?.cancel();
     const active = panelRef.current?.ownerDocument.activeElement;
@@ -103,11 +109,11 @@ export function RemixPanel({ stub, onChange, generation, onDescribe, onDone }: P
       <span className="desk-label">Pick a look</span>
       <Tags label="Vibe">
         {VIBES.map((v) => (
-          <Tag key={v} pressed={vibe === v} disabled={busy} onClick={() => setVibe(vibe === v ? null : v)}>
+          <Tag key={v} pressed={vibe === v} disabled={busy || blockedByFacts} onClick={() => setVibe(vibe === v ? null : v)}>
             {v}
           </Tag>
         ))}
-        <Tag disabled={busy} onClick={() => fileRef.current?.click()}>
+        <Tag disabled={busy || blockedByFacts} onClick={() => fileRef.current?.click()}>
           From my photo
         </Tag>
       </Tags>
@@ -118,11 +124,21 @@ export function RemixPanel({ stub, onChange, generation, onDescribe, onDone }: P
         aria-label="Choose a photo for the art"
         type="file"
         accept="image/*"
-        disabled={busy}
+        disabled={busy || blockedByFacts}
         onChange={(e) => onPhoto(e.target.files?.[0])}
       />
-      <TearLink onClick={onDescribe}>Describe it instead</TearLink>
-      <PaperButton block onClick={run} disabled={busy}>
+      <TearLink onClick={onDescribe} disabled={blockedByFacts}>Describe it instead</TearLink>
+      {blockedNote ? (
+        <p role="status" className={styles.muted}>
+          {blockedNote}{" "}
+          {onReviewFacts ? (
+            <TearLink type="button" onClick={onReviewFacts}>
+              Open Facts
+            </TearLink>
+          ) : null}
+        </p>
+      ) : null}
+      <PaperButton block onClick={run} disabled={busy || blockedByFacts}>
         {busy ? "Remixing…" : "Remix the art"}
       </PaperButton>
       <p ref={statusRef} tabIndex={-1} className={styles.muted}>

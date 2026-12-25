@@ -13,6 +13,7 @@ import { StubView } from "../stub/StubView";
 import { FIELD_LABELS, resolveFieldTypography } from "../stub/fonts";
 import { stubSizeLabel } from "../stub/sizes";
 import { useFactFit, useTypographyFit } from "../facts/fitProof";
+import { blockerMessage, requiredBlockers } from "../facts/corrections";
 import { TYPOGRAPHY_FIELDS, currentVersion, type Stub } from "../types";
 import { versionHash } from "../versions/versions";
 import { changesSince, compositionParts, printedLines, printedRowKeys, valueWords, type ChangeSource, type Composition } from "./printed";
@@ -40,7 +41,10 @@ function Review({ stub, onClose, onApproved }: Omit<Props, "open">) {
   const typoFit = useTypographyFit(stub);
   const factFitBlocked = !factFit || factFit.some((f) => f.state === "blocked");
   const typoFitBlocked = !typoFit || typoFit.approvalBlocked;
-  const approvalBlocked = factFitBlocked || typoFitBlocked;
+  const factBlockers = requiredBlockers(stub);
+  const blockerNote = blockerMessage(factBlockers);
+  const factBlockerActive = factBlockers.length > 0;
+  const approvalBlocked = factFitBlocked || typoFitBlocked || factBlockerActive;
   const [history, setHistory] = useState<ApprovalInfo[] | "loading" | "failed">("loading");
   const [said, setSaid] = useState("");
   const [busy, setBusy] = useState(false);
@@ -202,6 +206,7 @@ function Review({ stub, onClose, onApproved }: Omit<Props, "open">) {
         {said}
       </p>
       <div className={styles.actions}>
+        {blockerNote && <p role="status">{blockerNote}</p>}
         {factFitBlocked && <p role="status">Check Facts before approving: selected facts must fit completely on the local proof.</p>}
         {typoFit?.recordedFallbacks.map((fb) => (
           <p key={`${fb.field}-${fb.fallbackId}`} role="status">

@@ -278,3 +278,29 @@ export function unresolvedHistory(stub: Stub): boolean {
 }
 
 export const questionKey = (q: Question): string => q.clientEntityKey ?? q.factId;
+
+function isUnresolvedBlocker(stub: Stub, q: Question): boolean {
+  if (!q.required) return false;
+  if (q.factId === "title") return !stub.event.title.trim();
+  if (q.factId === "date") {
+    if (!stub.event.dateISO || !isIsoDate(stub.event.dateISO)) return true;
+    return stub.event.facts.some((f) => f.id === "date" && !activeCorrection(stub, factKey(f)) && isMissingValue(f));
+  }
+  if (q.factId === "venue") {
+    if (!stub.event.venue?.trim()) return true;
+    return stub.event.facts.some((f) => f.id === "venue" && !activeCorrection(stub, factKey(f)) && isMissingValue(f));
+  }
+  return false;
+}
+
+/** Required blockers (missing/unresolved title, date, or venue) that must be settled before creative remix or print. */
+export function requiredBlockers(stub: Stub): Question[] {
+  return openQuestions(stub).filter((q) => isUnresolvedBlocker(stub, q));
+}
+
+export function blockerMessage(blockers: readonly Question[]): string | null {
+  if (!blockers.length) return null;
+  const labels = [...new Set(blockers.map((b) => b.label))];
+  const list = labels.length === 1 ? labels[0] : `${labels.slice(0, -1).join(", ")} and ${labels[labels.length - 1]}`;
+  return `Confirm the ${list} in Facts before remixing art or printing. Optional unknown facts can stay as-is.`;
+}

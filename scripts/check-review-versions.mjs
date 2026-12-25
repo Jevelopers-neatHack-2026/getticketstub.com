@@ -294,4 +294,35 @@ check("the selected version is named for approval, and a restore changes which o
   assert.equal(ver.selectedSummary(r).hash, ver.versionHash(s.versions.find((v) => v.id === v1)));
 });
 
+// ---------- GT-05: required date/venue blockers ----------
+check("unresolved required venue (neatHack) blocks remix/print, while optional pending facts do not", () => {
+  const s = newStub(clone(NEATHACK), "hack-gate");
+  assert.deepEqual(fx.requiredBlockers(s).map((b) => b.factId), ["venue"]);
+  assert.match(fx.blockerMessage(fx.requiredBlockers(s)) ?? "", /venue/i);
+  const resolved = fx.applyCorrection(s, { factId: "venue", value: "Online", now: T0 });
+  assert.deepEqual(fx.requiredBlockers(resolved), []);
+  assert.equal(fx.blockerMessage(fx.requiredBlockers(resolved)), null);
+});
+
+check("missing/unresolved required date blocks remix/print until a valid calendar date is set", () => {
+  const base = newStub(clone(NEATHACK), "date-gate");
+  const missingBoth = {
+    ...base,
+    event: {
+      ...base.event,
+      dateISO: undefined,
+      facts: [{ id: "date", label: "Date: pending", value: "pending", source: "page", confidence: 0.3, alternatives: ["2026-10-10", "2026-10-11"], provenance: "pending" }],
+    },
+  };
+  assert.deepEqual(fx.requiredBlockers(missingBoth).map((b) => b.factId), ["date", "venue"]);
+  assert.match(fx.blockerMessage(fx.requiredBlockers(missingBoth)) ?? "", /date and venue/i);
+  const invalid = fx.applyCorrection(missingBoth, { factId: "date", value: "2026-02-31", now: T0 });
+  assert.deepEqual(fx.requiredBlockers(invalid).map((b) => b.factId), ["date", "venue"]);
+  const withDate = fx.applyCorrection(missingBoth, { factId: "date", value: "2026-10-10", now: T0 });
+  assert.deepEqual(fx.requiredBlockers(withDate).map((b) => b.factId), ["venue"]);
+  const clear = fx.applyCorrection(withDate, { factId: "venue", value: "Civic Hall", now: T1 });
+  assert.deepEqual(fx.requiredBlockers(clear), []);
+  assert.deepEqual(fx.requiredBlockers(fx.undoCorrection(clear, "venue", T2)).map((b) => b.factId), ["venue"]);
+});
+
 console.log(`\n${passed} checks passed${process.exitCode ? ", some failed" : ""}.`);

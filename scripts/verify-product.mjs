@@ -1,6 +1,6 @@
 // One entry point for the product checks, with evidence.
 //   npm run verify:product -- --suite <foundation|access|approval|order-auth|finance-context|research|creative|review|capabilities|messages|a11y|pay-signin|agent|download|facts|generation|generation-entrypoints|generation-account-delete|production|degraded|mail-off|backup-drill> --mode fixture --evidence-dir <dir>
-// (`accessibility` is an alias of `a11y`: GT-11 names the suite that way.)
+// (`accessibility` is an alias of `a11y`: GT-11 names the suite that way; `research-review` is an alias of `review` for GT-05.)
 // (`observability` runs the GT-09 observability suite: `access`, `messages`, and `scripts/check-observability.mjs`.)
 // `all` runs every declared leaf suite serially and retains each fresh result.
 // It does not replace the correlated integration journey or verify:release.
@@ -121,6 +121,7 @@ function fail(msg) {
 const args = parseArgs(process.argv.slice(2));
 if (!args.suite) fail("--suite is required");
 if (args.suite === "accessibility") args.suite = "a11y";
+if (args.suite === "research-review") args.suite = "review";
 const suite = args.suite === "integration" ? INTEGRATION : args.suite === "observability" ? OBSERVABILITY : Object.hasOwn(SUITES, args.suite) ? SUITES[args.suite] : null;
 if (!suite && args.suite !== "all") fail(`unknown suite "${args.suite}"`);
 if (args.mode !== "fixture") fail(`unsupported --mode "${args.mode ?? ""}": only "fixture" runs without live services`);

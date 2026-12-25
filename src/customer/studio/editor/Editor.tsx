@@ -712,7 +712,7 @@ function EditorLoaded({ id }: { id: string }) {
     <>
       <ChipPopover stub={stub} factId={chipFact} onChange={update} onToggleFact={toggleFact} onClose={() => setChipFact(null)} />
       <StyleGrid open={sheet === "styles"} onClose={() => setSheet(null)} stub={stub} onPick={(ed) => dealTo(ed, "grid")} />
-      <RemixSheet open={sheet === "remix"} onClose={() => setSheet(null)} stub={stub} onChange={update} onDescribe={() => ask()} generation={generation} />
+      <RemixSheet open={sheet === "remix"} onClose={() => setSheet(null)} stub={stub} onChange={update} onDescribe={() => ask()} onReviewFacts={() => openSheet("facts")} generation={generation} />
       <PaperSheet title="Ask the agent" open={sheet === "agent"} onClose={() => setSheet(null)}>
         <div className={styles.agentSheet}>
           <AgentChat
@@ -929,7 +929,7 @@ function EditorLoaded({ id }: { id: string }) {
                   <Inspector stub={stub} selected={selected} onChange={update} onToggleFact={toggleFact} onDeselect={() => setSelected(null)} onRemix={() => openSheet("remix")} />
                 </div>
                 <div className={styles.inspectorTray}>
-                  <Tray stub={stub} onChange={update} onTear={onTear} compact />
+                  <Tray stub={stub} onChange={update} onTear={onTear} compact onReviewFacts={() => openSheet("facts")} />
                 </div>
               </div>
             </aside>
