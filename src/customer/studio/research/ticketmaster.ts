@@ -73,8 +73,15 @@ export interface DiscoveryEvent {
 
 // ---------- URL parsing ----------
 
+export type TicketmasterFamilyPlatform = "ticketmaster" | "universe" | "frontgate";
+
 export interface TicketmasterUrl {
   host: string;
+  platform?: TicketmasterFamilyPlatform;
+  /** Discovery v2 `source` parameter when scoped to a subsidiary platform (`universe` | `frontgate`). */
+  discoverySource?: "universe" | "frontgate";
+  /** Attribution label in `Fact.source` ("Ticketmaster" | "Universe via Ticketmaster" | "FrontGate via Ticketmaster"). */
+  factSource?: string;
   /** Discovery-style or legacy id taken from /event/<id> (either order). */
   id?: string;
   /** Human words from the slug, used for a keyword search when no id exists. */
@@ -85,9 +92,53 @@ export interface TicketmasterUrl {
 }
 
 const HOST_RE = /(^|\.)(ticketmaster|livenation)\.[a-z]{2,}(\.[a-z]{2})?$/i;
+const FGT_SERVICE_SUBDOMAINS = new Set(["www", "support", "manage", "admin", "api", "assets", "static", "cart", "checkout", "queue"]);
+const TRACKING_PARAMS = new Set(["fbclid", "gclid", "mc_cid", "mc_eid"]);
+
+export function stripTrackingParams(input: URL): URL {
+  const clean = new URL(input);
+  for (const key of [...clean.searchParams.keys()]) {
+    const lower = key.toLowerCase();
+    if (lower.startsWith("utm_") || TRACKING_PARAMS.has(lower)) clean.searchParams.delete(key);
+  }
+  return clean;
+}
 
 export function isTicketmasterHost(hostname: string): boolean {
-  return HOST_RE.test(hostname.toLowerCase());
+  return HOST_RE.test(hostname.toLowerCase().replace(/\.$/, ""));
+}
+
+export function isUniverseHost(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/\.$/, "");
+  return h === "universe.com" || h === "www.universe.com";
+}
+
+export function isFrontGateHost(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/\.$/, "");
+  if (h === "frontgatetickets.com" || h === "www.frontgatetickets.com") return true;
+  if (!/^[a-z0-9-]+\.frontgatetickets\.com$/.test(h)) return false;
+  return !FGT_SERVICE_SUBDOMAINS.has(h.split(".")[0]);
+}
+
+export function isFrontGateServiceHost(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/\.$/, "");
+  if (!/^[a-z0-9-]+\.frontgatetickets\.com$/.test(h)) return false;
+  const sub = h.split(".")[0];
+  return sub !== "www" && FGT_SERVICE_SUBDOMAINS.has(sub);
+}
+
+export function isFrontGateShortHost(hostname: string): boolean {
+  return hostname.toLowerCase().replace(/\.$/, "") === "on.fgtix.com";
+}
+
+export function isTicketWebHost(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/\.$/, "");
+  return ["ticketweb.com", "www.ticketweb.com", "ticketweb.ca", "www.ticketweb.ca", "ticketweb.uk", "www.ticketweb.uk"].includes(h);
+}
+
+export function isTicketWebNonEvent(url: URL): boolean {
+  if (!isTicketWebHost(url.hostname)) return false;
+  return !/^\/(?:[^/]+\/)?events?(?:\/[^/]+)+/i.test(url.pathname);
 }
 
 const ID_RE = /^[A-Za-z0-9]{8,24}$/;
@@ -117,7 +168,7 @@ function slugKeyword(slug: string): string | undefined {
   return kw.length >= 3 ? kw : undefined;
 }
 
-/** Recognise a Ticketmaster / Live Nation event link. Returns undefined for anything else. */
+/** Recognise a Ticketmaster-family event link (Ticketmaster/Live Nation, Universe, FrontGate). Returns undefined for anything else. */
 export function parseTicketmasterUrl(input: URL | string): TicketmasterUrl | undefined {
   let u: URL;
   try {
@@ -125,7 +176,57 @@ export function parseTicketmasterUrl(input: URL | string): TicketmasterUrl | und
   } catch {
     return undefined;
   }
-  if (!/^https?:$/.test(u.protocol) || !isTicketmasterHost(u.hostname)) return undefined;
+  if (!/^https?:$/.test(u.protocol)) return undefined;
+  const host = u.hostname.toLowerCase().replace(/\.$/, "");
+
+  if (isUniverseHost(host)) {
+    const m = u.pathname.match(/^\/events\/([^/]+?)(?:-tickets-([A-Za-z0-9]{4,12}))?\/?$/i);
+    if (!m) return undefined;
+    const clean = stripTrackingParams(u);
+    if (clean.hostname.toLowerCase() === "universe.com") clean.hostname = "www.universe.com";
+    const rawSlug = decodeURIComponent(m[1] ?? "");
+    const code = m[2];
+    const id = code && looksLikeId(code) ? code : undefined;
+    const keyword = slugKeyword(rawSlug) ?? (rawSlug.trim().length >= 3 ? rawSlug.trim() : undefined);
+    const date = slugDate(rawSlug);
+    return {
+      host: clean.hostname.toLowerCase(),
+      platform: "universe",
+      discoverySource: "universe",
+      factSource: "Universe via Ticketmaster",
+      ...(id ? { id } : {}),
+      ...(keyword ? { keyword } : {}),
+      ...(date ? { date } : {}),
+      url: clean.toString(),
+    };
+  }
+
+  if (isFrontGateHost(host)) {
+    const clean = stripTrackingParams(u);
+    const tmId = clean.searchParams.get("tm_id");
+    clean.searchParams.delete("tm_id");
+    const isApex = host === "frontgatetickets.com" || host === "www.frontgatetickets.com";
+    if (isApex && !/^\/events\/[^/]+\/?$/i.test(u.pathname)) return undefined;
+    if (!isApex && /^\/(?:cart|checkout|login|account|support)(?:\/|$)/i.test(u.pathname)) return undefined;
+    const pathSlugMatch = u.pathname.match(/^\/events?\/([^/]+?)\/?$/i);
+    const pathSlug = pathSlugMatch?.[1] ? decodeURIComponent(pathSlugMatch[1]) : undefined;
+    const subdomainSlug = !isApex ? host.split(".")[0] : undefined;
+    const slugSource = pathSlug ?? subdomainSlug ?? "";
+    const keyword = slugKeyword(slugSource) ?? (slugSource.length >= 3 ? slugSource.replace(/[-_]+/g, " ") : undefined);
+    const date = pathSlug ? slugDate(pathSlug) : undefined;
+    return {
+      host,
+      platform: "frontgate",
+      discoverySource: "frontgate",
+      factSource: "FrontGate via Ticketmaster",
+      ...(tmId && looksLikeId(tmId) ? { id: tmId } : {}),
+      ...(keyword ? { keyword } : {}),
+      ...(date ? { date } : {}),
+      url: clean.toString(),
+    };
+  }
+
+  if (!isTicketmasterHost(host)) return undefined;
 
   let segs: string[];
   try {
@@ -133,7 +234,7 @@ export function parseTicketmasterUrl(input: URL | string): TicketmasterUrl | und
   } catch {
     segs = u.pathname.split("/").filter(Boolean);
   }
-  const out: TicketmasterUrl = { host: u.hostname.toLowerCase(), url: u.toString() };
+  const out: TicketmasterUrl = { host, url: u.toString() };
 
   const ei = segs.findIndex((s) => /^events?$/i.test(s));
   // ticketmaster: /<slug>/event/<id>, /event/<id>; livenation: /event/<id>/<slug>, /event/<slug>-<id>; de/fr: /event/<slug>/<numeric id>
@@ -350,13 +451,20 @@ const PENDING_VALUE = "Not known yet";
 const PROBLEM_STATUS = new Set(["cancelled", "canceled", "postponed", "rescheduled"]);
 
 /** Map one Discovery event to our EventData. `confidence` is lower when the event was found by keyword search. */
-export function mapDiscoveryEvent(ev: DiscoveryEvent, ctx: { sourceUrl: string; confidence?: number }): { event: EventData; fields: TmFields } | undefined {
+export function mapDiscoveryEvent(ev: DiscoveryEvent, ctx: { sourceUrl: string; confidence?: number; factSource?: string }): { event: EventData; fields: TmFields } | undefined {
   const f = extractFields(ev);
   if (!f) return undefined;
-  const url = f.url ?? ctx.sourceUrl;
+  const rawUrl = f.url ?? ctx.sourceUrl;
+  let url = rawUrl;
+  try {
+    url = stripTrackingParams(new URL(rawUrl)).toString();
+  } catch {
+    /* preserve synthetic test mock URLs */
+  }
   const c = ctx.confidence ?? 0.95;
-  const base = { source: SOURCE, sourceUrl: url, provenance: "live" as const };
-  const pending = (id: string, label: string): Fact => ({ id, label, value: PENDING_VALUE, source: SOURCE, sourceUrl: url, confidence: 0.2, provenance: "pending" });
+  const sourceLabel = ctx.factSource ?? SOURCE;
+  const base = { source: sourceLabel, sourceUrl: url, provenance: "live" as const };
+  const pending = (id: string, label: string): Fact => ({ id, label, value: PENDING_VALUE, source: sourceLabel, sourceUrl: url, confidence: 0.2, provenance: "pending" });
   const facts: Fact[] = [];
 
   facts.push(f.dateISO ? { ...base, id: "date", label: shortDate(f.dateISO), value: f.dateISO, confidence: c, kept: true } : pending("date", "Date: pending"));
@@ -397,6 +505,7 @@ export function mapDiscoveryEvent(ev: DiscoveryEvent, ctx: { sourceUrl: string; 
 
 export interface TmLookupOk {
   status: "ok";
+  platform?: TicketmasterFamilyPlatform;
   eventId: string;
   event: EventData;
   fields: TmFields;
@@ -407,12 +516,25 @@ export interface TmLookupOk {
   matchedBy: "id" | "keyword";
   sourceUrl: string;
 }
+export interface TmEventChoice {
+  id: string;
+  name: string;
+  dateISO?: string;
+  venue?: string;
+  city?: string;
+  url: string;
+}
+export interface TmLookupMultiple {
+  status: "multiple";
+  choices: TmEventChoice[];
+  retrievedAt: string;
+}
 export interface TmLookupMiss {
   status: "skipped" | "error";
   reason: TmFailure;
   message: string;
 }
-export type TmLookup = TmLookupOk | TmLookupMiss;
+export type TmLookup = TmLookupOk | TmLookupMultiple | TmLookupMiss;
 
 const MESSAGES: Record<TmFailure, string> = {
   "no-api-key": "Ticketmaster lookup skipped: no TICKETMASTER_API_KEY is configured. Read the page instead.",
@@ -447,10 +569,11 @@ export async function lookupTicketmaster(
   const now = opts.now ?? (() => new Date());
   try {
     const done = (ev: DiscoveryEvent, raw: RawResult, matchedBy: "id" | "keyword", confidence: number): TmLookupOk | undefined => {
-      const m = mapDiscoveryEvent(ev, { sourceUrl: link.url, confidence });
+      const m = mapDiscoveryEvent(ev, { sourceUrl: link.url, confidence, factSource: link.factSource });
       if (!m) return undefined;
       return {
         status: "ok",
+        ...(link.platform ? { platform: link.platform } : {}),
         eventId: m.fields.id ?? link.id ?? "unknown",
         event: m.event,
         fields: m.fields,
@@ -462,6 +585,8 @@ export async function lookupTicketmaster(
       };
     };
 
+    const sourceParam: Record<string, string> = link.discoverySource ? { source: link.discoverySource } : {};
+
     if (link.id) {
       const direct = await discoveryGet(`events/${encodeURIComponent(link.id)}.json`, {}, apiKey, fetchImpl);
       if (direct.ok) {
@@ -471,7 +596,7 @@ export async function lookupTicketmaster(
         return miss(direct.failure);
       }
       // URL ids are often legacy source ids, not Discovery ids: try the search id filter.
-      const byId = await discoveryGet("events.json", { id: link.id, size: "1" }, apiKey, fetchImpl);
+      const byId = await discoveryGet("events.json", { id: link.id, size: "1", ...sourceParam }, apiKey, fetchImpl);
       if (byId.ok) {
         const ev = eventsOf(byId.json)[0];
         const hit = ev && done(ev, byId, "id", 0.95);
@@ -482,18 +607,48 @@ export async function lookupTicketmaster(
     }
 
     if (link.keyword) {
-      const params: Record<string, string> = { keyword: link.keyword, size: "5", sort: "date,asc" };
+      const params: Record<string, string> = { keyword: link.keyword, size: "5", sort: "date,asc", ...sourceParam };
       if (link.date) params.localStartDateTime = `${link.date}T00:00:00,${link.date}T23:59:59`;
       const found = await discoveryGet("events.json", params, apiKey, fetchImpl);
       if (found.ok) {
         const want = tokens(link.keyword);
+        const storefrontSubdomain = link.platform === "frontgate" && link.host !== "frontgatetickets.com" && link.host !== "www.frontgatetickets.com";
         const ranked = eventsOf(found.json)
           .map((ev) => {
-            const hay = new Set(tokens(`${ev.name ?? ""} ${(ev._embedded?.attractions ?? []).map((a) => a.name ?? "").join(" ")}`));
-            return { ev, overlap: want.length ? want.filter((t) => hay.has(t)).length / want.length : 0 };
+            let evHostMatch = false;
+            if (storefrontSubdomain && ev.url) {
+              try { evHostMatch = new URL(ev.url).hostname.toLowerCase() === link.host; } catch { /* ignore */ }
+            }
+            const hayText = `${ev.name ?? ""} ${(ev._embedded?.attractions ?? []).map((a) => a.name ?? "").join(" ")}`;
+            const hay = new Set(tokens(hayText));
+            const hayCompact = hayText.toLowerCase().replace(/[^a-z0-9]+/g, "");
+            const overlap = evHostMatch
+              ? 1
+              : want.length
+                ? want.filter((t) => hay.has(t) || (t.length >= 4 && hayCompact.includes(t))).length / want.length
+                : 0;
+            return { ev, overlap };
           })
           .filter((x) => x.overlap >= 0.5)
           .sort((a, b) => b.overlap - a.overlap);
+        if (link.platform === "frontgate" && !link.date && ranked.length > 1) {
+          const distinctDates = new Set(ranked.map((r) => r.ev.dates?.start?.localDate).filter((d): d is string => Boolean(d)));
+          if (distinctDates.size > 1) {
+            const choices: TmEventChoice[] = ranked
+              .map(({ ev }): TmEventChoice | undefined => {
+                const f = extractFields(ev);
+                if (!f?.id) return undefined;
+                const choiceUrl = new URL(link.url);
+                choiceUrl.searchParams.set("tm_id", f.id);
+                return { id: f.id, name: f.name, dateISO: f.dateISO, venue: f.venue, city: f.city, url: choiceUrl.toString() };
+              })
+              .filter((c): c is TmEventChoice => Boolean(c))
+              .sort((a, b) => (a.dateISO ?? "").localeCompare(b.dateISO ?? ""));
+            if (choices.length > 1) {
+              return { status: "multiple", choices, retrievedAt: now().toISOString() };
+            }
+          }
+        }
         const top = ranked[0];
         // A keyword match is a guess: lower confidence so the studio shows the facts as "unsure".
         const hit = top && done(top.ev, found, "keyword", link.date ? 0.7 : 0.55);

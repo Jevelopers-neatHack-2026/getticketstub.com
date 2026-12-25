@@ -161,7 +161,7 @@ export function agentStep(fields: { step: "plan" | "result" | "followup" | "fail
   if (op) emit(op, "agent_step", fields);
 }
 
-export type SourceName = "event_page" | "ticketmaster" | "weather_geocode" | "weather_forecast";
+export type SourceName = "event_page" | "ticketmaster" | "universe" | "frontgate" | "weather_geocode" | "weather_forecast";
 export type SourceOutcome = "ok" | "http_error" | "timeout" | "network_error" | "no_match" | "no_data" | "pending" | "skipped" | "rate_limited" | "auth_failed" | "not_found" | "bad_response" | "access_restricted";
 
 /** A started clock for a source fetch; call the result to record how it ended. No-op outside an operation. */

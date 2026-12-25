@@ -58,7 +58,8 @@ const sha256 = (text: string) => `sha256:${createHash("sha256").update(text, "ut
 
 export function buildEventIntelligencePackage(lookup: TmLookupOk, opts: { environment?: EventIntelligencePackage["environment"] } = {}): EventIntelligencePackage {
   const f: TmFields = lookup.fields;
-  const sourceId = `ticketmaster-event-${lookup.eventId}`;
+  const prefix = lookup.platform && lookup.platform !== "ticketmaster" ? `ticketmaster-${lookup.platform}` : "ticketmaster";
+  const sourceId = `${prefix}-event-${lookup.eventId}`;
   const retrievedAt = lookup.retrievedAt;
   // A keyword match is a guess, so every fact is as unsure as the studio's own facts say.
   const confidence = lookup.matchedBy === "keyword" ? 0.6 : 0.95;
@@ -91,7 +92,7 @@ export function buildEventIntelligencePackage(lookup: TmLookupOk, opts: { enviro
   if (f.price) add("price_range", f.price, "/priceRanges/0", Math.min(confidence, 0.8));
 
   const now = lookup.retrievedAt;
-  const packageId = `tm-${lookup.eventId}`;
+  const packageId = `${lookup.platform && lookup.platform !== "ticketmaster" ? lookup.platform : "tm"}-${lookup.eventId}`;
   const eventId = `ticketstub-research-${createHash("sha256").update(`${packageId}|${retrievedAt}`).digest("hex").slice(0, 16)}`;
 
   return {

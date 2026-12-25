@@ -1,0 +1,24 @@
+{
+  "_embedded": {
+    "events": [
+      {
+        "name": "Solstice Sound Festival - Friday",
+        "type": "event",
+        "id": "vvG1ZZ0FestDay1",
+        "url": "https://solsticesound.frontgatetickets.com/?day=1",
+        "dates": { "start": { "localDate": "2026-10-02", "localTime": "13:00:00" }, "timezone": "America/Chicago" },
+        "classifications": [{ "primary": true, "segment": { "name": "Music" }, "genre": { "name": "Alternative" } }],
+        "_embedded": { "venues": [{ "name": "Zilker Park", "city": { "name": "Austin" }, "country": { "name": "United States Of America" } }] }
+      },
+      {
+        "name": "Solstice Sound Festival - Saturday",
+        "type": "event",
+        "id": "vvG1ZZ0FestDay2",
+        "url": "https://solsticesound.frontgatetickets.com/?day=2",
+        "dates": { "start": { "localDate": "2026-10-03", "localTime": "13:00:00" }, "timezone": "America/Chicago" },
+        "classifications": [{ "primary": true, "segment": { "name": "Music" }, "genre": { "name": "Alternative" } }],
+        "_embedded": { "venues": [{ "name": "Zilker Park", "city": { "name": "Austin" }, "country": { "name": "United States Of America" } }] }
+      }
+    ]
+  }
+}

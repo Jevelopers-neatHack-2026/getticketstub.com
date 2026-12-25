@@ -23,6 +23,8 @@ export const RESTRICTED_PROVIDER_IDS = Object.freeze([
   "bookmyshow",
   "billetto",
   "kktix",
+  "universe",
+  "frontgate",
 ]);
 
 export const RESEARCH_PROVIDER_IDS = Object.freeze([...RESTRICTED_PROVIDER_IDS, "unknown"]);

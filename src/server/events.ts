@@ -25,7 +25,7 @@ export const EVENT_SPEC = {
   intake_validated: { source: ["link", "search", "manual"], valid: "flag", code: "code", durationMs: "count" },
   intake_submitted: { source: ["link", "search", "manual"], durationMs: "count" },
   intake_rejected: { code: "code", provider: RESEARCH_PROVIDER_IDS },
-  research_started: { source: ["fixture", "link", "ticketmaster"], facts: "count", durationMs: "count" },
+  research_started: { source: ["fixture", "link", "ticketmaster", "universe", "frontgate", "ticketweb"], facts: "count", durationMs: "count" },
   research_reviewed: { facts: "count", kept: "count", corrected: "count", durationMs: "count" },
   fact_corrected: { fact: "ref", versions: "count" },
   art_requested: { first: "flag", durationMs: "count" },

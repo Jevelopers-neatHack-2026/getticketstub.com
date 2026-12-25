@@ -7,6 +7,8 @@ export interface RestrictedProviderSpec {
   hosts: readonly string[];
   subdomains: boolean;
   hostMatch?: (host: string) => boolean;
+  /** Defaults to true; set false when Discovery API / page parsing runs before falling back to manual entry. */
+  shortCircuit?: boolean;
   /** When set, matching URLs short-circuit before fetching and non-matching URLs are refused. */
   eventMatch?: (url: URL) => boolean;
   nonEventMessage?: string | ((url: URL) => string);
@@ -35,6 +37,8 @@ const STUBHUB_INTL_DOMAINS = [
 ] as const;
 
 const STUBHUB_INTL_HOSTS = STUBHUB_INTL_DOMAINS.flatMap((d) => [d, `www.${d}`]);
+
+const FGT_SERVICE_SUBDOMAINS = new Set(["www", "support", "manage", "admin", "api", "assets", "static", "cart", "checkout", "queue"]);
 
 const BILLETTO_DOMAINS = [
   "billetto.com",
@@ -276,6 +280,36 @@ export const PROVIDERS: readonly RestrictedProviderSpec[] = [
       /^\/events\/[^/]+\/?$/.test(url.pathname),
     nonEventMessage: "Use a KKTIX event link (/events/...), not an organiser home page or listing.",
   },
+  {
+    id: "universe",
+    label: "Universe",
+    hosts: ["universe.com", "www.universe.com"],
+    subdomains: false,
+    shortCircuit: false,
+    eventMatch: (url) => /^\/events\/[^/]+\/?$/i.test(url.pathname),
+    nonEventMessage: "Use a Universe event link (/events/...), not an explore, category, or user page.",
+    restrictedMessage: "We couldn't find or read this Universe event automatically. Enter the event details to make your stub.",
+  },
+  {
+    id: "frontgate",
+    label: "FrontGate Tickets",
+    hosts: ["frontgatetickets.com", "www.frontgatetickets.com"],
+    subdomains: true,
+    shortCircuit: false,
+    hostMatch: (host) =>
+      host === "frontgatetickets.com" ||
+      host === "www.frontgatetickets.com" ||
+      (/^[a-z0-9-]+\.frontgatetickets\.com$/.test(host) && !FGT_SERVICE_SUBDOMAINS.has(host.split(".")[0])),
+    eventMatch: (url) => {
+      const host = url.hostname.toLowerCase().replace(/\.$/, "");
+      if (host === "frontgatetickets.com" || host === "www.frontgatetickets.com") {
+        return /^\/events\/[^/]+\/?$/i.test(url.pathname);
+      }
+      return !/^\/(?:cart|checkout|login|account|support)(?:\/|$)/i.test(url.pathname);
+    },
+    nonEventMessage: "Use a FrontGate Tickets event or festival storefront link, not a listing or service page.",
+    restrictedMessage: "We couldn't find this FrontGate Tickets event automatically. Enter the event details to make your stub.",
+  },
 ];
 
 export type { ProviderId };
@@ -307,7 +341,7 @@ export function restrictedMessageFor(id: ProviderId): string {
 /** Pre-fetch short-circuit for verified restricted event URL shapes. Listings and lookalikes are not events. */
 export function isRestrictedEvent(url: URL): boolean {
   const provider = providerForUrl(url);
-  return Boolean(provider?.eventMatch?.(url));
+  return Boolean(provider?.eventMatch?.(url) && provider.shortCircuit !== false);
 }
 
 /** Return a non-event refusal message when a restricted provider defines strict event paths and the URL does not match. */
@@ -318,7 +352,7 @@ export function restrictedNonEventRefusal(url: URL): string | undefined {
   return msg ?? `Use a ${provider.label} event link, not a listing or profile page.`;
 }
 
-export function manualFallback(url: URL): ManualFallback {
+export function manualFallback(url: URL, suggestedTitle?: string): ManualFallback {
   const provider = providerForUrl(url)?.id ?? "unknown";
   const clean = new URL(url);
   clean.search = "";
@@ -331,6 +365,9 @@ export function manualFallback(url: URL): ManualFallback {
   }
   if (provider === "kkday" && clean.hostname.toLowerCase() === "kkday.com") {
     clean.hostname = "www.kkday.com";
+  }
+  if (provider === "universe" && clean.hostname.toLowerCase() === "universe.com") {
+    clean.hostname = "www.universe.com";
   }
   if (provider === "ticketek" && /^\/shows\/show\.aspx$/i.test(clean.pathname)) {
     const sh = url.searchParams.get("sh");
@@ -411,8 +448,18 @@ export function manualFallback(url: URL): ManualFallback {
   if (provider === "kktix") {
     slug = url.pathname.match(/^\/events\/([^/]+?)\/?$/)?.[1] ?? "";
   }
+  if (provider === "universe") {
+    slug = url.pathname.match(/^\/events\/([^/]+?)(?:-tickets-[A-Za-z0-9]{4,12})?\/?$/i)?.[1] ?? "";
+  }
+  if (provider === "frontgate") {
+    const pathSlug = url.pathname.match(/^\/events?\/([^/]+?)\/?$/i)?.[1];
+    const sub = clean.hostname.toLowerCase().endsWith(".frontgatetickets.com") ? clean.hostname.split(".")[0] : "";
+    slug = pathSlug ?? (sub && sub !== "www" ? sub : "");
+  }
   try { slug = decodeURIComponent(slug); } catch { slug = ""; }
-  const title = slug.replace(/[-_]+/g, " ").replace(/[\x00-\x1f\x7f]/g, "").slice(0, 200).trim();
+  const fromSlug = slug.replace(/[-_]+/g, " ").replace(/[\x00-\x1f\x7f]/g, "").slice(0, 200).trim();
+  const safeSuggested = suggestedTitle ? suggestedTitle.replace(/[\x00-\x1f\x7f]/g, "").slice(0, 200).trim() : "";
+  const title = safeSuggested || fromSlug;
   return { kind: "manual_event", provider, url: clean.href, title };
 }
 

@@ -19,6 +19,8 @@ export declare const RESTRICTED_PROVIDER_IDS: readonly [
   "bookmyshow",
   "billetto",
   "kktix",
+  "universe",
+  "frontgate",
 ];
 
 export type RestrictedProviderId = (typeof RESTRICTED_PROVIDER_IDS)[number];

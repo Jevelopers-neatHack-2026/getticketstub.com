@@ -43,6 +43,7 @@ function errorClass(code: string | undefined, status: number): NonNullable<ApiCa
     case "unreadable_link":
     case "demo_only":
     case "access_restricted":
+    case "multiple_events":
       return "unsupported_url";
     case "bad_origin":
     case "unauthorized":
@@ -89,6 +90,14 @@ function apiError(data: unknown, fallback: string): Error {
     const manual = readManualFallback((data as { fallback?: unknown })?.fallback);
     const message = manual ? `${providerLabel(manual.provider)} doesn't let us read this page automatically. Enter the details to make your stub.` : messageFor(code).message;
     return Object.assign(new Error(message), { code, fallback: manual });
+  }
+  if (code === "multiple_events") {
+    const rawChoices = (data as { choices?: unknown })?.choices;
+    const choices = Array.isArray(rawChoices)
+      ? rawChoices.filter((c): c is { id: string; name: string; dateISO?: string; venue?: string; city?: string; url: string } =>
+          Boolean(c && typeof c === "object" && typeof (c as { url?: unknown }).url === "string" && typeof (c as { name?: unknown }).name === "string"))
+      : undefined;
+    return Object.assign(new Error(messageFor(code).message), { code, choices });
   }
   if (code === "unknown") {
     // Older bodies carried a bare string; show it only when it is plain copy, never a code or a stack.

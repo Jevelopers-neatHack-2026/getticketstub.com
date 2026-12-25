@@ -1,0 +1,36 @@
+{
+  "name": "Dinner Cruise with Live Music",
+  "type": "event",
+  "id": "Z7r9jZ1A7SampleUni1",
+  "test": false,
+  "url": "https://www.universe.com/events/dinner-cruise-with-live-music-tickets-SNKB2",
+  "locale": "en-us",
+  "dates": {
+    "start": { "localDate": "2026-11-14", "localTime": "19:00:00", "dateTime": "2026-11-15T00:00:00Z", "dateTBD": false, "dateTBA": false, "timeTBA": false, "noSpecificTime": false },
+    "timezone": "America/New_York",
+    "status": { "code": "onsale" }
+  },
+  "classifications": [
+    {
+      "primary": true,
+      "segment": { "id": "KZFzniwnSyZfZ7v7nJ", "name": "Music" },
+      "genre": { "id": "KnvZfZ7vAvE", "name": "Jazz" }
+    }
+  ],
+  "_embedded": {
+    "venues": [
+      {
+        "name": "Pier 40 Hudson",
+        "type": "venue",
+        "id": "KovZpZASampleUniV",
+        "timezone": "America/New_York",
+        "city": { "name": "New York" },
+        "state": { "name": "New York", "stateCode": "NY" },
+        "country": { "name": "United States Of America", "countryCode": "US" }
+      }
+    ],
+    "attractions": [
+      { "name": "Harbour Quartet", "type": "attraction", "id": "K8vZ917SampleUniA" }
+    ]
+  }
+}
