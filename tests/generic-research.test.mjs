@@ -83,6 +83,7 @@ test("multi-event homepage and ItemList listing pages are refused without fallin
   for (const [name, url] of [
     ["meetup-home.html", "https://www.meetup.com/"],
     ["luma-city-itemlist.synthetic.html", "https://luma.com/sf"],
+    ["ticketco-listing.html", "https://example.com/no/en"],
   ]) {
     setTransport(async () => new Response(fixture(name)));
     const res = await POST(request(url));

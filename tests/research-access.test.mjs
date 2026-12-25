@@ -36,7 +36,7 @@ delete process.env.TICKETMASTER_API_KEY;
 delete process.env.OPEN_METEO_API_KEY;
 const { POST } = await import('../src/app/api/research/route.ts');
 const { setTransport } = await import('../src/server/intake-url.ts');
-const { providerForUrl, isRestrictedEvent, readManualFallback } = await import('../src/customer/studio/research/access.ts');
+const { providerForUrl, isRestrictedEvent, isWaitingRoomHost, readManualFallback } = await import('../src/customer/studio/research/access.ts');
 const { readManualDetails } = await import('../src/customer/studio/research/manual.ts');
 const { memoryCollector, setOpsSink } = await import('../src/server/observability/sink.ts');
 const fixtures = JSON.parse(readFileSync(new URL('../fixtures/research/access-challenges.json', import.meta.url)));
@@ -62,7 +62,7 @@ const request = (body) => {
 const manual = { title: 'Our night', dateISO: '2024-10-12', venue: 'The Hall', city: '' };
 
 test('provider recognition uses exact roots and subdomain boundaries', () => {
-  for (const [host, id] of [['axs.com','axs'],['www.seatgeek.com','seatgeek'],['seatgeek.ca','seatgeek'],['stubhub.com','stubhub_na'],['www.stubhub.ca','stubhub_na'],['www.viagogo.com','stubhub_na'],['www.viagogo.co.uk','stubhub_na'],['stubhub.co.uk','stubhub_intl'],['www.stubhub.ie','stubhub_intl'],['www.stubhub.de','stubhub_intl'],['www.stubhub.mx','stubhub_intl'],['ra.co','ra'],['www.residentadvisor.net','ra'],['www.eventim.de','eventim'],['www.eventim.at','eventim'],['www.eventim.us','eventim'],['seetickets.us','see_tickets'],['www.seetickets.fr','see_tickets'],['www.seetickets.nl','see_tickets'],['shotgun.live','shotgun'],['etix.com','etix'],['www.tixr.com','tixr'],['www.skiddle.com','skiddle'],['www.zeffy.com','zeffy'],['www.ticketsource.co.uk','ticketsource'],['www.ticketsource.us','ticketsource'],['www.ticketsource.eu','ticketsource'],['premier.ticketek.com.au','ticketek'],['www.ticketek.co.nz','ticketek'],['dubai.platinumlist.net','platinumlist'],['riyadh.platinumlist.net','platinumlist'],['klook.com','klook'],['www.klook.com','klook'],['kkday.com','kkday'],['www.kkday.com','kkday'],['in.bookmyshow.com','bookmyshow'],['billetto.co.uk','billetto'],['www.billetto.dk','billetto'],['billetto.se','billetto'],['go.billetto.com','billetto'],['kktix.com','kktix'],['www.kktix.com','kktix'],['organizer.kktix.cc','kktix'],['fienta.com','fienta'],['www.puntoticket.com','puntoticket'],['milwaukeekrampusnacht.ticketbud.com','ticketbud'],['www.eventbee.com','eventbee'],['www.moshtix.com.au','moshtix'],['world.nol.com','nolworld'],['eplus.jp','eplus'],['www.thaiticketmajor.com','thaiticketmajor']]) {
+  for (const [host, id] of [['axs.com','axs'],['www.seatgeek.com','seatgeek'],['seatgeek.ca','seatgeek'],['stubhub.com','stubhub_na'],['www.stubhub.ca','stubhub_na'],['www.viagogo.com','stubhub_na'],['www.viagogo.co.uk','stubhub_na'],['stubhub.co.uk','stubhub_intl'],['www.stubhub.ie','stubhub_intl'],['www.stubhub.de','stubhub_intl'],['www.stubhub.mx','stubhub_intl'],['ra.co','ra'],['www.residentadvisor.net','ra'],['www.eventim.de','eventim'],['www.eventim.at','eventim'],['www.eventim.us','eventim'],['seetickets.us','see_tickets'],['www.seetickets.fr','see_tickets'],['www.seetickets.nl','see_tickets'],['shotgun.live','shotgun'],['etix.com','etix'],['www.tixr.com','tixr'],['www.skiddle.com','skiddle'],['www.zeffy.com','zeffy'],['www.ticketsource.co.uk','ticketsource'],['www.ticketsource.us','ticketsource'],['www.ticketsource.eu','ticketsource'],['premier.ticketek.com.au','ticketek'],['www.ticketek.co.nz','ticketek'],['dubai.platinumlist.net','platinumlist'],['riyadh.platinumlist.net','platinumlist'],['klook.com','klook'],['www.klook.com','klook'],['kkday.com','kkday'],['www.kkday.com','kkday'],['in.bookmyshow.com','bookmyshow'],['billetto.co.uk','billetto'],['www.billetto.dk','billetto'],['billetto.se','billetto'],['go.billetto.com','billetto'],['kktix.com','kktix'],['www.kktix.com','kktix'],['organizer.kktix.cc','kktix'],['fienta.com','fienta'],['www.puntoticket.com','puntoticket'],['milwaukeekrampusnacht.ticketbud.com','ticketbud'],['www.eventbee.com','eventbee'],['www.moshtix.com.au','moshtix'],['world.nol.com','nolworld'],['eplus.jp','eplus'],['www.thaiticketmajor.com','thaiticketmajor'],['www.oztix.com.au','oztix'],['streetfood-arendal.ticketco.events','ticketco'],['ticketpass.org','ticketpass'],['www.sistic.com.sg','sistic'],['www.sympla.com.br','sympla'],['www.showpass.com','showpass'],['t.pia.jp','ticketpia'],['www.ticketmelon.com','ticketmelon']]) {
     assert.equal(providerForUrl(new URL(`https://${host}/`))?.id, id);
     assert.equal(providerForUrl(new URL(`https://${host}.evil.example/`)), undefined);
   }
@@ -237,6 +237,59 @@ test('Ticketek and Platinumlist short-circuit pre-fetch, refuse non-events, and 
   assert.equal((await queueRes.json()).error.code, 'access_restricted');
   assert.deepEqual(requested, ['https://example.com/platinumlist-redirect']);
   assert.ok(sink.events.some((e) => e.name === 'source_fetch' && e.fields.outcome === 'access_restricted'));
+});
+
+test('isWaitingRoomHost blocks known Queue-it/waiting-room hosts without banning legitimate queue.* tenant subdomains', async () => {
+  for (const waitingRoom of [
+    'https://queue.platinumlist.net/',
+    'https://queue.platinumlist.net./',
+    'https://queue.ticketmelon.com/',
+    'https://vendor.queue-it.net/?c=vendor&e=sale',
+    'https://queue.vendor.example/?c=vendor&e=sale2026',
+    'https://queue.vendor.example/?QueueItToken=abc123',
+  ]) {
+    assert.equal(isWaitingRoomHost(new URL(waitingRoom)), true, waitingRoom);
+  }
+
+  for (const legitimate of [
+    'https://queue.eventcreate.com/',
+    'https://queue.ticketspice.com/fair',
+    'https://queue.simpletix.com/e/live-show',
+    'https://queue.ticketco.events/no/en/e/my_event',
+    'https://queue.vendor.example/?c=onlyone',
+    'https://example.com/?c=vendor&e=sale2026',
+  ]) {
+    assert.equal(isWaitingRoomHost(new URL(legitimate)), false, legitimate);
+  }
+
+  // Legitimate `queue.*` EventCreate and TicketSpice pages must fetch and parse normally.
+  globalThis.fetch = async () => Response.json({ results: [] });
+  setTransport(async () => new Response(readFileSync(new URL('../fixtures/research/eventcreate/charity-gala.synthetic.html', import.meta.url), 'utf8'), { status: 200 }));
+  const ecRes = await POST(request({ url: 'https://queue.eventcreate.com/' }));
+  assert.equal(ecRes.status, 200);
+  assert.equal((await ecRes.json()).title, 'Spring Charity Gala 2026');
+
+  setTransport(async () => new Response(readFileSync(new URL('../fixtures/research/ticketspice/harvest-fair.synthetic.html', import.meta.url), 'utf8'), { status: 200 }));
+  const tsRes = await POST(request({ url: 'https://queue.ticketspice.com/fair' }));
+  assert.equal(tsRes.status, 200);
+  assert.equal((await tsRes.json()).title, 'County Harvest Fair 2026');
+
+  // Real Queue-it redirects on custom `queue.*` hosts with Queue-it query markers are still intercepted pre-hop.
+  for (const redirectTarget of [
+    'https://vendor.queue-it.net/?c=vendor&e=sale',
+    'https://queue.vendor.example/?c=vendor&e=sale2026',
+    'https://queue.vendor.example/?queueittoken=secret',
+  ]) {
+    const requested = [];
+    setTransport(async (requestedUrl) => {
+      requested.push(requestedUrl.href);
+      return new Response(null, { status: 302, headers: { location: redirectTarget } });
+    });
+    const res = await POST(request({ url: 'https://example.com/drop-redirect' }));
+    assert.equal(res.status, 422, redirectTarget);
+    assert.equal((await res.json()).error.code, 'access_restricted', redirectTarget);
+    assert.deepEqual(requested, ['https://example.com/drop-redirect']);
+  }
 });
 
 test('StubHub NA / viagogo and StubHub International are disjoint, short-circuit pre-fetch, and exclude .com.au', async () => {

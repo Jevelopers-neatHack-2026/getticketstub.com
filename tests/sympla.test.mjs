@@ -1,0 +1,154 @@
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, test } from "node:test";
+import { registerHooks } from "node:module";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import ts from "typescript";
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "next/server") return nextResolve("next/server.js", context);
+    if (specifier === "server-only") return { url: "data:text/javascript,export{}", shortCircuit: true };
+    if (specifier.startsWith("@/")) {
+      const base = fileURLToPath(new URL(`../src/${specifier.slice(2)}`, import.meta.url));
+      for (const candidate of [`${base}.ts`, `${base}/index.ts`, `${base}.mjs`, base]) {
+        if (existsSync(candidate)) return { url: pathToFileURL(candidate).href, shortCircuit: true };
+      }
+    }
+    if (specifier.startsWith(".") && context.parentURL) {
+      for (const suffix of [".ts", "/index.ts", ""]) {
+        const url = new URL(`${specifier}${suffix}`, context.parentURL);
+        if (existsSync(fileURLToPath(url))) return { url: url.href, shortCircuit: true };
+      }
+    }
+    return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (url.endsWith(".ts")) {
+      return {
+        format: "module",
+        shortCircuit: true,
+        source: ts.transpileModule(readFileSync(fileURLToPath(url), "utf8"), {
+          compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+        }).outputText,
+      };
+    }
+    return nextLoad(url, context);
+  },
+});
+
+const scratch = mkdtempSync(join(tmpdir(), "ticketstub-sympla-"));
+process.env.TICKETSTUB_DB = join(scratch, "test.sqlite");
+process.env.TICKETSTUB_FILES = join(scratch, "files");
+process.env.TICKETSTUB_RUNTIME_MODE = "live";
+process.env.TICKETSTUB_RESEARCH_PROVIDER = "anthropic";
+delete process.env.ANTHROPIC_API_KEY;
+delete process.env.OPENAI_API_KEY;
+delete process.env.TICKETMASTER_API_KEY;
+
+const { POST } = await import("../src/app/api/research/route.ts");
+const { setTransport } = await import("../src/server/intake-url.ts");
+const { parseSymplaUrl } = await import("../src/customer/studio/research/sympla.ts");
+
+const fixture = (name) => readFileSync(new URL(`../fixtures/research/sympla/${name}`, import.meta.url), "utf8");
+const request = (url) =>
+  new Request("http://localhost/api/research", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ url }),
+  });
+
+const oldFetch = globalThis.fetch;
+let pageCalls;
+let weatherCalls;
+
+beforeEach(() => {
+  pageCalls = [];
+  weatherCalls = [];
+  process.env.TICKETSTUB_RUNTIME_MODE = "live";
+  setTransport(async (u) => {
+    pageCalls.push(u.href);
+    throw new Error("Unexpected page request");
+  });
+  globalThis.fetch = async (u) => {
+    weatherCalls.push(String(u));
+    assert.match(String(u), /^https:\/\/(?:customer-)?geocoding-api\.open-meteo\.com\//);
+    return Response.json({ results: [] });
+  };
+});
+
+afterEach(() => {
+  globalThis.fetch = oldFetch;
+  setTransport();
+});
+
+test("recognizes Sympla event, online-event, and bileto links while refusing listings, produtor, and lookalikes", () => {
+  const ev = parseSymplaUrl("https://sympla.com.br/evento/atos-conect/3268248?utm=1");
+  assert.equal(ev?.kind, "event");
+  assert.equal(ev.url, "https://www.sympla.com.br/evento/atos-conect/3268248");
+
+  const onl = parseSymplaUrl("https://www.sympla.com.br/evento-online/workshop/999001");
+  assert.equal(onl?.kind, "event");
+  assert.equal(onl.online, true);
+
+  const bil = parseSymplaUrl("https://bileto.sympla.com.br/event/116303");
+  assert.equal(bil?.kind, "event");
+  assert.equal(bil.bileto, true);
+
+  for (const url of [
+    "https://www.sympla.com.br/",
+    "https://www.sympla.com.br/eventos/sao-paulo",
+    "https://www.sympla.com.br/produtor/karina",
+    "https://www.sympla.com.br/sobre-sympla",
+  ]) {
+    assert.equal(parseSymplaUrl(url)?.kind, "not_event", url);
+  }
+  for (const url of [
+    "https://sympla.com.br.evil.example/evento/a/1",
+    "https://notsympla.com.br/evento/a/1",
+  ]) {
+    assert.equal(parseSymplaUrl(url), undefined, url);
+  }
+});
+
+test("sanitized live ATOS CONECT capture maps Portuguese dates, venue, and Mendes with source Sympla", async () => {
+  setTransport(async () => new Response(fixture("atos-conect.html")));
+  const res = await POST(request("https://www.sympla.com.br/evento/atos-conect/3268248"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.title, "ATOS CONECT");
+  assert.equal(event.dateISO, "2026-11-20");
+  assert.equal(event.venue, "Fazenda monte Hebron");
+  assert.equal(event.city, "Mendes");
+  assert.equal(event.facts.find((f) => f.id === "date_range")?.value, "2026-11-20 – 2026-11-22");
+  assert.ok(event.facts.filter((f) => f.id !== "weather").every((f) => f.source === "Sympla" && f.provenance === "live"));
+});
+
+test("online Sympla event suppresses weather lookup and pending weather fact", async () => {
+  setTransport(async () => new Response(fixture("online.synthetic.html")));
+  const res = await POST(request("https://www.sympla.com.br/evento-online/workshop/999001"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.dateISO, "2027-03-15");
+  assert.equal(event.facts.find((f) => f.id === "attendance")?.value, "Online");
+  assert.equal(event.facts.some((f) => f.id === "weather"), false);
+  assert.equal(weatherCalls.length, 0);
+});
+
+test("Sympla listings are refused without fetching and bileto JS shell falls back honestly", async () => {
+  for (const url of ["https://www.sympla.com.br/", "https://www.sympla.com.br/eventos/rio-de-janeiro", "https://www.sympla.com.br/produtor/123"]) {
+    const res = await POST(request(url));
+    assert.equal(res.status, 422, url);
+    assert.equal((await res.json()).error.code, "unsupported_url", url);
+  }
+  assert.equal(pageCalls.length, 0);
+
+  setTransport(async () => new Response(fixture("bileto-shell.synthetic.html")));
+  const res = await POST(request("https://bileto.sympla.com.br/event/116303"));
+  assert.equal(res.status, 422);
+  const body = await res.json();
+  assert.equal(body.error.code, "access_restricted");
+  assert.equal(body.fallback.provider, "sympla");
+});

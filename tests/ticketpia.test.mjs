@@ -1,0 +1,148 @@
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, test } from "node:test";
+import { registerHooks } from "node:module";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import ts from "typescript";
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "next/server") return nextResolve("next/server.js", context);
+    if (specifier === "server-only") return { url: "data:text/javascript,export{}", shortCircuit: true };
+    if (specifier.startsWith("@/")) {
+      const base = fileURLToPath(new URL(`../src/${specifier.slice(2)}`, import.meta.url));
+      for (const candidate of [`${base}.ts`, `${base}/index.ts`, `${base}.mjs`, base]) {
+        if (existsSync(candidate)) return { url: pathToFileURL(candidate).href, shortCircuit: true };
+      }
+    }
+    if (specifier.startsWith(".") && context.parentURL) {
+      for (const suffix of [".ts", "/index.ts", ""]) {
+        const url = new URL(`${specifier}${suffix}`, context.parentURL);
+        if (existsSync(fileURLToPath(url))) return { url: url.href, shortCircuit: true };
+      }
+    }
+    return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (url.endsWith(".ts")) {
+      return {
+        format: "module",
+        shortCircuit: true,
+        source: ts.transpileModule(readFileSync(fileURLToPath(url), "utf8"), {
+          compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+        }).outputText,
+      };
+    }
+    return nextLoad(url, context);
+  },
+});
+
+const scratch = mkdtempSync(join(tmpdir(), "ticketstub-ticketpia-"));
+process.env.TICKETSTUB_DB = join(scratch, "test.sqlite");
+process.env.TICKETSTUB_FILES = join(scratch, "files");
+process.env.TICKETSTUB_RUNTIME_MODE = "live";
+process.env.TICKETSTUB_RESEARCH_PROVIDER = "anthropic";
+delete process.env.ANTHROPIC_API_KEY;
+delete process.env.OPENAI_API_KEY;
+delete process.env.TICKETMASTER_API_KEY;
+
+const { POST } = await import("../src/app/api/research/route.ts");
+const { setTransport } = await import("../src/server/intake-url.ts");
+const { parseTicketPiaUrl } = await import("../src/customer/studio/research/ticketpia.ts");
+const { readManualFallback } = await import("../src/customer/studio/research/access.ts");
+const { normalizeIntakeUrlKey } = await import("../src/customer/start/intake-url-parse.ts");
+
+const fixture = (name) => readFileSync(new URL(`../fixtures/research/ticketpia/${name}`, import.meta.url), "utf8");
+const request = (url) =>
+  new Request("http://localhost/api/research", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ url }),
+  });
+
+const oldFetch = globalThis.fetch;
+let pageCalls;
+
+beforeEach(() => {
+  pageCalls = [];
+  process.env.TICKETSTUB_RUNTIME_MODE = "live";
+  setTransport(async (u) => {
+    pageCalls.push(u.href);
+    throw new Error("Unexpected page request");
+  });
+  globalThis.fetch = async (u) => {
+    assert.match(String(u), /^https:\/\/(?:customer-)?geocoding-api\.open-meteo\.com\//);
+    return Response.json({ results: [] });
+  };
+});
+
+afterEach(() => {
+  globalThis.fetch = oldFetch;
+  setTransport();
+});
+
+test("recognizes Ticket Pia eventBundleCd with and without /en/ and refuses home, search, and lookalikes", () => {
+  const en = parseTicketPiaUrl("https://t.pia.jp/en/pia/event/event.do?eventBundleCd=b2451557&utm=1");
+  const jp = parseTicketPiaUrl("https://t.pia.jp/pia/event/event.do?eventBundleCd=b2451557");
+  assert.equal(en?.kind, "event");
+  assert.equal(jp?.kind, "event");
+  assert.equal(en.canonicalId, "ticketpia:bundle:b2451557");
+  assert.equal(en.canonicalUrl, "https://t.pia.jp/pia/event/event.do?eventBundleCd=b2451557");
+  assert.equal(normalizeIntakeUrlKey(new URL("https://t.pia.jp/en/pia/event/event.do?eventBundleCd=b2451557")), normalizeIntakeUrlKey(new URL("https://t.pia.jp/pia/event/event.do?eventBundleCd=b2451557")));
+
+  for (const path of ["/en/", "/", "/en/pia/search_dtl_input.do", "/pia/event/event.do"]) {
+    assert.equal(parseTicketPiaUrl(`https://t.pia.jp${path}`)?.kind, "not_event", path);
+  }
+  for (const url of [
+    "https://t.pia.jp.evil.example/pia/event/event.do?eventBundleCd=b2451557",
+    "https://sell.pia.jp/inbound/event?eventBundleCd=b2451557",
+  ]) {
+    assert.equal(parseTicketPiaUrl(url), undefined, url);
+  }
+});
+
+test("sanitized live Ticket Pia bundle capture extracts Schema.org Microdata dates, venue, and city with source Ticket Pia", async () => {
+  setTransport(async () => new Response(fixture("bundle-b2451557.html")));
+  const res = await POST(request("https://t.pia.jp/en/pia/event/event.do?eventBundleCd=b2451557"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.title, "「おかあさんといっしょ」ファンターネ！がやってきた");
+  assert.equal(event.dateISO, "2027-01-24");
+  assert.equal(event.venue, "Ｊ：ＣＯＭホール八王子");
+  assert.equal(event.city, "東京都");
+  assert.deepEqual(event.facts.find((f) => f.id === "date")?.alternatives, ["2027-01-24", "2027-01-30"]);
+  assert.ok(event.facts.filter((f) => f.id !== "weather").every((f) => f.source === "Ticket Pia" && f.provenance === "live"));
+});
+
+test("Ticket Pia home is refused without fetching and title-only bundle preserves Japanese title in manual fallback", async () => {
+  let res = await POST(request("https://t.pia.jp/en/"));
+  assert.equal(res.status, 422);
+  assert.equal((await res.json()).error.code, "unsupported_url");
+  assert.equal(pageCalls.length, 0);
+
+  setTransport(async () => new Response(fixture("title-only.synthetic.html")));
+  res = await POST(request("https://t.pia.jp/en/pia/event/event.do?eventBundleCd=b2451557&utm_source=private"));
+  assert.equal(res.status, 422);
+  const body = await res.json();
+  assert.equal(body.error.code, "access_restricted");
+  assert.equal(body.fallback.provider, "ticketpia");
+  assert.equal(body.fallback.url, "https://t.pia.jp/en/pia/event/event.do?eventBundleCd=b2451557");
+  assert.equal(readManualFallback(body.fallback)?.url, "https://t.pia.jp/en/pia/event/event.do?eventBundleCd=b2451557");
+  assert.equal(body.fallback.title, "「おかあさんといっしょ」ファンターネ！がやってきた");
+});
+
+test("extracts all performances when tagList contains nested <li> elements and sorts unsorted date ranges", async () => {
+  setTransport(async () => new Response(fixture("bundle-tags-unsorted.synthetic.html")));
+  const res = await POST(request("https://t.pia.jp/pia/event/event.do?eventBundleCd=b9999999"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.title, "東京シンフォニー2027");
+  assert.equal(event.venue, "宇都宮市文化会館 大ホール");
+  assert.equal(event.city, "栃木県");
+  assert.deepEqual(event.facts.find((f) => f.id === "date")?.alternatives, ["2027-01-24", "2027-01-30"]);
+  const rangeFact = event.facts.find((f) => f.id === "date_range");
+  assert.equal(rangeFact?.value, "2027-01-24 – 2027-01-30");
+  assert.equal(rangeFact?.label, "24 Jan 2027 – 30 Jan 2027");
+});

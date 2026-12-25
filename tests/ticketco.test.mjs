@@ -1,0 +1,186 @@
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, test } from "node:test";
+import { registerHooks } from "node:module";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import ts from "typescript";
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "next/server") return nextResolve("next/server.js", context);
+    if (specifier === "server-only") return { url: "data:text/javascript,export{}", shortCircuit: true };
+    if (specifier.startsWith("@/")) {
+      const base = fileURLToPath(new URL(`../src/${specifier.slice(2)}`, import.meta.url));
+      for (const candidate of [`${base}.ts`, `${base}/index.ts`, `${base}.mjs`, base]) {
+        if (existsSync(candidate)) return { url: pathToFileURL(candidate).href, shortCircuit: true };
+      }
+    }
+    if (specifier.startsWith(".") && context.parentURL) {
+      for (const suffix of [".ts", "/index.ts", ""]) {
+        const url = new URL(`${specifier}${suffix}`, context.parentURL);
+        if (existsSync(fileURLToPath(url))) return { url: url.href, shortCircuit: true };
+      }
+    }
+    return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (url.endsWith(".ts")) {
+      return {
+        format: "module",
+        shortCircuit: true,
+        source: ts.transpileModule(readFileSync(fileURLToPath(url), "utf8"), {
+          compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+        }).outputText,
+      };
+    }
+    return nextLoad(url, context);
+  },
+});
+
+const scratch = mkdtempSync(join(tmpdir(), "ticketstub-ticketco-"));
+process.env.TICKETSTUB_DB = join(scratch, "test.sqlite");
+process.env.TICKETSTUB_FILES = join(scratch, "files");
+process.env.TICKETSTUB_RUNTIME_MODE = "live";
+process.env.TICKETSTUB_RESEARCH_PROVIDER = "anthropic";
+delete process.env.ANTHROPIC_API_KEY;
+delete process.env.OPENAI_API_KEY;
+delete process.env.TICKETMASTER_API_KEY;
+
+const { POST } = await import("../src/app/api/research/route.ts");
+const { setTransport } = await import("../src/server/intake-url.ts");
+const { parseTicketCoUrl } = await import("../src/customer/studio/research/ticketco.ts");
+
+const fixture = (name) => readFileSync(new URL(`../fixtures/research/ticketco/${name}`, import.meta.url), "utf8");
+const request = (url) =>
+  new Request("http://localhost/api/research", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ url }),
+  });
+
+const oldFetch = globalThis.fetch;
+let pageCalls;
+
+beforeEach(() => {
+  pageCalls = [];
+  process.env.TICKETSTUB_RUNTIME_MODE = "live";
+  setTransport(async (u) => {
+    pageCalls.push(u.href);
+    throw new Error("Unexpected page request");
+  });
+  globalThis.fetch = async (u) => {
+    assert.match(String(u), /^https:\/\/(?:customer-)?geocoding-api\.open-meteo\.com\//);
+    return Response.json({ results: [] });
+  };
+});
+
+afterEach(() => {
+  globalThis.fetch = oldFetch;
+  setTransport();
+});
+
+test("recognizes TicketCo tenant /e/ paths and refuses listings, filters, and lookalikes", () => {
+  const noEv = parseTicketCoUrl("https://streetfood-arendal.ticketco.events/no/en/e/acdc_salute__sin_city_konsert?utm=1");
+  assert.equal(noEv?.kind, "event");
+  assert.equal(noEv.timeZone, "Europe/Oslo");
+
+  const ukEv = parseTicketCoUrl("https://kave.ticketco.events/uk/en/e/sunday_jazz");
+  assert.equal(ukEv?.kind, "event");
+  assert.equal(ukEv.timeZone, "Europe/London");
+
+  for (const url of [
+    "https://ticketco.events/no/en",
+    "https://kave.ticketco.events/uk/en?filter_subtype=events&filter_type=item_type",
+    "https://streetfood-arendal.ticketco.events/no/en",
+  ]) {
+    assert.equal(parseTicketCoUrl(url)?.kind, "not_event", url);
+  }
+  for (const url of [
+    "https://ticketco.events.evil.example/no/en/e/show",
+    "https://notticketco.events/no/en/e/show",
+    "https://api.ticketco.events/no/en/e/show",
+  ]) {
+    assert.equal(parseTicketCoUrl(url), undefined, url);
+  }
+});
+
+test("sanitized live Streetfood Arendal capture maps title, local date, range, venue, and city with source TicketCo", async () => {
+  setTransport(async () => new Response(fixture("streetfood-arendal.html")));
+  const res = await POST(request("https://streetfood-arendal.ticketco.events/no/en/e/acdc_salute__sin_city_konsert"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.title, "AC/DC Salute - Sin City konsert");
+  assert.equal(event.dateISO, "2026-12-25");
+  assert.equal(event.venue, "Streetfood Arendal");
+  assert.equal(event.city, "Arendal");
+  assert.equal(event.facts.find((f) => f.id === "date_range")?.value, "2026-12-25 – 2026-12-26");
+  assert.ok(event.facts.filter((f) => f.id !== "weather").every((f) => f.source === "TicketCo" && f.provenance === "live"));
+});
+
+test("slug/title date mismatch fixture with no year never invents a date and returns manual fallback", async () => {
+  setTransport(async () => new Response(fixture("7fjell-mismatch.html")));
+  const res = await POST(request("https://7fjell.ticketco.events/no/en/e/aapen_smaking_7_fjell_22_oktober"));
+  assert.equal(res.status, 422);
+  const body = await res.json();
+  assert.equal(body.error.code, "access_restricted");
+  assert.equal(body.fallback.provider, "ticketco");
+  assert.equal(body.fallback.title, "Åpen Smaking 7 Fjell 15. Oktober");
+});
+
+test("TicketCo listings are refused without fetching", async () => {
+  for (const url of [
+    "https://ticketco.events/no/en",
+    "https://kave.ticketco.events/uk/en?filter_subtype=events&filter_type=item_type",
+  ]) {
+    const res = await POST(request(url));
+    assert.equal(res.status, 422, url);
+    assert.equal((await res.json()).error.code, "unsupported_url", url);
+  }
+  assert.equal(pageCalls.length, 0);
+});
+
+test("never fabricates a city from the venue's last word when no explicit location pin exists", async () => {
+  let geocodeCalls = 0;
+  globalThis.fetch = async (u) => {
+    geocodeCalls++;
+    assert.match(String(u), /^https:\/\/(?:customer-)?geocoding-api\.open-meteo\.com\//);
+    return Response.json({ results: [] });
+  };
+  for (const venueName of ["7 Fjell Bryggeri", "Bergen Arena", "Oslo Spektrum"]) {
+    const html = `<!DOCTYPE html><html><head>
+      <meta property="og:title" content="Autumn Concert @TicketCo">
+      <meta property="og:description" content="A great evening of live music with no location pin.">
+    </head><body>
+      <h3><span>Friday</span> <strong>25 Dec 2026</strong></h3>
+      <div class="js-google-map" data-location-name="${venueName}"></div>
+    </body></html>`;
+    setTransport(async () => new Response(html));
+    const res = await POST(request("https://7fjell.ticketco.events/no/en/e/autumn_concert"));
+    assert.equal(res.status, 200, venueName);
+    const event = await res.json();
+    assert.equal(event.venue, venueName, venueName);
+    assert.equal(event.city, undefined, `must not fabricate city from ${venueName}`);
+    assert.equal(event.facts.find((f) => f.id === "city"), undefined, venueName);
+  }
+  assert.equal(geocodeCalls, 0, "must not geocode fabricated cities");
+});
+
+test("iterates all <h3> headings via matchAll so an earlier <h3> cannot mask the date widget", async () => {
+  const html = `<!DOCTYPE html><html><head>
+    <meta property="og:title" content="Winter Jazz Night @TicketCo">
+    <meta property="og:description" content="Live jazz! 📍 Sentrum Scene, Oslo🎟️ Billetter">
+  </head><body>
+    <h3 class="notice"><strong>Sold Out VIP</strong> — General admission still open</h3>
+    <h3 class="mt-0 text-xl text-center"><span>Friday</span> <strong>25 Dec 2026</strong> <span>20:00</span></h3>
+    <div class="js-google-map" data-location-name="Sentrum Scene"></div>
+  </body></html>`;
+  setTransport(async () => new Response(html));
+  const res = await POST(request("https://sentrum.ticketco.events/no/en/e/winter_jazz"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.title, "Winter Jazz Night");
+  assert.equal(event.dateISO, "2026-12-25");
+  assert.equal(event.city, "Oslo");
+});
