@@ -328,6 +328,13 @@ export const PROVIDERS: readonly RestrictedProviderSpec[] = [
   { id: "showpass", label: "Showpass", hosts: ["showpass.com", "www.showpass.com"], subdomains: false, attributionOnly: true },
   { id: "ticketpia", label: "Ticket Pia", hosts: ["t.pia.jp"], subdomains: false, attributionOnly: true },
   { id: "ticketmelon", label: "Ticketmelon", hosts: ["ticketmelon.com", "www.ticketmelon.com"], subdomains: false, attributionOnly: true },
+  { id: "ticketspice", label: "TicketSpice", hosts: ["ticketspice.com"], subdomains: true, attributionOnly: true },
+  { id: "eventcreate", label: "EventCreate", hosts: ["eventcreate.com"], subdomains: true, attributionOnly: true },
+  { id: "simpletix", label: "SimpleTix", hosts: ["simpletix.com"], subdomains: true, attributionOnly: true },
+  { id: "onthestage", label: "On The Stage", hosts: ["onthestage.com", "www.onthestage.com", "onthestage.tickets", "www.onthestage.tickets"], subdomains: false, attributionOnly: true },
+  { id: "trybooking", label: "TryBooking", hosts: ["trybooking.com", "www.trybooking.com", "trybooking.co.nz", "www.trybooking.co.nz", "trybooking.co.uk", "www.trybooking.co.uk"], subdomains: false, attributionOnly: true },
+  { id: "quicket", label: "Quicket", hosts: ["quicket.co.za", "www.quicket.co.za", "quicket.com", "www.quicket.com", "qkt.io", "www.qkt.io"], subdomains: false, attributionOnly: true },
+  { id: "peatix", label: "Peatix", hosts: ["peatix.com", "www.peatix.com"], subdomains: false, attributionOnly: true },
 ];
 
 export type { ProviderId };

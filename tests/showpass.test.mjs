@@ -49,6 +49,8 @@ delete process.env.OPENAI_API_KEY;
 delete process.env.TICKETMASTER_API_KEY;
 
 const { parseShowpassUrl, showpassEvent } = await import("../src/customer/studio/research/showpass.ts");
+const { normalizeIntakeUrlKey } = await import("../src/customer/start/intake-url-parse.ts");
+const { parseBatchPaste } = await import("../src/customer/start/make.ts");
 const { POST } = await import("../src/app/api/research/route.ts");
 const { setTransport } = await import("../src/server/intake-url.ts");
 
@@ -280,4 +282,21 @@ test("Cloudflare 403 challenge attributes manual fallback to showpass without re
   assert.equal(body.fallback.provider, "showpass");
   assert.equal(body.fallback.url, "https://www.showpass.com/calgary-tattoo-2026/");
   assert.equal(pageCalls.length, 1);
+});
+
+test("deduplicates Showpass /{slug}/ and /fr/{slug}/ links in bulk paste (#141, #189)", () => {
+  const enKey = normalizeIntakeUrlKey(new URL("https://showpass.com/calgary-tattoo-2026?utm_source=ig"));
+  const frKey = normalizeIntakeUrlKey(new URL("https://www.showpass.com/fr/calgary-tattoo-2026/"));
+  const caseKey = normalizeIntakeUrlKey(new URL("https://www.showpass.com/CALGARY-TATTOO-2026/"));
+  assert.equal(enKey, "https://www.showpass.com/calgary-tattoo-2026/");
+  assert.equal(frKey, enKey);
+  assert.equal(caseKey, enKey);
+
+  const pasted = parseBatchPaste([
+    "https://showpass.com/calgary-tattoo-2026?utm_source=ig",
+    "https://www.showpass.com/fr/calgary-tattoo-2026/",
+    "https://www.showpass.com/Calgary-Tattoo-2026",
+  ].join("\n"));
+  assert.equal(pasted.validCount, 1);
+  assert.equal(pasted.duplicateCount, 2);
 });
