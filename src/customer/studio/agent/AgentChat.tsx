@@ -29,6 +29,7 @@ import {
   NOTE_MAX_LENGTH,
   controlSchemaRejectionCopy,
   defaultControlDraft,
+  hasUnsafeControlText,
   parseControlSchema,
   studioControlSchema,
   validateControl,
@@ -74,26 +75,300 @@ function shortDate(iso: string): string {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
 }
 
-/** Build the default local creative-controls/1.1 schema for the current stub without crashing on legacy duplicate fact IDs. */
-function buildLocalControlSchema(stub: Stub): ControlSchema {
+const MAX_CONTROL_LABEL_LEN = 120;
+
+export const SUPPORTED_LOCAL_CONTROL_IDS = new Set([
+  "edition",
+  "title_font",
+  "title_font_family",
+  "subtitle_font_family",
+  "meta_font_family",
+  "facts_font_family",
+  "title_size_pt",
+  "subtitle_size_pt",
+  "meta_size_pt",
+  "facts_size_pt",
+  "title_colour",
+  "foil_title",
+  "finish",
+  "kept_facts",
+  "hidden_facts",
+  "note",
+  "art_vibe",
+  "art_seed",
+]);
+
+function sanitizeLocalControlText(raw: string, maxLen: number, fallback: string): string {
+  const collapsed = raw
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/[\u0000-\u001f\u007f]/g, "")
+    .replace(/[<>]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const clipped = collapsed.length > maxLen ? `${collapsed.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…` : collapsed;
+  if (!clipped) return fallback;
+  if (hasUnsafeControlText(clipped)) return fallback;
+  return clipped;
+}
+
+/** Build the default local creative-controls/1.1 schema for the current stub without self-rejecting on valid user text or duplicate legacy fact IDs. */
+export function buildLocalControlSchema(stub: Stub): ControlSchema {
   const projectId = safeScopeId(stub.id);
   const designId = safeScopeId(stub.currentVersionId);
   const scope = { tenantId: "studio-local", projectId };
   const briefId = `brief-${projectId}`;
   const versions = { brief: "PENDING_brief_version", design: designId, composition: "PENDING_composition_version" };
+  const safeNote = stub.personal.note ? sanitizeLocalControlText(stub.personal.note, NOTE_MAX_LENGTH, "") : "";
+  const safeFacts = stub.event.facts
+    .filter((f) => typeof f.id === "string" && f.id.length <= MAX_CONTROL_LABEL_LEN && !hasUnsafeControlText(f.id))
+    .map((f, index) => {
+      const safeFallback = f.id && !hasUnsafeControlText(f.id) ? f.id.slice(0, MAX_CONTROL_LABEL_LEN) : `Fact ${index + 1}`;
+      return {
+        ...f,
+        label: sanitizeLocalControlText(f.label || safeFallback, MAX_CONTROL_LABEL_LEN, safeFallback),
+      };
+    });
   const safeStub: Stub = {
     ...stub,
+    event: {
+      ...stub.event,
+      facts: safeFacts,
+    },
     personal: {
       ...stub.personal,
-      note: stub.personal.note ? stub.personal.note.replace(/[<>]/g, "").slice(0, NOTE_MAX_LENGTH) : stub.personal.note,
+      note: safeNote,
     },
   };
   try {
-    return studioControlSchema(scope, briefId, versions, safeStub);
+    const candidate = studioControlSchema(scope, briefId, versions, safeStub);
+    if (parseControlSchema(candidate).ok) return candidate;
   } catch {
     // Legacy stubs with duplicate source fact IDs omit ambiguous fact controls instead of inventing IDs.
-    return studioControlSchema(scope, briefId, versions);
   }
+  return studioControlSchema(scope, briefId, versions);
+}
+
+export interface ControlApplyOutcome {
+  ok: boolean;
+  appliedLabels: string[];
+  clearedKeys: string[];
+  error?: string;
+  message?: string;
+}
+
+/** Pure, testable execution path for AgentChat's schema-driven Apply controls button. */
+export async function executeControlChanges(input: {
+  rawSchema: unknown;
+  draft: ControlDraft;
+  getStub: () => Stub;
+  commit: (next: Stub) => void;
+  startGeneration: (vibe?: string) => Promise<{ started: boolean; op: { phase: string; message?: string } }>;
+}): Promise<ControlApplyOutcome> {
+  const rechecked = parseControlSchema(input.rawSchema);
+  if (!rechecked.ok) {
+    return { ok: false, appliedLabels: [], clearedKeys: [], error: controlSchemaRejectionCopy(rechecked.code) };
+  }
+  const checkedDraft = validateControlDraft(rechecked.schema, input.draft);
+  if (!checkedDraft.ok) {
+    return { ok: false, appliedLabels: [], clearedKeys: [], error: checkedDraft.message };
+  }
+
+  // Refuse unmapped external controls explicitly instead of silently reporting them as applied.
+  const unmapped = checkedDraft.changes.filter(({ control }) => !SUPPORTED_LOCAL_CONTROL_IDS.has(control.id));
+  if (unmapped.length > 0) {
+    const labels = unmapped.map(({ control }) => control.label).join(", ");
+    return {
+      ok: false,
+      appliedLabels: [],
+      clearedKeys: [],
+      error: `These controls aren't connected to local studio edits yet (${labels}). Use the studio controls directly or ask in chat.`,
+    };
+  }
+
+  const compositionChanges = checkedDraft.changes.filter(({ control }) => control.route === "composition.update");
+  const artworkChanges = checkedDraft.changes.filter(({ control }) => control.route === "artwork.edit");
+
+  // Check required fact blockers BEFORE committing any edits when the batch includes an artwork edit.
+  if (artworkChanges.length > 0) {
+    const blockers = requiredBlockers(input.getStub());
+    if (blockers.length > 0) {
+      const msg = blockerMessage(blockers) ?? "Confirm the required facts before editing artwork.";
+      return { ok: false, appliedLabels: [], clearedKeys: [], error: msg, message: msg };
+    }
+  }
+
+  let next = input.getStub();
+  const compositionLabels: string[] = [];
+  const compositionKeys: string[] = [];
+
+  for (const { control, value } of compositionChanges) {
+    switch (control.id) {
+      case "edition":
+        next = setEdition(next, value as Edition);
+        break;
+      case "title_font":
+        next = setFont(next, value as 0 | 1 | 2 | 3);
+        break;
+      case "title_font_family":
+      case "subtitle_font_family":
+      case "meta_font_family":
+      case "facts_font_family": {
+        const field = control.id.replace("_font_family", "") as TypographyField;
+        next = setFieldFontFamily(next, field, value as string);
+        break;
+      }
+      case "title_size_pt":
+      case "subtitle_size_pt":
+      case "meta_size_pt":
+      case "facts_size_pt": {
+        const field = control.id.replace("_size_pt", "") as TypographyField;
+        next = setFieldFontSize(next, field, value as number);
+        break;
+      }
+      case "title_colour":
+        next = setTitleColour(next, value as string);
+        break;
+      case "foil_title":
+        if (next.personal.foilTitle !== value) next = toggleFoil(next);
+        break;
+      case "finish":
+        next = setFinish(next, value as Finish);
+        break;
+      case "kept_facts": {
+        const desired = new Set(value as string[]);
+        for (const f of next.event.facts) {
+          const shouldInclude = desired.has(f.id);
+          if (isFactIncluded(next, f) !== shouldInclude) {
+            next = toggleProjectFact(next, next.id, factKey(f));
+          }
+        }
+        break;
+      }
+      case "hidden_facts": {
+        const desired = new Set(value as string[]);
+        for (const opt of control.options ?? []) {
+          const id = String(opt.value);
+          const wantHidden = desired.has(id);
+          const target = id === "subtitle" ? "subtitle" : (() => {
+            const match = next.event.facts.find((f) => f.id === id);
+            return match ? factKey(match) : id;
+          })();
+          const currentlyHidden = next.personal.hiddenFields.includes(target) || next.personal.hiddenFields.includes(id);
+          if (currentlyHidden !== wantHidden) next = setHidden(next, target, wantHidden);
+        }
+        break;
+      }
+      case "note":
+        next = { ...next, personal: { ...next.personal, note: value as string } };
+        break;
+    }
+    compositionLabels.push(formatControlSummary(control, value));
+    compositionKeys.push(control.id);
+  }
+
+  if (next !== input.getStub()) input.commit(next);
+
+  if (artworkChanges.length === 0) {
+    return {
+      ok: true,
+      appliedLabels: compositionLabels,
+      clearedKeys: compositionKeys,
+      message: `Applied design controls (${compositionLabels.join(", ")}). Nothing was approved or purchased.`,
+    };
+  }
+
+  const artVibeChange = artworkChanges.find(({ control }) => control.id === "art_vibe")?.value as string | undefined;
+  const artSeedChange = artworkChanges.find(({ control }) => control.id === "art_seed")?.value as number | undefined;
+  const artworkLabels = artworkChanges.map(({ control, value }) => formatControlSummary(control, value));
+  const artworkKeys = artworkChanges.map(({ control }) => control.id);
+  const compPrefix = compositionLabels.length ? `Applied ${compositionLabels.join(", ")}. ` : "";
+
+  if (artSeedChange !== undefined && artVibeChange === undefined) {
+    const curVibe = typeof input.draft.art_vibe === "string" && input.draft.art_vibe.trim() ? input.draft.art_vibe.trim() : undefined;
+    input.commit(withArt(input.getStub(), { kind: "procedural", seed: artSeedChange, vibe: curVibe, provenance: "simulated" }));
+    const allLabels = [...compositionLabels, ...artworkLabels];
+    return {
+      ok: true,
+      appliedLabels: allLabels,
+      clearedKeys: [...compositionKeys, ...artworkKeys],
+      message: `Applied design controls (${allLabels.join(", ")}). Nothing was approved or purchased.`,
+    };
+  }
+
+  const vibe = artVibeChange?.trim() ? artVibeChange.trim() : undefined;
+  let result: { started: boolean; op: { phase: string; message?: string } };
+  try {
+    result = await input.startGeneration(vibe);
+  } catch (e) {
+    const errMsg = failureCopy(e, "Could not update the artwork right now. Your current artwork version is unchanged.");
+    return {
+      ok: false,
+      appliedLabels: compositionLabels,
+      clearedKeys: compositionKeys,
+      error: errMsg,
+      message: `${compPrefix}${errMsg}`,
+    };
+  }
+
+  if (!result.started) {
+    return {
+      ok: false,
+      appliedLabels: compositionLabels,
+      clearedKeys: compositionKeys,
+      error: "Another artwork update is already running.",
+      message: compPrefix ? `${compPrefix}Another artwork update is already running.` : undefined,
+    };
+  }
+
+  if (result.op.phase === "applied") {
+    const allLabels = [...compositionLabels, ...artworkLabels];
+    return {
+      ok: true,
+      appliedLabels: allLabels,
+      clearedKeys: [...compositionKeys, ...artworkKeys],
+      message: `Applied design controls (${allLabels.join(", ")}). Nothing was approved or purchased.`,
+    };
+  }
+
+  if (result.op.phase === "ready") {
+    return {
+      ok: false,
+      appliedLabels: compositionLabels,
+      clearedKeys: compositionKeys,
+      message: `${compPrefix}A new artwork preview is ready for review. Your current version stays active until you apply it.`,
+    };
+  }
+
+  if (result.op.phase === "canceled" || result.op.phase === "discarded") {
+    const msg = "Artwork update was canceled. Your current artwork version is unchanged.";
+    return {
+      ok: false,
+      appliedLabels: compositionLabels,
+      clearedKeys: compositionKeys,
+      error: msg,
+      message: `${compPrefix}${msg}`,
+    };
+  }
+
+  if (result.op.phase === "interrupted") {
+    const msg = result.op.message || "Artwork update was interrupted. Your current artwork version is unchanged.";
+    return {
+      ok: false,
+      appliedLabels: compositionLabels,
+      clearedKeys: compositionKeys,
+      error: msg,
+      message: `${compPrefix}${msg}`,
+    };
+  }
+
+  const failMsg = result.op.message || "Could not update the artwork right now. Your current artwork version is unchanged.";
+  return {
+    ok: false,
+    appliedLabels: compositionLabels,
+    clearedKeys: compositionKeys,
+    error: failMsg,
+    message: `${compPrefix}${failMsg}`,
+  };
 }
 
 /** Downscale a photo so it fits local storage. */
@@ -504,140 +779,41 @@ function AgentChatSession(props: AgentChatProps) {
   /** Apply validated local control draft changes cleanly (GT-04.1..3): composition edits stay composition revisions, artwork edits create a new DesignVersion. */
   const applyControls = async () => {
     if (busy || applyingControlsRef.current) return;
-    const rechecked = parseControlSchema(rawControlSchema);
-    if (!rechecked.ok) {
-      setControlError(controlSchemaRejectionCopy(rechecked.code));
-      return;
-    }
-    const checkedDraft = validateControlDraft(rechecked.schema, mergedControlDraft);
-    if (!checkedDraft.ok) {
-      setControlError(checkedDraft.message);
-      return;
-    }
     applyingControlsRef.current = true;
     setControlError(null);
     try {
-      let next = stubRef.current;
-      const appliedLabels: string[] = [];
-      let artVibeChange: string | undefined;
-      let artSeedChange: number | undefined;
-      let hasArtworkChange = false;
-
-      for (const { control, value } of checkedDraft.changes) {
-        if (control.route === "artwork.edit") {
-          hasArtworkChange = true;
-          if (control.id === "art_vibe" && typeof value === "string") artVibeChange = value;
-          else if (control.id === "art_seed" && typeof value === "number") artSeedChange = value;
-          appliedLabels.push(formatControlSummary(control, value));
-          continue;
-        }
-        switch (control.id) {
-          case "edition":
-            next = setEdition(next, value as Edition);
-            break;
-          case "title_font":
-            next = setFont(next, value as 0 | 1 | 2 | 3);
-            break;
-          case "title_font_family":
-          case "subtitle_font_family":
-          case "meta_font_family":
-          case "facts_font_family": {
-            const field = control.id.replace("_font_family", "") as TypographyField;
-            next = setFieldFontFamily(next, field, value as string);
-            break;
-          }
-          case "title_size_pt":
-          case "subtitle_size_pt":
-          case "meta_size_pt":
-          case "facts_size_pt": {
-            const field = control.id.replace("_size_pt", "") as TypographyField;
-            next = setFieldFontSize(next, field, value as number);
-            break;
-          }
-          case "title_colour":
-            next = setTitleColour(next, value as string);
-            break;
-          case "foil_title":
-            if (next.personal.foilTitle !== value) next = toggleFoil(next);
-            break;
-          case "finish":
-            next = setFinish(next, value as Finish);
-            break;
-          case "kept_facts": {
-            const desired = new Set(value as string[]);
-            for (const f of next.event.facts) {
-              const shouldInclude = desired.has(f.id);
-              if (isFactIncluded(next, f) !== shouldInclude) {
-                next = toggleProjectFact(next, next.id, factKey(f));
-              }
-            }
-            break;
-          }
-          case "hidden_facts": {
-            const desired = new Set(value as string[]);
-            for (const opt of control.options ?? []) {
-              const id = String(opt.value);
-              const wantHidden = desired.has(id);
-              const target = id === "subtitle" ? "subtitle" : (() => {
-                const match = next.event.facts.find((f) => f.id === id);
-                return match ? factKey(match) : id;
-              })();
-              const currentlyHidden = next.personal.hiddenFields.includes(target) || next.personal.hiddenFields.includes(id);
-              if (currentlyHidden !== wantHidden) next = setHidden(next, target, wantHidden);
-            }
-            break;
-          }
-          case "note":
-            next = { ...next, personal: { ...next.personal, note: value as string } };
-            break;
-          default:
-            break;
-        }
-        appliedLabels.push(formatControlSummary(control, value));
-      }
-
-      if (next !== stubRef.current) commit(next);
-
-      if (hasArtworkChange) {
-        const blockers = requiredBlockers(stubRef.current);
-        if (blockers.length > 0) {
-          const msg = blockerMessage(blockers) ?? "Confirm the required facts before editing artwork.";
-          setControlError(msg);
-          say(msg);
-          return;
-        }
-        if (artSeedChange !== undefined && artVibeChange === undefined) {
-          commit(withArt(stubRef.current, { kind: "procedural", seed: artSeedChange, vibe: (mergedControlDraft.art_vibe as string) || undefined, provenance: "simulated" }));
-        } else {
-          const vibe = artVibeChange || undefined;
+      const outcome = await executeControlChanges({
+        rawSchema: rawControlSchema,
+        draft: mergedControlDraft,
+        getStub: () => stubRef.current,
+        commit,
+        startGeneration: async (vibe) => {
           setBusy("Updating artwork…");
           try {
-            const { started, op } = await props.generation.start({
+            return await props.generation.start({
               via: "agent",
               vibe,
               fallback: "offer",
               run: remixProducer("agent", vibe, "custom"),
             });
-            if (!started) {
-              setControlError("Another artwork update is already running.");
-              return;
-            }
-            if (op.phase === "failed") {
-              setControlError(op.message || "Could not update the artwork.");
-              say("Could not update the artwork right now. Your current design version is unchanged.");
-              return;
-            }
           } finally {
             setBusy(undefined);
           }
-        }
+        },
+      });
+      if (outcome.clearedKeys.length > 0) {
+        setControlDraft((prev) => {
+          const nextDraft = { ...prev };
+          for (const key of outcome.clearedKeys) delete nextDraft[key];
+          return nextDraft;
+        });
       }
-
-      setControlDraft({});
-      play("success", { emphasis: "subtle" });
-      const summary = appliedLabels.join(", ");
-      announce(`Applied ${appliedLabels.length} design control ${appliedLabels.length === 1 ? "change" : "changes"}.`);
-      say(`Applied design controls (${summary}). Nothing was approved or purchased.`);
+      if (outcome.error) setControlError(outcome.error);
+      if (outcome.ok) {
+        play("success", { emphasis: "subtle" });
+        announce(`Applied ${outcome.appliedLabels.length} design control ${outcome.appliedLabels.length === 1 ? "change" : "changes"}.`);
+      }
+      if (outcome.message) say(outcome.message);
     } finally {
       applyingControlsRef.current = false;
     }
@@ -675,6 +851,10 @@ function AgentChatSession(props: AgentChatProps) {
         say(vibe ? `Regenerated the artwork with the ${vibe} vibe as a new design version.` : "Regenerated the artwork as a new design version.");
       } else if (op.phase === "ready") {
         say("A new artwork preview is ready for review. Your current version stays active until you apply it.");
+      } else if (op.phase === "canceled" || op.phase === "discarded") {
+        const msg = "Artwork regeneration was canceled. Your current version is unchanged.";
+        setControlError(msg);
+        say(msg);
       } else {
         const msg = op.message || "Could not regenerate the art right now. Your current version is unchanged.";
         setControlError(msg);

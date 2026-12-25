@@ -63,7 +63,7 @@ const {
   reconcileChatSessionsForAccount,
   saveChatSession,
 } = await import("../src/customer/studio/agent/chat-session.ts");
-const { AgentChat } = await import("../src/customer/studio/agent/AgentChat.tsx");
+const { AgentChat, buildLocalControlSchema, executeControlChanges } = await import("../src/customer/studio/agent/AgentChat.tsx");
 
 function makeMemoryStorage({ maxBytes = Infinity, failAllWrites = false } = {}) {
   const map = new Map();
@@ -718,4 +718,115 @@ test("AgentChat renders shared FactInclusion (Add to stub / Remove from stub, no
   assert.doesNotMatch(rejectedHtml, /window\.__xss/);
   assert.doesNotMatch(rejectedHtml, /<script>window/);
   assert.doesNotMatch(rejectedHtml, /onerror=alert/);
+});
+
+test("buildLocalControlSchema never self-rejects on multi-line notes, >120-char fact labels, or markup in user data", () => {
+  const stub = newStub(structuredClone(PALE_HOURS), "multiline-long-facts");
+  stub.personal.note = "Best night\never!\nRow G &lt;encore&gt;";
+  stub.event.facts.push({
+    id: "long_note",
+    label: `Doors & special guest line-up ${"details ".repeat(20)}<script>bad</script>`,
+    value: "Special guests",
+    source: "fixture",
+    confidence: 0.9,
+    provenance: "simulated",
+    kept: true,
+  });
+
+  const localSchema = buildLocalControlSchema(stub);
+  const parsed = parseControlSchema(localSchema);
+  assert.equal(parsed.ok, true, !parsed.ok ? parsed.reason : "");
+  const longOpt = parsed.schema.controls.find((c) => c.id === "kept_facts")?.options?.find((o) => o.value === "long_note");
+  assert.ok(longOpt && longOpt.label.length <= 120 && !/[<>]/.test(longOpt.label));
+
+  const fakeGen = { start: async () => ({ started: false, op: { phase: "failed" } }) };
+  const html = renderToStaticMarkup(createElement(AgentChat, { stub, onChange() {}, generation: fakeGen }));
+  assert.doesNotMatch(html, /data-control-schema-state="rejected"/);
+  assert.match(html, /Design controls/);
+});
+
+test("executeControlChanges refuses unmapped external control IDs explicitly without claiming Applied", async () => {
+  const fixturePath = new URL("../src/customer/studio/creative/fixtures/controls-producer-valid.json", import.meta.url);
+  const fx = JSON.parse(readFileSync(fixturePath, "utf8"));
+  let current = newStub(structuredClone(PALE_HOURS), "ext-controls");
+  let commits = 0;
+  let genCalls = 0;
+
+  const outcome = await executeControlChanges({
+    rawSchema: fx.schema,
+    draft: { ...defaultControlDraft(fx.schema), c01: "large", c04: "vibrant" },
+    getStub: () => current,
+    commit: (next) => {
+      commits++;
+      current = next;
+    },
+    startGeneration: async () => {
+      genCalls++;
+      return { started: true, op: { phase: "applied" } };
+    },
+  });
+
+  assert.equal(outcome.ok, false);
+  assert.equal(commits, 0, "must not mutate stub for unmapped controls");
+  assert.equal(genCalls, 0, "must not start generation for unmapped controls");
+  assert.deepEqual(outcome.appliedLabels, []);
+  assert.deepEqual(outcome.clearedKeys, []);
+  assert.match(outcome.error ?? "", /Name size.*Artwork style/);
+  assert.doesNotMatch(outcome.message ?? "", /Applied design controls/);
+});
+
+test("executeControlChanges checks requiredBlockers before committing composition edits and reports non-applied art phases truthfully", async () => {
+  // 1. Missing required venue blocks the whole batch before committing edition change
+  let blockedStub = newStub(
+    {
+      type: "concert",
+      title: "Blocked Show",
+      dateISO: "2026-10-12",
+      facts: [{ id: "date", label: "12 Oct", value: "2026-10-12", source: "fixture", confidence: 0.95, provenance: "simulated", kept: true }],
+    },
+    "blocked-batch",
+  );
+  const blockedSchema = buildLocalControlSchema(blockedStub);
+  let commits = 0;
+  const blockedOut = await executeControlChanges({
+    rawSchema: blockedSchema,
+    draft: { ...defaultControlDraft(blockedSchema), edition: "letterpress", art_vibe: "Neon" },
+    getStub: () => blockedStub,
+    commit: (next) => {
+      commits++;
+      blockedStub = next;
+    },
+    startGeneration: async () => ({ started: true, op: { phase: "applied" } }),
+  });
+  assert.equal(blockedOut.ok, false);
+  assert.equal(commits, 0, "composition edit must not commit before requiredBlockers gate");
+  assert.match(blockedOut.error ?? "", /Confirm the venue/i);
+
+  // 2. Non-applied generation phases (ready / canceled / interrupted / failed) must never claim artwork was applied
+  for (const phase of ["ready", "canceled", "interrupted", "failed"]) {
+    let stub = newStub(structuredClone(PALE_HOURS), `phase-${phase}`);
+    const schema = buildLocalControlSchema(stub);
+    const out = await executeControlChanges({
+      rawSchema: schema,
+      draft: { ...defaultControlDraft(schema), edition: "letterpress", art_vibe: "Neon" },
+      getStub: () => stub,
+      commit: (next) => {
+        stub = next;
+      },
+      startGeneration: async () => ({ started: true, op: { phase } }),
+    });
+    assert.equal(out.ok, false, `${phase} must not report ok: true`);
+    assert.deepEqual(out.clearedKeys, ["edition"], `${phase} clears only committed composition key, keeping art_vibe unapplied`);
+    assert.doesNotMatch(out.message ?? "", /Applied design controls/, `${phase} must not falsely claim full control apply`);
+    if (phase === "ready") {
+      assert.match(out.message ?? "", /ready for review/i);
+      assert.equal(out.error, undefined);
+    } else if (phase === "canceled") {
+      assert.match(out.error ?? "", /canceled/i);
+    } else if (phase === "interrupted") {
+      assert.match(out.error ?? "", /interrupted/i);
+    } else {
+      assert.match(out.error ?? "", /Could not update the artwork/i);
+    }
+  }
 });
