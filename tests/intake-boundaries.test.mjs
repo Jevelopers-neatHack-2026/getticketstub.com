@@ -41,6 +41,7 @@ const scratch = mkdtempSync(join(tmpdir(), "ticketstub-intake-"));
 process.env.TICKETSTUB_DB = join(scratch, "intake.sqlite");
 process.env.TICKETSTUB_FILES = join(scratch, "files");
 const intake = await import("../src/server/intake-url.ts");
+const clientIntake = await import("../src/customer/start/intake-url-parse.ts");
 const research = await import("../src/app/api/research/route.ts");
 
 const originalFetch = globalThis.fetch;
@@ -404,4 +405,49 @@ test("aborting the caller's signal stops a pending DNS lookup", async () => {
   controller.abort();
   assert.equal(await Promise.race([pending, new Promise((r) => setTimeout(() => r("still-pending"), 200))]), "AbortError");
   finish?.(["93.184.216.34"]);
+});
+
+test("client intake-url-parse matches server parseIntakeUrl across valid and invalid inputs", () => {
+  const pad = (n) => `https://example.com/${"a".repeat(n - "https://example.com/".length)}`;
+  const cases = [
+    "ticketmaster.com/event/123",
+    "https://example.com/show?id=1#top",
+    "https://example.com:443/e",
+    "http://example.com:80/e",
+    "https://93.184.216.34/e",
+    "https://[2606:2800:220:1:248:1893:25c8:1946]/e",
+    pad(2048),
+    pad(2049),
+    "ftp://example.com/x",
+    "javascript:alert(1)",
+    "data:text/html,hi",
+    "//example.com/x",
+    "https://user:pw@example.com/x",
+    "https://user@example.com/x",
+    "https://example.com:8080/x",
+    "example.com:8080/x",
+    "http://localhost/admin",
+    "http://LOCALHOST./admin",
+    "http://printer.local/x",
+    "http://10.0.0.1/x",
+    "http://127.0.0.1/x",
+    "http://169.254.169.254/latest/meta-data",
+    "http://[::1]/x",
+    "http://[::ffff:7f00:1]/x",
+    "http://[2001:db8::1]/x",
+    "text that is not a link",
+    "singleword",
+    "https://exa mple.com/",
+    "",
+  ];
+  for (const input of cases) {
+    const serverRes = intake.parseIntakeUrl(input);
+    const clientRes = clientIntake.parseIntakeUrlClient(input);
+    assert.equal(clientRes.ok, serverRes.ok, input);
+    if (serverRes.ok && clientRes.ok) {
+      assert.equal(clientRes.url.href, serverRes.url.href, input);
+    } else if (!serverRes.ok && !clientRes.ok) {
+      assert.equal(clientRes.reason, serverRes.reason, input);
+    }
+  }
 });

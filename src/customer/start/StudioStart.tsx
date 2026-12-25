@@ -19,11 +19,15 @@ import {
   inputFromDemo,
   inputFromText,
   inputSource,
+  isMultiLinePaste,
   keepStubResult,
   looksLikeLink,
+  parseBatchPaste,
+  type BatchSummary,
   type PrintInput,
 } from "./make";
-import { errorCode, flow } from "@/customer/flows/events";
+import { BatchIntake } from "./BatchIntake";
+import { count, errorCode, flow } from "@/customer/flows/events";
 import { useIdleSway } from "./useIdleSway";
 import { useReducedMotion } from "@/customer/landing/MotionContext";
 import { ManualEvent } from "./ManualEvent";
@@ -62,6 +66,7 @@ export function StudioStart({ fill = false }: { fill?: boolean } = {}) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [job, setJob] = useState<Job | null>(null);
   const [manual, setManual] = useState<ManualFallback | undefined>();
+  const [batchMode, setBatchMode] = useState<{ summary: BatchSummary | null; rawText: string } | null>(null);
 
   useIdleSway(showcase);
 
@@ -106,7 +111,27 @@ export function StudioStart({ fill = false }: { fill?: boolean } = {}) {
     later(() => setPhase("printing"), FEED_MS);
   };
 
+  const openBatch = (raw: string, via: "button" | "field" | "manual") => {
+    const parsed = parseBatchPaste(raw);
+    setMessage(null);
+    setBatchMode({ summary: parsed, rawText: raw });
+    flow("intake_batch_paste", {
+      entry,
+      via,
+      line_count: count(parsed.lineCount),
+      valid_count: count(parsed.validCount),
+      invalid_count: count(parsed.invalidCount),
+      duplicate_count: count(parsed.duplicateCount),
+      existing_count: count(parsed.existingCount),
+      over_limit: parsed.overLimit,
+    });
+  };
+
   const submit = (value: string) => {
+    if (isMultiLinePaste(value)) {
+      openBatch(value, "field");
+      return;
+    }
     const v = value.trim();
     if (!v) {
       flow("intake_invalid", { entry, reason: "empty" });
@@ -141,7 +166,8 @@ export function StudioStart({ fill = false }: { fill?: boolean } = {}) {
 
   const paste = async () => {
     try {
-      const text = (await navigator.clipboard.readText()).trim();
+      const raw = await navigator.clipboard.readText();
+      const text = raw.trim();
       if (!text) {
         flow("intake_paste", { entry, via: "button", result: "empty" });
         setMessage(
@@ -151,6 +177,10 @@ export function StudioStart({ fill = false }: { fill?: boolean } = {}) {
         return;
       }
       flow("intake_paste", { entry, via: "button", result: "success" });
+      if (isMultiLinePaste(raw)) {
+        openBatch(raw, "button");
+        return;
+      }
       landLink(text);
     } catch {
       flow("intake_paste", { entry, via: "button", result: "denied" });
@@ -215,6 +245,18 @@ export function StudioStart({ fill = false }: { fill?: boolean } = {}) {
               <StubView stub={sample} size="lg" tilt className={s.bigStub} />
             </div>
 
+            {batchMode ? (
+              <BatchIntake
+                entry={entry}
+                titleId={titleId}
+                initialSummary={batchMode.summary}
+                initialRawText={batchMode.rawText}
+                onExitBatch={() => {
+                  setBatchMode(null);
+                  requestAnimationFrame(() => inputRef.current?.focus());
+                }}
+              />
+            ) : (
             <div className={s.entry}>
               <h2 id={titleId} className={s.title}>
                 Paste your link. We design the stub.
@@ -261,10 +303,15 @@ export function StudioStart({ fill = false }: { fill?: boolean } = {}) {
                         if (message) setMessage(null);
                       }}
                       onPaste={(e) => {
-                        const text = e.clipboardData.getData("text").trim();
+                        const raw = e.clipboardData.getData("text");
+                        const text = raw.trim();
                         if (text) {
                           e.preventDefault();
                           flow("intake_paste", { entry, via: "field", result: "success" });
+                          if (isMultiLinePaste(raw)) {
+                            openBatch(raw, "field");
+                            return;
+                          }
                           landLink(text);
                         }
                       }}
@@ -303,6 +350,14 @@ export function StudioStart({ fill = false }: { fill?: boolean } = {}) {
                 >
                   Make my stub
                 </Stamp>
+                <TearLink
+                  type="button"
+                  className={s.modeLink}
+                  disabled={phase !== "idle"}
+                  onClick={() => setBatchMode({ summary: null, rawText: "" })}
+                >
+                  Paste several links
+                </TearLink>
               </div>
 
               <div className={s.demos}>
@@ -333,6 +388,7 @@ export function StudioStart({ fill = false }: { fill?: boolean } = {}) {
                 <LeavesMark />
               </TearLink>
             </div>
+            )}
           </div>
         )}
       </div>

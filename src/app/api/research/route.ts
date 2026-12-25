@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { recordEvent } from "@/server/event-log";
-import { errorJson, HttpError, readJson, route } from "@/server/http";
+import { clientIp, errorJson, errorResponse, HttpError, limit, readJson, route } from "@/server/http";
 import { generateText, ProviderError, providerFailure } from "@/server/ai/providers";
 import { HARBOUR_GAME, NEATHACK, PALE_HOURS } from "@/customer/studio/fixtures";
 import type { EventData, EventType, Fact } from "@/customer/studio/types";
@@ -473,7 +473,20 @@ const URL_REFUSAL: Record<IntakeRejection, string> = {
   blocked_destination: "That address isn't a public event page, so we can't read it.",
 };
 
+const RESEARCH_WINDOW = 15 * 60_000;
+const RESEARCH_PER_IP = 120;
+
 export const POST = route(observeRoute("research", async (req: Request) => {
+  try {
+    limit(`research:ip:${clientIp(req)}`, RESEARCH_PER_IP, RESEARCH_WINDOW);
+  } catch (e) {
+    if (e instanceof HttpError) {
+      annotate({ code: e.code });
+      await recordEvent(req, "intake_rejected", { code: e.code });
+      return errorResponse(e);
+    }
+    throw e;
+  }
   let body: Record<string, unknown>;
   try {
     // readJson counts real bytes, cancels the stream at the cap and never parses an oversize body.
