@@ -25,7 +25,46 @@ try {
     await page.waitFor(`document.querySelector('figure[data-edition]')`, 10000);
   };
   const click = async (prefix, selector = "button") => {
-    const rect = await page.eval(`(async () => { const b = [...document.querySelectorAll(${JSON.stringify(selector)})].find(b => (b.getAttribute('aria-label') || b.textContent.trim()).startsWith(${JSON.stringify(prefix)}) && b.getClientRects().length && getComputedStyle(b).visibility !== 'hidden'); if (!b) return null; b.scrollIntoView({block:'center'}); await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))); const r=b.getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2}; })()`);
+    const rect = await page.eval(`(async () => {
+      const find = () => [...document.querySelectorAll(${JSON.stringify(selector)})].find((b) =>
+        (b.getAttribute('aria-label') || b.textContent.trim()).startsWith(${JSON.stringify(prefix)})
+        && !b.disabled
+        && !b.closest('[inert]')
+        && b.getClientRects().length
+        && getComputedStyle(b).visibility !== 'hidden'
+      );
+      const deadline = Date.now() + 5000;
+      let b = find();
+      while (!b && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 40));
+        b = find();
+      }
+      if (!b) return null;
+      // Wait for finite sheet/overlay slide-in animations and layout stabilization before reading coordinates.
+      const anims = [];
+      for (let el = b; el; el = el.parentElement) {
+        for (const a of el.getAnimations()) {
+          if (a.playState === 'running' && a.effect?.getComputedTiming().iterations !== Infinity) anims.push(a);
+        }
+      }
+      if (anims.length) await Promise.race([Promise.all(anims.map((a) => a.finished.catch(() => {}))), new Promise((r) => setTimeout(r, 2000))]);
+      if (!b.isConnected) b = find();
+      if (!b) return null;
+      b.scrollIntoView({ block: 'center', inline: 'center' });
+      const frame = () => new Promise((r) => requestAnimationFrame(r));
+      await frame();
+      let prev = b.getBoundingClientRect();
+      for (let i = 0; i < 30; i++) {
+        await frame();
+        const next = b.getBoundingClientRect();
+        if (Math.abs(next.x - prev.x) < 0.5 && Math.abs(next.y - prev.y) < 0.5 && Math.abs(next.width - prev.width) < 0.5 && Math.abs(next.height - prev.height) < 0.5) {
+          prev = next;
+          break;
+        }
+        prev = next;
+      }
+      return { x: prev.x + prev.width / 2, y: prev.y + prev.height / 2 };
+    })()`);
     assert.ok(rect, `visible button ${prefix}`);
     await page.click(rect.x, rect.y);
   };
@@ -75,6 +114,7 @@ try {
   await page.waitFor(`!!document.querySelector('button[aria-label^="Unsure: Beta"]')`,10000);
   await click('Unsure: Beta');
   await click("None of these", '[role="dialog"] button');
+  assert.ok(await page.waitFor(`document.activeElement?.matches('[role="dialog"] form input')`, 5000), 'focused correction input');
   await page.type('Corrected Beta');
   await click('Use this', '[role="dialog"] button');
   check('native correction of duplicate source second row preserves both source IDs and targets its persisted entity',await page.waitFor(`(() => { const s=JSON.parse(localStorage.getItem('ticketstub.wall.v1'))[0]; return s.event.facts[0].id==='note' && s.event.facts[1].id==='note' && s.event.facts[0].value==='original A' && s.event.facts[1].value==='Corrected Beta' && s.corrections[0].factId==='note' && s.corrections[0].clientEntityKey===s.event.facts[1].clientEntityKey; })()`));
