@@ -11,6 +11,7 @@ import { activeCorrection } from "../facts/corrections";
 import { includedExtraFacts } from "../facts/inclusion";
 import { currentVersion, type ArtLayer, type Edition, type Fact, type Stub } from "../types";
 import { EDITION_META, type EditionMeta } from "./editions";
+import { resolveFieldTypography } from "./fonts";
 import { Foil, foilTextClass } from "./Foil";
 import { proceduralArt } from "./proceduralArt";
 import { hashSeed, rng } from "./rng";
@@ -109,12 +110,14 @@ interface Ctx {
 
 function Pick({ c, el, className, children }: { c: Ctx; el: StubElement; className?: string; children: ReactNode }) {
   const selected = c.selected === el;
-  if (!c.onSelect) return <span className={cx(s.pick, className)}>{children}</span>;
+  const typoAttr = el === "title" || el === "subtitle" ? { "data-typo-field": el, dir: "auto" as const } : {};
+  if (!c.onSelect) return <span className={cx(s.pick, className)} {...typoAttr}>{children}</span>;
   return (
     <button
       type="button"
       className={cx(s.pick, s.pickBtn, selected && s.selected, className)}
       aria-pressed={selected}
+      {...typoAttr}
       onClick={(e: MouseEvent) => {
         e.stopPropagation();
         c.onSelect?.(el);
@@ -202,7 +205,7 @@ function Facts({ c, className, sep = " · ", upper }: { c: Ctx; className?: stri
     else runs.push({ sure, facts: [fact] });
   }
   return (
-    <div className={cx(s.facts, className)}>
+    <div className={cx(s.facts, className)} data-typo-field="facts" dir="auto">
       {runs.map((run) => run.sure ? (
         <Pick key={factKey(run.facts[0])} c={c} el="facts" className={s.factLine}>
           {run.facts.map((f, i) => <span key={factKey(f)} data-fact-id={factKey(f)}>{i > 0 ? sep : ""}{upper ? f.label.toUpperCase() : f.label}</span>)}
@@ -285,7 +288,7 @@ function ResearchedFront({ c }: { c: Ctx }) {
       <div className={s.type}>
         <Title c={c} />
         <Subtitle c={c} />
-        {meta && <span className={s.meta}>{meta}</span>}
+        {meta && <span className={s.meta} data-typo-field="meta" dir="auto">{meta}</span>}
         <span className={s.rule} aria-hidden="true" />
         <Facts c={c} />
         <Admit c={c} />
@@ -317,7 +320,7 @@ function LetterpressFront({ c }: { c: Ctx }) {
       )}
       <ArtBox c={c} />
       <div className={s.type}>
-        {meta && <span className={s.meta}>{meta}</span>}
+        {meta && <span className={s.meta} data-typo-field="meta" dir="auto">{meta}</span>}
         <Title c={c} />
         <Subtitle c={c} />
         {e.seat && c.show("seat") && <span className={s.seat}>{e.seat}</span>}
@@ -343,7 +346,7 @@ function RisoFront({ c }: { c: Ctx }) {
           <Title c={c} />
         </div>
         <Subtitle c={c} />
-        {meta && <span className={s.meta}>{meta}</span>}
+        {meta && <span className={s.meta} data-typo-field="meta" dir="auto">{meta}</span>}
         <Facts c={c} sep=" / " />
         <Admit c={c} />
       </div>
@@ -370,7 +373,7 @@ function MinimalFront({ c }: { c: Ctx }) {
       <div className={s.type}>
         <Title c={c} />
         <Subtitle c={c} />
-        {meta && <span className={s.meta}>{meta}</span>}
+        {meta && <span className={s.meta} data-typo-field="meta" dir="auto">{meta}</span>}
         <Facts c={c} sep="  /  " />
         <Admit c={c} />
       </div>
@@ -396,7 +399,7 @@ function ClassicFront({ c }: { c: Ctx }) {
         <Title c={c} className={c.foilTitle ? undefined : s.dotMatrix} />
         <Subtitle c={c} />
         {rows.length > 0 && (
-          <dl className={s.clRows}>
+          <dl className={s.clRows} data-typo-field="meta" dir="auto">
             {rows.map(([k, v]) => (
               <div key={k} style={{ display: "contents" }}>
                 <dt>{k}</dt>
@@ -631,7 +634,11 @@ export function StubView({ stub, flipped = false, still, tilt = false, size = "m
   }, [tilt, requestGyro]);
 
   const Front = FRONTS[edition];
-  const titleFont = meta.fontPairs[stub.personal.titleFont] ?? meta.fontPairs[0];
+  const titleTypo = resolveFieldTypography(stub, "title");
+  const subtitleTypo = resolveFieldTypography(stub, "subtitle");
+  const metaTypo = resolveFieldTypography(stub, "meta");
+  const factsTypo = resolveFieldTypography(stub, "facts");
+  const titleFont = titleTypo.cssStack ?? meta.fontPairs[stub.personal.titleFont] ?? meta.fontPairs[0];
   const stubSize = stub.personal.stubSize;
   const orientation = stubSize?.orientation ?? meta.orientation;
   const aspect = stubSize ? `${stubSize.widthIn} / ${stubSize.heightIn}` : ASPECT[edition];
@@ -643,6 +650,13 @@ export function StubView({ stub, flipped = false, still, tilt = false, size = "m
     "--accent": meta.accent,
     "--body": meta.bodyFont,
     "--title-font": titleFont,
+    ...(titleTypo.sizeCqw ? { "--title-size": titleTypo.sizeCqw } : {}),
+    ...(subtitleTypo.cssStack ? { "--subtitle-font": subtitleTypo.cssStack } : {}),
+    ...(subtitleTypo.sizeCqw ? { "--subtitle-size": subtitleTypo.sizeCqw } : {}),
+    ...(metaTypo.cssStack ? { "--meta-font": metaTypo.cssStack } : {}),
+    ...(metaTypo.sizeCqw ? { "--meta-size": metaTypo.sizeCqw } : {}),
+    ...(factsTypo.cssStack ? { "--facts-font": factsTypo.cssStack } : {}),
+    ...(factsTypo.sizeCqw ? { "--facts-size": factsTypo.sizeCqw } : {}),
     "--title-color": stub.personal.titleColor || meta.titleColor,
   } as CSSProperties;
 
@@ -676,6 +690,13 @@ export function StubView({ stub, flipped = false, still, tilt = false, size = "m
       data-template={stubSize?.templateId}
       data-perforation={stubSize?.perforation && stubSize.perforation !== "none" ? stubSize.perforation : undefined}
       data-guest={stub.personal.guestName ? "" : undefined}
+      data-typo-title-size={titleTypo.sizeCqw ? "" : undefined}
+      data-typo-subtitle-font={subtitleTypo.cssStack ? "" : undefined}
+      data-typo-subtitle-size={subtitleTypo.sizeCqw ? "" : undefined}
+      data-typo-meta-font={metaTypo.cssStack ? "" : undefined}
+      data-typo-meta-size={metaTypo.sizeCqw ? "" : undefined}
+      data-typo-facts-font={factsTypo.cssStack ? "" : undefined}
+      data-typo-facts-size={factsTypo.sizeCqw ? "" : undefined}
       onClick={onClick}
     >
       <span id={descId} hidden>

@@ -118,12 +118,36 @@ export interface StubSizeSpec {
   perforation?: StubPerforation;
 }
 
+export type TypographyField = "title" | "subtitle" | "meta" | "facts";
+export const TYPOGRAPHY_FIELDS: readonly TypographyField[] = ["title", "subtitle", "meta", "facts"];
+
+export interface FieldTypography {
+  /** Curated font catalog ID (cleared font only). */
+  familyId?: string;
+  /** Pinned catalog/file version captured when this setting was written. */
+  fontVersion?: string;
+  /** Numeric size in points (1 pt = 1/72 inch). Absent on legacy stubs to retain original CSS defaults. */
+  sizePt?: number;
+  /** Explicitly approved deterministic fallback font ID when the primary font is unavailable or misses glyphs. */
+  fallbackFamilyId?: string;
+}
+
+export interface TypographySettings {
+  /** Catalog version pinned when defaults/overrides were stored so historical stubs never silently shift. */
+  catalogVersion: string;
+  fields: Partial<Record<TypographyField, FieldTypography>>;
+  /** Template/organizer defaults used by "Reset overrides" and preserved on batch reuse. */
+  defaults?: Partial<Record<TypographyField, FieldTypography>>;
+  /** Organizer/template locks (enforced by UI and server validation). */
+  lockedFields?: TypographyField[];
+}
+
 /** The stub's settings when a version was made: lets two versions be compared in words (GT-06A). Absent on older versions. */
 export interface VersionContext {
   material: Material;
   finish: Finish;
   keptFacts: string[]; // labels of the facts kept on the stub
-  personal: { titleFont: number; titleColor: string; foilTitle: boolean; hiddenFields: string[]; note?: string; stubSize?: StubSizeSpec };
+  personal: { titleFont: number; titleColor: string; foilTitle: boolean; hiddenFields: string[]; note?: string; stubSize?: StubSizeSpec; typography?: TypographySettings };
 }
 
 /** DesignVersion: art changes only. Type, chips and material are personalization on the same version. */
@@ -147,6 +171,8 @@ export interface Personalization {
   guestName?: string;
   /** Selected size preset or bounded custom dimensions. Absent on legacy stubs until explicitly selected. */
   stubSize?: StubSizeSpec;
+  /** Per-field font family, pinned version, pt size, defaults, and organizer locks (issue #92). */
+  typography?: TypographySettings;
 }
 
 export interface Stub {

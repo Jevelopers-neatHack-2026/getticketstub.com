@@ -20,8 +20,8 @@ interface Props {
   onTear: () => void;
   /** Leave the stock and finish pickers out when another panel on the page already holds them. */
   compact?: boolean;
-  /** Opens the Facts or Versions sheet (phone). Without it the buttons are left out because the inspector holds those panels. */
-  onOpen?: (what: "facts" | "versions") => void;
+  /** Opens the Facts, Versions or Typography sheet (phone). Without it the buttons are left out because the inspector holds those panels. */
+  onOpen?: (what: "facts" | "versions" | "typography") => void;
 }
 
 /** The paper tray under the stub, in order: stock, finish, the stamped main action, then the tear. */
@@ -53,6 +53,9 @@ export function Tray({ stub, onChange, onTear, compact, onOpen }: Props) {
           </Tag>
           <Tag count={kept} countNote="kept" onClick={() => onOpen("versions")}>
             Versions
+          </Tag>
+          <Tag onClick={() => onOpen("typography")}>
+            Typography
           </Tag>
         </Tags>
       )}

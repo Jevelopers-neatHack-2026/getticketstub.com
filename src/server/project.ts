@@ -1,4 +1,5 @@
 import "server-only";
+import { validateTypographySettings } from "@/customer/studio/stub/fonts";
 import type { DesignVersion, EventData, Fact, Stub } from "@/customer/studio/types";
 
 // Public projections. A share link or a public wall is readable by anyone holding the URL, so what they
@@ -64,12 +65,16 @@ function version(v: DesignVersion): DesignVersion {
 /** The part of a stub a link holder may see. No friends, note, photos or claim set. */
 export function publicStub(s: Stub): Stub {
   const p = s.personal;
+  const baseVersions = Array.isArray(s.versions) ? s.versions.slice(0, 50).map(version) : [];
+  const currentVersionId = String(s.currentVersionId ?? "");
+  const stubStub = { versions: baseVersions, currentVersionId, personal: { stubSize: p?.stubSize } } as Pick<Stub, "versions" | "currentVersionId" | "personal">;
+  const validTypo = p?.typography !== undefined ? validateTypographySettings(p.typography, stubStub) : null;
   return {
     id: s.id,
     createdAt: String(s.createdAt ?? "").slice(0, 40),
     event: event(s.event),
-    versions: Array.isArray(s.versions) ? s.versions.slice(0, 50).map(version) : [],
-    currentVersionId: String(s.currentVersionId ?? ""),
+    versions: baseVersions,
+    currentVersionId,
     personal: {
       titleFont: ([0, 1, 2, 3] as const).find((n) => n === p?.titleFont) ?? 0,
       titleColor: /^#[0-9a-fA-F]{3,8}$/.test(String(p?.titleColor)) ? p.titleColor : "#000000",
@@ -77,6 +82,7 @@ export function publicStub(s: Stub): Stub {
       hiddenFields: strs(p?.hiddenFields, 50),
       friends: [],
       ...(str(p?.guestName, 120) ? { guestName: str(p?.guestName, 120) } : {}),
+      ...(validTypo && validTypo.ok ? { typography: validTypo.typography } : {}),
     },
     material: s.material,
     finish: s.finish,

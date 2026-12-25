@@ -4,9 +4,11 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import d from "@/customer/desk/Desk.module.css";
 import { Field, MarkLegend, PunchTabs, Rule, Stamp, TearLink } from "@/customer/desk/Desk";
 import { StubView } from "@/customer/studio/stub/StubView";
+import { FIELD_LABELS } from "@/customer/studio/stub/fonts";
+import { TypographyPanel } from "@/customer/studio/editor/TypographyPanel";
 import { haptic, play } from "@/customer/studio/feedback";
 import { encodeStub, upsertStub } from "@/customer/studio/store";
-import { withGuestName, type Edition } from "@/customer/studio/types";
+import { withGuestName, type Edition, type TypographySettings } from "@/customer/studio/types";
 import { PageShell, FriendlyError, OnDesk, ui } from "@/customer/pages/ui";
 import { decodeDesign, designEvent, designStub } from "@/customer/pages/organizer";
 import { photoToDataUrl } from "@/customer/pages/storyImage";
@@ -31,13 +33,19 @@ export default function OrganizerClaimClient({ token }: { token?: string }) {
   const design = useMemo(() => (mounted ? decodeDesign(token) : null), [mounted, token]);
   const [name, setName] = useState("");
   const [edition, setEdition] = useState<Edition | null>(null);
+  const [typography, setTypography] = useState<TypographySettings | undefined>(undefined);
+  const [showTypo, setShowTypo] = useState(false);
   const [note, setNote] = useState("");
   const [photo, setPhoto] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [claiming, setClaiming] = useState(false);
 
   const chosen = edition ?? design?.allowed[0] ?? "researched";
-  const preview = useMemo(() => (design ? withGuestName(designStub(design, { id: "claim-preview", edition: chosen }), name.trim() || "Your name") : null), [design, name, chosen]);
+  const preview = useMemo(() => {
+    if (!design) return null;
+    const base = withGuestName(designStub(design, { id: "claim-preview", edition: chosen }), name.trim() || "Your name");
+    return typography ? { ...base, personal: { ...base.personal, typography } } : base;
+  }, [design, name, chosen, typography]);
 
   // Whether the organizer's link opened, once it is read (never the design it carries).
   const viewed = useRef(false);
@@ -70,7 +78,7 @@ export default function OrganizerClaimClient({ token }: { token?: string }) {
     st.id = Math.random().toString(36).slice(2, 10);
     st.torn = true;
     st.wallAngle = Math.round((Math.random() * 8 - 4) * 10) / 10;
-    st.personal = { ...st.personal, note: note.trim() || undefined };
+    st.personal = { ...st.personal, ...(typography ? { typography } : {}), note: note.trim() || undefined };
     st.photos = photo ? [photo] : [];
     // the attendee's stub is on this device's wall: a local claim, not an account or identity
     flow("claim_complete", { flow: "organizer", result: "claimed", storage: upsertStub(st) ? "ok" : "failed" });
@@ -78,7 +86,12 @@ export default function OrganizerClaimClient({ token }: { token?: string }) {
     router.push(`/s/${encodeStub(st)}`);
   }
 
-  const locked = [design.locks.logo ? "Logo" : null, design.locks.title ? "Title" : null].filter(Boolean) as string[];
+  const lockedTypoFields = design.locks.typographyFields ?? design.typography?.lockedFields ?? [];
+  const locked = [
+    design.locks.logo ? "Logo" : null,
+    design.locks.title ? "Title" : null,
+    lockedTypoFields.length ? `Typography (${lockedTypoFields.map((f) => FIELD_LABELS[f]).join(", ")})` : null,
+  ].filter(Boolean) as string[];
 
   return (
     <PageShell right={design.organizer ? <span className="desk-label">{design.organizer}</span> : undefined}>
@@ -99,6 +112,12 @@ export default function OrganizerClaimClient({ token }: { token?: string }) {
                 <li>
                   <Padlock locked />
                   Title: {ev.title}
+                </li>
+              ) : null}
+              {lockedTypoFields.length ? (
+                <li>
+                  <Padlock locked />
+                  Locked fonts & sizes: {lockedTypoFields.map((f) => FIELD_LABELS[f]).join(", ")}
                 </li>
               ) : null}
             </ul>
@@ -139,6 +158,18 @@ export default function OrganizerClaimClient({ token }: { token?: string }) {
               <PunchTabs label="Style" options={design.allowed.map((ed) => ({ value: ed, label: EDITION_LABEL[ed] }))} value={chosen} onChange={(ed) => setEdition(ed)} />
             </div>
           ) : null}
+
+          <div className={s.group}>
+            <TearLink type="button" aria-expanded={showTypo} onClick={() => setShowTypo((v) => !v)}>
+              {showTypo ? "Hide typography controls" : "Customize unlocked typography"}
+            </TearLink>
+            {showTypo ? (
+              <TypographyPanel
+                stub={preview}
+                onChange={(next) => setTypography(next.personal.typography)}
+              />
+            ) : null}
+          </div>
 
           <Rule kind="perf" />
 

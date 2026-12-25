@@ -1,7 +1,8 @@
 "use client";
 // Organizer mode: a locked design that attendees claim within, plus a client-side CSV guest list parser.
 import { NEATHACK, newStub } from "@/customer/studio/fixtures";
-import type { Edition, EventData, Stub } from "@/customer/studio/types";
+import type { Edition, EventData, Stub, TypographyField, TypographySettings } from "@/customer/studio/types";
+import { CURATED_FONT_CATALOG_VERSION } from "@/customer/studio/stub/fonts";
 import { flow } from "@/customer/flows/events";
 
 export * from "./bulk-orders";
@@ -13,7 +14,9 @@ export interface OrganizerDesign {
   title: string;
   edition: Edition;
   allowed: [Edition, Edition]; // attendees may switch between these two only
-  locks: { logo: boolean; title: boolean };
+  locks: { logo: boolean; title: boolean; typographyFields?: TypographyField[] };
+  /** Organizer-chosen font families & pt sizes reused across the guest batch while preserving guest text. */
+  typography?: TypographySettings;
 }
 
 export function defaultDesign(): OrganizerDesign {
@@ -39,6 +42,20 @@ export function designStub(d: OrganizerDesign, opts: { id?: string; name?: strin
   st.versions = st.versions.map((v) => ({ ...v, edition: opts.edition ?? d.edition }));
   st.setId = d.setId;
   st.wallAngle = 0;
+  if (d.typography || d.locks.typographyFields?.length) {
+    const lockedSet = new Set<TypographyField>(d.typography?.lockedFields ?? []);
+    for (const f of d.locks.typographyFields ?? []) lockedSet.add(f);
+    const mergedDefaults = { ...(d.typography?.defaults ?? {}), ...(d.typography?.fields ?? {}) };
+    st.personal = {
+      ...st.personal,
+      typography: {
+        catalogVersion: d.typography?.catalogVersion ?? CURATED_FONT_CATALOG_VERSION,
+        fields: { ...(d.typography?.fields ?? {}) },
+        ...(Object.keys(mergedDefaults).length ? { defaults: mergedDefaults } : {}),
+        ...(lockedSet.size ? { lockedFields: [...lockedSet] } : {}),
+      },
+    };
+  }
   if (opts.name) st.personal = { ...st.personal, friends: [{ name: opts.name, seat: opts.seat, claimed: true }] };
   return st;
 }

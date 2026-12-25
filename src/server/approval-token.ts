@@ -112,7 +112,7 @@ export interface BindableStub {
   event: { type?: string; title?: string; subtitle?: string; venue?: string; city?: string; dateISO?: string; seat?: string; facts?: { clientEntityKey?: string; id: string; label: string; value: string; source: string; provenance: string; kept?: boolean }[] };
   versions: { id: string; edition: string; art: { kind: string; seed?: number; src?: string; vibe?: string } }[];
   currentVersionId: string;
-  personal: { titleFont: number; titleColor: string; foilTitle: boolean; hiddenFields: string[]; note?: string; guestName?: string; stubSize?: unknown };
+  personal: { titleFont: number; titleColor: string; foilTitle: boolean; hiddenFields: string[]; note?: string; guestName?: string; stubSize?: unknown; typography?: unknown };
   material: string;
   finish: string;
 }
@@ -164,7 +164,16 @@ export function bindStub(stub: BindableStub, size: string, art: { hash: string; 
     composition,
     compositionHash: hashJson({
       composition,
-      personal: { titleFont: p.titleFont, titleColor: p.titleColor, foilTitle: p.foilTitle, hiddenFields: hiddenProjection(p.hiddenFields), note: p.note, guestName: p.guestName, stubSize: p.stubSize },
+      personal: {
+        titleFont: p.titleFont,
+        titleColor: p.titleColor,
+        foilTitle: p.foilTitle,
+        hiddenFields: hiddenProjection(p.hiddenFields),
+        note: p.note,
+        guestName: p.guestName,
+        stubSize: p.stubSize,
+        ...(p.typography !== undefined ? { typography: p.typography } : {}),
+      },
     }),
   };
 }

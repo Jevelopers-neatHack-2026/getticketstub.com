@@ -3,8 +3,9 @@ import { requireSourceIdentity, sourceHiddenFields } from "../facts/identity";
 // Ids, ranges and enums mirror the real editor (ops.ts, editions.ts, RemixSheet.tsx, Memories.tsx).
 // Upstream's producer only knows four fixed selects today (name_size, layout, logo_position, style), so every
 // control below needs their producer allowlist extended before MODE=live. CONTROL_UPSTREAM says which kind of gap.
-import { EDITIONS, currentVersion } from "../types";
-import type { Finish, Stub } from "../types";
+import { EDITIONS, TYPOGRAPHY_FIELDS, currentVersion } from "../types";
+import type { Finish, Stub, TypographyField } from "../types";
+import { CURATED_FONTS, FIELD_LABELS, isTypographyFieldLocked, resolveFieldTypography, typographyBoundsFor } from "../stub/fonts";
 import { TITLE_SWATCHES } from "../editor/ops";
 import { pending } from "./contracts";
 import type {
@@ -38,6 +39,14 @@ export const CONTROL_UPSTREAM = {
   note: "proposed-kind",
   art_vibe: "proposed-field",
   art_seed: "proposed-kind",
+  title_font_family: "proposed-field",
+  subtitle_font_family: "proposed-field",
+  meta_font_family: "proposed-field",
+  facts_font_family: "proposed-field",
+  title_size_pt: "proposed-kind",
+  subtitle_size_pt: "proposed-kind",
+  meta_size_pt: "proposed-kind",
+  facts_size_pt: "proposed-kind",
 } as const;
 
 /** Control definitions. Fact lists are dynamic, so pass the stub (or omit it for the static shape). */
@@ -46,11 +55,44 @@ export function studioControls(stub?: Stub): Control[] {
   const cur = stub ? currentVersion(stub) : undefined;
   const factOptions = (stub?.event.facts ?? []).map((f) => ({ value: f.id, label: f.label }));
   const p = stub?.personal;
+  const typoControls: Control[] = TYPOGRAPHY_FIELDS.flatMap((field: TypographyField): Control[] => {
+    const locked = stub ? isTypographyFieldLocked(stub, field) : false;
+    const bounds = stub
+      ? typographyBoundsFor(stub, field)
+      : typographyBoundsFor({ versions: [{ id: "v", edition: "researched", art: { kind: "procedural", seed: 0, provenance: "simulated" }, createdAt: "" }], currentVersionId: "v", personal: { titleFont: 0, titleColor: "", foilTitle: true, hiddenFields: [], friends: [] } }, field);
+    const resolved = stub ? resolveFieldTypography(stub, field) : undefined;
+    return [
+      {
+        id: `${field}_font_family`,
+        label: `${FIELD_LABELS[field]} font family`,
+        kind: "select",
+        value_type: "string",
+        field: `${field}_font_family`,
+        route: "composition.update",
+        options: CURATED_FONTS.map((f) => ({ value: f.id, label: f.name })),
+        default_value: resolved?.familyId ?? CURATED_FONTS[0].id,
+        locked,
+      },
+      {
+        id: `${field}_size_pt`,
+        label: `${FIELD_LABELS[field]} size (pt)`,
+        kind: "range",
+        value_type: "integer",
+        field: `${field}_size_pt`,
+        route: "composition.update",
+        min: bounds.minPt,
+        max: bounds.maxPt,
+        default_value: resolved?.sizePt ?? bounds.defaultPt,
+        locked,
+      },
+    ];
+  });
   return [
     { id: "edition", label: "Edition", kind: "select", value_type: "string", field: "edition", route: "composition.update",
       options: EDITIONS.map((e) => ({ value: e, label: cap(e) })), default_value: cur?.edition ?? "researched", locked: false },
     { id: "title_font", label: "Title font", kind: "select", value_type: "integer", field: "title_font", route: "composition.update",
-      options: FONT_SLOTS.map((i) => ({ value: i, label: `Font ${i + 1}` })), default_value: p?.titleFont ?? 0, locked: false },
+      options: FONT_SLOTS.map((i) => ({ value: i, label: `Font ${i + 1}` })), default_value: p?.titleFont ?? 0, locked: stub ? isTypographyFieldLocked(stub, "title") : false },
+    ...typoControls,
     { id: "title_colour", label: "Title colour", kind: "select", value_type: "string", field: "title_colour", route: "composition.update",
       options: TITLE_SWATCHES.map((s) => ({ value: s.value, label: s.label })), default_value: p?.titleColor ?? "", locked: false },
     { id: "foil_title", label: "Foil title", kind: "toggle", value_type: "boolean", field: "foil_title", route: "composition.update",

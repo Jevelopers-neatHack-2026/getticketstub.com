@@ -1,5 +1,15 @@
 import type { Metadata, Viewport } from "next";
-import { Fraunces, Inter_Tight } from "next/font/google";
+import {
+  Bebas_Neue,
+  Fraunces,
+  IBM_Plex_Mono,
+  Inter_Tight,
+  JetBrains_Mono,
+  Libre_Baskerville,
+  Oswald,
+  Playfair_Display,
+  Space_Grotesk,
+} from "next/font/google";
 import { Analytics } from "@/customer/analytics/Analytics";
 import { analyticsConfigFromEnv } from "@/customer/analytics/config";
 import { WebMcpMount } from "@/customer/studio/webmcp/WebMcpMount";
@@ -21,6 +31,74 @@ const interTight = Inter_Tight({
   variable: "--font-ui",
   display: "swap",
 });
+
+const playfairDisplay = Playfair_Display({
+  subsets: ["latin"],
+  style: ["normal", "italic"],
+  variable: "--font-serif-editorial",
+  display: "swap",
+  preload: false,
+});
+
+const libreBaskerville = Libre_Baskerville({
+  subsets: ["latin"],
+  weight: ["400", "700"],
+  style: ["normal", "italic"],
+  variable: "--font-serif-book",
+  display: "swap",
+  preload: false,
+});
+
+const spaceGrotesk = Space_Grotesk({
+  subsets: ["latin"],
+  variable: "--font-sans-grotesk",
+  display: "swap",
+  preload: false,
+});
+
+const oswald = Oswald({
+  subsets: ["latin"],
+  variable: "--font-display-condensed",
+  display: "swap",
+  preload: false,
+});
+
+const bebasNeue = Bebas_Neue({
+  subsets: ["latin"],
+  weight: "400",
+  variable: "--font-display-poster",
+  display: "swap",
+  preload: false,
+});
+
+const jetbrainsMono = JetBrains_Mono({
+  subsets: ["latin"],
+  style: ["normal", "italic"],
+  variable: "--font-mono-tech",
+  display: "swap",
+  preload: false,
+});
+
+const ibmPlexMono = IBM_Plex_Mono({
+  subsets: ["latin"],
+  weight: ["400", "600"],
+  style: ["normal", "italic"],
+  variable: "--font-mono-thermal",
+  display: "swap",
+  preload: false,
+});
+
+const FONT_VARIABLES = [
+  fraunces.variable,
+  interTight.variable,
+  playfairDisplay.variable,
+  libreBaskerville.variable,
+  spaceGrotesk.variable,
+  oswald.variable,
+  bebasNeue.variable,
+  jetbrainsMono.variable,
+  ibmPlexMono.variable,
+].join(" ");
 
 // TICKETSTUB_RUNTIME_MODE is a runtime secret on the host, so render per request instead of
 // baking the demo banner into the build. Analytics settings are read the same way: one build can run
@@ -61,7 +139,7 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" data-theme="light" data-runtime-mode={process.env.TICKETSTUB_RUNTIME_MODE === "live" ? "live" : "demo"} className={`${fraunces.variable} ${interTight.variable}`}>
+    <html lang="en" data-theme="light" data-runtime-mode={process.env.TICKETSTUB_RUNTIME_MODE === "live" ? "live" : "demo"} className={FONT_VARIABLES}>
       <body>
         <NavFrame notice={process.env.TICKETSTUB_RUNTIME_MODE !== "live" ? <DemoPill /> : null}>
           {children}

@@ -7,7 +7,9 @@ import { currentVersion } from "../types";
 import { EDITION_META } from "@/customer/studio/stub/editions";
 import { play } from "@/customer/studio/feedback";
 import { PaperButton, PunchTabs, Switch, Tag, Tags, TearLink } from "@/customer/desk/Desk";
-import { canHide, fontName, hiddenLabel, hideSelection, setFont, setHidden, setTitleColour, swatchLabel, TITLE_SWATCHES, toggleFoil, type Selectable } from "./ops";
+import { canHide, fontName, hiddenLabel, hideSelection, setFieldFontSize, setFont, setHidden, setTitleColour, swatchLabel, TITLE_SWATCHES, toggleFoil, type Selectable } from "./ops";
+import { isTypographyFieldLocked, resolveFieldTypography, typographyBoundsFor } from "../stub/fonts";
+import { TypographyPanel } from "./TypographyPanel";
 import { includedExtraFacts } from "../facts/inclusion";
 import { FactsReview, openCount } from "../facts/FactsReview";
 import { VersionsPanel } from "../versions/VersionsPanel";
@@ -67,6 +69,10 @@ export function Inspector({ stub, selected: sel, onChange, onToggleFact, onDesel
   const meta = EDITION_META[currentVersion(stub).edition];
   const fonts = (meta?.fontPairs ?? []).map((stack, i) => ({ value: String(i), label: fontName(stack, `Font ${i + 1}`), stack }));
   const hidden = stub.personal.hiddenFields;
+  const selTypoField = sel === "title" || sel === "subtitle" || sel === "facts" ? sel : undefined;
+  const titleTypo = resolveFieldTypography(stub, "title");
+  const titleBounds = typographyBoundsFor(stub, "title");
+  const titleLocked = isTypographyFieldLocked(stub, "title");
 
   return (
     <>
@@ -74,13 +80,40 @@ export function Inspector({ stub, selected: sel, onChange, onToggleFact, onDesel
         {!sel && <p className={styles.hint}>Click the title, subtitle, facts or art on the stub to edit it.</p>}
         {(sel === "title" || sel === "subtitle") && (
           <div className={styles.stack}>
-            <span className="desk-label">Font</span>
-            <PunchTabs
-              label="Font"
-              options={fonts.map((f) => ({ value: f.value, label: f.label }))}
-              value={String(stub.personal.titleFont)}
-              onChange={(v) => onChange(setFont(stub, Number(v) as 0 | 1 | 2 | 3))}
-            />
+            <span className="desk-label">Font{titleLocked ? " (Locked by organizer)" : ""}</span>
+            {!titleLocked ? (
+              <PunchTabs
+                label="Font"
+                options={fonts.map((f) => ({ value: f.value, label: f.label }))}
+                value={String(stub.personal.titleFont)}
+                onChange={(v) => onChange(setFont(stub, Number(v) as 0 | 1 | 2 | 3))}
+              />
+            ) : null}
+            <div className={styles.swatches}>
+              <PaperButton
+                type="button"
+                disabled={isTypographyFieldLocked(stub, sel) || (resolveFieldTypography(stub, sel).sizePt ?? typographyBoundsFor(stub, sel).defaultPt) <= typographyBoundsFor(stub, sel).minPt}
+                onClick={() => {
+                  const cur = resolveFieldTypography(stub, sel).sizePt ?? typographyBoundsFor(stub, sel).defaultPt;
+                  onChange(setFieldFontSize(stub, sel, cur - 1));
+                }}
+              >
+                − pt
+              </PaperButton>
+              <span className="desk-label">
+                {resolveFieldTypography(stub, sel).sizePt ?? typographyBoundsFor(stub, sel).defaultPt} pt
+              </span>
+              <PaperButton
+                type="button"
+                disabled={isTypographyFieldLocked(stub, sel) || (resolveFieldTypography(stub, sel).sizePt ?? typographyBoundsFor(stub, sel).defaultPt) >= typographyBoundsFor(stub, sel).maxPt}
+                onClick={() => {
+                  const cur = resolveFieldTypography(stub, sel).sizePt ?? typographyBoundsFor(stub, sel).defaultPt;
+                  onChange(setFieldFontSize(stub, sel, cur + 1));
+                }}
+              >
+                + pt
+              </PaperButton>
+            </div>
             <span className="desk-label">Colour · {swatchLabel(stub.personal.titleColor)}</span>
             <div role="radiogroup" aria-label="Title colour" className={styles.swatches}>
               {TITLE_SWATCHES.map((sw) => (
@@ -145,6 +178,14 @@ export function Inspector({ stub, selected: sel, onChange, onToggleFact, onDesel
             </Tags>
           </div>
         )}
+      </DeskPanel>
+
+      <DeskPanel
+        title="Typography"
+        meta={<span className={`${styles.num} ${styles.plain}`}>{titleTypo.font?.name ?? "Default"} · {titleTypo.sizePt ?? titleBounds.defaultPt} pt</span>}
+        defaultOpen={false}
+      >
+        <TypographyPanel stub={stub} onChange={onChange} field={selTypoField} />
       </DeskPanel>
 
       <DeskPanel

@@ -7,6 +7,9 @@ import { DatabaseSync } from "node:sqlite";
 import type { Order, OrderPayment, OrderShipment } from "@/customer/pages/commerce";
 import type { Stub } from "@/customer/studio/types";
 import { mergePeerStub } from "@/customer/studio/wall-merge";
+import { enforceTypographyLocks } from "@/customer/studio/stub/fonts";
+
+export class LockedTypographyError extends Error {}
 import { EVENT_RETENTION_MS, EVENT_SCHEMA, type StoredEvent, type TicketstubEvent } from "./events";
 import { migrate } from "./migrations";
 import { publicStub } from "./project";
@@ -337,6 +340,10 @@ export class SqliteStorage implements Storage {
           parsedCur = JSON.parse(cur.raw) as Stub;
         } catch {
           parsedCur = null;
+        }
+        if (parsedCur) {
+          const lockCheck = enforceTypographyLocks(parsedCur, stub);
+          if (!lockCheck.ok) throw new LockedTypographyError(lockCheck.message);
         }
         const merged = parsedCur
           ? mergePeerStub(parsedCur, stub, {

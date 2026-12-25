@@ -1107,3 +1107,29 @@ button.chip:focus-visible {
   color: var(--ink);
   opacity: 0.85;
 }
+
+/* Explicit per-field typography overrides (#92): active only when data-typo-* attributes are present. */
+.stub[data-typo-title-size] .title {
+  font-size: var(--title-size);
+  -webkit-line-clamp: unset;
+  line-clamp: unset;
+  overflow: visible;
+}
+.stub[data-typo-subtitle-font] [data-typo-field="subtitle"] {
+  font-family: var(--subtitle-font);
+}
+.stub[data-typo-subtitle-size] [data-typo-field="subtitle"] {
+  font-size: var(--subtitle-size);
+}
+.stub[data-typo-meta-font] [data-typo-field="meta"] {
+  font-family: var(--meta-font);
+}
+.stub[data-typo-meta-size] [data-typo-field="meta"] {
+  font-size: var(--meta-size);
+}
+.stub[data-typo-facts-font] [data-typo-field="facts"] {
+  font-family: var(--facts-font);
+}
+.stub[data-typo-facts-size] [data-typo-field="facts"] {
+  font-size: var(--facts-size);
+}

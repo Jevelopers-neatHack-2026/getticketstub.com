@@ -22,7 +22,10 @@ registerHooks({
       return { url: "data:text/javascript,export{}", shortCircuit: true };
     }
     if (specifier === "next/font/google") {
-      return { url: "data:text/javascript,export const Fraunces=()=>({variable:''});export const Inter_Tight=Fraunces", shortCircuit: true };
+      return {
+        url: "data:text/javascript,export const Fraunces=()=>({variable:''});export const Inter_Tight=Fraunces;export const Playfair_Display=Fraunces;export const Libre_Baskerville=Fraunces;export const Space_Grotesk=Fraunces;export const Oswald=Fraunces;export const Bebas_Neue=Fraunces;export const JetBrains_Mono=Fraunces;export const IBM_Plex_Mono=Fraunces",
+        shortCircuit: true,
+      };
     }
     if (Object.hasOwn(renderedChildren, specifier)) {
       return { url: `data:text/javascript,export const ${renderedChildren[specifier]}=()=>null`, shortCircuit: true };

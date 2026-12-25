@@ -1,6 +1,7 @@
 import { accountOf, getRequestContext, requireCapability } from "@/server/context";
 import { HttpError, checkOrigin, errorJson, isObject, json, readJson, route } from "@/server/http";
 import { getStorage, requireStorage } from "@/server/index";
+import { LockedTypographyError } from "@/server/sqlite";
 import { readStub } from "@/server/validate";
 
 const MAX_BODY = 32 * 1024 * 1024; // stubs can still carry generated art as data URLs (moved to files on arrival); photos are dropped
@@ -49,24 +50,29 @@ export const POST = route(async (req: Request) => {
     return d;
   });
   const storage = getStorage();
-  const outcome = storage.syncWallCas
-    ? await storage.syncWallCas(account.id, stubs, deleted, now, { expectedRevision, incarnations })
-    : { ok: true as const, wall: await storage.syncWall(account.id, stubs, deleted, now) };
-  if (!outcome.ok) {
-    return errorJson(409, "conflict", "Your wall changed in another tab or device.", {
-      stubs: outcome.current.stubs,
-      deleted: outcome.current.deleted,
-      ...(outcome.current.revision !== undefined ? { revision: outcome.current.revision } : {}),
-      ...(outcome.current.incarnations ? { incarnations: outcome.current.incarnations } : {}),
+  try {
+    const outcome = storage.syncWallCas
+      ? await storage.syncWallCas(account.id, stubs, deleted, now, { expectedRevision, incarnations })
+      : { ok: true as const, wall: await storage.syncWall(account.id, stubs, deleted, now) };
+    if (!outcome.ok) {
+      return errorJson(409, "conflict", "Your wall changed in another tab or device.", {
+        stubs: outcome.current.stubs,
+        deleted: outcome.current.deleted,
+        ...(outcome.current.revision !== undefined ? { revision: outcome.current.revision } : {}),
+        ...(outcome.current.incarnations ? { incarnations: outcome.current.incarnations } : {}),
+        now,
+      });
+    }
+    const wall = outcome.wall;
+    return json({
+      stubs: wall.stubs,
+      deleted: wall.deleted,
+      ...(wall.revision !== undefined ? { revision: wall.revision } : {}),
+      ...(wall.incarnations ? { incarnations: wall.incarnations } : {}),
       now,
     });
+  } catch (err) {
+    if (err instanceof LockedTypographyError) throw new HttpError(400, "bad_request", err.message);
+    throw err;
   }
-  const wall = outcome.wall;
-  return json({
-    stubs: wall.stubs,
-    deleted: wall.deleted,
-    ...(wall.revision !== undefined ? { revision: wall.revision } : {}),
-    ...(wall.incarnations ? { incarnations: wall.incarnations } : {}),
-    now,
-  });
 });
