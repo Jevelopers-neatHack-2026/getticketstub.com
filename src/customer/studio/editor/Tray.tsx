@@ -21,8 +21,8 @@ interface Props {
   onTear: () => void;
   /** Leave the stock and finish pickers out when another panel on the page already holds them. */
   compact?: boolean;
-  /** Opens the Facts, Versions or Typography sheet (phone). Without it the buttons are left out because the inspector holds those panels. */
-  onOpen?: (what: "facts" | "versions" | "typography") => void;
+  /** Opens the Title & style, Facts, Versions, or Typography sheet (phone). Without it the buttons are left out because the inspector holds those panels. */
+  onOpen?: (what: "text" | "facts" | "versions" | "typography") => void;
   onReviewFacts?: () => void;
 }
 
@@ -53,6 +53,7 @@ export function Tray({ stub, onChange, onTear, compact, onOpen, onReviewFacts }:
       )}
       {onOpen && (
         <Tags label="Review your stub">
+          <Tag onClick={() => onOpen("text")}>Title &amp; style</Tag>
           <Tag count={open || undefined} countNote="to check" onClick={() => onOpen("facts")}>
             Facts
           </Tag>

@@ -60,11 +60,13 @@
 }
 .stampLabel {
   flex: 1;
+  min-width: 0;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
   gap: 10px;
-  padding: 0 22px;
+  padding: 6px 22px;
 }
 .stampStub {
   /* the price sits on its own perforated stub, the way a ticket carries its fare */
@@ -450,6 +452,7 @@
 .field {
   display: grid;
   gap: 4px;
+  min-width: 0;
 }
 .fieldLabel {
   display: flex;
@@ -463,6 +466,7 @@
 }
 .fieldInput {
   width: 100%;
+  min-width: 0;
   min-height: 44px;
   padding: 8px 0 6px;
   border: 0;

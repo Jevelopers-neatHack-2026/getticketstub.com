@@ -73,7 +73,7 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
   const [flipped, setFlipped] = useState(false);
   const [torn, setTorn] = useState(false);
   const giftRef = useRef<HTMLDivElement>(null);
-  const wrapped = !torn && (gift || (!!giftNote && wrap));
+  const wrapped = mounted && !!decoded && !giftPending && !torn && (gift || (!!giftNote && wrap));
   // the gift wrap is a dialog over the page: focus lands on "Tear it open" and stays until it is open
   useDialogFocus(giftRef, wrapped, "button");
   const [opening, setOpening] = useState(false);
@@ -190,9 +190,15 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
   }
 
   function tearOpen() {
-    setOpening(true);
     play("tear");
     haptic([4, 30, 4, 30, 18]);
+    if (typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      play("drop");
+      setTorn(true);
+      flow("gift_unwrap");
+      return;
+    }
+    setOpening(true);
     setTimeout(() => {
       setLeaving(true);
       play("drop");

@@ -55,3 +55,17 @@ test("scripted motion checks prefers-reduced-motion directly or through its shar
   assert.match(tilt, /if \(reduced\)/, "tilt uses the shared preference to select its static pose");
   assert.match(read("customer/landing/MotionContext.tsx"), /prefers-reduced-motion: reduce/, "the shared hook still reads the OS preference");
 });
+
+test("phone and desktop expose 44px Title & style controls without requiring small stub targets", () => {
+  const tray = read("customer/studio/editor/Tray.tsx");
+  const editor = read("customer/studio/editor/Editor.tsx");
+  const inspector = read("customer/studio/editor/Inspector.tsx");
+  assert.match(tray, /onOpen\("text"\)/);
+  assert.match(editor, /<PaperSheet title="Title & style" open=\{sheet === "text"\}/);
+  assert.match(inspector, /export function TitleStyleControls/);
+});
+
+test("gift unwrap respects prefers-reduced-motion without waiting for disabled CSS timers", () => {
+  const mem = read("app/s/[token]/MemoryPage.tsx");
+  assert.match(mem, /prefers-reduced-motion: reduce/);
+});
