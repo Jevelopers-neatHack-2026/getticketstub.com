@@ -126,3 +126,90 @@ test("asks to choose a performance on multi-performance shows and extracts the s
   assert.equal(event.dateISO, "2026-11-14");
   assert.equal(event.facts.find((f) => f.id === "date")?.source, "On The Stage");
 });
+
+test("resolves venue timezone consistently for UTC Z multi-performance shows in both prompting and ?date= selection", async () => {
+  const chicagoSubEventUtcHtml = `<!DOCTYPE html><html><head><title>Hadestown | On The Stage</title>
+    <script type="application/ld+json">${JSON.stringify({
+      "@context": "https://schema.org",
+      "@type": "TheaterEvent",
+      name: "Hadestown Teen Edition",
+      startDate: "2026-11-13T01:30:00Z",
+      location: {
+        "@type": "Place",
+        name: "Civic Theatre",
+        address: { "@type": "PostalAddress", addressLocality: "Chicago", addressRegion: "IL", addressCountry: "US" },
+      },
+      subEvent: [
+        { "@type": "TheaterEvent", name: "Opening Night", startDate: "2026-11-13T01:30:00Z" },
+        { "@type": "TheaterEvent", name: "Friday Show", startDate: "2026-11-14T01:30:00Z" },
+      ],
+    })}</script></head><body></body></html>`;
+
+  const chicagoMultiEventUtcHtml = `<!DOCTYPE html><html><head><title>Hadestown | On The Stage</title>
+    <script type="application/ld+json">${JSON.stringify([
+      {
+        "@context": "https://schema.org",
+        "@type": "TheaterEvent",
+        name: "Hadestown Teen Edition",
+        startDate: "2026-11-13T01:30:00Z",
+        location: {
+          "@type": "Place",
+          name: "Civic Theatre",
+          address: { "@type": "PostalAddress", addressLocality: "Chicago", addressRegion: "IL", addressCountry: "US" },
+        },
+      },
+      {
+        "@context": "https://schema.org",
+        "@type": "TheaterEvent",
+        name: "Hadestown Teen Edition",
+        startDate: "2026-11-14T01:30:00Z",
+        location: {
+          "@type": "Place",
+          name: "Civic Theatre",
+          address: { "@type": "PostalAddress", addressLocality: "Chicago", addressRegion: "IL", addressCountry: "US" },
+        },
+      },
+    ])}</script></head><body></body></html>`;
+
+  for (const [label, html] of [["subEvent", chicagoSubEventUtcHtml], ["multi_event", chicagoMultiEventUtcHtml]]) {
+    setTransport(async () => new Response(html, { status: 200 }));
+
+    // Prompt must offer local Chicago dates (2026-11-12, 2026-11-13), NOT UTC dates (2026-11-13, 2026-11-14).
+    const promptRes = await POST(request("https://www.onthestage.com/show/civic-theatre/hadestown-teen-edition"));
+    assert.equal(promptRes.status, 422, label);
+    const promptMsg = (await promptRes.json()).error.message;
+    assert.match(promptMsg, /2026-11-12/, label);
+    assert.match(promptMsg, /2026-11-13/, label);
+    assert.doesNotMatch(promptMsg, /2026-11-14/, label);
+
+    // Selecting ?date=2026-11-12 must match the 2026-11-13T01:30:00Z performance and output dateISO 2026-11-12.
+    const pickedRes = await POST(request("https://www.onthestage.com/show/civic-theatre/hadestown-teen-edition?date=2026-11-12"));
+    assert.equal(pickedRes.status, 200, label);
+    const picked = await pickedRes.json();
+    assert.equal(picked.dateISO, "2026-11-12", label);
+    assert.equal(picked.city, "Chicago", label);
+
+    // Selecting the UTC date 2026-11-14 must NOT match any Chicago performance.
+    const wrongDateRes = await POST(request("https://www.onthestage.com/show/civic-theatre/hadestown-teen-edition?date=2026-11-14"));
+    assert.equal(wrongDateRes.status, 422, label);
+  }
+});
+
+test("normalizes trailing-dot On The Stage FQDNs so non-event roots are refused pre-fetch", async () => {
+  assert.equal(
+    parseOnTheStageUrl("https://www.onthestage.tickets./show/civic-theatre/hadestown-teen-edition")?.kind,
+    "event",
+  );
+  for (const trailingDotNonEvent of [
+    "https://www.onthestage.com./",
+    "https://www.onthestage.tickets./",
+    "https://www.onthestage.com./show/civic-theatre",
+  ]) {
+    assert.equal(parseOnTheStageUrl(trailingDotNonEvent)?.kind, "not_event", trailingDotNonEvent);
+    pageCalls = [];
+    const res = await POST(request(trailingDotNonEvent));
+    assert.equal(res.status, 422, trailingDotNonEvent);
+    assert.equal((await res.json()).error.code, "unsupported_url", trailingDotNonEvent);
+    assert.deepEqual(pageCalls, []);
+  }
+});

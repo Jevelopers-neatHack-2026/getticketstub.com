@@ -128,3 +128,22 @@ test("extracts SimpleTix event fixture and refuses storefront/find shells with 0
   assert.equal(embedRes.status, 422);
   assert.doesNotMatch(JSON.stringify(await embedRes.json()), /"Embed"/);
 });
+
+test("normalizes trailing-dot SimpleTix FQDNs so directory and storefront roots are refused pre-fetch", async () => {
+  const ev = parseSimpleTixUrl("https://gardens.simpletix.com./e/lantern-night-walk-101");
+  assert.equal(ev?.kind, "event");
+  assert.equal(ev.url, "https://gardens.simpletix.com/e/lantern-night-walk-101");
+
+  for (const trailingDotNonEvent of [
+    "https://find.simpletix.com./",
+    "https://www.simpletix.com./",
+    "https://gardens.simpletix.com./",
+  ]) {
+    assert.equal(parseSimpleTixUrl(trailingDotNonEvent)?.kind, "not_event", trailingDotNonEvent);
+    pageCalls = [];
+    const res = await POST(request(trailingDotNonEvent));
+    assert.equal(res.status, 422, trailingDotNonEvent);
+    assert.equal((await res.json()).error.code, "unsupported_url", trailingDotNonEvent);
+    assert.deepEqual(pageCalls, []);
+  }
+});

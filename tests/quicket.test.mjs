@@ -142,3 +142,22 @@ test("maps readable SAST fixture, resolves qkt.io safely, refuses organisers wit
   assert.equal(orgRes.status, 422);
   assert.deepEqual(pageCalls, []);
 });
+
+test("normalizes trailing-dot Quicket FQDNs so organiser and listing URLs are refused pre-fetch", async () => {
+  const ev = parseQuicketUrl("https://www.quicket.co.za./events/284910-cape-town-indie-night");
+  assert.equal(ev?.kind, "event");
+  assert.equal(ev.canonicalUrl, "https://www.quicket.co.za/events/284910");
+
+  for (const trailingDotNonEvent of [
+    "https://www.quicket.co.za./organisers/7361-quicket",
+    "https://www.quicket.com./",
+    "https://qkt.io./",
+  ]) {
+    assert.equal(parseQuicketUrl(trailingDotNonEvent)?.kind, "not_event", trailingDotNonEvent);
+    pageCalls = [];
+    const res = await POST(request(trailingDotNonEvent));
+    assert.equal(res.status, 422, trailingDotNonEvent);
+    assert.equal((await res.json()).error.code, "unsupported_url", trailingDotNonEvent);
+    assert.deepEqual(pageCalls, []);
+  }
+});

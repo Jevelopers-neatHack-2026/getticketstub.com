@@ -132,3 +132,17 @@ test("Ticket Pia home is refused without fetching and title-only bundle preserve
   assert.equal(readManualFallback(body.fallback)?.url, "https://t.pia.jp/en/pia/event/event.do?eventBundleCd=b2451557");
   assert.equal(body.fallback.title, "「おかあさんといっしょ」ファンターネ！がやってきた");
 });
+
+test("extracts all performances when tagList contains nested <li> elements and sorts unsorted date ranges", async () => {
+  setTransport(async () => new Response(fixture("bundle-tags-unsorted.synthetic.html")));
+  const res = await POST(request("https://t.pia.jp/pia/event/event.do?eventBundleCd=b9999999"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.title, "東京シンフォニー2027");
+  assert.equal(event.venue, "宇都宮市文化会館 大ホール");
+  assert.equal(event.city, "栃木県");
+  assert.deepEqual(event.facts.find((f) => f.id === "date")?.alternatives, ["2027-01-24", "2027-01-30"]);
+  const rangeFact = event.facts.find((f) => f.id === "date_range");
+  assert.equal(rangeFact?.value, "2027-01-24 – 2027-01-30");
+  assert.equal(rangeFact?.label, "24 Jan 2027 – 30 Jan 2027");
+});

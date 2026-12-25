@@ -64,7 +64,7 @@ const REGION_DEFAULT_TZ: Record<"au" | "nz" | "uk", string> = {
 export function parseTryBookingUrl(input: string | URL): TryBookingUrlMatch | undefined {
   const url = coercePublicHttpUrl(input);
   if (!url) return undefined;
-  const host = url.hostname.toLowerCase();
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
 
   let baseRegion: "au" | "nz" | "uk" | undefined;
   if (AU_HOSTS.has(host)) baseRegion = "au";

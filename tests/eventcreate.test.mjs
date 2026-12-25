@@ -127,3 +127,23 @@ test("extracts EventCreate event fixture, refuses marketing host without fetch, 
   const mkt = await POST(request("https://springgala.eventcreate.com/"));
   assert.equal(mkt.status, 422);
 });
+
+test("normalizes trailing-dot EventCreate FQDNs so excluded hosts are refused pre-fetch", async () => {
+  const ev = parseEventCreateUrl("https://springgala.eventcreate.com./");
+  assert.equal(ev?.kind, "event");
+  assert.equal(ev.url, "https://springgala.eventcreate.com/");
+
+  for (const trailingDotNonEvent of [
+    "https://www.eventcreate.com./",
+    "https://eventcreate.com./",
+    "https://support.eventcreate.com./",
+    "https://app.eventcreate.com./",
+  ]) {
+    assert.equal(parseEventCreateUrl(trailingDotNonEvent)?.kind, "not_event", trailingDotNonEvent);
+    pageCalls = [];
+    const res = await POST(request(trailingDotNonEvent));
+    assert.equal(res.status, 422, trailingDotNonEvent);
+    assert.equal((await res.json()).error.code, "unsupported_url", trailingDotNonEvent);
+    assert.deepEqual(pageCalls, []);
+  }
+});

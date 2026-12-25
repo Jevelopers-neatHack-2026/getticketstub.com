@@ -105,17 +105,10 @@ function inferType(text: string): EventType {
   return "generic";
 }
 
-function extractCityFromDescription(desc: string | undefined, venue: string | undefined): string | undefined {
+function extractCityFromDescription(desc: string | undefined): string | undefined {
   if (!desc) return undefined;
   const pinMatch = /📍\s*([^,\n🎟️]+),\s*([A-Za-zÀ-ÖØ-öø-ÿ -]{2,40}?)(?=\s*(?:🎟️|$|\n))/.exec(desc);
   if (pinMatch?.[2]) return pinMatch[2].trim();
-  if (venue) {
-    const words = venue.trim().split(/\s+/);
-    const last = words[words.length - 1];
-    if (last && !/^(?:AS|AB|Inc|Ltd|Scene|Club|Bar|Hall)$/i.test(last) && words.length >= 2) {
-      return last;
-    }
-  }
   return undefined;
 }
 
@@ -179,14 +172,22 @@ export function ticketcoEvent(html: string, link: TicketCoEventLink): TicketCoEx
 
   // TicketCo event pages with active dates emit a structured header:
   // <h3 ...><span>Friday</span> <strong>25 Dec 2026</strong> ...</h3> [Ends ... <strong>26 Dec 2026</strong>]
-  const startWidget = /<h3\b[^>]*>[\s\S]{0,200}?<strong>\s*([^<]{6,32}?)\s*<\/strong>[\s\S]{0,200}?<\/h3>/i.exec(html);
-  const startGuess = startWidget?.[1] ? guessDateRangeFromText(decodeHtmlEntities(startWidget[1])) : undefined;
-  const dateISO = startGuess?.startISO;
+  let dateISO: string | undefined;
+  for (const h3Match of html.matchAll(/<h3\b[^>]*>([\s\S]{0,400}?)<\/h3>/gi)) {
+    for (const strongMatch of h3Match[1].matchAll(/<strong\b[^>]*>\s*([^<]{6,32}?)\s*<\/strong>/gi)) {
+      const guess = guessDateRangeFromText(decodeHtmlEntities(strongMatch[1]));
+      if (guess?.startISO) {
+        dateISO = guess.startISO;
+        break;
+      }
+    }
+    if (dateISO) break;
+  }
 
   const mapVenue = /class=['"][^'"]*js-google-map[^'"]*['"][^>]*data-location-name=['"]([^'"]+)['"]/i.exec(html)?.[1];
   const venue = mapVenue ? decodeHtmlEntities(mapVenue).trim() : undefined;
   const desc = metaTag(html, "og:description") ?? metaTag(html, "Description");
-  const city = extractCityFromDescription(desc, venue);
+  const city = extractCityFromDescription(desc);
 
   if (!dateISO) {
     return {

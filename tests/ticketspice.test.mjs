@@ -134,3 +134,23 @@ test("extracts TicketSpice Schema.org fixture, refuses marketing pages without f
   const mkt = await POST(request("https://loudoun.ticketspice.com/not-a-real-event"));
   assert.equal(mkt.status, 422);
 });
+
+test("normalizes trailing-dot TicketSpice FQDNs so non-event roots are refused pre-fetch", async () => {
+  const ev = parseTicketSpiceUrl("https://loudoun.ticketspice.com./harvest-fair");
+  assert.equal(ev?.kind, "event");
+  assert.equal(ev.url, "https://loudoun.ticketspice.com/harvest-fair");
+
+  for (const trailingDotNonEvent of [
+    "https://www.ticketspice.com./",
+    "https://ticketspice.com./",
+    "https://signup.ticketspice.com./",
+    "https://loudoun.ticketspice.com./",
+  ]) {
+    assert.equal(parseTicketSpiceUrl(trailingDotNonEvent)?.kind, "not_event", trailingDotNonEvent);
+    pageCalls = [];
+    const res = await POST(request(trailingDotNonEvent));
+    assert.equal(res.status, 422, trailingDotNonEvent);
+    assert.equal((await res.json()).error.code, "unsupported_url", trailingDotNonEvent);
+    assert.deepEqual(pageCalls, []);
+  }
+});

@@ -73,11 +73,44 @@ interface PiaMicrodataPerf {
   city?: string;
 }
 
+function extractEventLiBlocks(html: string): string[] {
+  const active = html.replace(/<!--[\s\S]*?(?:-->|$)/g, "");
+  const openRe = /<li(?=\s|>)[^>]*itemtype=["']https?:\/\/schema\.org\/Event["'][^>]*>/gi;
+  const liTagRe = /<(\/?)li(?=\s|\/?>)[^>]*>/gi;
+  const opens: { start: number; contentStart: number }[] = [];
+  for (const m of active.matchAll(openRe)) {
+    if (m.index !== undefined) {
+      opens.push({ start: m.index, contentStart: m.index + m[0].length });
+    }
+  }
+  const blocks: string[] = [];
+  for (let i = 0; i < opens.length; i++) {
+    const { contentStart } = opens[i];
+    const nextEventStart = i + 1 < opens.length ? opens[i + 1].start : active.length;
+    liTagRe.lastIndex = contentStart;
+    let depth = 1;
+    let blockEnd: number | undefined;
+    while (depth > 0) {
+      const tag = liTagRe.exec(active);
+      if (!tag || tag.index >= nextEventStart) break;
+      if (tag[1] === "/") {
+        depth--;
+        if (depth === 0) {
+          blockEnd = tag.index;
+          break;
+        }
+      } else if (!tag[0].endsWith("/>")) {
+        depth++;
+      }
+    }
+    blocks.push(active.slice(contentStart, blockEnd ?? nextEventStart));
+  }
+  return blocks;
+}
+
 function extractMicrodataEvents(html: string): PiaMicrodataPerf[] {
   const items: PiaMicrodataPerf[] = [];
-  const blockRe = /<li\b[^>]*itemtype=["']https?:\/\/schema\.org\/Event["'][^>]*>([\s\S]*?)<\/li>/gi;
-  for (const m of html.matchAll(blockRe)) {
-    const block = m[1];
+  for (const block of extractEventLiBlocks(html)) {
     const dtMatch = /<time\b[^>]*itemprop=["']startDate["'][^>]*datetime=["']([^"']+)["']/i.exec(block)
       ?? /<time\b[^>]*datetime=["']([^"']+)["'][^>]*itemprop=["']startDate["']/i.exec(block);
     const dateISO = dtMatch?.[1] ? localCalendarDate(dtMatch[1], TIME_ZONE) : undefined;
@@ -127,7 +160,7 @@ export function ticketpiaEvent(html: string, link: TicketPiaEventLink): TicketPi
 
   if (perfs.length > 0) {
     const primary = perfs[0];
-    const uniqueDates = [...new Set(perfs.map((p) => p.dateISO))];
+    const uniqueDates = [...new Set(perfs.map((p) => p.dateISO))].sort();
     const multiDay = uniqueDates.length > 1;
     const dateConfidence = multiDay ? 0.7 : 0.9;
     const fact = (id: string, label: string, value = label, confidence = 0.9, kept?: boolean): Fact => ({

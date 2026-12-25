@@ -503,9 +503,21 @@ export class AccessRestrictedError extends Error {
   constructor() { super("Event page access is restricted."); }
 }
 
+const KNOWN_WAITING_ROOM_HOSTS = new Set([
+  "queue.platinumlist.net",
+  "queue.ticketmelon.com",
+]);
+
 export function isWaitingRoomHost(url: URL): boolean {
   const host = url.hostname.toLowerCase().replace(/\.$/, "");
-  return host === "queue.platinumlist.net" || host.endsWith(".queue-it.net") || host.startsWith("queue.");
+  if (KNOWN_WAITING_ROOM_HOSTS.has(host) || host === "queue-it.net" || host.endsWith(".queue-it.net")) {
+    return true;
+  }
+  if (!host.startsWith("queue.")) return false;
+  for (const key of url.searchParams.keys()) {
+    if (key.toLowerCase() === "queueittoken") return true;
+  }
+  return Boolean(url.searchParams.get("c")?.trim() && url.searchParams.get("e")?.trim());
 }
 
 /** Strong challenge markers only; an ordinary error or event mentioning Cloudflare is insufficient. */

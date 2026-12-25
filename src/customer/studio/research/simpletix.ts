@@ -46,7 +46,7 @@ export const SIMPLETIX_FALLBACK_MESSAGE =
 export function parseSimpleTixUrl(input: string | URL): SimpleTixUrlMatch | undefined {
   const url = coercePublicHttpUrl(input);
   if (!url) return undefined;
-  const host = url.hostname.toLowerCase();
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
 
   if (SERVICE_HOSTS.has(host)) {
     return { kind: "not_event", message: SIMPLETIX_NOT_EVENT_MESSAGE };

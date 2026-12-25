@@ -35,7 +35,7 @@ export const PEATIX_BLOCKED_MESSAGE =
 export function parsePeatixUrl(input: string | URL): PeatixUrlMatch | undefined {
   const url = coercePublicHttpUrl(input);
   if (!url) return undefined;
-  const host = url.hostname.toLowerCase();
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
   if (!PEATIX_HOSTS.has(host)) return undefined;
   if (/%(?:2f|5c|00)/i.test(url.pathname)) {
     return { kind: "not_event", message: PEATIX_NOT_EVENT_MESSAGE };

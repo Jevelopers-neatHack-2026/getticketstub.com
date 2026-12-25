@@ -42,7 +42,7 @@ export const EVENTCREATE_FALLBACK_MESSAGE =
 export function parseEventCreateUrl(input: string | URL): EventCreateUrlMatch | undefined {
   const url = coercePublicHttpUrl(input);
   if (!url) return undefined;
-  const host = url.hostname.toLowerCase();
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
 
   if (EXCLUDED_HOSTS.has(host)) {
     return { kind: "not_event", message: EVENTCREATE_NOT_EVENT_MESSAGE };

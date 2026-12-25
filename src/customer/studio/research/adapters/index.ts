@@ -945,7 +945,9 @@ const tryBookingAdapter: ResearchAdapter = {
         sourceName: "TryBooking",
         destinationAllowed: (dest) => {
           const next = parseTryBookingUrl(dest);
-          return next?.kind === "event" && next.id === parsed.id;
+          if (next?.kind !== "event") return false;
+          if (next.id === parsed.id) return true;
+          return !parsed.id.startsWith("eid-") && next.id.startsWith("eid-");
         },
         redirectNotEventMessage: (dest) => {
           const next = parseTryBookingUrl(dest);

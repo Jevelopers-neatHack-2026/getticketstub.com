@@ -4,6 +4,7 @@ import {
   coercePublicHttpUrl,
   extractTailOpenGraphEvent,
   mapTailSchemaEvent,
+  resolveTailNodeTimeZone,
   titleFromSlug,
   type Json,
   type TailExtractOutcome,
@@ -46,7 +47,7 @@ export const ONTHESTAGE_FALLBACK_MESSAGE =
 export function parseOnTheStageUrl(input: string | URL): OnTheStageUrlMatch | undefined {
   const url = coercePublicHttpUrl(input);
   if (!url) return undefined;
-  const host = url.hostname.toLowerCase();
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
   if (!OTS_HOSTS.has(host)) return undefined;
   if (/%(?:2f|5c|00)/i.test(url.pathname)) {
     return { kind: "not_event", message: ONTHESTAGE_NOT_EVENT_MESSAGE };
@@ -100,18 +101,26 @@ export function onTheStageEvent(html: string, link: OnTheStageShowLink): TailExt
   const analysis = analyzeJsonLdEvents(html, link.canonicalUrl);
   if (analysis.kind === "multi_event") {
     const candidates = findJsonLdEvents(html);
+    const parent = candidates.find((n) => Array.isArray(n.subEvent) || n.location);
+    const locationNode = candidates.find((n) => n.location);
+    const venueTimeZone = candidates.map((n) => resolveTailNodeTimeZone(n)).find((tz): tz is string => !!tz);
+    const perfTimeZone = (n: Json) => resolveTailNodeTimeZone(n, venueTimeZone);
     if (link.selectedDate) {
-      const picked = candidates.find((n) => localCalendarDate(n.startDate) === link.selectedDate);
+      const picked = candidates.find((n) => localCalendarDate(n.startDate, perfTimeZone(n)) === link.selectedDate);
       if (picked) {
-        const parent = candidates.find((n) => Array.isArray(n.subEvent) || n.location);
         const event = mapTailSchemaEvent(
-          { ...picked, name: parent?.name ?? picked.name, location: picked.location ?? parent?.location },
-          { sourceName: "On The Stage", canonicalUrl: link.canonicalUrl, defaultType: "show" },
+          { ...picked, name: parent?.name ?? picked.name, location: picked.location ?? locationNode?.location },
+          {
+            sourceName: "On The Stage",
+            canonicalUrl: link.canonicalUrl,
+            defaultType: "show",
+            defaultTimeZone: perfTimeZone(picked),
+          },
         );
         if (event) return { kind: "ok", event };
       }
     }
-    const dates = [...new Set(candidates.map((n) => localCalendarDate(n.startDate)).filter((d): d is string => !!d))];
+    const dates = [...new Set(candidates.map((n) => localCalendarDate(n.startDate, perfTimeZone(n))).filter((d): d is string => !!d))];
     if (dates.length >= 2) {
       return {
         kind: "not_event",
@@ -123,14 +132,23 @@ export function onTheStageEvent(html: string, link: OnTheStageShowLink): TailExt
 
   if (analysis.kind === "event") {
     const perfs = collectPerformanceNodes(analysis.node);
-    const dates = [...new Set(perfs.map((n) => localCalendarDate(n.startDate)).filter((d): d is string => !!d))];
+    const venueTimeZone =
+      resolveTailNodeTimeZone(analysis.node) ??
+      perfs.map((n) => resolveTailNodeTimeZone(n)).find((tz): tz is string => !!tz);
+    const perfTimeZone = (n: Json) => resolveTailNodeTimeZone(n, venueTimeZone);
+    const dates = [...new Set(perfs.map((n) => localCalendarDate(n.startDate, perfTimeZone(n))).filter((d): d is string => !!d))];
     if (dates.length >= 2) {
       if (link.selectedDate) {
-        const picked = perfs.find((n) => localCalendarDate(n.startDate) === link.selectedDate);
+        const picked = perfs.find((n) => localCalendarDate(n.startDate, perfTimeZone(n)) === link.selectedDate);
         if (picked) {
           const event = mapTailSchemaEvent(
             { ...picked, name: analysis.node.name ?? picked.name, location: picked.location ?? analysis.node.location },
-            { sourceName: "On The Stage", canonicalUrl: link.canonicalUrl, defaultType: "show" },
+            {
+              sourceName: "On The Stage",
+              canonicalUrl: link.canonicalUrl,
+              defaultType: "show",
+              defaultTimeZone: perfTimeZone(picked),
+            },
           );
           if (event) return { kind: "ok", event };
         }

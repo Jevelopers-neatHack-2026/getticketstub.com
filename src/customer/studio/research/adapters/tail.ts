@@ -158,21 +158,13 @@ function isOnlineLocation(node: Json, venue?: string, address?: string): boolean
   return (venue ?? "").trim().toLowerCase() === "online" || (address ?? "").trim().toLowerCase() === "online";
 }
 
-export function mapTailSchemaEvent(
-  node: Json,
-  opts: {
-    sourceName: string;
-    canonicalUrl: string;
-    defaultTimeZone?: string;
-    defaultType?: EventType;
-    stripTitleSuffixRe?: RegExp;
-  },
-): EventData | undefined {
-  const rawName = cleanStr(node.name);
-  let title = rawName ? cleanEventName(rawName) : undefined;
-  if (title && opts.stripTitleSuffixRe) title = title.replace(opts.stripTitleSuffixRe, "").trim();
-  if (!title) return undefined;
-
+function extractNodeLocation(node: Json): {
+  online: boolean;
+  venue?: string;
+  city?: string;
+  region?: string;
+  country?: string;
+} {
   const loc = first(node.location) as Json | string | undefined;
   const locObj = loc && typeof loc === "object" ? loc : undefined;
   const rawVenue = typeof loc === "string" ? cleanStr(loc) : cleanStr(locObj?.name);
@@ -193,6 +185,32 @@ export function mapTailSchemaEvent(
   const country = !online && addrObj
     ? cleanStr(typeof addrObj.addressCountry === "object" && addrObj.addressCountry ? (addrObj.addressCountry as Json).name : addrObj.addressCountry)
     : undefined;
+
+  return { online, venue, city, region, country };
+}
+
+/** Resolves a schema.org Event node's venue timezone using the same location extraction as `mapTailSchemaEvent`. */
+export function resolveTailNodeTimeZone(node: Json, fallback?: string): string | undefined {
+  const { country, region, city } = extractNodeLocation(node);
+  return resolveTailTimeZone({ country, region, city, fallback });
+}
+
+export function mapTailSchemaEvent(
+  node: Json,
+  opts: {
+    sourceName: string;
+    canonicalUrl: string;
+    defaultTimeZone?: string;
+    defaultType?: EventType;
+    stripTitleSuffixRe?: RegExp;
+  },
+): EventData | undefined {
+  const rawName = cleanStr(node.name);
+  let title = rawName ? cleanEventName(rawName) : undefined;
+  if (title && opts.stripTitleSuffixRe) title = title.replace(opts.stripTitleSuffixRe, "").trim();
+  if (!title) return undefined;
+
+  const { online, venue, city, region, country } = extractNodeLocation(node);
 
   const timeZone = resolveTailTimeZone({ country, region, city, fallback: opts.defaultTimeZone });
   const dateISO = localCalendarDate(node.startDate, timeZone);

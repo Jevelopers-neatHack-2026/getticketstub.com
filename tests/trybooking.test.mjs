@@ -142,3 +142,83 @@ test("maps AU and NZ local dates cleanly and refuses country landing pages witho
   const postLanding = await POST(request("https://www.trybooking.co.uk/UKHOME"));
   assert.equal(postLanding.status, 422);
 });
+
+test("allows TryBooking short-code -> eid redirects while blocking non-event, off-site, and cross-eid redirects", async () => {
+  // Short code /CYXYZ -> /events/landing?eid=123456 succeeds.
+  pageCalls = [];
+  setTransport(async (url) => {
+    pageCalls.push(url.href);
+    if (url.pathname === "/CYXYZ") {
+      return new Response(null, { status: 302, headers: { location: "https://www.trybooking.com/events/landing?eid=123456" } });
+    }
+    return new Response(fixture("melbourne-comedy.synthetic.html"), { status: 200 });
+  });
+  const okRes = await POST(request("https://www.trybooking.com/CYXYZ"));
+  assert.equal(okRes.status, 200);
+  const okEvent = await okRes.json();
+  assert.equal(okEvent.title, "Melbourne Comedy Showcase");
+  assert.deepEqual(pageCalls, [
+    "https://www.trybooking.com/CYXYZ",
+    "https://www.trybooking.com/events/landing?eid=123456",
+  ]);
+
+  // UK short code -> /uk/book/event?eid=987654 succeeds.
+  pageCalls = [];
+  setTransport(async (url) => {
+    pageCalls.push(url.href);
+    if (url.pathname === "/uk/UK5678") {
+      return new Response(null, { status: 302, headers: { location: "https://www.trybooking.com/uk/book/event?eid=987654" } });
+    }
+    return new Response(fixture("melbourne-comedy.synthetic.html"), { status: 200 });
+  });
+  const ukRes = await POST(request("https://www.trybooking.co.uk/UK5678"));
+  assert.equal(ukRes.status, 200);
+  assert.equal(pageCalls.length, 2);
+
+  // Redirect to TryBooking non-event country landing is refused.
+  pageCalls = [];
+  setTransport(async (url) => {
+    pageCalls.push(url.href);
+    return new Response(null, { status: 302, headers: { location: "https://www.trybooking.com/uk/" } });
+  });
+  const nonEventRes = await POST(request("https://www.trybooking.com/CYXYZ"));
+  assert.equal(nonEventRes.status, 422);
+  assert.equal((await nonEventRes.json()).error.code, "unsupported_url");
+  assert.equal(pageCalls.length, 1);
+
+  // Redirect to off-site domain is blocked.
+  pageCalls = [];
+  setTransport(async (url) => {
+    pageCalls.push(url.href);
+    return new Response(null, { status: 302, headers: { location: "https://evil.example/events/landing?eid=123456" } });
+  });
+  const offSiteRes = await POST(request("https://www.trybooking.com/CYXYZ"));
+  assert.equal(offSiteRes.status, 422);
+  assert.equal(pageCalls.length, 1);
+
+  // Explicit eid URL cannot redirect to a different eid.
+  pageCalls = [];
+  setTransport(async (url) => {
+    pageCalls.push(url.href);
+    return new Response(null, { status: 302, headers: { location: "https://www.trybooking.com/events/landing?eid=999999" } });
+  });
+  const crossEidRes = await POST(request("https://www.trybooking.com/events/landing?eid=123456"));
+  assert.equal(crossEidRes.status, 422);
+  assert.equal(pageCalls.length, 1);
+});
+
+test("normalizes trailing-dot TryBooking FQDNs so non-event roots are refused pre-fetch", async () => {
+  assert.equal(parseTryBookingUrl("https://www.trybooking.com./CYXYZ")?.kind, "event");
+  for (const trailingDotNonEvent of [
+    "https://www.trybooking.com./",
+    "https://www.trybooking.com./uk/",
+    "https://www.trybooking.co.uk./",
+  ]) {
+    assert.equal(parseTryBookingUrl(trailingDotNonEvent)?.kind, "not_event", trailingDotNonEvent);
+    pageCalls = [];
+    const res = await POST(request(trailingDotNonEvent));
+    assert.equal(res.status, 422, trailingDotNonEvent);
+    assert.equal((await res.json()).error.code, "unsupported_url", trailingDotNonEvent);
+    assert.deepEqual(pageCalls, []);
+  }
+});

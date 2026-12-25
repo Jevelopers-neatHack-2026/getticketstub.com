@@ -36,7 +36,7 @@ delete process.env.TICKETMASTER_API_KEY;
 delete process.env.OPEN_METEO_API_KEY;
 const { POST } = await import('../src/app/api/research/route.ts');
 const { setTransport } = await import('../src/server/intake-url.ts');
-const { providerForUrl, isRestrictedEvent, readManualFallback } = await import('../src/customer/studio/research/access.ts');
+const { providerForUrl, isRestrictedEvent, isWaitingRoomHost, readManualFallback } = await import('../src/customer/studio/research/access.ts');
 const { readManualDetails } = await import('../src/customer/studio/research/manual.ts');
 const { memoryCollector, setOpsSink } = await import('../src/server/observability/sink.ts');
 const fixtures = JSON.parse(readFileSync(new URL('../fixtures/research/access-challenges.json', import.meta.url)));
@@ -237,6 +237,59 @@ test('Ticketek and Platinumlist short-circuit pre-fetch, refuse non-events, and 
   assert.equal((await queueRes.json()).error.code, 'access_restricted');
   assert.deepEqual(requested, ['https://example.com/platinumlist-redirect']);
   assert.ok(sink.events.some((e) => e.name === 'source_fetch' && e.fields.outcome === 'access_restricted'));
+});
+
+test('isWaitingRoomHost blocks known Queue-it/waiting-room hosts without banning legitimate queue.* tenant subdomains', async () => {
+  for (const waitingRoom of [
+    'https://queue.platinumlist.net/',
+    'https://queue.platinumlist.net./',
+    'https://queue.ticketmelon.com/',
+    'https://vendor.queue-it.net/?c=vendor&e=sale',
+    'https://queue.vendor.example/?c=vendor&e=sale2026',
+    'https://queue.vendor.example/?QueueItToken=abc123',
+  ]) {
+    assert.equal(isWaitingRoomHost(new URL(waitingRoom)), true, waitingRoom);
+  }
+
+  for (const legitimate of [
+    'https://queue.eventcreate.com/',
+    'https://queue.ticketspice.com/fair',
+    'https://queue.simpletix.com/e/live-show',
+    'https://queue.ticketco.events/no/en/e/my_event',
+    'https://queue.vendor.example/?c=onlyone',
+    'https://example.com/?c=vendor&e=sale2026',
+  ]) {
+    assert.equal(isWaitingRoomHost(new URL(legitimate)), false, legitimate);
+  }
+
+  // Legitimate `queue.*` EventCreate and TicketSpice pages must fetch and parse normally.
+  globalThis.fetch = async () => Response.json({ results: [] });
+  setTransport(async () => new Response(readFileSync(new URL('../fixtures/research/eventcreate/charity-gala.synthetic.html', import.meta.url), 'utf8'), { status: 200 }));
+  const ecRes = await POST(request({ url: 'https://queue.eventcreate.com/' }));
+  assert.equal(ecRes.status, 200);
+  assert.equal((await ecRes.json()).title, 'Spring Charity Gala 2026');
+
+  setTransport(async () => new Response(readFileSync(new URL('../fixtures/research/ticketspice/harvest-fair.synthetic.html', import.meta.url), 'utf8'), { status: 200 }));
+  const tsRes = await POST(request({ url: 'https://queue.ticketspice.com/fair' }));
+  assert.equal(tsRes.status, 200);
+  assert.equal((await tsRes.json()).title, 'County Harvest Fair 2026');
+
+  // Real Queue-it redirects on custom `queue.*` hosts with Queue-it query markers are still intercepted pre-hop.
+  for (const redirectTarget of [
+    'https://vendor.queue-it.net/?c=vendor&e=sale',
+    'https://queue.vendor.example/?c=vendor&e=sale2026',
+    'https://queue.vendor.example/?queueittoken=secret',
+  ]) {
+    const requested = [];
+    setTransport(async (requestedUrl) => {
+      requested.push(requestedUrl.href);
+      return new Response(null, { status: 302, headers: { location: redirectTarget } });
+    });
+    const res = await POST(request({ url: 'https://example.com/drop-redirect' }));
+    assert.equal(res.status, 422, redirectTarget);
+    assert.equal((await res.json()).error.code, 'access_restricted', redirectTarget);
+    assert.deepEqual(requested, ['https://example.com/drop-redirect']);
+  }
 });
 
 test('StubHub NA / viagogo and StubHub International are disjoint, short-circuit pre-fetch, and exclude .com.au', async () => {

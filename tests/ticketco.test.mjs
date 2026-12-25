@@ -140,3 +140,47 @@ test("TicketCo listings are refused without fetching", async () => {
   }
   assert.equal(pageCalls.length, 0);
 });
+
+test("never fabricates a city from the venue's last word when no explicit location pin exists", async () => {
+  let geocodeCalls = 0;
+  globalThis.fetch = async (u) => {
+    geocodeCalls++;
+    assert.match(String(u), /^https:\/\/(?:customer-)?geocoding-api\.open-meteo\.com\//);
+    return Response.json({ results: [] });
+  };
+  for (const venueName of ["7 Fjell Bryggeri", "Bergen Arena", "Oslo Spektrum"]) {
+    const html = `<!DOCTYPE html><html><head>
+      <meta property="og:title" content="Autumn Concert @TicketCo">
+      <meta property="og:description" content="A great evening of live music with no location pin.">
+    </head><body>
+      <h3><span>Friday</span> <strong>25 Dec 2026</strong></h3>
+      <div class="js-google-map" data-location-name="${venueName}"></div>
+    </body></html>`;
+    setTransport(async () => new Response(html));
+    const res = await POST(request("https://7fjell.ticketco.events/no/en/e/autumn_concert"));
+    assert.equal(res.status, 200, venueName);
+    const event = await res.json();
+    assert.equal(event.venue, venueName, venueName);
+    assert.equal(event.city, undefined, `must not fabricate city from ${venueName}`);
+    assert.equal(event.facts.find((f) => f.id === "city"), undefined, venueName);
+  }
+  assert.equal(geocodeCalls, 0, "must not geocode fabricated cities");
+});
+
+test("iterates all <h3> headings via matchAll so an earlier <h3> cannot mask the date widget", async () => {
+  const html = `<!DOCTYPE html><html><head>
+    <meta property="og:title" content="Winter Jazz Night @TicketCo">
+    <meta property="og:description" content="Live jazz! 📍 Sentrum Scene, Oslo🎟️ Billetter">
+  </head><body>
+    <h3 class="notice"><strong>Sold Out VIP</strong> — General admission still open</h3>
+    <h3 class="mt-0 text-xl text-center"><span>Friday</span> <strong>25 Dec 2026</strong> <span>20:00</span></h3>
+    <div class="js-google-map" data-location-name="Sentrum Scene"></div>
+  </body></html>`;
+  setTransport(async () => new Response(html));
+  const res = await POST(request("https://sentrum.ticketco.events/no/en/e/winter_jazz"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.title, "Winter Jazz Night");
+  assert.equal(event.dateISO, "2026-12-25");
+  assert.equal(event.city, "Oslo");
+});

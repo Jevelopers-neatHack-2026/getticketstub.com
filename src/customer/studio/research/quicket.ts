@@ -46,7 +46,7 @@ export const QUICKET_BLOCKED_MESSAGE =
 export function parseQuicketUrl(input: string | URL): QuicketUrlMatch | undefined {
   const url = coercePublicHttpUrl(input);
   if (!url) return undefined;
-  const host = url.hostname.toLowerCase();
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
 
   if (SHORT_HOSTS.has(host)) {
     const segs = url.pathname.split("/").filter(Boolean);

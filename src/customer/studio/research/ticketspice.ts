@@ -45,7 +45,7 @@ export const TICKETSPICE_FALLBACK_MESSAGE =
 export function parseTicketSpiceUrl(input: string | URL): TicketSpiceUrlMatch | undefined {
   const url = coercePublicHttpUrl(input);
   if (!url) return undefined;
-  const host = url.hostname.toLowerCase();
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
 
   if (ROOT_AND_SERVICE_HOSTS.has(host)) {
     return { kind: "not_event", message: TICKETSPICE_NOT_EVENT_MESSAGE };
