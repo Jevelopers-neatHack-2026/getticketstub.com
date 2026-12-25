@@ -9,7 +9,7 @@ import { lookupTicketmaster, parseTicketmasterUrl, type TicketmasterUrl, type Tm
 import { buildEventIntelligencePackage } from "@/customer/studio/research/ticketmasterPackage";
 import { BlockedDestinationError, fetchPublic, INTAKE_LIMITS, parseIntakeUrl, readCapped, UNSUPPORTED_FIELDS, type IntakeRejection } from "@/server/intake-url";
 import { annotate, fetchFailure, observeRoute, providerObserver, recordParse, sourceTimer, type SourceName, type SourceOutcome } from "@/server/observability/measure";
-import { AccessRestrictedError, isAccessChallenge, isRestrictedEvent, manualFallback, providerForUrl, providerLabel, restrictedNonEventRefusal } from "@/customer/studio/research/access";
+import { AccessRestrictedError, isAccessChallenge, isRestrictedEvent, isWaitingRoomHost, manualFallback, providerForUrl, providerLabel, restrictedNonEventRefusal } from "@/customer/studio/research/access";
 import { eventFromManual, readManualDetails } from "@/customer/studio/research/manual";
 import { supportsEnrichedFact } from "@/customer/studio/research/factEvidence";
 import { analyzeJsonLdEvents, decodeHtmlEntities } from "@/customer/studio/research/jsonLd";
@@ -81,6 +81,7 @@ async function fetchPage(url: string, destinationAllowed?: (url: URL) => boolean
   // upstream wobble does not turn into an unreadable-link response; timeouts, 4xx, and known blocked hosts stay final.
   for (let attempt = 0; attempt < 2; attempt++) {
     const done = sourceTimer("event_page");
+    let waitingRoomRedirect = false;
     let res: Response;
     try {
       // The only page fetch for user links: each hop is checked and the socket is pinned to a validated address.
@@ -88,8 +89,18 @@ async function fetchPage(url: string, destinationAllowed?: (url: URL) => boolean
         headers: { "user-agent": UA, accept: "text/html,application/xhtml+xml" },
         signal: AbortSignal.timeout(8000),
         cache: "no-store",
-      }, destinationAllowed);
+      }, (destination) => {
+        if (isWaitingRoomHost(destination)) {
+          waitingRoomRedirect = true;
+          return false;
+        }
+        return destinationAllowed ? destinationAllowed(destination) : true;
+      });
     } catch (error) {
+      if (waitingRoomRedirect) {
+        done("access_restricted");
+        throw new AccessRestrictedError();
+      }
       const outcome = fetchFailure(error);
       done(outcome);
       if (error instanceof BlockedDestinationError) throw error; // a refused destination is never retried

@@ -8,6 +8,8 @@
     { "name": "StubHub International Akamai 403", "status": 403, "headers": {}, "body": "<title>Access Denied</title><p>You don't have permission to access this resource. Reference #18.abc</p>" },
     { "name": "See Tickets Unusual Traffic 403", "status": 403, "headers": {}, "body": "<title>Unusual Traffic Detected</title>" },
     { "name": "SeatGeek 403", "status": 403, "headers": { "x-datadome": "protected" }, "body": "<title>seatgeek.com</title>" },
+    { "name": "Ticketek Australia 403", "status": 403, "headers": {}, "body": "<title>Ticketek Australia</title>" },
+    { "name": "Platinumlist Cloudflare 403", "status": 403, "headers": {}, "body": "<title>Attention Required! | Cloudflare</title>" },
     { "name": "AWS WAF 202", "status": 202, "headers": { "x-amzn-waf-action": "challenge" }, "body": "<title>Human verification</title>" },
     { "name": "Vercel 429", "status": 429, "headers": {}, "body": "<title>Vercel Security Checkpoint</title>" },
     { "name": "Vercel mitigated header 429", "status": 429, "headers": { "x-vercel-mitigated": "challenge" }, "body": "<html></html>" },

@@ -161,6 +161,44 @@ export const PROVIDERS: readonly RestrictedProviderSpec[] = [
       /^\/(?!home(?:\/|$)|features(?:\/|$)|pricing(?:\/|$)|blog(?:\/|$)|login(?:\/|$)|help(?:\/|$)|support(?:\/|$)|about(?:\/|$)|contact(?:\/|$))[^/]+\/(?:e-[A-Za-z0-9]+|[^/]+\/[A-Za-z0-9_-]+)\/?$/.test(url.pathname),
     nonEventMessage: "Use a TicketSource event link, not an organizer or marketing page.",
   },
+  {
+    id: "ticketek",
+    label: "Ticketek",
+    hosts: [
+      "ticketek.com.au",
+      "www.ticketek.com.au",
+      "premier.ticketek.com.au",
+      "ticketek.co.nz",
+      "www.ticketek.co.nz",
+      "premier.ticketek.co.nz",
+    ],
+    subdomains: false,
+    eventMatch: (url) =>
+      /^\/shows\/show\.aspx$/i.test(url.pathname) &&
+      /^[A-Za-z0-9_-]{2,40}$/.test(url.searchParams.get("sh") ?? ""),
+    nonEventMessage: "Use a Ticketek show link (/shows/show.aspx?sh=...), not a home, venue, or listing page.",
+  },
+  {
+    id: "platinumlist",
+    label: "Platinumlist",
+    hosts: [
+      "platinumlist.net",
+      "www.platinumlist.net",
+      "dubai.platinumlist.net",
+      "riyadh.platinumlist.net",
+      "abu-dhabi.platinumlist.net",
+      "doha.platinumlist.net",
+      "cairo.platinumlist.net",
+      "jeddah.platinumlist.net",
+      "sharjah.platinumlist.net",
+      "manama.platinumlist.net",
+      "muscat.platinumlist.net",
+      "kuwait.platinumlist.net",
+    ],
+    subdomains: false,
+    eventMatch: (url) => /^\/event-tickets\/\d+\/[^/]+\/?$/.test(url.pathname),
+    nonEventMessage: "Use a dated Platinumlist event link (/event-tickets/...), not a listing, attraction, or tour page.",
+  },
 ];
 
 export type { ProviderId };
@@ -200,6 +238,10 @@ export function manualFallback(url: URL): ManualFallback {
   clean.hash = "";
   if (provider === "ticketsource") {
     clean.hostname = clean.hostname.replace(/\.ticketsource\.(?:us|eu)$/i, ".ticketsource.com").replace(/^ticketsource\.(?:us|eu)$/i, "ticketsource.com");
+  }
+  if (provider === "ticketek" && /^\/shows\/show\.aspx$/i.test(clean.pathname)) {
+    const sh = url.searchParams.get("sh");
+    if (sh && /^[A-Za-z0-9_-]{2,40}$/.test(sh)) clean.search = `?sh=${encodeURIComponent(sh)}`;
   }
   if (provider === "see_tickets") {
     const lowerHost = clean.hostname.toLowerCase();
@@ -253,6 +295,9 @@ export function manualFallback(url: URL): ManualFallback {
       url.pathname.match(/^\/[^/]+\/([^/]+)\/[A-Za-z0-9_-]+\/?$/)?.[1] ??
       "";
   }
+  if (provider === "platinumlist") {
+    slug = url.pathname.match(/^\/event-tickets\/\d+\/([^/]+)/)?.[1] ?? "";
+  }
   try { slug = decodeURIComponent(slug); } catch { slug = ""; }
   const title = slug.replace(/[-_]+/g, " ").replace(/[\x00-\x1f\x7f]/g, "").slice(0, 200).trim();
   return { kind: "manual_event", provider, url: clean.href, title };
@@ -274,6 +319,11 @@ export class AccessRestrictedError extends Error {
   constructor() { super("Event page access is restricted."); }
 }
 
+export function isWaitingRoomHost(url: URL): boolean {
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  return host === "queue.platinumlist.net" || host.endsWith(".queue-it.net");
+}
+
 /** Strong challenge markers only; an ordinary error or event mentioning Cloudflare is insufficient. */
 export function isAccessChallenge(status: number, headers: Headers, text = ""): boolean {
   if (
@@ -284,6 +334,7 @@ export function isAccessChallenge(status: number, headers: Headers, text = ""): 
   ) return true;
   const page = text.slice(0, 100_000);
   return /<title[^>]*>\s*(?:Vercel Security Checkpoint|Just a moment\.\.\.|Attention Required!(?:\s*\|\s*Cloudflare)?|Access Denied|Verification Required|Human [Vv]erification|Unusual Traffic Detected)\s*<\/title>/i.test(page)
+    || (status === 403 && /<title[^>]*>\s*Ticketek Australia\s*<\/title>/i.test(page))
     || /(?:captcha-delivery\.com|geo\.captcha-delivery\.com|challenges\.cloudflare\.com|awswaf\.com\/|static\.arkoselabs\.com)/i.test(page)
     || /(?:Checking your browser before accessing|Enable JavaScript and cookies to continue|id=["'](?:challenge-form|cf-challenge-running)["']|class=["'][^"']*cf-browser-verification|_cf_chl_opt)/i.test(page)
     || ((status === 403 || status === 429) && /(?:unusual traffic|sorry, you have been blocked|akamai.*(?:access denied|reference #))/i.test(page));

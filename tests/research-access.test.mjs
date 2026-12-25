@@ -62,11 +62,11 @@ const request = (body) => {
 const manual = { title: 'Our night', dateISO: '2024-10-12', venue: 'The Hall', city: '' };
 
 test('provider recognition uses exact roots and subdomain boundaries', () => {
-  for (const [host, id] of [['axs.com','axs'],['www.seatgeek.com','seatgeek'],['seatgeek.ca','seatgeek'],['stubhub.com','stubhub_na'],['www.stubhub.ca','stubhub_na'],['www.viagogo.com','stubhub_na'],['www.viagogo.co.uk','stubhub_na'],['stubhub.co.uk','stubhub_intl'],['www.stubhub.ie','stubhub_intl'],['www.stubhub.de','stubhub_intl'],['www.stubhub.mx','stubhub_intl'],['ra.co','ra'],['www.residentadvisor.net','ra'],['www.eventim.de','eventim'],['www.eventim.at','eventim'],['www.eventim.us','eventim'],['seetickets.us','see_tickets'],['www.seetickets.fr','see_tickets'],['www.seetickets.nl','see_tickets'],['shotgun.live','shotgun'],['etix.com','etix'],['www.tixr.com','tixr'],['www.skiddle.com','skiddle'],['www.zeffy.com','zeffy'],['www.ticketsource.co.uk','ticketsource'],['www.ticketsource.us','ticketsource'],['www.ticketsource.eu','ticketsource']]) {
+  for (const [host, id] of [['axs.com','axs'],['www.seatgeek.com','seatgeek'],['seatgeek.ca','seatgeek'],['stubhub.com','stubhub_na'],['www.stubhub.ca','stubhub_na'],['www.viagogo.com','stubhub_na'],['www.viagogo.co.uk','stubhub_na'],['stubhub.co.uk','stubhub_intl'],['www.stubhub.ie','stubhub_intl'],['www.stubhub.de','stubhub_intl'],['www.stubhub.mx','stubhub_intl'],['ra.co','ra'],['www.residentadvisor.net','ra'],['www.eventim.de','eventim'],['www.eventim.at','eventim'],['www.eventim.us','eventim'],['seetickets.us','see_tickets'],['www.seetickets.fr','see_tickets'],['www.seetickets.nl','see_tickets'],['shotgun.live','shotgun'],['etix.com','etix'],['www.tixr.com','tixr'],['www.skiddle.com','skiddle'],['www.zeffy.com','zeffy'],['www.ticketsource.co.uk','ticketsource'],['www.ticketsource.us','ticketsource'],['www.ticketsource.eu','ticketsource'],['premier.ticketek.com.au','ticketek'],['www.ticketek.co.nz','ticketek'],['dubai.platinumlist.net','platinumlist'],['riyadh.platinumlist.net','platinumlist']]) {
     assert.equal(providerForUrl(new URL(`https://${host}/`))?.id, id);
     assert.equal(providerForUrl(new URL(`https://${host}.evil.example/`)), undefined);
   }
-  for (const host of ['evilra.co','ra.co.evil.com','unverified.ra.co','www.de.ra.co','de.ra.co.evil.com','ja.ra.co.evil.com','notaxs.com','notzeffy.com','ticketsource.com.evil.example','stubhub.com.au','www.stubhub.com.au','support.stubhub.ie','support.stubhub.com','evil.stubhub.com','www.seatgeek.ca','eventim.ch','www.eventim.ch','seetickets.de','www.seetickets.de']) assert.equal(providerForUrl(new URL(`https://${host}/`)), undefined);
+  for (const host of ['evilra.co','ra.co.evil.com','unverified.ra.co','www.de.ra.co','de.ra.co.evil.com','ja.ra.co.evil.com','notaxs.com','notzeffy.com','ticketsource.com.evil.example','stubhub.com.au','www.stubhub.com.au','support.stubhub.ie','support.stubhub.com','evil.stubhub.com','www.seatgeek.ca','eventim.ch','www.eventim.ch','seetickets.de','www.seetickets.de','queue.platinumlist.net','ticketek.co.uk','evil.ticketek.com.au']) assert.equal(providerForUrl(new URL(`https://${host}/`)), undefined);
 });
 test('RA numeric event paths are recognised, non-events are not', () => {
   for (const path of ['/events/2200000','/events/2200000/?ref=x']) assert.ok(isRestrictedEvent(new URL(`https://ra.co${path}`)));
@@ -182,6 +182,61 @@ test('SeatGeek, EVENTIM, and See Tickets short-circuit pre-fetch, canonicalize m
   assert.equal(timeoutRes.status, 422);
   assert.equal((await timeoutRes.json()).error.code, 'access_restricted');
   assert.equal(calls, 1);
+});
+
+test('Ticketek and Platinumlist short-circuit pre-fetch, refuse non-events, and intercept Queue-it redirects before queue token reuse', async () => {
+  const tkAu = await POST(request({ url: 'https://premier.ticketek.com.au/shows/show.aspx?sh=TAYLOR26&utm_source=ig' }));
+  assert.equal(tkAu.status, 422);
+  const tkAuBody = await tkAu.json();
+  assert.equal(tkAuBody.error.code, 'access_restricted');
+  assert.equal(tkAuBody.fallback.provider, 'ticketek');
+  assert.equal(tkAuBody.fallback.title, '');
+  assert.equal(tkAuBody.fallback.url, 'https://premier.ticketek.com.au/shows/show.aspx?sh=TAYLOR26');
+
+  const tkNz = await POST(request({ url: 'https://premier.ticketek.co.nz/shows/show.aspx?sh=ALLBLACKS26' }));
+  assert.equal(tkNz.status, 422);
+  assert.equal((await tkNz.json()).fallback.provider, 'ticketek');
+
+  const plDubai = await POST(request({ url: 'https://dubai.platinumlist.net/event-tickets/95432/desert-beats-live?ref=ad' }));
+  assert.equal(plDubai.status, 422);
+  const plBody = await plDubai.json();
+  assert.equal(plBody.error.code, 'access_restricted');
+  assert.equal(plBody.fallback.provider, 'platinumlist');
+  assert.equal(plBody.fallback.title, 'desert beats live');
+  assert.ok(!plBody.fallback.url.includes('ref=ad'));
+
+  const plRiyadh = await POST(request({ url: 'https://riyadh.platinumlist.net/event-tickets/11223/soundstorm-2026' }));
+  assert.equal(plRiyadh.status, 422);
+  assert.equal((await plRiyadh.json()).fallback.provider, 'platinumlist');
+
+  for (const nonEventUrl of [
+    'https://premier.ticketek.com.au/',
+    'https://www.ticketek.com.au/venues/sydney-opera-house',
+    'https://premier.ticketek.com.au/shows/show.aspx',
+    'https://dubai.platinumlist.net/event',
+    'https://dubai.platinumlist.net/attractions/desert-safari',
+    'https://riyadh.platinumlist.net/tours/city-tour',
+  ]) {
+    const refRes = await POST(request({ url: nonEventUrl }));
+    assert.equal(refRes.status, 422, nonEventUrl);
+    assert.equal((await refRes.json()).error.code, 'unsupported_url', nonEventUrl);
+  }
+  assert.equal(calls, 0);
+
+  // A Queue-it waiting-room redirect is intercepted before transport (0 requests to queue.platinumlist.net).
+  const requested = [];
+  setTransport(async (requestedUrl) => {
+    requested.push(requestedUrl.href);
+    return new Response(null, {
+      status: 302,
+      headers: { location: 'https://queue.platinumlist.net/?c=platinumlist&e=protectallsite&queueittoken=secret' },
+    });
+  });
+  const queueRes = await POST(request({ url: 'https://example.com/platinumlist-redirect' }));
+  assert.equal(queueRes.status, 422);
+  assert.equal((await queueRes.json()).error.code, 'access_restricted');
+  assert.deepEqual(requested, ['https://example.com/platinumlist-redirect']);
+  assert.ok(sink.events.some((e) => e.name === 'source_fetch' && e.fields.outcome === 'access_restricted'));
 });
 
 test('StubHub NA / viagogo and StubHub International are disjoint, short-circuit pre-fetch, and exclude .com.au', async () => {

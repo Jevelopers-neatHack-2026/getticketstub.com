@@ -12,6 +12,8 @@ export declare const RESTRICTED_PROVIDER_IDS: readonly [
   "skiddle",
   "zeffy",
   "ticketsource",
+  "ticketek",
+  "platinumlist",
 ];
 
 export type RestrictedProviderId = (typeof RESTRICTED_PROVIDER_IDS)[number];

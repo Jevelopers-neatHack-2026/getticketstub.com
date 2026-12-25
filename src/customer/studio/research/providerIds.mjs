@@ -16,6 +16,8 @@ export const RESTRICTED_PROVIDER_IDS = Object.freeze([
   "skiddle",
   "zeffy",
   "ticketsource",
+  "ticketek",
+  "platinumlist",
 ]);
 
 export const RESEARCH_PROVIDER_IDS = Object.freeze([...RESTRICTED_PROVIDER_IDS, "unknown"]);
