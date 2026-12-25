@@ -1,0 +1,265 @@
+import assert from "node:assert/strict";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, beforeEach, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "server-only") return { url: "data:text/javascript,export{}", shortCircuit: true };
+    if (specifier === "next/server") return nextResolve("next/server.js", context);
+    if (specifier.endsWith(".css")) return { url: "data:text/javascript,export default {}", shortCircuit: true };
+    const candidates = specifier.startsWith("@/")
+      ? [new URL(`../src/${specifier.slice(2)}`, import.meta.url)]
+      : specifier.startsWith(".") && context.parentURL?.startsWith("file:")
+        ? [new URL(specifier, context.parentURL)]
+        : [];
+    for (const base of candidates) {
+      for (const ext of ["", ".ts", ".tsx", ".mjs", "/index.ts"]) {
+        const u = new URL(`${base.href}${ext}`);
+        if (existsSync(fileURLToPath(u))) return { url: u.href, shortCircuit: true };
+      }
+    }
+    return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (url.startsWith("file:") && (url.endsWith(".ts") || url.endsWith(".tsx"))) {
+      return {
+        format: "module",
+        shortCircuit: true,
+        source: ts.transpileModule(readFileSync(fileURLToPath(url), "utf8"), {
+          compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+        }).outputText,
+      };
+    }
+    return nextLoad(url, context);
+  },
+});
+
+const React = await import("react");
+const { renderToStaticMarkup } = await import("react-dom/server");
+
+const savedEnv = { ...process.env };
+const dir = mkdtempSync(join(tmpdir(), "ticketstub-versions-refs-"));
+for (const k of Object.keys(process.env)) {
+  if (/^(?:CONTEXT_|TICKETSTUB_|ADMIN_EMAILS|OPENAI_|ANTHROPIC_|OPENROUTER_|GEMINI_|GOOGLE_AI_|BRAVE_)/.test(k)) delete process.env[k];
+}
+Object.assign(process.env, {
+  NODE_ENV: "test",
+  TICKETSTUB_RUNTIME_MODE: "demo",
+  TICKETSTUB_DB: join(dir, "app.sqlite"),
+  TICKETSTUB_FILES: join(dir, "files"),
+  CONTEXT_SECRET: "versions-refs-integration-test-key-32-chars",
+  ADMIN_EMAILS: "",
+});
+
+const { getStorage } = await import("../src/server/index.ts");
+const { hashToken } = await import("../src/server/crypto.ts");
+const { GET: GET_FILE } = await import("../src/app/api/files/[name]/route.ts");
+const { POST: POST_WALL_SYNC } = await import("../src/app/api/wall/sync/route.ts");
+const { POST: POST_SHARE } = await import("../src/app/api/share/route.ts");
+const { POST: POST_REVOKE_SHARE } = await import("../src/app/api/share/revoke/route.ts");
+const { POST: POST_CREATIVE } = await import("../src/app/api/creative/route.ts");
+
+const retention = await import("../src/customer/studio/versions/retention.ts");
+const versions = await import("../src/customer/studio/versions/versions.ts");
+const { VersionsPanel } = await import("../src/customer/studio/versions/VersionsPanel.tsx");
+
+const storage = getStorage();
+const ORIGIN = "http://127.0.0.1:3000";
+
+const PNG_1X1 = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64",
+);
+const PNG_2X2 = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR4nGP8z8Dwn4GBgYGJAQoAHhgCAh6X4CYAAAAASUVORK5CYII=",
+  "base64",
+);
+const dataUrlFor = (buf) => `data:image/png;base64,${buf.toString("base64")}`;
+const shaOf = (buf) => createHash("sha256").update(buf).digest("hex");
+
+function apiReq(path, method, body, cookieHeader) {
+  const headers = new Headers({ origin: ORIGIN });
+  if (cookieHeader) headers.set("cookie", cookieHeader);
+  if (body !== undefined) headers.set("content-type", "application/json");
+  return new Request(`${ORIGIN}${path}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+}
+
+async function makeAccount() {
+  const now = Date.now();
+  const acc = await storage.findOrCreateAccount(`acc-${randomUUID()}@example.com`, now);
+  const raw = randomBytes(24).toString("base64url");
+  await storage.createSession(hashToken(raw), acc.id, now, now + 3600_000);
+  return { account: acc, cookieHeader: `ts_session=${raw}` };
+}
+
+function makeStub(id, v0Data, v1Data) {
+  return {
+    id,
+    createdAt: "2026-10-01T00:00:00.000Z",
+    updatedAt: 1000,
+    event: {
+      type: "concert",
+      title: "Integration Stub",
+      venue: "Hall A",
+      dateISO: "2026-10-12",
+      facts: [{ id: "venue", label: "Hall A", value: "Hall A", source: "page", confidence: 0.95, provenance: "live", kept: true }],
+    },
+    versions: [
+      { id: `${id}-v0`, edition: "researched", art: { kind: "image", src: v0Data, seed: 10, provenance: "live" }, createdAt: "2026-10-01T00:01:00.000Z" },
+      { id: `${id}-v1`, parentId: `${id}-v0`, edition: "letterpress", art: { kind: "image", src: v1Data, seed: 20, provenance: "live" }, createdAt: "2026-10-01T00:02:00.000Z" },
+    ],
+    currentVersionId: `${id}-v1`,
+    personal: { titleFont: 0, titleColor: "", foilTitle: false, hiddenFields: [], friends: [] },
+    material: "card",
+    finish: "matte",
+    torn: false,
+    wallAngle: 0,
+    photos: [],
+  };
+}
+
+/** Routes client fetch calls directly to the real Next.js API route handlers with the caller's cookie. */
+function routeFetch(cookieHeader) {
+  return async (url, init = {}) => {
+    const path = String(url);
+    const method = init.method ?? "GET";
+    const body = typeof init.body === "string" ? JSON.parse(init.body) : undefined;
+    if (path === "/api/wall/sync" && method === "POST") {
+      return POST_WALL_SYNC(apiReq(path, method, body, cookieHeader));
+    }
+    if (path === "/api/creative" && method === "POST") {
+      return POST_CREATIVE(apiReq(path, method, body, cookieHeader));
+    }
+    const fm = /^\/api\/files\/([^/?#]+)$/.exec(path);
+    if (fm && method === "GET") {
+      return GET_FILE(apiReq(path, method, undefined, cookieHeader), { params: Promise.resolve({ name: fm[1] }) });
+    }
+    return new Response("not found", { status: 404 });
+  };
+}
+
+beforeEach(() => {
+  retention.forgetArtifactRefs();
+});
+
+after(() => {
+  storage.db.close();
+  process.env = savedEnv;
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("real /api/wall/sync + /api/files/[name]: owner hydrates pruned inline art; stranger and deleted/revoked refs are refused", async () => {
+  const owner = await makeAccount();
+  const stranger = await makeAccount();
+  const stubId = `rt-${randomUUID()}`;
+  const v0Data = dataUrlFor(PNG_1X1);
+  const v1Data = dataUrlFor(PNG_2X2);
+  const localFull = makeStub(stubId, v0Data, v1Data);
+
+  // 1. Owner syncs stub to server -> server externalizes inline data: art to /api/files/<sha256>.png
+  const syncRes = await POST_WALL_SYNC(apiReq("/api/wall/sync", "POST", { stubs: [localFull], deleted: [] }, owner.cookieHeader));
+  assert.equal(syncRes.status, 200);
+  const serverStub = (await syncRes.json()).stubs.find((s) => s.id === stubId);
+  assert.equal(serverStub.versions[0].art.src, `/api/files/${shaOf(PNG_1X1)}.png`);
+
+  // 2. Local device prunes v0 under storage pressure (forget in-memory cache to emulate reload)
+  const pruned = retention.releaseOldest([localFull], 1)[0];
+  assert.equal(retention.artUnavailable(pruned.versions[0].art), true);
+  assert.equal(pruned.versions[0].art.src, undefined);
+  retention.forgetArtifactRefs();
+
+  // 3. Owner resolves pruned v0 from real /api/wall/sync + GET /api/files/[name]
+  const ownerResolved = await retention.resolveStubVersionArtifacts(pruned, {
+    signedIn: true,
+    fetchImpl: routeFetch(owner.cookieHeader),
+  });
+  assert.equal(ownerResolved[`${stubId}-v0`].status, "resolved");
+  assert.equal(ownerResolved[`${stubId}-v0`].src, v0Data);
+  const view = retention.applyResolvedArtifacts(pruned, ownerResolved);
+  assert.equal(view.currentVersionId, `${stubId}-v1`, "never alters selected version");
+  assert.equal(view.versions[0].art.src, v0Data);
+
+  // 4. Stranger cannot access owner's wall or /api/files ref (404 missing/not authorized, zero leakage)
+  retention.forgetArtifactRefs();
+  const strangerResolved = await retention.resolveStubVersionArtifacts(serverStub, {
+    signedIn: true,
+    fetchImpl: routeFetch(stranger.cookieHeader),
+  });
+  assert.equal(strangerResolved[`${stubId}-v0`].status, "missing");
+  assert.equal(strangerResolved[`${stubId}-v0`].src, undefined);
+  assert.equal(strangerResolved[`${stubId}-v1`].status, "missing");
+
+  // 5. Unconfigured /api/creative fails closed (503) without inventing or leaking art
+  const creativeAttempt = await POST_CREATIVE(
+    apiReq("/api/creative", "POST", { projectId: stubId, operation: "list", actionId: randomUUID(), payload: { brief_id: `brief-${stubId}` } }, owner.cookieHeader),
+  );
+  assert.equal(creativeAttempt.status, 503);
+
+  // 6. After owner tombstones the stub on the server wall, GET /api/files/[name] is refused (404 -> missing)
+  const delRes = await POST_WALL_SYNC(apiReq("/api/wall/sync", "POST", { stubs: [], deleted: [stubId] }, owner.cookieHeader));
+  assert.equal(delRes.status, 200);
+  const afterDelete = await retention.resolveStubVersionArtifacts(serverStub, {
+    signedIn: true,
+    fetchImpl: routeFetch(owner.cookieHeader),
+  });
+  assert.equal(afterDelete[`${stubId}-v0`].status, "missing");
+  assert.equal(afterDelete[`${stubId}-v0`].src, undefined);
+});
+
+test("real /api/share + /api/share/revoke: guest-shared /api/files ref works while active and refuses once revoked", async () => {
+  const guestCookie = "ts_device=guest_versions_ref_test_01";
+  const stubId = `gshare-${randomUUID()}`;
+  const v0Data = dataUrlFor(PNG_1X1);
+  const v1Data = dataUrlFor(PNG_2X2);
+  const localFull = makeStub(stubId, v0Data, v1Data);
+
+  const shareRes = await POST_SHARE(apiReq("/api/share", "POST", { stub: localFull }, guestCookie));
+  assert.equal(shareRes.status, 200);
+  const { token } = await shareRes.json();
+  const sharedStub = await storage.getShare(token);
+  assert.ok(sharedStub);
+
+  // Active share: /api/files ref resolves cleanly for viewer
+  const activeRes = await retention.resolveStubVersionArtifacts(sharedStub, {
+    signedIn: false,
+    fetchImpl: routeFetch(undefined),
+  });
+  assert.equal(activeRes[`${stubId}-v0`].status, "resolved");
+  assert.equal(activeRes[`${stubId}-v0`].src, v0Data);
+
+  // Revoke share -> GET /api/files returns 404 and resolver refuses with status "missing"
+  const revRes = await POST_REVOKE_SHARE(apiReq("/api/share/revoke", "POST", { stubId }, guestCookie));
+  assert.equal(revRes.status, 200);
+  const revokedRes = await retention.resolveStubVersionArtifacts(sharedStub, {
+    signedIn: false,
+    fetchImpl: routeFetch(undefined),
+  });
+  assert.equal(revokedRes[`${stubId}-v0`].status, "missing");
+  assert.equal(revokedRes[`${stubId}-v0`].src, undefined);
+});
+
+test("VersionsPanel SSR renders unavailable art honestly and preserves version selection/comparison markup", () => {
+  const s = retention.releaseOldest([makeStub("ssr-stub", dataUrlFor(PNG_1X1), dataUrlFor(PNG_2X2))], 1)[0];
+  const html = renderToStaticMarkup(
+    React.createElement(VersionsPanel, {
+      stub: s,
+      onChange: () => {},
+      layout: "side",
+    }),
+  );
+  assert.match(html, /Selected for print/);
+  assert.match(html, new RegExp(`#${versions.versionHash(s.versions[1])}`));
+  assert.match(html, /Design versions, newest first/);
+  assert.match(html, /Generated art, image not kept on this device \(sample shown\)/);
+  assert.match(html, /Art unavailable/);
+});
