@@ -638,7 +638,8 @@
     animation: none;
     transition: none;
   }
-  .giftWrapArt {
+  .giftWrapArt,
+  .giftNote {
     transition: none;
   }
 }

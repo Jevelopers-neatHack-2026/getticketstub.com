@@ -1,10 +1,12 @@
 .layout {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   min-width: 0;
 }
 .desk {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   justify-items: center;
   gap: 4px;
   min-width: 0;
@@ -19,6 +21,7 @@
 }
 .panel {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 26px;
   width: 100%;
   max-width: 520px;
@@ -28,12 +31,14 @@
 .head {
   display: grid;
   gap: 6px;
+  min-width: 0;
 }
 .title {
   font: var(--type-h1);
   font-variation-settings: "SOFT" 30, "opsz" 72;
   letter-spacing: -0.02em;
   text-wrap: balance;
+  overflow-wrap: anywhere;
 }
 .lede {
   font: var(--type-lede);
@@ -47,11 +52,14 @@
 }
 .form {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 22px;
+  min-width: 0;
 }
 .signIn {
   display: grid;
   gap: 10px;
+  min-width: 0;
 }
 .signRow {
   display: flex;

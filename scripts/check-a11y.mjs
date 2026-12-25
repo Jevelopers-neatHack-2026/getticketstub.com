@@ -32,12 +32,12 @@ function check(name, ok, detail = "") {
 
 const DEMO = "demo-pale";
 const PAGES = ["/make", "/wall", `/studio/${DEMO}`, `/checkout/${DEMO}`, "/cart", "/help", "/account", "/privacy"];
+const ACCOUNT_PAGES = ["/claim/neathack", "/organizer", "/organizer/claim", "/account"];
 const accepted = [];
 const EXCEPTIONS = [
   { rule: "label-content-name-mismatch", match: /data-stub-id|_stubBtn/, reason: "A wall stub is a picture of a ticket; its printed words are artwork. Its name starts with the event title, which is the one word a voice user would say." },
-  { rule: "target-size", match: /_(?:pick|pickBtn|subtitle|title)/, reason: "In-place edit targets on the stub scale with the stub. Every field is also reachable by a 44 px control (Facts sheet, Inspector); recorded as a limitation in docs/product/accessibility.md." },
 ];
-const evidence = { accepted, axeVersion, chrome: chromePath(), base, pages: PAGES, axe: [], overflow: [], keyboard: [], motion: [], contrast: [] };
+const evidence = { accepted, axeVersion, chrome: chromePath(), base, pages: PAGES, accountPages: ACCOUNT_PAGES, axe: [], overflow: [], keyboard: [], negativeJourney: [], motion: [], contrast: [] };
 
 const browser = await launchBrowser();
 const pageErrors = [];
@@ -60,44 +60,51 @@ try {
   };
 
   // ---- 1. axe ----
-  for (const width of [390, 1280]) {
-    for (const url of PAGES) {
-      await open(url, width, width === 390 ? 844 : 800);
-      await page.eval(axeSource);
-      const result = await page.eval(`axe.run(document, { resultTypes: ["violations"], runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "best-practice"] } }).then(r => r.violations.map(v => ({ id: v.id, impact: v.impact, help: v.help, nodes: v.nodes.map(n => ({ target: n.target.join(" "), html: n.html.slice(0, 160), summary: (n.failureSummary || "").slice(0, 300) })) })))`);
-      // Named exceptions, each with its reason, are recorded as evidence and do not fail the run.
-      for (const v of result) {
-        const ex = EXCEPTIONS.find((x) => x.rule === v.id);
-        if (!ex) continue;
-        const kept = v.nodes.filter((n) => !ex.match.test(n.target) && !ex.match.test(n.html));
-        const excused = v.nodes.filter((n) => ex.match.test(n.target) || ex.match.test(n.html));
-        if (excused.length) accepted.push({ url, width, rule: v.id, reason: ex.reason, nodes: excused.map((n) => n.target) });
-        v.nodes = kept;
+  const runAxeFor = async (urls, labelPrefix = "") => {
+    for (const width of [375, 390, 768, 1280]) {
+      const height = width >= 960 ? 800 : width === 768 ? 1024 : 844;
+      for (const url of urls) {
+        await open(url, width, height, { desktop: width >= 960 });
+        await page.eval(axeSource);
+        const result = await page.eval(`axe.run(document, { resultTypes: ["violations"], runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "best-practice"] } }).then(r => r.violations.map(v => ({ id: v.id, impact: v.impact, help: v.help, nodes: v.nodes.map(n => ({ target: n.target.join(" "), html: n.html.slice(0, 160), summary: (n.failureSummary || "").slice(0, 300) })) })))`);
+        // Named exceptions, each with its reason, are recorded as evidence and do not fail the run.
+        for (const v of result) {
+          const ex = EXCEPTIONS.find((x) => x.rule === v.id);
+          if (!ex) continue;
+          const kept = v.nodes.filter((n) => !ex.match.test(n.target) && !ex.match.test(n.html));
+          const excused = v.nodes.filter((n) => ex.match.test(n.target) || ex.match.test(n.html));
+          if (excused.length) accepted.push({ url, width, rule: v.id, reason: ex.reason, nodes: excused.map((n) => n.target) });
+          v.nodes = kept;
+        }
+        const checked = result.filter((v) => v.nodes.length > 0);
+        const hard = checked.filter((v) => v.impact === "serious" || v.impact === "critical");
+        const soft = checked.filter((v) => !(v.impact === "serious" || v.impact === "critical"));
+        evidence.axe.push({ url, width, serious: hard, other: soft });
+        check(`axe ${labelPrefix}${url} @${width}: no serious or critical violations (${soft.length} minor or moderate recorded)`, hard.length === 0, hard.map((v) => `${v.id}[${v.impact}] x${v.nodes.length} ${v.nodes[0].target}`).join("; "));
       }
-      const checked = result.filter((v) => v.nodes.length > 0);
-      const hard = checked.filter((v) => v.impact === "serious" || v.impact === "critical");
-      const soft = checked.filter((v) => !(v.impact === "serious" || v.impact === "critical"));
-      evidence.axe.push({ url, width, serious: hard, other: soft });
-      check(`axe ${url} @${width}: no serious or critical violations (${soft.length} minor or moderate recorded)`, hard.length === 0, hard.map((v) => `${v.id}[${v.impact}] x${v.nodes.length} ${v.nodes[0].target}`).join("; "));
     }
-  }
+  };
+  await runAxeFor(PAGES);
 
   // ---- 2. overflow ----
   // Controls cut off by the screen edge: clipping hides an action even when nothing scrolls sideways.
   const cutOffJs = `(() => { const w = innerWidth; const out = []; for (const el of document.querySelectorAll("button, a[href], input, select, textarea, [role=button], [role=radio], [role=switch], [role=slider]")) { if (el.closest("[data-cam-world], [inert], [hidden], [aria-hidden=true]")) continue; const cs = getComputedStyle(el); if (cs.visibility === "hidden" || cs.display === "none" || cs.pointerEvents === "none") continue; const r = el.getBoundingClientRect(); if (r.width === 0 || r.height === 0) continue; if (el.closest("[data-skip-cutoff]")) continue; if (r.right > w + 1 || r.left < -1) out.push((el.tagName.toLowerCase() + "." + String(el.className).slice(0, 30)) + " " + Math.round(r.left) + ".." + Math.round(r.right) + " " + (el.getAttribute("aria-label") || el.textContent || "").trim().slice(0, 24)); } return out.slice(0, 6); })()`;
   const overflowJs = `(() => { const de = document.documentElement; const w = innerWidth; const bad = []; for (const el of document.querySelectorAll("body *")) { const r = el.getBoundingClientRect(); if (r.width === 0 || r.height === 0) continue; const cs = getComputedStyle(el); if (cs.position === "fixed" && r.right <= w + 1) continue; if (r.right > w + 1 || r.left < -1) { let p = el.parentElement, clipped = false; while (p && p !== document.body) { const o = getComputedStyle(p); if (/(hidden|auto|scroll|clip)/.test(o.overflowX) && p.getBoundingClientRect().right <= w + 1 && p.getBoundingClientRect().left >= -1) { clipped = true; break; } p = p.parentElement; } if (!clipped && bad.length < 4) bad.push((el.tagName + "." + String(el.className).slice(0, 40)) + " " + Math.round(r.left) + ".." + Math.round(r.right)); } } return { scroll: de.scrollWidth, client: de.clientWidth, w, bad }; })()`;
-  for (const [label, width, dpr, text] of [["320", 320, 1], ["640", 640, 1], ["200% zoom (640 @2x)", 640, 2], ["200% text (390)", 390, 1, true]]) {
-    for (const url of PAGES) {
-      await open(url, width, 700, { dpr });
-      if (text) await page.eval(`document.documentElement.style.fontSize = "200%"; 0`);
-      const o = await page.eval(overflowJs);
-      evidence.overflow.push({ url, width, dpr, ...o });
-      check(`no horizontal overflow ${url} @${label}`, o.scroll <= o.client + 1, `scrollWidth ${o.scroll} > ${o.client}; ${o.bad.join(", ")}`);
-      const cut = await page.eval(cutOffJs);
-      evidence.overflow[evidence.overflow.length - 1].cutOff = cut;
-      check(`no action cut off by the edge ${url} @${label}`, cut.length === 0, cut.join("; "));
+  const runOverflowFor = async (urls, labelPrefix = "") => {
+    for (const [label, width, dpr, text] of [["320", 320, 1], ["375", 375, 1], ["640", 640, 1], ["768", 768, 1], ["200% zoom (640 @2x)", 640, 2], ["200% text (390)", 390, 1, true]]) {
+      for (const url of urls) {
+        await open(url, width, 700, { dpr, desktop: width >= 960 });
+        if (text) await page.eval(`document.documentElement.style.fontSize = "200%"; 0`);
+        const o = await page.eval(overflowJs);
+        evidence.overflow.push({ url, width, dpr, ...o });
+        check(`no horizontal overflow ${labelPrefix}${url} @${label}`, o.scroll <= o.client + 1, `scrollWidth ${o.scroll} > ${o.client}; ${o.bad.join(", ")}`);
+        const cut = await page.eval(cutOffJs);
+        evidence.overflow[evidence.overflow.length - 1].cutOff = cut;
+        check(`no action cut off by the edge ${labelPrefix}${url} @${label}`, cut.length === 0, cut.join("; "));
+      }
     }
-  }
+  };
+  await runOverflowFor(PAGES);
 
   // ---- 3. keyboard ----
   for (const [url, width] of [["/make", 390], ["/wall", 1280], [`/studio/${DEMO}`, 390], [`/studio/${DEMO}`, 1280], ["/cart", 390], [`/checkout/${DEMO}`, 390]]) {
@@ -166,7 +173,7 @@ try {
   // the editor on a phone: facts and versions sheets
   await open(`/studio/${DEMO}`, 390, 844);
   await page.eval(`document.body.focus(); 0`);
-  for (const [name, re] of [["Facts", "^Facts"], ["Versions", "^Versions"]]) {
+  for (const [name, re] of [["Title & style", "^Title & style"], ["Facts", "^Facts"], ["Versions", "^Versions"]]) {
     const opener = `new RegExp("${re}").test((e.textContent || "").trim())`;
     check(`studio @390: the ${name} button can be reached by Tab`, await tabTo(opener));
     await page.key("Enter");
@@ -304,6 +311,74 @@ try {
     }
   }
 
+  // ---- 3c. account-gated routes (signed in via sandbox link) ----
+  await runAxeFor(ACCOUNT_PAGES, "signed-in ");
+  await runOverflowFor(ACCOUNT_PAGES, "signed-in ");
+
+  // ---- 3d. negative journey at phone (390) and desktop (1280): invalid URL, slow load, missing/unsure facts, stale approval, denied download ----
+  for (const [vpLabel, vpWidth, vpHeight] of [["390", 390, 844], ["1280", 1280, 800]]) {
+    const isDesktop = vpWidth >= 960;
+    const tag = (n) => `negative @${vpLabel}: ${n}`;
+
+    // Invalid URL on /make
+    await open("/make", vpWidth, vpHeight, { desktop: isDesktop });
+    await page.eval(`document.querySelector('input[inputmode="url"]').focus(); 0`);
+    await page.type("not-a-valid-url");
+    await page.eval(`[...document.querySelectorAll("button")].find(b => b.offsetParent !== null && /Make my stub/.test(b.textContent || ""))?.click(); 0`);
+    const invalid = await page.waitFor(`document.querySelector('input[inputmode="url"]')?.getAttribute("aria-invalid") === "true"`, 4000);
+    const invalidInfo = await page.eval(`(() => { const inp = document.querySelector('input[inputmode="url"]'); const desc = inp?.getAttribute("aria-describedby"); const msg = desc ? document.getElementById(desc)?.textContent?.trim() : ""; return { invalid: inp?.getAttribute("aria-invalid"), value: inp?.value, msg, focused: document.activeElement === inp }; })()`);
+    check(tag("invalid URL sets aria-invalid, describes error, keeps input and focus"), invalid && invalidInfo.value === "not-a-valid-url" && !!invalidInfo.msg && invalidInfo.focused, JSON.stringify(invalidInfo));
+
+    // Slow loading on /make (page-local deferred /api/research)
+    await open("/make", vpWidth, vpHeight, { desktop: isDesktop });
+    await page.eval(`(() => { const real = window.fetch.bind(window); window.__slowDone = null; window.fetch = (u, i) => String(u).includes("/api/research") ? new Promise(r => { window.__slowDone = () => r(new Response(JSON.stringify({ error: { code: "not_found", message: "We couldn't find that event." } }), { status: 404, headers: { "content-type": "application/json" } })); }) : real(u, i); return true; })()`);
+    await page.eval(`document.querySelector('input[inputmode="url"]').focus(); 0`);
+    await page.type("https://www.ticketmaster.com/event/synthetic-slow");
+    await page.eval(`[...document.querySelectorAll("button")].find(b => b.offsetParent !== null && /Make my stub/.test(b.textContent || ""))?.click(); 0`);
+    const slowShown = await page.waitFor(`!!window.__slowDone && !!document.querySelector('[aria-busy="true"], [data-receipt]')`, 6000);
+    const noFakePct = await page.eval(`!/\d+\s*%|ETA/i.test(document.querySelector('[data-receipt]')?.textContent || "")`);
+    await page.eval(`window.__slowDone?.(); 0`);
+    const slowRecovered = await page.waitFor(`document.querySelector('input[inputmode="url"]')?.getAttribute("aria-invalid") === "true"`, 6000);
+    check(tag("slow loading shows accessible progress without fake percentage and recovers on failure"), slowShown && noFakePct && slowRecovered, JSON.stringify({ slowShown, noFakePct, slowRecovered }));
+
+    // Missing / unsure facts on /studio/demo-pale
+    await open(`/studio/${DEMO}`, vpWidth, vpHeight, { desktop: isDesktop });
+    if (!isDesktop) {
+      await page.eval(`[...document.querySelectorAll("button")].find(b => b.offsetParent !== null && /^Facts/.test((b.textContent || "").trim()))?.click(); 0`);
+      await page.waitFor(`!!document.querySelector('${OPEN_DIALOG}')`, 3000);
+    }
+    const factControls = await page.eval(`(() => { const fix = [...document.querySelectorAll("button")].find(b => b.offsetParent !== null && /^Fix /.test(b.getAttribute("aria-label") || "")); if (fix) fix.click(); return { hasFix: !!fix, hasQuestion: !!document.querySelector('[aria-label="Questions about your facts"]') }; })()`);
+    const questionShown = await page.waitFor(`!!document.querySelector('[aria-label="Questions about your facts"]')`, 3000);
+    const typedOpened = await page.eval(`(() => { const b = [...document.querySelectorAll("button")].find(x => x.offsetParent !== null && /None of these/.test(x.textContent || "")); if (!b) return false; b.click(); return true; })()`);
+    const requiredField = await page.waitFor(`!!document.querySelector('input[required][aria-required="true"]')`, 3000);
+    check(tag("unsure/missing fact question exposes named Fix control and required labelled answer field"), questionShown && typedOpened && requiredField && (factControls.hasFix || factControls.hasQuestion), JSON.stringify(factControls));
+    if (!isDesktop) {
+      await page.key("Escape");
+      await page.waitFor(noDialog, 3000);
+    }
+
+    // Stale approval: mint approval for current version, mutate stub finish, sync wall to server, mint current hashes, verify old token is refused 403 stale
+    await open(`/studio/${DEMO}`, vpWidth, vpHeight, { desktop: isDesktop });
+    const minted = await page.eval(`(async () => { const w = JSON.parse(localStorage.getItem("ticketstub.wall.v1") || "[]"); const st = w.find(x => x.id === ${JSON.stringify(DEMO)}); const r = await fetch("/api/approvals", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ stubId: st.id, purpose: "print.compose", expectedVersionId: st.currentVersionId }) }); return { status: r.status, body: await r.json() }; })()`);
+    const finishChanged = await page.eval(`(() => { const next = [...document.querySelectorAll('[aria-label="Finish"] [role="radio"]')].find(r => r.getAttribute("aria-checked") !== "true"); if (!next) return false; next.click(); return true; })()`);
+    await sleep(300);
+    await page.eval(`(async () => { const w = JSON.parse(localStorage.getItem("ticketstub.wall.v1") || "[]"); const st = w.find(x => x.id === ${JSON.stringify(DEMO)}); await fetch("/api/wall/sync", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ stubs: [st], deleted: [] }) }); return true; })()`);
+    const mintedAfter = await page.eval(`(async () => { const w = JSON.parse(localStorage.getItem("ticketstub.wall.v1") || "[]"); const st = w.find(x => x.id === ${JSON.stringify(DEMO)}); const r = await fetch("/api/approvals", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ stubId: st.id, purpose: "print.compose", expectedVersionId: st.currentVersionId }) }); return { status: r.status, body: await r.json() }; })()`);
+    const staleCheck = minted.status === 200 && mintedAfter.status === 200
+      ? await page.eval(`(async () => { const oldM = ${JSON.stringify(minted.body)}; const newM = ${JSON.stringify(mintedAfter.body)}; const r = await fetch("/api/approvals/verify", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: oldM.token, expect: { tenant: oldM.approval.tenant.id, project: "stub:" + ${JSON.stringify(DEMO)}, purpose: "print.compose", content: { designHash: newM.approval.binding.designHash, artHash: newM.approval.binding.artHash, factsHash: newM.approval.binding.factsHash, compositionHash: newM.approval.binding.compositionHash } } }) }); return { status: r.status, body: await r.json() }; })()`)
+      : { status: 0, body: {} };
+    check(tag("stale approval is refused 403 stale after editing the stub"), minted.status === 200 && finishChanged && mintedAfter.status === 200 && staleCheck.status === 403 && staleCheck.body?.reason === "stale", JSON.stringify({ minted: minted.status, finishChanged, mintedAfter: mintedAfter.status, staleCheck }));
+
+    // Denied download: simulate blocked image fetch/export, verify accessible failure message and retry control
+    await open(`/studio/${DEMO}`, vpWidth, vpHeight, { desktop: isDesktop });
+    await page.eval(`(() => { const real = window.fetch.bind(window); window.fetch = (u, i) => String(u).includes("/brand/mockup-art") ? Promise.reject(new Error("denied")) : real(u, i); HTMLCanvasElement.prototype.toBlob = (cb) => cb(null); HTMLCanvasElement.prototype.toDataURL = () => { throw new Error("denied"); }; })()`);
+    const dlClicked = await page.eval(`(() => { const b = document.querySelector('button[data-download="front"]'); if (!b) return false; b.click(); return true; })()`);
+    const dlFailed = await page.waitFor(`(() => { const root = document.querySelector("[data-download-root]"); return !!root && !/Saved/i.test(root.textContent || "") && /Try again|couldn't|check your connection|problem|offline/i.test(root.textContent || ""); })()`, 6000);
+    const dlMsg = await page.eval(`document.querySelector("[data-download-root]")?.textContent?.trim() || ""`);
+    check(tag("denied download shows accessible failure and remains retryable"), dlClicked && dlFailed && /Download PNG/.test(dlMsg), dlMsg.slice(0, 140));
+    evidence.negativeJourney.push({ viewport: vpLabel, invalidUrl: invalidInfo, slowShown, slowRecovered, factControls, staleStatus: staleCheck.status, dlFailed });
+  }
+
   // ---- 4. reduced motion ----
   const motion = await browser.newPage({ width: 390, height: 844, reducedMotion: true });
   await motion.goto(`${base}/new?demo=pale`, { settle: 300 });
@@ -352,6 +427,21 @@ try {
   await new Promise((r) => setTimeout(r, 150));
   const flying = await motion.eval(`[...document.querySelectorAll("div")].filter(d => /flight/i.test(String(d.className)) && d.getBoundingClientRect().width > 0).length`);
   check("reduced motion cart: no stub flies to the cart", flying === 0, `flights=${flying}`);
+  // gift unwrap: create a local share, open it wrapped (?gift=1&to=Alex), verify no running gift animations and immediate keyboard unwrap
+  await motion.send("Page.bringToFront");
+  const sharePath = await motion.eval(`(async () => { const w = JSON.parse(localStorage.getItem("ticketstub.wall.v1") || "[]"); const st = w.find(x => x.id === ${JSON.stringify(DEMO)}); const r = await fetch("/api/share", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ stub: st }) }); const j = await r.json(); return j.path || (j.token ? "/s/" + j.token : null); })()`);
+  if (check("reduced motion gift unwrap: local share created for probe", typeof sharePath === "string" && sharePath.startsWith("/s/"), String(sharePath))) {
+    await motion.goto(`${base}${sharePath}?gift=1&to=Alex`, { settle: 900 });
+    const giftOpen = await motion.waitFor(`!!document.querySelector('[role="dialog"][aria-label="A gift for you"]')`, 5000);
+    const tearBtnFocused = await motion.waitFor(`document.activeElement?.textContent?.trim() === "Tear it open"`, 2000);
+    const activeDiag = await motion.eval(`({ tag: document.activeElement?.tagName, text: (document.activeElement?.textContent || "").trim().slice(0, 60), aria: document.activeElement?.getAttribute("aria-label") })`);
+    const giftRunning = await motion.eval(longRunning);
+    await motion.key("Enter");
+    const unwrapped = await motion.waitFor(`!document.querySelector('[role="dialog"][aria-label="A gift for you"]')`, 1000);
+    const postRunning = await motion.eval(longRunning);
+    evidence.motion.push({ url: `${sharePath}?gift=1`, giftOpen, giftRunning, tearBtnFocused, activeDiag, unwrapped, postRunning });
+    check("reduced motion gift unwrap: no long animations and Enter unwraps immediately", giftOpen && giftRunning.length === 0 && tearBtnFocused && unwrapped && postRunning.length === 0, JSON.stringify({ giftOpen, giftRunning, tearBtnFocused, activeDiag, unwrapped, postRunning }));
+  }
   await motion.close();
   pageErrors.push(...page.consoleErrors);
   await page.close();
