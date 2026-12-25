@@ -179,6 +179,10 @@ for (const [file, url, expected] of [
   ["fever.synthetic.html", "https://feverup.com/m/123456", { title: "Candlelight: A Tribute to Coldplay", dateISO: "2026-11-14", venue: "St. Ann & the Holy Trinity Church", city: "Brooklyn" }],
   ["vividseats.synthetic.html", "https://www.vividseats.com/arsenal-tickets/production/12345", { title: "Arsenal vs Chelsea", dateISO: "2026-11-22", venue: "Emirates Stadium", city: "London" }],
   ["songkick.synthetic.html", "https://www.songkick.com/concerts/12345-fontaines-dc", { title: "Fontaines D.C.", dateISO: "2026-11-23", venue: "Alexandra Palace", city: "London" }],
+  ["../fienta/boston.synthetic.html", "https://fienta.com/boston-arimissioon", { title: "Health3-2-1 Business Mission to Boston", dateISO: "2026-10-18", venue: undefined, city: "Boston" }],
+  ["../puntoticket/santander-arena.synthetic.html", "https://www.puntoticket.com/the-gathering-2026", { title: "The Gathering en Santander Arena", dateISO: "2026-10-17", venue: "Santander Arena", city: "Santiago" }],
+  ["../ticketbud/milwaukee-krampusnacht.synthetic.html", "https://milwaukeekrampusnacht.ticketbud.com/milwaukee-krampusnacht-2026", { title: "Milwaukee Krampusnacht 2026", dateISO: "2026-12-05", venue: "Brewery District", city: "Milwaukee" }],
+  ["../eventbee/blood-bite.html", "https://www.eventbee.com/v/blood-bite-a-vampire-masquerade/event?eid=279423392", { title: "Blood & Bite: A Vampire Masquerade", dateISO: "2026-10-17", venue: "The Mothership", city: "Troy" }],
 ]) test(`platform regression fixture ${file} parses offline`, async () => {
   setTransport(async () => new Response(fixture(file)));
   const res = await POST(request(url));

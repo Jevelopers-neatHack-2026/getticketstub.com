@@ -4,7 +4,7 @@ Application scope: getticketstub.com #144. Reviewed 2026-10-21. This is the cust
 
 ## Runtime behavior
 
-`src/customer/studio/research/access.ts` owns exact provider roots, boundary-aware subdomain matching, the manual fallback descriptor and challenge markers. The registry currently covers AXS, SeatGeek, StubHub, Resident Advisor, EVENTIM, See Tickets, Shotgun, Etix, Tixr and Skiddle. It is for recognition and copy; it does not grant access.
+`src/customer/studio/research/access.ts` owns exact provider roots, boundary-aware subdomain matching, the manual fallback descriptor and challenge markers. The registry currently covers AXS, SeatGeek, StubHub, Resident Advisor, EVENTIM, See Tickets, Shotgun, Etix, Tixr and Skiddle, plus open schema.org adapter providers (Fienta, Punto Ticket, Ticketbud, Eventbee) for exact `access_restricted` fallback attribution when challenged. It is for recognition and copy; it does not grant access.
 
 - In live mode, numeric event links on `ra.co`, `www.ra.co`, `residentadvisor.net`, `www.residentadvisor.net`, `de.ra.co` and `ja.ra.co` return a manual fallback without a page request. Other paths on these RA hosts are refused as non-event input. The locale hosts were verified from their official terms pages on 2026-10-21; other unverified RA subdomains are not recognised as RA.
 - Other public URLs retain the existing validated, address-pinned fetch path. A response with a known Cloudflare, DataDome, Akamai, AWS WAF or Vercel challenge marker is refused before event extraction, with no retry or alternative transport. Ordinary timeouts and non-challenge errors retain their existing outcomes. A challenge served with HTTP 200 or 202 cannot become a title-only stub.

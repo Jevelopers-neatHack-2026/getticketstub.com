@@ -29,6 +29,10 @@ export const PROVIDERS: readonly RestrictedProviderSpec[] = [
   { id: "etix", label: "Etix", hosts: ["etix.com"], subdomains: true },
   { id: "tixr", label: "Tixr", hosts: ["tixr.com"], subdomains: true },
   { id: "skiddle", label: "Skiddle", hosts: ["skiddle.com"], subdomains: true },
+  { id: "fienta", label: "Fienta", hosts: ["fienta.com", "www.fienta.com"], subdomains: false },
+  { id: "puntoticket", label: "Punto Ticket", hosts: ["puntoticket.com", "www.puntoticket.com"], subdomains: false },
+  { id: "ticketbud", label: "Ticketbud", hosts: ["ticketbud.com"], subdomains: true },
+  { id: "eventbee", label: "Eventbee", hosts: ["eventbee.com", "www.eventbee.com"], subdomains: false },
 ];
 
 export type { ProviderId };

@@ -1,3 +1,8 @@
+import { parseFientaUrl } from "@/customer/studio/research/fienta";
+import { parsePuntoticketUrl } from "@/customer/studio/research/puntoticket";
+import { parseTicketbudUrl } from "@/customer/studio/research/ticketbud";
+import { parseEventbeeUrl } from "@/customer/studio/research/eventbee";
+
 // Client-safe URL intake parsing, validation and normalization equivalent to src/server/intake-url.ts.
 // Must contain no server-only or Node built-in imports so browser intake screens can validate before dispatch.
 
@@ -176,8 +181,17 @@ export function parseIntakeUrlClient(input: string): UrlCheck {
   return checkUrlClient(url);
 }
 
-/** Canonical deduplication key: normalized scheme/host/port, fragment dropped, trailing slash stripped. */
+/** Canonical deduplication key: platform canonical URL when known, else normalized scheme/host/port/path/query. */
 export function normalizeIntakeUrlKey(url: URL): string {
+  const fienta = parseFientaUrl(url);
+  if (fienta?.kind === "event") return fienta.url;
+  const puntoticket = parsePuntoticketUrl(url);
+  if (puntoticket?.kind === "event") return puntoticket.url;
+  const ticketbud = parseTicketbudUrl(url);
+  if (ticketbud?.kind === "event") return ticketbud.url;
+  const eventbee = parseEventbeeUrl(url);
+  if (eventbee?.kind === "event") return eventbee.canonicalUrl;
+
   const u = new URL(url.href);
   u.hash = "";
   const host = u.hostname.toLowerCase();
