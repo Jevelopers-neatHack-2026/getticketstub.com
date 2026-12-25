@@ -256,7 +256,8 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  min-height: 36px;
+  min-width: 44px;
+  min-height: 44px;
   padding: 0 14px 0 calc(var(--notch) + 14px);
   border: 0;
   /* the outline is the tag's own background showing round a 1px-inset paper face (::after) */
@@ -645,9 +646,11 @@
   flex: none;
   display: grid;
   place-items: center;
-  width: 40px;
-  height: 40px;
-  margin: -8px -8px 0 0;
+  min-width: 44px;
+  min-height: 44px;
+  width: 44px;
+  height: 44px;
+  margin: -10px -10px 0 0;
   border: 0;
   border-radius: 50%;
   background: none;
@@ -754,5 +757,170 @@
   .tag:hover,
   .tag[data-pressed="true"] {
     transform: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .stamp {
+    border: 2px solid Highlight;
+    background: Highlight;
+    color: HighlightText;
+    box-shadow: none;
+  }
+  .stamp[disabled] {
+    border-color: GrayText;
+    background: Canvas;
+    color: GrayText;
+    opacity: 1;
+    filter: none;
+  }
+  .paper {
+    border-color: ButtonText;
+    background: Canvas;
+    color: ButtonText;
+    box-shadow: none;
+  }
+  .paper[disabled] {
+    border-color: GrayText;
+    color: GrayText;
+    opacity: 1;
+  }
+  .tearLink {
+    border-bottom: 1px dashed ButtonText;
+    background-image: none;
+    color: ButtonText;
+  }
+  .tool {
+    border: 1px solid transparent;
+    color: ButtonText;
+  }
+  .tool[aria-pressed="true"] {
+    border-color: Highlight;
+    background: Highlight;
+    color: HighlightText;
+    box-shadow: none;
+  }
+  .tabs {
+    border: 1px solid CanvasText;
+    background: Canvas;
+    box-shadow: none;
+  }
+  .tabThumb {
+    display: none;
+  }
+  .tab {
+    color: ButtonText;
+  }
+  .tab[aria-checked="true"] {
+    border: 2px solid Highlight;
+    border-radius: 7px;
+    background: Highlight;
+    color: HighlightText;
+  }
+  .tag {
+    clip-path: none;
+    border: 1px solid ButtonText;
+    border-radius: 6px;
+    padding-left: 14px;
+    background: Canvas;
+    color: ButtonText;
+    filter: none;
+  }
+  .tag::before,
+  .tag::after {
+    display: none;
+  }
+  .tag[aria-pressed="true"] {
+    border: 2px solid Highlight;
+    background: Highlight;
+    color: HighlightText;
+  }
+  .tag[disabled] {
+    border-color: GrayText;
+    color: GrayText;
+    opacity: 1;
+  }
+  .swatch {
+    color: ButtonText;
+  }
+  .swatchChip {
+    border: 1px solid ButtonText;
+    box-shadow: none;
+    forced-color-adjust: none;
+  }
+  .swatch[aria-checked="true"] .swatchChip {
+    border: 3px solid Highlight;
+    outline: 2px solid CanvasText;
+    box-shadow: none;
+  }
+  .switchSlot {
+    border: 1.5px solid ButtonText;
+    background: Canvas;
+    box-shadow: none;
+  }
+  .switchKnob {
+    border: 1.5px solid ButtonText;
+    background: ButtonText;
+    box-shadow: none;
+  }
+  .switch[aria-checked="true"] .switchSlot {
+    border-color: Highlight;
+    background: Highlight;
+  }
+  .switch[aria-checked="true"] .switchKnob {
+    border-color: HighlightText;
+    background: HighlightText;
+  }
+  .fieldInput {
+    border-bottom: 2px solid ButtonText;
+    color: CanvasText;
+  }
+  .fieldInput:focus-visible {
+    border-bottom-color: Highlight;
+  }
+  .fieldInput[aria-invalid="true"] {
+    border-bottom: 3px solid Highlight;
+  }
+  .mark {
+    border: 1.5px solid CanvasText;
+    background: transparent;
+    box-shadow: none;
+  }
+  .mark[data-p="live"] {
+    background: CanvasText;
+  }
+  .scrim {
+    background: Canvas;
+    opacity: 0.75;
+  }
+  .sheet {
+    mask: none;
+    border: 2px solid CanvasText;
+    background: Canvas;
+    color: CanvasText;
+    filter: none;
+    box-shadow: none;
+  }
+  .close {
+    border: 1px solid ButtonText;
+    color: ButtonText;
+  }
+  .stamped {
+    border-color: CanvasText;
+    color: CanvasText;
+  }
+  .stamp:focus-visible,
+  .paper:focus-visible,
+  .tearLink:focus-visible,
+  .tool:focus-visible,
+  .tab:focus-visible,
+  .tag:focus-visible,
+  .tag[aria-pressed="true"]:focus-visible,
+  .swatch:focus-visible,
+  .switch:focus-visible,
+  .fieldInput:focus-visible,
+  .close:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }

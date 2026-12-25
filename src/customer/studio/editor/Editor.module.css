@@ -226,8 +226,10 @@
 .dot {
   display: grid;
   place-items: center;
-  width: 30px;
-  height: 30px;
+  min-width: 44px;
+  min-height: 44px;
+  width: 44px;
+  height: 44px;
   padding: 0;
   border: 0;
   background: none;
@@ -409,8 +411,10 @@
   flex: none;
   display: inline-grid;
   place-items: center;
-  width: 36px;
-  height: 36px;
+  min-width: 44px;
+  min-height: 44px;
+  width: 44px;
+  height: 44px;
   padding: 0;
   border: 0;
   border-radius: 8px;
@@ -434,7 +438,7 @@
 }
 .rail[data-folded],
 .inspector[data-folded] {
-  padding-inline: 4px;
+  padding-inline: 0;
 }
 .rail[data-folded] .railBody,
 .inspector[data-folded] .inspBody {
@@ -938,4 +942,73 @@
 .toolGo svg {
   width: 12px;
   height: 12px;
+}
+
+@media (forced-colors: active) {
+  .topBar,
+  .deskHeader {
+    border-bottom: 1px solid CanvasText;
+    box-shadow: none;
+  }
+  .rail {
+    border-right: 1px solid CanvasText;
+    box-shadow: none;
+  }
+  .inspector {
+    border-left: 1px solid CanvasText;
+    box-shadow: none;
+  }
+  .dot::before {
+    border: 1.5px solid ButtonText;
+    background: Canvas;
+  }
+  .dot[aria-current="true"]::before {
+    border: 2px solid Highlight;
+    background: Highlight;
+  }
+  .fold {
+    border: 1px solid ButtonText;
+    color: ButtonText;
+  }
+  .zoom > .previewToggle[aria-pressed="true"] {
+    border: 2px solid Highlight;
+    background: Highlight;
+    color: HighlightText;
+    box-shadow: none;
+  }
+  .zoom > .previewToggle[data-auto] {
+    outline: 2px dashed Highlight;
+    outline-offset: 2px;
+  }
+  .mat {
+    border: 1px solid CanvasText;
+    box-shadow: none;
+  }
+  .mini {
+    border: 1px solid CanvasText;
+    background: Canvas;
+    box-shadow: none;
+  }
+  .miniStub {
+    border: 1px solid CanvasText;
+    box-shadow: none;
+  }
+  .miniView {
+    border: 2px solid Highlight;
+    box-shadow: none;
+  }
+  .read,
+  .keys kbd {
+    border: 1px solid CanvasText;
+    background: Canvas;
+    color: CanvasText;
+    box-shadow: none;
+  }
+  .dot:focus-visible,
+  .allStyles:focus-visible,
+  .fold:focus-visible,
+  .area:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
 }

@@ -181,3 +181,49 @@ button {
     scroll-behavior: auto !important;
   }
 }
+
+@media (forced-colors: active) {
+  :focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 3px;
+  }
+  [tabindex="-1"]:focus {
+    outline: none;
+  }
+  .btn {
+    border-color: ButtonText;
+    background: Canvas;
+    color: ButtonText;
+  }
+  .btn-primary {
+    border: 2px solid Highlight;
+    background: Highlight;
+    color: HighlightText;
+  }
+  .btn-quiet {
+    border-color: ButtonText;
+  }
+  .btn[disabled] {
+    border-color: GrayText;
+    color: GrayText;
+    opacity: 1;
+  }
+  .chip {
+    border-color: ButtonText;
+    color: ButtonText;
+  }
+  .chip[aria-pressed="true"] {
+    border: 2px solid Highlight;
+    background: Highlight;
+    color: HighlightText;
+  }
+  .sheet {
+    border: 1.5px solid CanvasText;
+    background: Canvas;
+    color: CanvasText;
+  }
+  .provenance {
+    border-color: CanvasText;
+    color: CanvasText;
+  }
+}
