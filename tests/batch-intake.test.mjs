@@ -295,3 +295,50 @@ test("bulk paste analytics events accept counts only and reject smuggled URLs or
     false,
   );
 });
+
+test("normalizeIntakeUrlKey deduplicates See Tickets migrations (#178), Billetto IDs across domains (#196), and Ticketmaster family tracking params (#143/#157/#158)", () => {
+  const pasted = make.parseBatchPaste(
+    [
+      // #178 See Tickets -> EVENTIM / canonical language prefix
+      "https://www.seetickets.us/event/summer-show/998877?utm_source=ig",
+      "https://www.eventim.us/event/summer-show/998877/",
+      "https://www.seetickets.fr/event/nuit-blanche/paris-hall/112233",
+      "https://www.seetickets.com/fr/event/nuit-blanche/paris-hall/112233/",
+      // #196 Billetto cross-domain ID dedupe
+      "https://billetto.co.uk/e/farm-halloween-tickets-1977196?fbclid=1",
+      "https://www.billetto.dk/e/farm-halloween-tickets-1977196",
+      "https://billetto.com/e/other-slug-1977196/",
+      // #157 Universe apex -> www + tracking param stripping
+      "https://universe.com/events/dinner-cruise-with-live-music-tickets-SNKB2?utm_source=ig",
+      "https://WWW.UNIVERSE.COM/events/dinner-cruise-with-live-music-tickets-SNKB2/?fbclid=1",
+      // #158 FrontGate tracking + tm_id stripping + on.fgtix.com tracking stripping
+      "https://ABGT700.frontgatetickets.com/?utm_source=ig&tm_id=vvG1ZZ",
+      "https://abgt700.frontgatetickets.com/",
+      "https://on.fgtix.com/r/abgt?utm_source=ig",
+      "https://on.fgtix.com/r/abgt",
+      // #143 Ticketmaster & TicketWeb tracking param stripping
+      "https://www.ticketmaster.com/event/123?utm_medium=social",
+      "https://www.ticketmaster.com/event/123/",
+      "https://www.ticketweb.com/event/midnight-echo/123456?utm_source=tw",
+      "https://www.ticketweb.com/event/midnight-echo/123456/",
+    ].join("\n"),
+    () => undefined,
+  );
+
+  assert.equal(pasted.validCount, 8);
+  assert.equal(pasted.duplicateCount, 9);
+  assert.equal(pasted.invalidCount, 0);
+  assert.deepEqual(
+    pasted.rows.map((r) => r.dedupeKey),
+    [
+      "https://www.eventim.us/event/summer-show/998877",
+      "https://www.seetickets.com/fr/event/nuit-blanche/paris-hall/112233",
+      "billetto:event:1977196",
+      "https://www.universe.com/events/dinner-cruise-with-live-music-tickets-SNKB2",
+      "https://abgt700.frontgatetickets.com",
+      "https://on.fgtix.com/r/abgt",
+      "https://www.ticketmaster.com/event/123",
+      "https://www.ticketweb.com/event/midnight-echo/123456",
+    ],
+  );
+});
