@@ -199,3 +199,17 @@
   gap: 6px;
   font-weight: 600;
 }
+
+.footMeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.controlsDrawer {
+  max-height: min(38dvh, 280px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}

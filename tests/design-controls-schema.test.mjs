@@ -435,6 +435,38 @@ test("localStudioControls and DesignControlsPanel handle duplicate, empty, ce_ f
   );
   assert.match(failHtml, /data-testid="design-controls-error"/);
   assert.ok(!failHtml.includes("data-testid=\"design-controls-panel\""));
+
+  // Getter-trapped or cyclic envelopeOverride fails closed without throwing in render
+  const getterTrap = {};
+  Object.defineProperty(getterTrap, "contract", {
+    enumerable: true,
+    get() {
+      throw new Error("GETTER_INVOKED");
+    },
+  });
+  const trapHtml = renderToStaticMarkup(
+    React.createElement(DesignControlsPanel, {
+      stub: base,
+      onChange: () => {},
+      generation: stubController("applied"),
+      envelopeOverride: getterTrap,
+    }),
+  );
+  assert.match(trapHtml, /data-testid="design-controls-error"/);
+  assert.ok(!trapHtml.includes("data-testid=\"design-controls-panel\""));
+
+  const cyclicEnvelope = { contract: "DesignControlSchema" };
+  cyclicEnvelope.self = cyclicEnvelope;
+  const cyclicHtml = renderToStaticMarkup(
+    React.createElement(DesignControlsPanel, {
+      stub: base,
+      onChange: () => {},
+      generation: stubController("applied"),
+      envelopeOverride: cyclicEnvelope,
+    }),
+  );
+  assert.match(cyclicHtml, /data-testid="design-controls-error"/);
+  assert.ok(!cyclicHtml.includes("data-testid=\"design-controls-panel\""));
 });
 
 test("submitDesignControlsApply keeps error/ready outcomes open instead of reporting premature success", async () => {

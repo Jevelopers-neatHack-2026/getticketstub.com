@@ -114,8 +114,9 @@ export function AgentChat(props: {
   });
 
   useEffect(() => {
+    if (messages.length <= 1 && !busy) return;
     const el = listRef.current;
-    if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: "auto" });
   }, [messages, busy]);
 
   const say = (text: string, by: "simulated" | "live" = "simulated", provenance?: Provenance, plan?: Action[]) =>
@@ -505,14 +506,14 @@ export function AgentChat(props: {
             }}
           />
         </form>
-        <MarkLegend marks={marks} />
-        <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-          <div>
-            <PaperButton type="button" aria-expanded={controlsOpen} onClick={() => setControlsOpen((v) => !v)}>
-              {controlsOpen ? "Hide design controls" : "Design controls"}
-            </PaperButton>
-          </div>
-          {controlsOpen ? (
+        <div className={styles.footMeta}>
+          <MarkLegend marks={marks} />
+          <PaperButton type="button" aria-expanded={controlsOpen} onClick={() => setControlsOpen((v) => !v)}>
+            {controlsOpen ? "Hide design controls" : "Design controls"}
+          </PaperButton>
+        </div>
+        {controlsOpen ? (
+          <div className={styles.controlsDrawer}>
             <DesignControlsPanel
               stub={stub}
               onChange={commit}
@@ -521,8 +522,8 @@ export function AgentChat(props: {
               envelopeOverride={props.controlEnvelope}
               onApplied={(summary) => say(summary, "simulated")}
             />
-          ) : null}
-        </div>
+          </div>
+        ) : null}
       </div>
     </div>
   );

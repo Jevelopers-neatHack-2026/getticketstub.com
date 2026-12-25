@@ -189,14 +189,17 @@ export function DesignControlsPanel({
 
   const [asyncEnvelopeMismatch, setAsyncEnvelopeMismatch] = useState<{ key: string; message: string } | null>(null);
   const envelopeKey = useMemo(
-    () => (usingEnvelopeOverride && schemaCheck.ok ? `${canonicalJson(envelopeOverride)}|${canonicalJson(schemaCheck.schema)}` : ""),
-    [usingEnvelopeOverride, envelopeOverride, schemaCheck],
+    () =>
+      usingEnvelopeOverride && syncEnvelopeCheck?.ok && schemaCheck.ok
+        ? `${canonicalJson(syncEnvelopeCheck.envelope)}|${canonicalJson(schemaCheck.schema)}`
+        : "",
+    [usingEnvelopeOverride, syncEnvelopeCheck, schemaCheck],
   );
 
   useEffect(() => {
-    if (!envelopeKey || !usingEnvelopeOverride) return;
+    if (!envelopeKey || !usingEnvelopeOverride || !syncEnvelopeCheck?.ok || !schemaCheck.ok) return;
     let active = true;
-    void validateDesignControlSchema(envelopeOverride, rawSchema, {
+    void validateDesignControlSchema(syncEnvelopeCheck.envelope, schemaCheck.schema, {
       requireStudioAllowlist: !usingOverride,
     }).then((res) => {
       if (!active || res.ok) return;
@@ -205,7 +208,7 @@ export function DesignControlsPanel({
     return () => {
       active = false;
     };
-  }, [envelopeKey, usingEnvelopeOverride, envelopeOverride, rawSchema, usingOverride]);
+  }, [envelopeKey, usingEnvelopeOverride, syncEnvelopeCheck, schemaCheck, usingOverride]);
 
   const envelopeError =
     syncEnvelopeCheck && !syncEnvelopeCheck.ok
