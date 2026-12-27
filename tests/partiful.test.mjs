@@ -48,7 +48,7 @@ delete process.env.ANTHROPIC_API_KEY;
 delete process.env.OPENAI_API_KEY;
 delete process.env.TICKETMASTER_API_KEY;
 
-const { parsePartifulUrl } = await import("../src/customer/studio/research/partiful.ts");
+const { parsePartifulUrl, partifulEvent } = await import("../src/customer/studio/research/partiful.ts");
 const { parseBatchPaste } = await import("../src/customer/start/make.ts");
 const { POST } = await import("../src/app/api/research/route.ts");
 const { setTransport } = await import("../src/server/intake-url.ts");
@@ -162,4 +162,42 @@ test("returns Partiful-specific private message + manual fallback on both 404 an
   assert.equal(rProf.status, 422);
   assert.equal((await rProf.json()).error.code, "unsupported_url");
   assert.equal(pageCalls.length, 0);
+});
+
+test("private page heading overrides leftover event data without weather lookup", async () => {
+  const html = fixture("pacific-evening.synthetic.html").replace(
+    "<h1>Sunset Terrace Drinks</h1>",
+    "<h1>Private Event - Invite Only</h1>",
+  );
+  let weatherCalls = 0;
+  globalThis.fetch = async () => { weatherCalls++; throw new Error("Unexpected weather lookup"); };
+  setTransport(async () => new Response(html));
+  const res = await POST(request("https://partiful.com/e/sunset1234"));
+  const body = await res.json();
+  assert.equal(res.status, 422);
+  assert.equal(body.error.code, "access_restricted");
+  assert.equal(body.error.message, "This Partiful invite is private. Ask the host for the details or enter them yourself.");
+  assert.equal(body.fallback?.kind, "manual_event");
+  assert.doesNotMatch(JSON.stringify(body), /Sunset Terrace Drinks|2026-11-14|Evergreen|Los Angeles/);
+  assert.equal(weatherCalls, 0);
+});
+
+test("public RSVP-only address and private language in inactive content do not block event", async () => {
+  const html = fixture("pacific-evening.synthetic.html")
+    .replace('"name": "742 Evergreen Terrace"', '"name": "RSVP to see address"')
+    .replace("<h1>Sunset Terrace Drinks</h1>", '<h1>Sunset Terrace Drinks</h1><p>RSVP to see address</p><!-- Private event: invite only --><script>const notice = "request to join";</script><style>.private::after { content: "private event" }</style>');
+  setTransport(async () => new Response(html));
+  const res = await POST(request("https://partiful.com/e/sunset1234"));
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.dateISO, "2026-11-14");
+  assert.equal(body.city, undefined);
+  assert.equal(body.venue, undefined);
+  assert.doesNotMatch(JSON.stringify(body), /Evergreen|742|RSVP to see address/i);
+});
+
+test("private language in scripts and comments is ignored without structured data", () => {
+  const link = parsePartifulUrl("https://partiful.com/e/sunset1234");
+  const html = '<html><head><title>Public event</title></head><body><h1>Welcome</h1><!-- Private event --><script>"invite only"</script><style>/* request to join */</style></body></html>';
+  assert.equal(partifulEvent(html, link), undefined);
 });
