@@ -71,6 +71,7 @@ function extractBundle(html: string) {
     "noembed", "noframes", "noscript", "plaintext",
   ]);
   const attr = (node: Element, name: string) => node.attrs.find((a) => a.name === name)?.value;
+  const hasProp = (node: Element, name: string) => attr(node, "itemprop")?.toLowerCase() === name;
   const inactive = (node: Element) =>
     (node.namespaceURI === htmlNamespace && inactiveHtml.has(node.tagName))
       || node.tagName === "script" || node.tagName === "style";
@@ -108,15 +109,18 @@ function extractBundle(html: string) {
     const nodes = descendants(card, true);
     let dateISO: string | undefined;
     for (const node of nodes) {
-      if (node.tagName !== "time" || attr(node, "itemprop") !== "startDate") continue;
+      if (node.tagName !== "time" || !hasProp(node, "startdate")) continue;
       dateISO = localCalendarDate(attr(node, "datetime"), TIME_ZONE);
       if (dateISO) break;
     }
     if (!dateISO) continue;
-    const nameNode = nodes.find((node) => node.tagName === "meta" && attr(node, "itemprop") === "name" && attr(node, "content"));
+    const nameNode = nodes.find((node) => node.tagName === "meta" && hasProp(node, "name") && attr(node, "content"));
     const place = nodes.find((node) => (attr(node, "class") ?? "").includes("ticketSalesCard-2024__place"));
-    const location = nodes.find((node) => attr(node, "itemprop") === "location");
-    const locationName = location && descendants(location, true).find((node) => attr(node, "itemprop") === "name" && textContent(node));
+    let locationName: Element | undefined;
+    for (const location of nodes.filter((node) => hasProp(node, "location"))) {
+      locationName = descendants(location, true).find((node) => hasProp(node, "name") && textContent(node));
+      if (locationName) break;
+    }
     const region = nodes.find((node) => (attr(node, "class") ?? "").includes("ticketSalesCard-2024__region"));
     const name = nameNode && attr(nameNode, "content")?.replace(/\s+/g, " ").trim();
     items.push({

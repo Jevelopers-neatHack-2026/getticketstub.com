@@ -307,3 +307,36 @@ test("uses the active Open Graph title after inactive metadata", async () => {
   assert.equal(res.status, 200);
   assert.equal((await res.json()).title, "New Year's Concert");
 });
+
+test("accepts case variants of microdata properties across a bundle", async () => {
+  const html = `<ul><li itemscope itemtype="https://schema.org/Event">
+    <meta itemprop="NAME" content="Case Show">
+    <time itemprop="startdate" datetime="2027-01-30"></time>
+    <div itemprop="LOCATION"><span itemprop="Name">Central Hall</span></div>
+  </li><li itemscope itemtype="https://schema.org/Event">
+    <time itemprop="startDate" datetime="2027-01-24"></time>
+  </li></ul>`;
+  setTransport(async () => new Response(html));
+  const res = await POST(request("https://t.pia.jp/pia/event/event.do?eventBundleCd=b9999999"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.title, "Case Show");
+  assert.equal(event.venue, "Central Hall");
+  assert.equal(event.facts.find((f) => f.id === "venue")?.value, "Central Hall");
+  assert.deepEqual(event.facts.find((f) => f.id === "date")?.alternatives, ["2027-01-24", "2027-01-30"]);
+});
+
+test("finds a named venue after locations with no active name", async () => {
+  const html = `<title>Hybrid show</title><ul><li itemscope itemtype="https://schema.org/Event">
+    <time itemprop="startDate" datetime="2027-01-30"></time>
+    <a itemprop="location" href="https://example.com">Stream</a>
+    <div itemprop="location"><span itemprop="name"> </span><template><span itemprop="name">Inactive Hall</span></template></div>
+    <div itemprop="location"><span itemprop="name">Central Hall</span></div>
+  </li></ul>`;
+  setTransport(async () => new Response(html));
+  const res = await POST(request("https://t.pia.jp/pia/event/event.do?eventBundleCd=b9999999"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.venue, "Central Hall");
+  assert.equal(event.facts.find((f) => f.id === "venue")?.value, "Central Hall");
+});
