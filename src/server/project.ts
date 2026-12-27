@@ -123,14 +123,16 @@ function publicOwnAsset(a: OwnAssetRecord): OwnAssetRecord | null {
 /** The part of a stub a link holder may see. No friends, note, photos or claim set. */
 export function publicStub(s: Stub): Stub {
   const p = s.personal;
-  const requestedId = String(s.currentVersionId ?? "");
+  const requestedId = typeof s.currentVersionId === "string" ? s.currentVersionId : "";
   const usableVersions = Array.isArray(s.versions)
-    ? s.versions.filter((v): v is DesignVersion => !!v && typeof v === "object" && !!v.art && typeof v.art === "object")
+    ? s.versions.filter((v): v is DesignVersion => !!v && typeof v === "object" && typeof v.id === "string" && !!v.art && typeof v.art === "object")
     : [];
-  const selected = usableVersions.find((v) => String(v.id) === requestedId);
-  const projectedId = selected ? String(selected.id).slice(0, 128) : requestedId;
+  const matching = usableVersions.find((v) => v.id === requestedId);
+  // Preserve fallback if truncation would make a missing ID match a retained version.
+  const selected = matching ?? (usableVersions.slice(0, 50).some((v) => v.id.slice(0, 128) === requestedId) ? usableVersions[0] : undefined);
+  const projectedId = selected ? selected.id.slice(0, 128) : requestedId;
   // A truncated ID must not make an earlier version shadow the selected artwork.
-  const candidates = selected ? usableVersions.filter((v) => v === selected || String(v.id).slice(0, 128) !== projectedId) : usableVersions;
+  const candidates = selected ? usableVersions.filter((v) => v === selected || v.id.slice(0, 128) !== projectedId) : usableVersions;
   const retained = candidates.slice(0, 50);
   if (selected && !retained.includes(selected)) retained.splice(49, 1, selected);
   const baseVersions = retained.map(version);

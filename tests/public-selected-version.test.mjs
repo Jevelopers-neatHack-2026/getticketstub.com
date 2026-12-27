@@ -76,3 +76,28 @@ test("keeps legacy empty history and missing selection fallback", () => {
   assert.equal(projected.currentVersionId, "missing");
   assert.equal(currentVersion(projected).art.seed, 0);
 });
+
+test("skips malformed version IDs even beyond the history cap", () => {
+  const stub = makeStub();
+  stub.versions.splice(1, 0, { id: { toString: null }, art: {} }, { art: {} }, { id: 42, art: {} });
+  stub.versions.push({ id: { toString: null }, art: {} });
+  const projected = publicStub(stub);
+  assert.equal(projected.versions.length, 50);
+  assert.equal(currentVersion(projected).art.seed, 0);
+  assert.deepEqual(projected.versions.map((v) => v.id), Array.from({ length: 50 }, (_, i) => `version-${i}`));
+  assert.deepEqual(publicStub(projected), projected);
+});
+
+test("missing selection still falls back when a retained ID truncates to it", () => {
+  const stub = makeStub();
+  const missing = "x".repeat(128);
+  stub.currentVersionId = missing;
+  stub.versions.splice(1, 0, { id: "bad", art: null });
+  stub.versions[50].id = `${missing}-suffix`;
+  // A duplicate of the fallback ID must remain stable on repeated projection too.
+  stub.versions[2].id = stub.versions[0].id;
+  const projected = publicStub(stub);
+  assert.equal(currentVersion(projected).art.seed, 0);
+  assert.equal(projected.currentVersionId, projected.versions[0].id);
+  assert.deepEqual(publicStub(projected), projected);
+});
