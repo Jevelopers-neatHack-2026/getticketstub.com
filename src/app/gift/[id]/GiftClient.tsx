@@ -1,5 +1,5 @@
 "use client";
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Field, PunchTabs, Rule, SandboxStrip, Stamp, Stamped, Switch, TearLink } from "@/customer/desk/Desk";
 import { StubView } from "@/customer/studio/stub/StubView";
 import { haptic } from "@/customer/studio/feedback";
@@ -10,7 +10,9 @@ import { sharePath } from "@/customer/account/share";
 import { getStub } from "@/customer/studio/store";
 import { formatMoney, type Stub } from "@/customer/studio/types";
 import { PageShell, CopyField, EmptyState, OnDesk, PaperLink, StampLink, TearAnchor, ui } from "@/customer/pages/ui";
-import { OrderBlocked, SANDBOX_LABEL, addOrderStored, materialPrice, updateSeat } from "@/customer/pages/commerce";
+import { SANDBOX_LABEL, addOrderStored, materialPrice, updateSeat } from "@/customer/pages/commerce";
+import { orderGate, runtimeMode, variantFor } from "@/customer/pages/capabilities";
+import { GiftAttempt, prepareGift, type GiftInput } from "./gift-attempt";
 import { reportOrder } from "@/customer/account/orders";
 import { errorCode, flow } from "@/customer/flows/events";
 import { useMounted, randomId } from "@/customer/pages/useMounted";
@@ -31,6 +33,18 @@ export default function GiftClient({ id, forName, cartItem, seatIndex }: { id: s
   const [giftToken, setGiftToken] = useState<string | null>(null);
   const [revoked, setRevoked] = useState(false);
   const progress = useProgress();
+  const attempt = useRef(new GiftAttempt<{ link: string; token: string | null; gift: Stub }>());
+  const [submitted, setSubmitted] = useState<GiftInput | null>(null);
+  const [localFailure, setLocalFailure] = useState<"print" | "seat" | null>(null);
+  useEffect(() => {
+    const current = attempt.current;
+    return () => current.invalidate();
+  }, []);
+
+  function changed() {
+    attempt.current.invalidate();
+    progress.reset();
+  }
 
   if (mounted && stub === undefined) setStub(getStub(id) ?? null);
 
@@ -62,59 +76,59 @@ export default function GiftClient({ id, forName, cartItem, seatIndex }: { id: s
       setError("Add who it's for so their name goes on it.");
       return;
     }
-    // The gift is its own copy: a new id, so the recipient sees a visitor page, not the sender's owner tools.
-    // The message is not part of it: it goes to the gift API and rides only on the gift's own link.
-    const gift: Stub = {
-      ...stub,
-      id: `${stub.id}-g${randomId(4)}`,
-      setId: stub.setId ?? stub.id,
-      photos: [],
-    };
+    const input: GiftInput = { recipient: to, message, wrap, delivery };
+    // Match addOrderStored's live-mode eligibility check before making a share.
     if (delivery === "print") {
-      const draft = { stubIds: [gift.id], lines: [{ title: `Gift for ${to}: ${stub.event.title}`, material: "print" as const, finish: stub.finish, size: "classic" as const, totalMinor: printPrice }], totalMinor: printPrice, method: "gift-print" as const };
-      try {
-        // a local sandbox record only (the gift print never reaches the order API)
-        reportOrder(draft, "local", addOrderStored(draft).stored);
-      } catch (e) {
-        // live mode refuses print variants no supplier has confirmed yet (capabilities.ts)
-        if (e instanceof OrderBlocked) {
-          flow("gift_prepare", { ...chosen, result: "blocked", error_code: "variant_not_orderable" });
-          setError("Printed gifts aren't orderable yet. Send it as a link instead.");
-          return;
-        }
-        throw e;
+      const mode = runtimeMode();
+      const gate = orderGate(variantFor("print", "classic", stub.finish), mode);
+      if (mode === "live" && !gate.ok) {
+        attempt.current.invalidate();
+        flow("gift_prepare", { ...chosen, result: "blocked", error_code: "variant_not_orderable" });
+        setError("Printed gifts aren't orderable yet. Send it as a link instead.");
+        return;
       }
     }
-    if (cartItem && seatIndex !== undefined && updateSeat(cartItem, seatIndex, { decision: "gift", name: to })) flow("seat_decision", { decision: "gift" });
-    // The server half: share the copy, then attach the note. Only real states are shown (sending, still working, failed).
-    const made = await progress.run(async () => {
-      try {
-        const path = await sharePath(gift);
-        if (/^\/s\/[\w-]+$/.test(path)) {
-          try {
-            const g = await api.createGift(gift.id, to, message);
-            flow("server_save", { kind: "gift", result: "saved" });
-            return { token: g.giftToken as string | null, link: wrap ? g.sharePath : `${g.sharePath}&wrap=0` };
-          } catch (e) {
-            flow("server_save", { kind: "gift", result: "failed", error_code: errorCode(e) });
-            if (message) throw e; // the note can't travel without the server: say so rather than send a link without it
-            return { token: null, link: wrap ? `${path}?gift=1&to=${encodeURIComponent(to)}` : path };
-          }
+    const made = await progress.run(() => attempt.current.run(input, {
+      check: () => {},
+      prepare: async (values) => {
+        const gift: Stub = { ...stub, id: `${stub.id}-g${randomId(4)}`, setId: stub.setId ?? stub.id, photos: [] };
+        try {
+          return await prepareGift(gift, values, {
+            share: sharePath,
+            create: (copy, recipient, message) => api.createGift(copy.id, recipient, message),
+            serverResult: (error) => {
+              if (error === undefined) flow("server_save", { kind: "gift", result: "saved" });
+              else flow("server_save", { kind: "gift", result: "failed", error_code: errorCode(error) });
+            },
+            offline: () => new ApiError("unavailable", "offline"),
+          });
+        } catch (e) {
+          flow("gift_prepare", { ...chosen, result: "error", error_code: errorCode(e) });
+          throw e;
         }
-        if (message) throw new ApiError("unavailable", "offline");
-        return { token: null, link: wrap ? `${path}?gift=1&to=${encodeURIComponent(to)}` : path };
-      } catch (e) {
-        flow("gift_prepare", { ...chosen, result: "error", error_code: errorCode(e) });
-        throw e;
-      }
-    });
+      },
+      print: ({ gift }) => {
+        const draft = { stubIds: [gift.id], lines: [{ title: `Gift for ${to}: ${stub.event.title}`, material: "print" as const, finish: stub.finish, size: "classic" as const, totalMinor: printPrice }], totalMinor: printPrice, method: "gift-print" as const };
+        const stored = addOrderStored(draft).stored;
+        reportOrder(draft, "local", stored);
+        return stored;
+      },
+      seat: () => {
+        if (!cartItem || seatIndex === undefined) return true;
+        const stored = updateSeat(cartItem, seatIndex, { decision: "gift", name: to });
+        if (stored) flow("seat_decision", { decision: "gift" });
+        return stored;
+      },
+    }));
     if (!made) return;
-    // a link ready to hand over: preparing it is not delivering it
-    flow("gift_prepare", { ...chosen, result: "prepared", storage: made.token ? "server" : "local" });
+    if (made.newlyPrepared) flow("gift_prepare", { ...chosen, result: "prepared", storage: made.token ? "server" : "local" });
     progress.reset();
+    setSubmitted(input);
+    setLocalFailure(made.failed);
     setGiftToken(made.token);
     setRevoked(false);
     setGiftPath(made.link);
+    setError("");
     haptic([18, 40, 28]);
   }
 
@@ -126,7 +140,7 @@ export default function GiftClient({ id, forName, cartItem, seatIndex }: { id: s
       <div className={s.wrap}>
         <header className={s.head}>
           <p className="desk-label">{stub.event.title}</p>
-          <h1 className={s.title}>{giftPath ? `Your gift for ${name.trim()} is ready.` : "Give it to someone."}</h1>
+          <h1 className={s.title}>{giftPath ? `Your gift for ${submitted?.recipient} is ready.` : "Give it to someone."}</h1>
         </header>
 
         <OnDesk>
@@ -142,9 +156,15 @@ export default function GiftClient({ id, forName, cartItem, seatIndex }: { id: s
               Send them this link.
             </h2>
             <p className={ui.muted}>
-              {wrap ? "They tear it open to see the stub." : "They'll see the stub as soon as they open it."}
-              {delivery === "print" ? " The print ships in the sandbox; no real order was placed." : ""}
+              {submitted?.wrap ? "They tear it open to see the stub." : "They'll see the stub as soon as they open it."}
+              {submitted?.delivery === "print" && localFailure !== "print" ? " The print ships in the sandbox; no real order was placed." : ""}
             </p>
+            {localFailure && !revoked ? (
+              <div className={ui.status} role="alert">
+                <p>{localFailure === "print" ? "The sandbox print could not be saved on this device." : "The cart seat could not be saved on this device."} Your gift link is ready. Try saving again.</p>
+                <TearLink type="button" onClick={() => void send()} disabled={progress.busy}>Try saving again</TearLink>
+              </div>
+            ) : null}
             {revoked ? (
               <p className={ui.status} data-announce>
                 Gift link stopped. The message is deleted and the link no longer works.
@@ -192,6 +212,7 @@ export default function GiftClient({ id, forName, cartItem, seatIndex }: { id: s
               value={name}
               maxLength={32}
               onChange={(e) => {
+                changed();
                 setName(e.target.value);
                 setError("");
               }}
@@ -207,6 +228,7 @@ export default function GiftClient({ id, forName, cartItem, seatIndex }: { id: s
                 value={delivery}
                 onChange={(v) => {
                   if (v !== delivery) flow("gift_option", { option: "delivery", delivery: v, wrap });
+                  if (v !== delivery) changed();
                   setDelivery(v);
                 }}
               />
@@ -217,7 +239,7 @@ export default function GiftClient({ id, forName, cartItem, seatIndex }: { id: s
               <label htmlFor={noteId} className="desk-label">
                 Gift note, if you like
               </label>
-              <textarea id={noteId} className={`${ui.input} ${s.note}`} value={note} maxLength={280} placeholder="Said what, to whom, about which night." onChange={(e) => setNote(e.target.value)} />
+              <textarea id={noteId} className={`${ui.input} ${s.note}`} value={note} maxLength={280} placeholder="Said what, to whom, about which night." onChange={(e) => { changed(); setNote(e.target.value); }} />
               <p className={ui.status}>Only the person you send this link to sees your message.</p>
             </div>
 
@@ -227,6 +249,7 @@ export default function GiftClient({ id, forName, cartItem, seatIndex }: { id: s
               checked={wrap}
               onChange={(v) => {
                 flow("gift_option", { option: "wrap", delivery, wrap: v });
+                if (v !== wrap) changed();
                 setWrap(v);
               }}
               hint="They tear it open to see the stub."
