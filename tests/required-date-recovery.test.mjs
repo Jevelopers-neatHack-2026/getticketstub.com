@@ -191,6 +191,80 @@ test("a later legacy answer must match both its row and the event after a merge"
   }
 });
 
+function legacyPeerDates(source, peerValue, peerFirst = false) {
+  const { s, keys } = offlineDates();
+  Object.assign(s.event.facts[1], source);
+  const winner = applyCorrection(s, { factId: keys[0], value: "2026-04-01", now: new Date(100) });
+  const peer = applyCorrection(s, { factId: keys[1], value: peerValue, now: new Date(peerFirst ? 50 : 200) });
+  const edits = peerFirst ? [peer, winner] : [winner, peer];
+  const corrections = edits.flatMap(edit => edit.corrections);
+  for (const entry of corrections) delete entry.previousDateISO;
+  return { keys, saved: normalizeStubFacts(JSON.parse(JSON.stringify({ ...winner, corrections }))) };
+}
+
+test("a losing legacy confirmation matching the printed date cannot keep it after undo", () => {
+  const value = "2026-04-01";
+  for (const [confidence, kept] of [[0.3, false], [0.3, true], [1, false], [1, true]]) {
+    const { keys, saved } = legacyPeerDates({ value, label: "1 Apr", confidence, kept }, value);
+    assert.equal(saved.corrections[1].kind, "confirm");
+    for (const stub of withVenueMerges(saved)) {
+      const restored = undoCorrection(stub, keys[0]);
+      assert.equal(restored.event.dateISO, undefined);
+      assert.deepEqual(blockers(restored).map(questionKey), keys);
+      assert.equal(undoCorrection(restored, keys[1]), restored);
+    }
+  }
+});
+
+test("undoing a losing legacy edit cannot pass its source date to the winning answer", () => {
+  for (const peerFirst of [true, false]) {
+    const { keys, saved } = legacyPeerDates({ value: "2026-03-01" }, "2026-05-01", peerFirst);
+    for (const stub of withVenueMerges(saved)) {
+      const first = undoCorrection(stub, keys[1]);
+      assert.equal(first.event.dateISO, "2026-04-01");
+      const restored = undoCorrection(JSON.parse(JSON.stringify(first)), keys[0]);
+      assert.equal(restored.event.dateISO, undefined);
+      assert.deepEqual(blockers(restored).map(questionKey), keys);
+      assert.equal(activeCorrection(restored, keys[1]), undefined);
+      assert.deepEqual(restored.corrections.slice(0, 2), saved.corrections);
+    }
+  }
+});
+
+test("a peer undo already in the legacy audit cannot fill a missing snapshot", () => {
+  const { s, keys } = offlineDates();
+  s.event.facts[1].value = "2026-03-01";
+  const peer = applyCorrection(s, { factId: keys[1], value: "2026-05-01", now: new Date(50) });
+  const withdrawn = undoCorrection(peer, keys[1], new Date(150));
+  const [edit, undo] = withdrawn.corrections;
+  delete edit.previousDateISO;
+  const winner = applyCorrection(s, { factId: keys[0], value: "2026-04-01", now: new Date(100) });
+  for (const legacy of [false, true]) {
+    const answer = { ...winner.corrections[0] };
+    if (legacy) delete answer.previousDateISO;
+    const saved = { ...winner, corrections: [edit, answer, undo] };
+    for (const stub of withVenueMerges(saved)) {
+      const restored = undoCorrection(stub, keys[0]);
+      assert.equal(restored.event.dateISO, undefined);
+      assert.deepEqual(blockers(restored).map(questionKey), keys);
+    }
+  }
+});
+
+test("a real answer matching an earlier losing edit inherits the winning snapshot", () => {
+  const value = "2026-05-01";
+  const { keys, saved } = legacyPeerDates({ value: "2026-03-01", confidence: 0.3, kept: false }, value);
+  const edited = applyCorrection(saved, { factId: keys[1], value, id: "local" });
+  const oneLeft = undoCorrection(edited, keys[0]);
+  assert.equal(oneLeft.event.dateISO, value);
+  assert.equal(activeCorrection(oneLeft, keys[1])?.id, "local");
+  const restored = undoCorrection(JSON.parse(JSON.stringify(oneLeft)), keys[1]);
+  assert.equal(restored.event.dateISO, undefined);
+  assert.deepEqual(blockers(restored).map(questionKey), keys);
+  assert.deepEqual(restored.event.facts[1], saved.event.facts[1]);
+  assert.equal(activeCorrection(restored, keys[1]), undefined);
+});
+
 test("legacy sequential answers on distinct rows retain the later applied date on undo", () => {
   const { s, keys } = offlineDates();
   const first = applyCorrection(s, { factId: keys[0], value: "2026-04-01" });

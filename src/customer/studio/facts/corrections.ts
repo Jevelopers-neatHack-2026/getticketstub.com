@@ -74,12 +74,42 @@ function dateReplayIds(stub: History): string[] {
   return [...saved, ...appended.map(c => c.id)];
 }
 
+/** A legacy merge can leave peer answers in the audit, even after a later
+ * merge saves its order. Trace standing answers back from each winning row.
+ * Undone pairs stay in order so that out-of-order undos can pass on snapshots. */
+function appliedDates(facts: Fact[], history: Correction[]): Correction[] {
+  const rows = new Map<Fact, Correction["original"]>();
+  const undone = new Set<string>();
+  const applied: Correction[] = [];
+  for (let i = history.length - 1; i >= 0; i--) {
+    const c = history[i];
+    if (c.factId !== "date" || c.unresolvedIdentity) continue;
+    const row = resolveFact(facts, c.clientEntityKey ?? c.factId);
+    if (row?.id !== "date") continue;
+    if (c.kind === "undo") {
+      if (c.undoes) undone.add(c.undoes);
+    } else if (!undone.has(c.id)) {
+      const matches = (state: Correction["original"]) =>
+        state.value === c.corrected.value && state.label === c.corrected.label && state.confidence === 1 && state.kept === true;
+      if (!matches(rows.get(row) ?? row)) continue;
+      // Without a date snapshot, an unchanged confirmation is indistinguishable from a losing peer's.
+      if (c.previousDateISO === undefined && matches(c.original)) continue;
+      rows.set(row, c.original);
+    }
+    applied.push(c);
+  }
+  return applied.reverse();
+}
+
 /** Peer-only entries remain visible in entries(), but cannot decide or undo a date. */
 function eventEntries(stub: History, factId?: string): Correction[] {
-  const history = entries(stub, factId);
-  if (!Array.isArray(stub.dateCorrectionIds) || (factId && history[0]?.factId !== "date")) return history;
-  const byId = new Map(history.map(c => [c.id, c]));
-  return dateReplayIds(stub).flatMap(id => byId.get(id) ?? []);
+  let history = entries(stub, factId);
+  if (factId && history[0]?.factId !== "date") return history;
+  if (Array.isArray(stub.dateCorrectionIds)) {
+    const byId = new Map(history.map(c => [c.id, c]));
+    history = dateReplayIds(stub).flatMap(id => byId.get(id) ?? []);
+  }
+  return stub.event ? appliedDates(stub.event.facts, history) : history;
 }
 
 function appendEntry(stub: Stub, entry: Correction): Stub {
@@ -269,37 +299,38 @@ export function applyCorrection(stub: Stub, input: CorrectionInput): Stub {
   return appendEntry(withValue(stub, base, value, label, 1, true), entry);
 }
 
+function calendarDate(value: string): string | null {
+  return isIsoDate(value) ? value : null;
+}
+
 /** Date rows share one printed date. If an older answer is undone first, the
  * next answer inherits its snapshot so a later undo cannot revive it. */
 function dateBeforeAnswer(stub: Stub, active: Correction): string | null {
-  const stack: { answer: Correction; before: string | null }[] = [];
+  const stack: { answer: Correction; before: string | null; fromRow: boolean }[] = [];
   for (const c of eventEntries(stub)) {
-    if (c.factId !== "date" || c.unresolvedIdentity) continue;
-    if (resolveFact(stub.event.facts, c.clientEntityKey ?? c.factId)?.id !== "date") continue;
     if (c.kind !== "undo") {
-      const before = c.previousDateISO === undefined
-        ? (isIsoDate(c.original.value) ? c.original.value : null)
-        : c.previousDateISO;
-      stack.push({ answer: c, before });
+      const before = c.previousDateISO === undefined ? calendarDate(c.original.value) : c.previousDateISO;
+      stack.push({ answer: c, before, fromRow: c.previousDateISO === undefined });
     } else {
       const i = stack.findIndex(item => item.answer.id === c.undoes);
       if (i < 0) continue;
       const [removed] = stack.splice(i, 1);
-      if (stack[i]) stack[i].before = removed.before;
+      const next = stack[i];
+      if (!next) continue;
+      // An already-undone peer edit leaves no row evidence. A saved snapshot
+      // must follow its printed value, and a source guess cannot fill a gap.
+      if (!next.fromRow && next.before !== calendarDate(removed.answer.corrected.value)) continue;
+      if (removed.fromRow && next.before === null) continue;
+      next.before = removed.before;
+      next.fromRow = removed.fromRow;
     }
   }
   const activeIndex = stack.findIndex(item => item.answer === active);
   if (activeIndex < 0) return stub.event.dateISO ?? null;
 
-  // A saved replay order can include an older combined audit. Even after
-  // another merge, verify later answers against both the row and printed date.
-  const appliedLater = stack.slice(activeIndex + 1).some(({ answer }) => {
-    const row = resolveFact(stub.event.facts, answer.clientEntityKey ?? answer.factId);
-    const value = answer.corrected.value;
-    const date = isIsoDate(value) ? value : null;
-    return row?.value === value && (stub.event.dateISO ?? null) === date;
-  });
-  return appliedLater ? (stub.event.dateISO ?? null) : stack[activeIndex].before;
+  const current = stub.event.dateISO ?? null;
+  const appliedLater = stack.slice(activeIndex + 1).some(({ answer }) => calendarDate(answer.corrected.value) === current);
+  return appliedLater ? current : stack[activeIndex].before;
 }
 
 /** Undo the entry currently deciding a fact by adding a new entry that restores the value before it. Nothing is rewritten. */
@@ -320,16 +351,17 @@ export function undoCorrection(stub: Stub, factId: string, now = new Date()): St
     undoes: active.id,
   };
   const restored = appendEntry(stub, entry);
-  // Back to what the research said, unless an earlier correction of yours still stands.
-  const still = activeCorrection(restored, factId);
-  const first = eventEntries(stub, factId)[0];
-  const result = withValue(restored, f, back.value, back.label, still ? 1 : (first?.original.confidence ?? back.confidence), still ? true : first?.original.kept);
   if (f.id === "date") {
+    const result = withValue(restored, f, back.value, back.label, back.confidence, back.kept);
     const date = dateBeforeAnswer(stub, active);
     if (date === null) delete result.event.dateISO;
     else result.event.dateISO = date;
+    return result;
   }
-  return result;
+  // Back to what the research said, unless an earlier correction of yours still stands.
+  const still = activeCorrection(restored, factId);
+  const first = eventEntries(stub, factId)[0];
+  return withValue(restored, f, back.value, back.label, still ? 1 : (first?.original.confidence ?? back.confidence), still ? true : first?.original.kept);
 }
 
 /** Whether recording this answer would change what is printed on the stub (shown as "This changes the printed stub"). */
