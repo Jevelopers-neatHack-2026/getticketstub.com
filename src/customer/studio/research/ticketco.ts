@@ -82,6 +82,17 @@ export function parseTicketCoUrl(input: string | URL): TicketCoUrlMatch | undefi
 
 type Json = Record<string, unknown>;
 const str = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? decodeHtmlEntities(v) : undefined);
+function matchesIdentity(raw: unknown, link: TicketCoEventLink): boolean {
+  if (Array.isArray(raw)) return raw.length > 0 && raw.every((value) => matchesIdentity(value, link));
+  if (raw && typeof raw === "object") return matchesIdentity((raw as Json)["@id"], link);
+  if (typeof raw !== "string" || !raw.trim()) return false;
+  try {
+    const identity = parseTicketCoUrl(new URL(raw.trim(), link.url));
+    return identity?.kind === "event" && identity.canonicalId === link.canonicalId;
+  } catch {
+    return false;
+  }
+}
 const shortDate = (date: string) =>
   new Date(`${date}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 
@@ -144,15 +155,8 @@ export function ticketcoEvent(html: string, link: TicketCoEventLink): TicketCoEx
 
   if (analysis.kind === "event") {
     const node = analysis.node;
-    for (const raw of [node.url, node["@id"]]) {
-      if (typeof raw !== "string" || !raw.trim()) continue;
-      let identity: TicketCoUrlMatch | undefined;
-      try {
-        identity = parseTicketCoUrl(new URL(raw.trim(), link.url));
-      } catch {
-        // An invalid explicit identity cannot establish that this is the requested event.
-      }
-      if (identity?.kind !== "event" || identity.canonicalId !== link.canonicalId) {
+    for (const key of ["url", "@id"]) {
+      if (Object.hasOwn(node, key) && !matchesIdentity(node[key], link)) {
         return { kind: "not_event", message: TICKETCO_NOT_EVENT_MESSAGE };
       }
     }

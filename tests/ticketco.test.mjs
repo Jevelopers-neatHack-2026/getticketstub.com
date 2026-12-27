@@ -233,6 +233,13 @@ test("structured event identities must match the requested tenant and slug", asy
     { url: requested, "@id": "https://beta.ticketco.events/no/en/e/shared_show" },
     { "@id": "/no/en/e/another_show#event" },
     { url: "https://example.com/no/en/e/shared_show" },
+    { url: { "@id": "/no/en/e/another_show" } },
+    { url: [requested, "/no/en/e/another_show"] },
+    { url: [{ "@id": "/no/en/e/another_show" }] },
+    { url: {} },
+    { url: [] },
+    { url: null },
+    { url: "" },
   ]) {
     const html = htmlFor(identity);
     assert.equal(ticketcoEvent(html, link)?.kind, "not_event", JSON.stringify(identity));
@@ -249,6 +256,8 @@ test("structured event identities must match the requested tenant and slug", asy
     { url: "https://alpha.ticketco.events/no/nb/e/shared_show" },
     { "@id": "#event" },
     { url: requested, "@id": "/no/nb/e/shared_show#event" },
+    { url: { "@id": "/no/en/e/shared_show" } },
+    { url: [requested, { "@id": "/no/nb/e/shared_show" }] },
   ]) {
     const result = ticketcoEvent(htmlFor(identity), link);
     assert.equal(result?.kind, "ok", JSON.stringify(identity));
@@ -256,4 +265,34 @@ test("structured event identities must match the requested tenant and slug", asy
     assert.equal(result.event.dateISO, "2026-12-26");
     assert.equal(result.event.venue, "Structured venue");
   }
+});
+
+test("redirects stay on the requested TicketCo event", async () => {
+  const requested = "https://alpha.ticketco.events/no/en/e/shared_show";
+  const html = `<script type="application/ld+json">${JSON.stringify({
+    "@type": "Event", name: "Structured show", startDate: "2026-12-25",
+    url: "/no/en/e/shared_show", "@id": "#event",
+  })}</script>`;
+  for (const destination of [
+    "https://beta.ticketco.events/no/en/e/shared_show",
+    "https://alpha.ticketco.events/no/en/e/another_show",
+  ]) {
+    const calls = [];
+    setTransport(async (url) => {
+      calls.push(url.href);
+      return calls.length === 1 ? Response.redirect(destination, 302) : new Response(html);
+    });
+    const res = await POST(request(requested));
+    assert.notEqual(res.status, 200, destination);
+    assert.equal(calls.length, 1, destination);
+  }
+  const calls = [];
+  setTransport(async (url) => {
+    calls.push(url.href);
+    return calls.length === 1 ? Response.redirect("https://alpha.ticketco.events/no/nb/e/shared_show", 302) : new Response(html);
+  });
+  const res = await POST(request(requested));
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).title, "Structured show");
+  assert.equal(calls.length, 2);
 });

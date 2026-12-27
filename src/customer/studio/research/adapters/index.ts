@@ -1054,7 +1054,7 @@ const ticketcoAdapter: ResearchAdapter = {
         sourceName: "TicketCo",
         destinationAllowed: (destination) => {
           const next = parseTicketCoUrl(destination);
-          return next?.kind === "event";
+          return next?.kind === "event" && next.canonicalId === parsed.canonicalId;
         },
         redirectNotEventMessage: (destination) => {
           const next = parseTicketCoUrl(destination);
