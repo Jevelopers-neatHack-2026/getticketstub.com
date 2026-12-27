@@ -54,7 +54,7 @@ import {
   type StickerFormat,
 } from "@/customer/pages/ticket-stickers";
 import { useClaimPublication } from "./useClaimPublication";
-import { claimGuestError, projectRoster, previewIndex } from "@/customer/pages/roster-preview";
+import { batchRowLabel, claimGuestError, projectRoster, previewIndex } from "@/customer/pages/roster-preview";
 import { createRunTracker, runPlayback } from "@/customer/pages/organizer-run";
 import { useMounted } from "@/customer/pages/useMounted";
 import { LockSwitch, Padlock } from "./LockSwitch";
@@ -750,7 +750,7 @@ export default function OrganizerClient() {
                   <ul>
                     {batchTypography.findings.slice(0, 8).map((f, idx) => (
                       <li key={`${f.rowIndex}-${f.field}-${idx}`}>
-                        Row {f.rowIndex + 1} ({f.guestName}) · {FIELD_LABELS[f.field]}: {f.message} {f.suggestion}
+                        {batchRowLabel(guests, f)} · {FIELD_LABELS[f.field]}: {f.message} {f.suggestion}
                       </li>
                     ))}
                   </ul>
@@ -766,7 +766,7 @@ export default function OrganizerClient() {
                   <ul>
                     {batchAssetCheck.blocked.slice(0, 6).map((b, idx) => (
                       <li key={`${b.rowIndex}-${b.assetId}-${idx}`}>
-                        Row {b.rowIndex + 1} ({b.guestName}): {b.message} {b.suggestion}
+                        {batchRowLabel(guests, b)}: {b.message} {b.suggestion}
                       </li>
                     ))}
                   </ul>

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { claimGuestError, projectRoster, previewIndex } from '../src/customer/pages/roster-preview.ts';
+import { batchRowLabel, claimGuestError, projectRoster, previewIndex } from '../src/customer/pages/roster-preview.ts';
 
 const rows = [
   { rowId: 'row_1', name: 'Alex', seat: 'A1', extra: 'one', quantity: 2, included: true },
@@ -75,4 +75,27 @@ test('claim limits apply to normalized included guests and report the original r
   assert.match(claimGuestError(project({ seat: seat + 's' })), /row 2.*60.*seat/);
   assert.equal(claimGuestError(Array(500).fill(boundary[0])), null);
   assert.match(claimGuestError(Array(501).fill(boundary[0])), /500/);
+});
+
+test('batch warnings identify the original row after excluding a namesake', async () => {
+  const { loadServerModule } = await import('./lib/load-server.mjs');
+  const { defaultDesign, designStub } = await loadServerModule('src/customer/pages/organizer.ts');
+  const { checkBatchTypography } = await loadServerModule('src/customer/studio/stub/fonts.ts');
+  const { validateBatchOwnAssets } = await loadServerModule('src/customer/studio/assets/assets.ts');
+  const guests = projectRoster([
+    { ...rows[0], included: false },
+    { ...rows[1], rowId: 'stable-id', seat: '東京' },
+  ], 'set');
+  const design = { ...defaultDesign(), assetOverlay: { assetId: 'missing' } };
+  const stubs = guests.map(g => designStub(design, g));
+  const typography = checkBatchTypography(stubs).findings.find(f => f.field === 'meta' && f.code === 'unsupported_glyph');
+  const [asset] = validateBatchOwnAssets(stubs).blocked;
+  assert.equal(typography.rowIndex, 0);
+  assert.equal(asset.rowIndex, 0);
+  assert.equal(guests[0].rowNumber, 2);
+  assert.equal(batchRowLabel(guests, typography), 'Row 2 (Alex)');
+  assert.equal(batchRowLabel(guests, asset), 'Row 2 (Alex)');
+  const unnamed = [{ ...guests[0], name: '' }];
+  assert.equal(batchRowLabel(unnamed, asset), 'Row 2');
+  assert.match(claimGuestError(unnamed), /row 2/);
 });
