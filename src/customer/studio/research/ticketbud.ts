@@ -1,5 +1,5 @@
 import type { EventData, EventType, Fact } from "../types";
-import { resolveEventTimeZone } from "./adapters/timezones";
+import { resolveTicketbudTimeZone } from "./adapters/timezones";
 import { localCalendarDate } from "./dates";
 import { analyzeJsonLdEvents, decodeHtmlEntities } from "./jsonLd";
 import { cleanEventName } from "./names";
@@ -115,7 +115,7 @@ export function ticketbudEvent(html: string, link: TicketbudEventLink): Ticketbu
   const country = str(
     typeof addr?.addressCountry === "object" && addr.addressCountry ? (addr.addressCountry as Json).name : addr?.addressCountry,
   );
-  const timeZone = resolveEventTimeZone({ country, region, city });
+  const timeZone = resolveTicketbudTimeZone({ country, region, city });
   const dateISO = localCalendarDate(node.startDate, timeZone);
   if (!title || !dateISO) return undefined;
 

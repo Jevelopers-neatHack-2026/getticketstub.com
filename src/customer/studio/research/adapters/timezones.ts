@@ -148,3 +148,43 @@ export function resolveEventTimeZone(opts: {
   if (country && CITY_OR_COUNTRY_TZ[country]) return CITY_OR_COUNTRY_TZ[country];
   return undefined;
 }
+
+// Ticketbud addresses do not reliably identify a zone. Only use state-wide
+// zones and explicitly qualified cities; a bare city can have namesakes.
+const UNAMBIGUOUS_US_STATES: Record<string, string> = {};
+for (const [zone, states] of Object.entries({
+  "America/Los_Angeles": ["CA|CALIFORNIA", "WA|WASHINGTON"],
+  "America/Denver": ["CO|COLORADO", "MT|MONTANA", "NM|NEW MEXICO", "UT|UTAH", "WY|WYOMING"],
+  "America/Chicago": ["AL|ALABAMA", "AR|ARKANSAS", "IA|IOWA", "IL|ILLINOIS", "LA|LOUISIANA", "MN|MINNESOTA", "MO|MISSOURI", "MS|MISSISSIPPI", "OK|OKLAHOMA", "WI|WISCONSIN"],
+  "America/New_York": ["CT|CONNECTICUT", "DE|DELAWARE", "DC|DISTRICT OF COLUMBIA", "GA|GEORGIA", "MA|MASSACHUSETTS", "MD|MARYLAND", "ME|MAINE", "NC|NORTH CAROLINA", "NH|NEW HAMPSHIRE", "NJ|NEW JERSEY", "NY|NEW YORK", "OH|OHIO", "PA|PENNSYLVANIA", "RI|RHODE ISLAND", "SC|SOUTH CAROLINA", "VA|VIRGINIA", "VT|VERMONT", "WV|WEST VIRGINIA"],
+  "Pacific/Honolulu": ["HI|HAWAII"],
+})) {
+  for (const state of states) for (const name of state.split("|")) UNAMBIGUOUS_US_STATES[name] = zone;
+}
+
+const QUALIFIED_US_CITIES: Record<string, string> = {
+  "AUSTIN|TX": "America/Chicago",
+  "AUSTIN|TEXAS": "America/Chicago",
+};
+
+/** Resolve only locations whose supplied geography supports the zone. */
+export function resolveTicketbudTimeZone(opts: { country?: string; region?: string; city?: string }): string | undefined {
+  const country = opts.country?.trim().toUpperCase();
+  const region = opts.region?.trim().toUpperCase();
+  const city = opts.city?.trim().toUpperCase();
+  if (!country || country === "US" || country === "USA" || country === "UNITED STATES" || country === "UNITED STATES OF AMERICA") {
+    if (region && UNAMBIGUOUS_US_STATES[region]) return UNAMBIGUOUS_US_STATES[region];
+    if (region && city) return QUALIFIED_US_CITIES[`${city}|${region}`];
+    return undefined;
+  }
+  if (country === "AU" || country === "AUSTRALIA") return region ? AU_REGION_TZ[region] : undefined;
+  const singleZoneCountries: Record<string, string> = {
+    GB: "Europe/London", UK: "Europe/London", "UNITED KINGDOM": "Europe/London",
+    DE: "Europe/Berlin", GERMANY: "Europe/Berlin",
+    IN: "Asia/Kolkata", INDIA: "Asia/Kolkata",
+    JP: "Asia/Tokyo", JAPAN: "Asia/Tokyo",
+    KR: "Asia/Seoul", "SOUTH KOREA": "Asia/Seoul",
+    AE: "Asia/Dubai", UAE: "Asia/Dubai", "UNITED ARAB EMIRATES": "Asia/Dubai",
+  };
+  return singleZoneCountries[country];
+}

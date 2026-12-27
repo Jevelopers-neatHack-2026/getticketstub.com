@@ -133,6 +133,32 @@ test("sanitized live Ticketbud UUID event capture parses Morrow, GA event", asyn
   assert.ok(event.facts.filter((f) => f.id !== "weather").every((f) => f.source === "Ticketbud"));
 });
 
+test("captured Morrow address converts UTC start and end across local days", async () => {
+  const html = fixture("atlanta-bloc-burnaz.html")
+    .replace("2027-02-06T20:00:00-05:00", "2027-02-07T02:00:00Z")
+    .replace("2027-02-07T01:00:00-05:00", "2027-02-07T06:00:00Z");
+  setTransport(async () => new Response(html));
+  const res = await POST(request("https://ticketbud.com/events/9f0d24b6-a09e-11f1-b167-42010a717021"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.dateISO, "2027-02-06");
+  assert.equal(event.facts.find((f) => f.id === "date_range")?.value, "2027-02-06 – 2027-02-07");
+});
+
+test("Birmingham Alabama does not use the London time zone", async () => {
+  const node = {
+    "@context": "https://schema.org", "@type": "Event", name: "Synthetic Event",
+    startDate: "2026-06-06T23:30:00Z", endDate: "2026-06-07T05:30:00Z",
+    location: { "@type": "Place", name: "Example Venue", address: { "@type": "PostalAddress", addressLocality: "Birmingham", addressRegion: "AL", addressCountry: "US" } },
+  };
+  setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(node)}</script>`));
+  const res = await POST(request("https://example.ticketbud.com/synthetic-event"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.dateISO, "2026-06-06");
+  assert.equal(event.facts.find((f) => f.id === "date_range")?.value, "2026-06-06 – 2026-06-07");
+});
+
 test("Ticketbud 404 yields not_found and search/org home URLs and saved HTML fixtures never yield stubs", async () => {
   for (const url of ["https://ticketbud.com/events/search", "https://milwaukeekrampusnacht.ticketbud.com/"]) {
     const res = await POST(request(url));
@@ -159,6 +185,11 @@ test("Ticketbud dates use the structured venue zone and retain local date semant
     { name: "Milwaukee same local evening", address: { addressLocality: "Milwaukee", addressRegion: "WI", addressCountry: "US" }, start: "2026-12-06T01:00:00Z", end: "2026-12-06T04:00:00Z", date: "2026-12-05" },
     { name: "Milwaukee spans local days", address: { addressLocality: "Milwaukee", addressRegion: "WI", addressCountry: "US" }, start: "2026-12-06T01:00:00Z", end: "2026-12-06T07:00:00Z", date: "2026-12-05", range: "2026-12-05 – 2026-12-06" },
     { name: "Georgia country object and compact UTC offset", address: { addressLocality: "Morrow", addressRegion: "GA", addressCountry: { "@type": "Country", name: "US" } }, start: "2027-02-07T02:00:00+0000", end: "2027-02-07T04:00:00+0000", date: "2027-02-06" },
+    { name: "captured Morrow address and local range", address: { addressLocality: "Morrow", addressRegion: "Georgia" }, start: "2027-02-07T02:00:00Z", end: "2027-02-07T06:00:00Z", date: "2027-02-06", range: "2027-02-06 – 2027-02-07" },
+    { name: "unknown region does not use a namesake city", address: { addressLocality: "Birmingham", addressRegion: "Unknown", addressCountry: "US" }, start: "2026-06-06T23:30:00Z", end: "2026-06-07T00:30:00Z", date: "2026-06-06", range: "2026-06-06 – 2026-06-07" },
+    { name: "city without context is ambiguous", address: { addressLocality: "London" }, start: "2026-06-06T23:30:00Z", end: "2026-06-07T00:30:00Z", date: "2026-06-06", range: "2026-06-06 – 2026-06-07" },
+    { name: "qualified city in split zone state", address: { addressLocality: "Austin", addressRegion: "Texas", addressCountry: "US" }, start: "2026-06-07T02:00:00Z", end: "2026-06-07T03:00:00Z", date: "2026-06-06" },
+    { name: "split zone state is not guessed", address: { addressLocality: "Unknown", addressRegion: "Florida", addressCountry: "US" }, start: "2026-06-07T02:00:00Z", end: "2026-06-07T03:00:00Z", date: "2026-06-07" },
     { name: "date only", address: { addressRegion: "GA", addressCountry: "US" }, start: "2027-02-07", end: "2027-02-08", date: "2027-02-07", range: "2027-02-07 – 2027-02-08" },
     { name: "nonzero offset", address: { addressRegion: "GA", addressCountry: "US" }, start: "2027-02-07T01:00:00+02:00", end: "2027-02-07T03:00:00+02:00", date: "2027-02-07" },
     { name: "unknown zone retains UTC calendar date", address: { addressLocality: "Unknown", addressCountry: "ZZ" }, start: "2026-12-06T01:00:00Z", end: "2026-12-07T01:00:00Z", date: "2026-12-06", range: "2026-12-06 – 2026-12-07" },
