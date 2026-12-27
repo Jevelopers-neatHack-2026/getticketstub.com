@@ -20,9 +20,12 @@ function setup({ captureFails = false, captureIgnored = false } = {}) {
   const dismissed = [];
   const asked = [];
   const answers = [];
+  const listeners = new Map();
   const node = { style: { transform: "", opacity: "" }, dataset: {}, setPointerCapture() { if (captureFails) throw new Error("capture failed"); }, hasPointerCapture() { return !captureIgnored; } };
   const context = {
     React: { createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }), Fragment: "fragment" },
+    window: { addEventListener: (name, fn) => listeners.set(name, fn), removeEventListener: (name) => listeners.delete(name) },
+    useEffect: (fn) => { if (!listeners.size) fn(); },
     useRef: (initial) => slots[cursor++] ??= { current: initial },
     useState: (initial) => { const i = cursor++; slots[i] ??= initial; return [slots[i], (v) => { slots[i] = v; }]; },
     styles: {}, Tags: "Tags", Tag: "Tag", CloseIcon: "CloseIcon",
@@ -31,11 +34,12 @@ function setup({ captureFails = false, captureIgnored = false } = {}) {
   const props = { note: { body: "Note", answers: [{ label: "Yes", run: () => answers.push("yes") }] }, index: 1, total: 1, swipe: true, leaving: 0, busy: false, withReply: true, onDismiss: (d) => dismissed.push(d), onAsk: (v) => asked.push(v) };
   const render = () => { cursor = 0; const tree = context.NoteCard(props); tree.props.ref.current = node; return tree; };
   let tree = render();
-  const target = { closest: () => null };
-  const event = (id, x, extra = {}) => ({ pointerId: id, clientX: x, clientY: 0, button: 0, target, ...extra });
+  const target = node;
+  node.closest = () => null;
+  const event = (id, x, extra = {}) => ({ pointerId: id, clientX: x, clientY: 0, button: 0, target, currentTarget: node, ...extra });
   const send = (name, id, x, extra) => tree.props[name]?.(event(id, x, extra));
   const all = (el) => [el, ...el.children.filter((v) => v && typeof v === "object").flatMap(all)];
-  return { node, dismissed, asked, answers, send, render: () => tree = render(), find: (predicate) => all(tree).find(predicate) };
+  return { node, dismissed, asked, answers, send, outside: (name, id) => listeners.get(name)?.({ pointerId: id }), render: () => tree = render(), find: (predicate) => all(tree).find(predicate) };
 }
 
 function restored(h) {
@@ -91,5 +95,35 @@ test("short and vertical drags do not dismiss; completed swipes dismiss in eithe
   for (const dx of [100, -100]) {
     const swipe = setup(); swipe.send("onPointerDown", 1, 0); swipe.send("onPointerMove", 1, dx); swipe.send("onPointerUp", 1, dx);
     assert.deepEqual(swipe.dismissed, [Math.sign(dx)]);
+  }
+});
+
+
+test("child capture transfer does not cancel the article swipe", () => {
+  const h = setup();
+  const paragraph = {};
+  h.send("onPointerDown", 1, 0, { target: { closest: () => null } });
+  h.send("onPointerMove", 1, 100);
+  h.send("onLostPointerCapture", 1, 100, { target: paragraph });
+  assert.equal(h.node.dataset.dragging, "true");
+  h.send("onPointerUp", 1, 100);
+  assert.deepEqual(h.dismissed, [1]);
+});
+
+test("outside release or cancellation clears an uncaptured drag for a new pointer", () => {
+  for (const eventName of ["pointerup", "pointercancel"]) {
+    for (const nextId of [1, 2]) {
+      const h = setup();
+      h.send("onPointerDown", 1, 0);
+      h.send("onPointerMove", 1, 2, { clientY: 100 });
+      h.outside(eventName, 2);
+      h.send("onPointerDown", nextId, 200);
+      h.send("onPointerMove", 1, 3, { clientY: 110 });
+      h.outside(eventName, 1);
+      h.send("onPointerDown", nextId, 200);
+      h.send("onPointerMove", nextId, 100);
+      h.send("onPointerUp", nextId, 100);
+      assert.deepEqual(h.dismissed, [-1]);
+    }
   }
 });

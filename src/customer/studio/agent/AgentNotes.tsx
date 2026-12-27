@@ -325,6 +325,18 @@ function NoteCard({
   const drag = useRef<{ x: number; y: number; on: boolean; id: number } | null>(null);
   const [draft, setDraft] = useState("");
 
+  useEffect(() => {
+    const clearPendingDrag = (event: PointerEvent) => {
+      if (drag.current?.id === event.pointerId && !drag.current.on) drag.current = null;
+    };
+    window.addEventListener("pointerup", clearPendingDrag, true);
+    window.addEventListener("pointercancel", clearPendingDrag, true);
+    return () => {
+      window.removeEventListener("pointerup", clearPendingDrag, true);
+      window.removeEventListener("pointercancel", clearPendingDrag, true);
+    };
+  }, []);
+
   const restore = (node: HTMLElement) => {
     delete node.dataset.dragging;
     node.style.transform = "";
@@ -385,7 +397,10 @@ function NoteCard({
       onPointerMove={move}
       onPointerUp={end}
       onPointerCancel={cancel}
-      onLostPointerCapture={cancel}
+      onLostPointerCapture={(e) => {
+        if (e.target !== e.currentTarget && e.currentTarget.hasPointerCapture(e.pointerId)) return;
+        cancel(e);
+      }}
     >
       <header className={styles.head}>
         <span className="desk-label">
