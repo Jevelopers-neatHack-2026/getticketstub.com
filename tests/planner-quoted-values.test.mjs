@@ -118,3 +118,47 @@ test("unquoted values ask before other recognized instructions", () => {
     assert.deepEqual(actions.map(({ type, field }) => [type, field]), [["ask_user", "title"]], suffix);
   }
 });
+
+test("compound and unrecognized connectors cannot expose quoted commands", () => {
+  for (const field of ["title", "subtitle", "venue"]) {
+    const type = field === "venue" ? "set_fact" : "set_text";
+    assert.deepEqual(plan(`set the ${field} to be “Foil!”`).actions, [{ type, field, value: "Foil!" }]);
+    const actions = plan(`set the ${field} to become “Foil!”`).actions;
+    assert.deepEqual(actions.map(({ type, field }) => [type, field]), [["ask_user", field]]);
+  }
+});
+
+test("a competing single quote makes a command-like suffix ambiguous", () => {
+  for (const message of ["set title to ‘Artists’ and Remix Night!’", "set title to 'Artists' and Remix Night!'"]) {
+    assert.deepEqual(plan(message).actions.map(({ type, field }) => [type, field]), [["ask_user", "title"]]);
+  }
+});
+
+test("polite command introductions share the same value boundaries", () => {
+  for (const lead of ["could you", "would you please", "kindly", "I want you to"]) {
+    assert.deepEqual(plan(`set title to Encore and ${lead} remix the art`).actions.map(({ type, field }) => [type, field]), [["ask_user", "title"]]);
+    assert.deepEqual(plan(`set title to "Encore" and ${lead} remix the art`).actions, [
+      { type: "set_text", field: "title", value: "Encore" }, { type: "remix_art" },
+    ]);
+  }
+});
+
+test("a pending date retains another field's question and permits its follow-up", () => {
+  const pending = { field: "date", question: "Which date?" };
+  for (const tail of ["set title to Encore and remix the art", 'set title to ""']) {
+    const actions = planDemo({ state, pending, message: `2024-10-12 and ${tail}` }).actions;
+    assert.deepEqual(actions.map(({ type, field }) => [type, field]), [["set_fact", "date"], ["ask_user", "title"]]);
+    const question = actions[1];
+    assert.deepEqual(planDemo({ state, pending: question, message: '"Encore!"' }).actions, [{ type: "set_text", field: "title", value: "Encore!" }]);
+  }
+});
+
+test("quoted pending notes keep literal instructions and accept separate commands", () => {
+  const pending = { field: "note", question: "What note?" };
+  for (const value of ["Encore and remix the art!", "Meet me and see the back"]) {
+    assert.deepEqual(planDemo({ state, pending, message: `“${value}”` }).actions, [{ type: "set_text", field: "note", value }]);
+    assert.deepEqual(planDemo({ state, pending, message: `“${value}”, then remix the art` }).actions, [{ type: "set_text", field: "note", value }, { type: "remix_art" }]);
+  }
+  assert.deepEqual(planDemo({ state, pending, message: `"${"a".repeat(120)}"` }).actions, [{ type: "set_text", field: "note", value: "a".repeat(120) }]);
+  assert.deepEqual(planDemo({ state, pending, message: `"${"a".repeat(121)}"` }).actions.map(({ type, field }) => [type, field]), [["ask_user", "note"]]);
+});
