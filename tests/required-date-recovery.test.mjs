@@ -9,6 +9,21 @@ const makeStub = () => newStub(structuredClone(PALE_HOURS), "date-recovery");
 const dates = (s) => openQuestions(s).filter(q => q.factId === "date");
 const blockers = (s) => requiredBlockers(s).filter(q => q.factId === "date");
 
+test("date choices omit impossible calendar dates while preserving free text and source history", () => {
+  const s = makeStub();
+  delete s.event.dateISO;
+  s.event.facts = uniqueFacts([{ id: "date", value: "2026-02-30", label: "Original date", source: "page", confidence: 1, provenance: "live", alternatives: ["2026-02-30", "2026-04-31", "2026-03-02", "Late spring"] }]);
+  const row = structuredClone(s.event.facts[0]);
+  const key = factKey(row);
+  assert.deepEqual(dates(s)[0].alternatives, ["2026-03-02", "Late spring"]);
+  assert.deepEqual(s.event.facts[0], row);
+  const repaired = applyCorrection(s, { factId: key, value: dates(s)[0].alternatives[0] });
+  assert.equal(repaired.event.dateISO, "2026-03-02");
+  assert.deepEqual(blockers(repaired), []);
+  assert.equal(repaired.corrections[0].original.value, "2026-02-30");
+  assert.deepEqual(repaired.event.facts[0].alternatives, row.alternatives);
+});
+
 test("free-text corrections remain reviewable and require a calendar date through repeated corrections and undo", () => {
   const initial = makeStub();
   const row = initial.event.facts.find(f => f.id === "date");

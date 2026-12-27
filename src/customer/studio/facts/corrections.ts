@@ -117,7 +117,8 @@ function questionFor(f: Fact | undefined, id: string, event: Stub["event"]): Que
   const known = [...new Set((f?.alternatives ?? []).filter((a) => a && !EMPTY_VALUES.has(a.trim().toLowerCase())))];
   const missing = !f || isMissingValue(f);
   const current = f && !missing ? f.value : id === "date" ? event.dateISO : id === "venue" ? event.venue : undefined;
-  const alternatives = current && !known.includes(current) && !missing ? [current, ...known] : known;
+  const choices = current && !known.includes(current) && !missing ? [current, ...known] : known;
+  const alternatives = id === "date" ? choices.filter((choice) => !ISO_DATE.test(choice.trim()) || isIsoDate(choice.trim())) : choices;
   const text = missing
     ? id === "date"
       ? "What date was it?"
