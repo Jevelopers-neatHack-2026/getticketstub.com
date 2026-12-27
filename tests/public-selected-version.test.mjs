@@ -315,6 +315,35 @@ for (const index of [1, 50]) {
   });
 }
 
+for (const index of [1, 50]) {
+  test(`an invalid stored image at index ${index} leaves room for all 50 intact images`, () => {
+    const stub = makeStub(index);
+    stub.versions.length = 51;
+    stub.versions[index].art = { kind: "image", src: "/api/files/old.png" };
+    const expected = stub.versions.filter((_, i) => i !== index).map((v) => v.art.src);
+    const written = publicStub(stub);
+    assert.deepEqual(written.versions.map((v) => v.art.src), expected);
+    assert.equal(currentVersion(written).art.src, expected[0]);
+    assert.deepEqual(publicStub(written), written);
+  });
+}
+
+test("stored art keeps valid file references and drops invalid sources even with a usable seed", () => {
+  const stub = makeStub();
+  const hash = "ab".repeat(32);
+  const valid = ["png", "jpg", "webp"].map((ext) => `/api/files/${hash}.${ext}`);
+  const invalid = [`/api/files/${hash}.gif`, `/api/files/${hash.toUpperCase()}.png`, `/api/files/sub/${hash}.jpg`];
+  stub.versions = [...valid, ...invalid].map((src, i) => ({
+    ...stub.versions[i], art: { kind: "image", src, seed: i },
+  }));
+  const written = publicStub(stub);
+  assert.deepEqual(written.versions.slice(0, 3).map((v) => v.art.src), valid);
+  assert.deepEqual(written.versions.slice(3).map((v) => v.art), invalid.map((_, i) => ({
+    kind: "procedural", seed: i + 3, provenance: "simulated",
+  })));
+  assert.deepEqual(publicStub(written), written);
+});
+
 test("a released image yields to legacy art even without usable IDs", () => {
   const stub = makeStub();
   stub.versions = [releaseArt(stub.versions[0]), { art: stub.versions[1].art }];
@@ -333,10 +362,12 @@ test("a released-only share shows unavailable artwork", async () => {
 });
 
 for (const art of [
+  { kind: "image", seed: 17, provenance: "live" },
+  { kind: "image", seed: 17, vibe: "photo", src: "/api/files/old.png" },
   { kind: "procedural", seed: 0, provenance: "live" },
   { kind: "procedural", seed: 0, provenance: "simulated", vibe: "photo" },
 ]) {
-  test(`legacy released ${art.vibe ?? art.provenance} art cannot displace an image and is marked in a fallback`, async () => {
+  test(`unavailable ${art.vibe ?? art.provenance} art (kind ${art.kind}) preserves intact images and is marked when alone`, async () => {
     const stub = makeStub(50);
     stub.versions.length = 51;
     stub.versions[50].art = art;
@@ -344,6 +375,7 @@ for (const art of [
     const written = publicStub(stub);
     const read = publicStub(written);
     assert.deepEqual(read.versions.map((v) => v.id), stub.versions.slice(0, 50).map((v) => v.id));
+    assert.deepEqual(written.versions.map((v) => v.art.src), stub.versions.slice(0, 50).map((v) => v.art.src));
     assert.match(await renderShare(read), /src="https:\/\/example.com\/0.png"/);
     assert.deepEqual(read, written);
     assert.deepEqual(stub, before);

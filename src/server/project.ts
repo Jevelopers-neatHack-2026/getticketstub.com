@@ -1,6 +1,6 @@
 import "server-only";
 import { validateTypographySettings } from "@/customer/studio/stub/fonts";
-import { artUnavailable } from "@/customer/studio/versions/retention";
+import { artUnavailable, SERVER_FILE_REF_RE } from "@/customer/studio/versions/retention";
 import { EDITIONS, type DesignVersion, type EventData, type Fact, type OwnAssetRecord, type Provenance, type Stub } from "@/customer/studio/types";
 
 // Public projections. A share link or a public wall is readable by anyone holding the URL, so what they
@@ -74,7 +74,9 @@ const ART_PROVENANCES: readonly Provenance[] = ["live", "sandbox", "simulated", 
 
 function publicArtSource(a: DesignVersion["art"]) {
   // Art is a stored file, a bundled image or a procedural seed. Never an inline data URL.
-  return typeof a.src === "string" && /^(\/api\/files\/|\/brand\/|https:\/\/)/.test(a.src) ? a.src : undefined;
+  const { src } = a;
+  if (typeof src !== "string") return undefined;
+  return SERVER_FILE_REF_RE.test(src) || src.startsWith("/brand/") || src.startsWith("https://") ? src : undefined;
 }
 
 function versionId(id: unknown): string {
@@ -84,7 +86,7 @@ function versionId(id: unknown): string {
 function version(v: DesignVersion): DesignVersion {
   const a = v.art;
   const src = publicArtSource(a);
-  return {
+  const projected: DesignVersion = {
     id: versionId(v.id).slice(0, 128) || "legacy",
     ...(typeof v.parentId === "string" ? { parentId: v.parentId.slice(0, 128) } : {}),
     edition: EDITIONS.includes(v.edition) ? v.edition : "researched",
@@ -96,10 +98,12 @@ function version(v: DesignVersion): DesignVersion {
       provenance: ART_PROVENANCES.includes(a.provenance) ? a.provenance : "simulated",
       ...(str(a.assetId, 128) ? { assetId: str(a.assetId, 128) } : {}),
       ...(num(a.assetVersion) !== undefined ? { assetVersion: num(a.assetVersion) } : {}),
-      ...(a.unavailable === true ? { unavailable: true } : {}),
     },
     createdAt: str(v.createdAt, 40) ?? "",
   };
+  // Removing a source can turn live or photo art into a released version on the next read.
+  if (artUnavailable(a) || artUnavailable(projected.art)) projected.art.unavailable = true;
+  return projected;
 }
 
 function publicOwnAsset(a: OwnAssetRecord): OwnAssetRecord | null {
@@ -138,32 +142,31 @@ export function publicStub(s: Stub): Stub {
   const records = Array.isArray(s.versions)
     ? s.versions.filter((v) => !!v && typeof v === "object" && !Array.isArray(v)
         && !!v.art && typeof v.art === "object" && !Array.isArray(v.art))
+      // Keep the original ID and seed presence until selection, before defaults and truncation.
+      .map((v) => ({ id: v.id, hasSeed: num(v.art.seed) !== undefined, projected: version(v) }))
     : [];
-  const available = records.filter((v) => !artUnavailable(v.art));
-  const withArt = available.filter(({ art }) =>
-    (art.kind === "image" && publicArtSource(art)) || num(art.seed) !== undefined);
+  const available = records.filter((v) => !v.projected.art.unavailable);
+  const withArt = available.filter((v) => v.projected.art.kind === "image" || v.hasSeed);
   const usableVersions = withArt.filter((v) => versionId(v.id) !== "");
   // Legacy numbers and strings can name different images until projected.
   const matching = usableVersions.find((v) => v.id === s.currentVersionId)
     ?? usableVersions.find((v) => versionId(v.id) === requestedId);
   // Preserve fallback if truncation would make a missing ID match a retained version.
-  const selected = matching ?? (usableVersions.slice(0, 50).some((v) => versionId(v.id).slice(0, 128) === requestedId) ? usableVersions[0] : undefined);
-  const projectedId = selected ? versionId(selected.id).slice(0, 128) : requestedId;
+  const selected = matching ?? (usableVersions.slice(0, 50).some((v) => v.projected.id === requestedId) ? usableVersions[0] : undefined);
+  const projectedId = selected?.projected.id ?? requestedId;
   // A truncated ID must not make an earlier version shadow the selected artwork.
-  const candidates = selected ? usableVersions.filter((v) => v === selected || versionId(v.id).slice(0, 128) !== projectedId) : usableVersions;
+  const candidates = selected ? usableVersions.filter((v) => v === selected || v.projected.id !== projectedId) : usableVersions;
   const retained = candidates.slice(0, 50);
   if (selected && !retained.includes(selected)) retained.splice(49, 1, selected);
-  const baseVersions = retained.map(version);
+  const baseVersions = retained.map((v) => v.projected);
   let currentVersionId = projectedId;
   // Prefer real artwork without an ID, then a seed-zero preview, then an unavailable marker.
   if (!baseVersions.length) {
-    const legacy = withArt.find(({ art }) => art.kind === "image" && publicArtSource(art))
+    const legacy = withArt.find((v) => v.projected.art.kind === "image")
       ?? withArt[0] ?? available[0] ?? records[0];
     if (legacy) {
-      const fallback = version(legacy);
-      if (artUnavailable(legacy.art)) fallback.art.unavailable = true;
-      currentVersionId = fallback.id;
-      baseVersions.push(fallback);
+      currentVersionId = legacy.projected.id;
+      baseVersions.push(legacy.projected);
     }
   }
   const stubStub = { versions: baseVersions, currentVersionId, personal: { stubSize: p?.stubSize } } as Pick<Stub, "versions" | "currentVersionId" | "personal">;
