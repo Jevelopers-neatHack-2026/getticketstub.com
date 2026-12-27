@@ -23,8 +23,8 @@ const COPY: Record<LinkReason, { title: string; lede: string }> = {
 export function SignInSheet({ request }: { request: SignInRequest | null }) {
   const off = useSavingOff();
   return (
-    <PaperSheet open={!!request} onClose={closeSignIn} title={request ? (off ? "Saving is off" : request.sent ? "Check your email" : (request.title ?? COPY[request.reason].title)) : ""}>
-      {request ? <Body key={`${request.reason}-${request.returnTo ?? ""}`} request={request} /> : null}
+    <PaperSheet open={!!request} onClose={closeSignIn} title={request ? (off ? "Saving is off" : request.sent ? (request.sent.devLink ? "Open your link" : "Check your email") : (request.title ?? COPY[request.reason].title)) : ""}>
+      {request ? <Body key={request.instance} request={request} /> : null}
     </PaperSheet>
   );
 }
@@ -79,7 +79,14 @@ function Form({ request }: { request: SignInRequest }) {
     // a link sent is not a sign-in: the session only exists once the emailed link is opened
     const res = await progress.run(() =>
       api.link(to, request.reason, request.returnTo).then(
-        (r) => (flow("sign_in_link", { reason: request.reason, result: r.sandbox || r.devLink ? "sandbox" : "sent" }), r),
+        (r) => {
+          if (!r || r.ok !== true || (r.sandbox !== undefined && r.sandbox !== true) ||
+              (r.devLink !== undefined && (typeof r.devLink !== "string" || !r.devLink.trim())) ||
+              (r.sandbox === true && !r.devLink)) {
+            throw { code: "unavailable" };
+          }
+          return r;
+        },
         (e: unknown) => {
           flow("sign_in_link", { reason: request.reason, result: "error", error_code: errorCode(e) });
           throw e;
@@ -87,9 +94,11 @@ function Form({ request }: { request: SignInRequest }) {
       ),
     );
     if (res) {
-      play("success", { emphasis: "subtle" });
-      updateSignIn({ sent: { email: to, devLink: res.devLink } });
-      progress.reset();
+      if (updateSignIn({ sent: { email: to, devLink: res.devLink } }, request.instance)) {
+        flow("sign_in_link", { reason: request.reason, result: res.sandbox || res.devLink ? "sandbox" : "sent" });
+        play("success", { emphasis: "subtle" });
+        progress.reset();
+      }
     }
   }
 
@@ -97,7 +106,7 @@ function Form({ request }: { request: SignInRequest }) {
     return (
       <div className={s.body}>
         <p className={s.lede} data-announce>
-          We sent a link to <strong className={s.addr}>{sent.email}</strong>. {request.onGuest ? "Open it on this device to come back here and finish paying." : "Open it on this device to save your wall."} It works once and lasts 15 minutes.
+          {sent.devLink ? <>Nothing was emailed to <strong className={s.addr}>{sent.email}</strong>. Use the link below on this device.</> : <>We sent a link to <strong className={s.addr}>{sent.email}</strong>. {request.onGuest ? "Open it on this device to come back here and finish paying." : "Open it on this device to save your wall."}</>} It works once and lasts 15 minutes.
         </p>
         {sent.devLink ? (
           <div className={s.sandbox}>

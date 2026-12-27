@@ -1,0 +1,106 @@
+import assert from "node:assert/strict";
+import { test, afterEach } from "node:test";
+import { registerHooks } from "node:module";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
+
+// Render the real sheet, store and progress hooks with host elements captured instead of a browser DOM.
+const stub = (code) => ({ url: `data:text/javascript,${encodeURIComponent(code)}`, shortCircuit: true });
+const rootURL = new URL("../src/", import.meta.url);
+registerHooks({
+  resolve(spec, context, next) {
+    if (spec === "react/jsx-runtime" && (context.parentURL?.endsWith("SignInSheet.tsx") || context.parentURL?.endsWith("progress.tsx"))) return stub(`export const Fragment = globalThis.capture('Fragment'); export function jsx(type, props, key) { return globalThis.jsxRuntime.jsx(typeof type === 'string' ? globalThis.capture(type) : type, props, key); } export function jsxs(type, props, key) { return globalThis.jsxRuntime.jsxs(typeof type === 'string' ? globalThis.capture(type) : type, props, key); }`);
+    if (spec.endsWith(".module.css")) return stub("export default new Proxy({}, {get: (_, k) => k});");
+    if (spec === "next/link") return stub("export default globalThis.capture('Link');");
+    if (spec === "@/customer/desk/Desk") return stub("export const Field=globalThis.capture('Field'), MarkLegend=globalThis.capture('MarkLegend'), PaperSheet=globalThis.capture('PaperSheet'), Rule=globalThis.capture('Rule'), SourceMark=globalThis.capture('SourceMark'), Stamp=globalThis.capture('Stamp'), TearLink=globalThis.capture('TearLink'), PaperButton=globalThis.capture('PaperButton');");
+    if (spec === "@/customer/pages/ui") return stub("export const LeavesMark=()=>null;");
+    if (spec === "@/customer/a11y/announce") return stub("export const useAnnounce=()=>{};");
+    if (spec === "@/customer/studio/feedback") return stub("export const play=()=>{};");
+    if (spec === "@/customer/flows/events") return stub("export const flow=()=>{}; export const errorCode=()=> 'unavailable';");
+    if (spec === "./saving") return stub("export const useSavingOff=()=>false; export const SAVING_OFF_LINE='Saving off';");
+    if (spec === "./api") return stub("export const EMAIL_RE=/^\\S+@\\S+\\.\\S+$/; export const api={link:(...args)=>globalThis.link(...args)};");
+    if (spec === "./messages") return stub("export const codeOf = e => e?.code; export const messageFor = () => ({message: \"Please try again\", action: {action: \"retry\", label: \"Try again\"}});");
+    if (spec.startsWith("@/")) return { url: new URL(spec.slice(2) + ".tsx", rootURL).href, shortCircuit: true };
+    if (spec === "./signin") return { url: new URL("../src/customer/account/signin.ts", import.meta.url).href, shortCircuit: true };
+    return next(spec, context);
+  },
+  load(url, context, next) {
+    if (url.startsWith("file:") && /\.tsx?$/.test(url)) return { format: "module", shortCircuit: true, source: ts.transpileModule(readFileSync(fileURLToPath(url), "utf8"), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText };
+    return next(url, context);
+  },
+});
+
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+globalThis.window = { event: undefined, document: { activeElement: null }, HTMLIFrameElement: class {} };
+let captures = [];
+const components = new Map();
+globalThis.capture = (name) => {
+  if (!components.has(name)) components.set(name, (props) => { captures.push({ name, props }); return React.Children.toArray(props.children).filter(React.isValidElement); });
+  return components.get(name);
+};
+const React = await import("react");
+const { act, createElement: h } = React;
+globalThis.jsxRuntime = await import("react/jsx-runtime");
+const { createRoot } = await import("react-dom/client");
+const { SignInSheet } = await import("../src/customer/account/SignInSheet.tsx");
+const store = await import("../src/customer/account/signin.ts");
+const all = (name) => captures.filter((x) => x.name === name);
+const last = (name) => all(name).at(-1)?.props;
+const textOf = (x) => x == null || typeof x === "boolean" ? "" : typeof x === "string" || typeof x === "number" ? String(x) : Array.isArray(x) ? x.map(textOf).join("") : textOf(x.props?.children);
+const button = (label) => captures.findLast((x) => ["TearLink", "Stamp"].includes(x.name) && textOf(x.props.children) === label)?.props;
+const roots = [];
+async function mount(req = { reason: "save" }) {
+  captures = [];
+  const container = { nodeType: 1, namespaceURI: "http://www.w3.org/1999/xhtml", tagName: "DIV", ownerDocument: { nodeType: 9, addEventListener() {}, removeEventListener() {} }, addEventListener() {}, removeEventListener() {}, appendChild() {}, removeChild() {} };
+  const root = createRoot(container); roots.push(root);
+  function App() { return h(SignInSheet, { request: store.useSignInRequest() }); }
+  await act(() => { store.openSignIn(req); root.render(h(App)); });
+}
+async function change(fn) { captures = []; await act(fn); }
+function deferred() { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; }
+async function submit() {
+  await change(() => lastSavedField.onChange({ target: { value: "person@example.test" } }));
+  const form = last("form");
+  await change(() => form.onSubmit({ preventDefault() {} }));
+}
+let lastSavedField;
+async function start(req) { await mount(req); lastSavedField = last("Field"); const d = deferred(); globalThis.link = () => d.promise; await submit(); return d; }
+afterEach(async () => { await act(() => { for (const root of roots.splice(0)) root.unmount(); store.closeSignIn(); }); });
+
+test("acknowledged mail shows inbox instructions and permits editing", async () => {
+  const d = await start(); await change(async () => { d.resolve({ ok: true }); await d.promise; });
+  assert.equal(last("PaperSheet").title, "Check your email");
+  assert.match(textOf(all("p").findLast((x) => x.props["data-announce"])?.props.children), /We sent a link/);
+  assert.equal(all("a").length, 0);
+  const edit = button("Use a different email"); await change(() => edit.onClick());
+  assert.equal(last("Field").value, "person@example.test");
+});
+
+test("sandbox announces no email and offers the returned link and guest continuation", async () => {
+  let guests = 0; const d = await start({ reason: "checkout", onGuest: () => guests++ });
+  await change(async () => { d.resolve({ ok: true, sandbox: true, devLink: "/signin/confirm?token=test" }); await d.promise; });
+  assert.match(last("PaperSheet").title, /link/i);
+  const announcement = textOf(all("p").findLast((x) => x.props["data-announce"])?.props.children);
+  assert.match(announcement, /nothing was emailed/i); assert.doesNotMatch(announcement, /We sent/i);
+  assert.equal(last("a").href, "/signin/confirm?token=test");
+  const guest = button("Continue as guest"); await change(() => guest.onClick()); assert.equal(guests, 1);
+});
+
+test("malformed responses remain recoverable", async () => {
+  const d = await start(); await change(async () => { d.resolve({}); await d.promise; });
+  assert.ok(last("form")); assert.ok(last("Field"));
+  assert.ok(all("div").some((x) => x.props["data-failure"] !== undefined));
+  const retry = button("Try again"); const next = deferred(); globalThis.link = () => next.promise;
+  await change(() => retry.onClick());
+  await change(async () => { next.resolve({ ok: true }); await next.promise; });
+  assert.equal(last("PaperSheet").title, "Check your email");
+});
+
+test("a delayed response cannot update a replacement with identical routing", async () => {
+  const d = await start({ reason: "save", returnTo: "/wall" });
+  await change(() => store.openSignIn({ reason: "save", returnTo: "/wall", title: "Replacement" }));
+  await act(async () => { d.resolve({ ok: true }); await d.promise; });
+  assert.equal(last("PaperSheet")?.title, "Replacement");
+  assert.equal(last("Field")?.value, "");
+});
