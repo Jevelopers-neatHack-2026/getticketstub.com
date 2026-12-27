@@ -658,3 +658,33 @@ test("explicit url term overrides do not identify events", async () => {
   await checkShow({ ...show, "@context": ["https://schema.org", { url: "https://example.org/link" }], url: "/no/en/e/other" }, 200);
   await checkShow({ ...show, url: "/no/en/e/other" }, 422);
 });
+
+test("compact and full schema vocabularies expose conflicting included event URLs", async () => {
+  const schema = "https://schema.org/";
+  for (const context of [
+    { "@vocab": schema },
+    [{ s: schema }, { "@vocab": "s:" }],
+    { "@vocab": "s:", s: schema },
+  ]) {
+    const event = { "@type": "Event", name: show.name, startDate: show.startDate, url: "/no/en/e/other" };
+    await checkShow({ "@context": context, "@included": event }, 422, { fallback: "" });
+    await checkShow({ "@context": context, "@included": { ...event, url: showUrl } }, 200);
+  }
+});
+
+test("TicketCo validates every URL in nonempty JSON-LD sets", async () => {
+  const translated = "/no/nb/e/show";
+  await checkShow({ ...show, url: { "@set": [showUrl] } }, 200);
+  await checkShow({ ...show, url: [{ "@set": [translated, { "@id": showUrl }] }] }, 200);
+  for (const values of [[], [showUrl, "/no/en/e/other"], [translated, null], [showUrl, { "@set": [] }]]) {
+    await checkShow({ ...show, url: { "@set": values } }, 422);
+  }
+  await checkShow({ ...show, url: { "@id": showUrl, "@set": ["/no/en/e/other"] } }, 422);
+});
+
+test("an aliased URL set selects the unique matching event", async () => {
+  const event = { "@type": "Event", name: show.name, startDate: show.startDate };
+  const other = { ...event, startDate: "2026-12-23", url: "/no/en/e/other" };
+  const url = { "@context": { links: "@set", ref: "@id" }, links: { ref: "/no/nb/e/show" } };
+  await checkShow([other, { ...event, url }], 200, { fallback: "" });
+});

@@ -1,5 +1,5 @@
 import { parse, type DefaultTreeAdapterMap } from "parse5";
-import { isUrlProperty, readJsonLdNode, resolveIdentity, type JsonLdContext, type JsonLdNode } from "./jsonLdContext";
+import { isUrlProperty, readJsonLdNode, resolveIdentity, urlValues, type JsonLdContext, type JsonLdNode } from "./jsonLdContext";
 
 /** Decode HTML text and attribute references, never JSON-LD script contents. */
 export function decodeHtmlEntities(value: string): string {
@@ -180,20 +180,22 @@ function eventIdentities(entry: JsonLdNode) {
   const urls: URL[] = [];
   const ids: URL[] = [];
   for (const property of entry.properties) {
-    const isId = property.iri === "@id";
-    if (!isId && !isUrlProperty(property)) continue;
     const { value, context } = property;
-    for (const item of Array.isArray(value) ? value : [value]) {
-      if (!isId && item && typeof item === "object") {
-        const reference = readJsonLdNode(item as Json, context);
-        for (const ref of reference.properties) {
-          if (ref.iri !== "@id") continue;
-          const url = resolveIdentity(ref.value, ref.context);
-          if (url) urls.push(url);
+    if (property.iri === "@id") {
+      for (const item of Array.isArray(value) ? value : [value]) {
+        const id = resolveIdentity(item, context);
+        if (id) ids.push(id);
+      }
+    } else if (isUrlProperty(property)) {
+      for (const item of urlValues(value, context)) {
+        if (item instanceof URL) urls.push(item);
+        else if (item) {
+          for (const ref of item.properties) {
+            if (ref.iri !== "@id") continue;
+            const url = resolveIdentity(ref.value, ref.context);
+            if (url) urls.push(url);
+          }
         }
-      } else {
-        const url = resolveIdentity(item, context);
-        if (url) (isId ? ids : urls).push(url);
       }
     }
   }

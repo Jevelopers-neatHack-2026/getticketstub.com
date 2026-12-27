@@ -1,7 +1,7 @@
 import type { EventData, EventType, Fact } from "../types";
 import { guessDateRangeFromText, localCalendarDate } from "./dates";
 import { analyzeJsonLdEvents, decodeHtmlEntities } from "./jsonLd";
-import { isUrlProperty, readJsonLdNode, resolveIdentity, type JsonLdContext, type JsonLdNode } from "./jsonLdContext";
+import { isUrlProperty, readJsonLdNode, resolveIdentity, urlValues, type JsonLdContext, type JsonLdNode } from "./jsonLdContext";
 import { cleanEventName } from "./names";
 
 const ROOT_HOSTS = new Set(["ticketco.events", "www.ticketco.events"]);
@@ -103,19 +103,22 @@ function matchesTicketCoUrl(url: URL, link: TicketCoEventLink): boolean {
   return identity?.kind === "event" && identity.canonicalId === link.canonicalId;
 }
 
-function matchesIdentities(description: Description, link: TicketCoEventLink): boolean {
-  function matches(value: unknown, context: JsonLdContext): boolean {
-    if (Array.isArray(value)) return value.length > 0 && value.every((item) => matches(item, context));
-    if (value && typeof value === "object") {
-      const reference = describe(value as Json, context, description.graph);
-      return reference.ids.length > 0 && matchesIdentities(reference, link);
-    }
-    const url = resolveIdentity(value, context);
-    return !!url && matchesTicketCoUrl(url, link);
-  }
+function matchesIdentities(description: JsonLdNode, link: TicketCoEventLink): boolean {
   return description.valid && description.properties.every((property) => {
-    if (property.iri !== "@id" && !isUrlProperty(property)) return true;
-    return matches(property.value, property.context);
+    if (property.iri === "@id") {
+      const id = resolveIdentity(property.value, property.context);
+      return !!id && matchesTicketCoUrl(id, link);
+    }
+    if (!isUrlProperty(property)) return true;
+    for (const item of urlValues(property.value, property.context)) {
+      if (!item) return false;
+      if (item instanceof URL) {
+        if (!matchesTicketCoUrl(item, link)) return false;
+      } else if (!item.properties.some(({ iri }) => iri === "@id") || !matchesIdentities(item, link)) {
+        return false;
+      }
+    }
+    return true;
   });
 }
 

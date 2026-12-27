@@ -35,8 +35,8 @@ function defineTerms(active: JsonLdContext, value: unknown): JsonLdContext {
   if (!value || typeof value !== "object") return active;
   const context = value as Json;
   const terms = new Map(active.terms);
-  const vocab = typeof context["@vocab"] === "string" ? context["@vocab"]
-    : context["@vocab"] === null ? undefined : active.vocab;
+  const rawVocab = context["@vocab"];
+  let vocab = rawVocab === null ? undefined : active.vocab;
   // Define dependencies first so compact IRIs can precede their prefix declaration.
   const pending = new Set(Object.keys(context).filter((key) => !key.startsWith("@")));
   function define(key: string) {
@@ -52,6 +52,10 @@ function defineTerms(active: JsonLdContext, value: unknown): JsonLdContext {
       iri = "";
     }
     terms.set(key, { iri, scope: definition?.["@context"], prefix: definition?.["@prefix"] !== false });
+  }
+  if (typeof rawVocab === "string") {
+    if (rawVocab.includes(":")) define(rawVocab.split(":")[0]);
+    vocab = expandTerm(rawVocab, { ...active, terms });
   }
   pending.forEach(define);
   let base = Object.hasOwn(context, "@import") ? undefined : active.base;
@@ -130,4 +134,23 @@ export function readJsonLdNode(node: Json, active: JsonLdContext): JsonLdNode {
   }
   addGroup(node, active);
   return { node, types, properties, valid };
+}
+
+// Keep invalid or empty values visible to providers that require every URL to match.
+export function* urlValues(value: unknown, context: JsonLdContext): Generator<URL | JsonLdNode | undefined> {
+  if (Array.isArray(value)) {
+    if (!value.length) yield undefined;
+    for (const item of value) yield* urlValues(item, context);
+  } else if (value && typeof value === "object") {
+    const reference = readJsonLdNode(value as Json, context);
+    const sets = reference.properties.filter(({ iri }) => iri === "@set");
+    if (!sets.length) yield reference;
+    else if (!reference.valid || sets.length !== 1 || reference.properties.some(({ iri }) => iri !== "@set" && iri !== "@index")) {
+      yield undefined;
+    } else {
+      yield* urlValues(sets[0].value, sets[0].context);
+    }
+  } else {
+    yield resolveIdentity(value, context);
+  }
 }
