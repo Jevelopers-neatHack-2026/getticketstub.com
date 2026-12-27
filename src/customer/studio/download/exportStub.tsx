@@ -43,10 +43,29 @@ export function exportDimensionsForStub(stub: Stub): {
     return { cssWidth, scale: EXPORT_SCALE, widthPx: null, heightPx: null, dpi: null };
   }
   const baseDpi = spec.widthIn < 3.6 ? 540 : DIGITAL_EXPORT_DPI;
-  const targetWidthPx = Math.min(CUSTOM_SIZE_POLICY.maxExportDimensionPx, Math.round(spec.widthIn * baseDpi));
-  const scale = targetWidthPx / cssWidth;
+  const targetWidthPx = Math.round(spec.widthIn * baseDpi);
+  const cssHeight = cssWidth * (spec.heightIn / spec.widthIn);
+  const targetScale = targetWidthPx / cssWidth;
+  const fits = (scale: number) => {
+    const width = Math.round(cssWidth * scale);
+    const height = Math.round(cssHeight * scale);
+    return width <= CUSTOM_SIZE_POLICY.maxExportDimensionPx && height <= CUSTOM_SIZE_POLICY.maxExportDimensionPx &&
+      width * height <= CUSTOM_SIZE_POLICY.maxExportAreaPx;
+  };
+  // The limits apply to rounded pixels, so search the common scale rather than rounding a continuous area bound.
+  let scale = targetScale;
+  if (!fits(scale)) {
+    let low = 0;
+    let high = scale;
+    for (let i = 0; i < 60; i++) {
+      const mid = (low + high) / 2;
+      if (fits(mid)) low = mid;
+      else high = mid;
+    }
+    scale = low;
+  }
   const widthPx = Math.round(cssWidth * scale);
-  const heightPx = Math.round((cssWidth * (spec.heightIn / spec.widthIn)) * scale);
+  const heightPx = Math.round(cssHeight * scale);
   return { cssWidth, scale, widthPx, heightPx, dpi: Math.round(widthPx / spec.widthIn) };
 }
 
@@ -131,7 +150,13 @@ export async function renderStubPng(stub: Stub, side: StubSide = "front"): Promi
     const rect = node.getBoundingClientRect();
     if (!rect.width || !rect.height) throw coded("unknown");
     const exportSpec = exportDimensionsForStub(drawn);
-    const options = { scale: exportSpec.scale, backgroundColor: null, type: "image/png", timeout: 15_000, style: { margin: "0" } } as const;
+    // modern-screenshot floors canvas dimensions and measures a browser-rounded layout box. Supply the
+    // intended box explicitly so its final canvas agrees with the rounded dimensions reported to callers.
+    const captureSize = exportSpec.widthPx === null || exportSpec.heightPx === null ? {} : {
+      width: (exportSpec.widthPx + 0.01) / exportSpec.scale,
+      height: (exportSpec.heightPx + 0.01) / exportSpec.scale,
+    };
+    const options = { ...captureSize, scale: exportSpec.scale, backgroundColor: null, type: "image/png", timeout: 15_000, style: { margin: "0" } } as const;
     // The first pass after load can rasterise before the cloned art inside the SVG has been decoded (a cold Linux Chrome
     // produced a PNG with an empty art well), and WebKit paints foreignObject images and fonts on the second pass only.
     // So every browser takes a warm-up pass first: full size on WebKit, a cheap 1x one elsewhere. Its output is discarded.
