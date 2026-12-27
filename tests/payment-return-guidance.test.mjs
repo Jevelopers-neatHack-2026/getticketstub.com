@@ -38,8 +38,9 @@ for (const [name, params] of [
   test(`return guidance is cautious and passive for ${name} parameters`, async () => {
     const html = renderToStaticMarkup(await exports.default({ searchParams: Promise.resolve(params) }));
     assert.match(html, /payment status.*not confirmed/i);
-    assert.match(html, /check.*email/i);
-    assert.match(html, /before.*another (payment|attempt)/i);
+    assert.match(html, /order can appear in your account before payment clears/i);
+    assert.doesNotMatch(html, /check your orders/i);
+    assert.match(html, /before paying again, check your email for a receipt or contact your payment provider/i);
     assert.match(html, /href="\/wall"/);
     assert.match(html, /href="\/cart"/);
     assert.match(html, /href="\/account"/);

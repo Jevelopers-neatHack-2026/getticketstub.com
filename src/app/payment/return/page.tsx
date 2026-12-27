@@ -10,7 +10,7 @@ export default function PaymentReturn() {
       <EmptyState
         kind="stub"
         title="Your payment status is not confirmed here."
-        body="Before making another payment, check your email for a receipt and, if you have an account, check your orders. If you're still unsure, check with your payment provider."
+        body="An order can appear in your account before payment clears. Before paying again, check your email for a receipt or contact your payment provider."
       >
         <StampLink href="/cart">Back to your cart</StampLink>
         <PaperLink href="/account">Your account</PaperLink>
