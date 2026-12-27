@@ -48,18 +48,25 @@ const textOf = (el: Element | Node) => (el.textContent ?? "").replace(/\s+/g, " 
 /** Watches the page for `data-announce` messages appearing or changing, and sends their words to announce(). */
 function useWatchMarked(region: React.RefObject<HTMLElement | null>) {
   useEffect(() => {
-    const queued = new Map<Element, string>();
+    // A null value means read the ordinary message when the debounce settles.
+    // Log entries instead retain only the words added since the last flush.
+    const queued = new Map<Element, string | null>();
     let timer: ReturnType<typeof setTimeout> | null = null;
+    const eligible = (el: Element) =>
+      document.body.contains(el) && el.getAttribute("data-announce") !== null &&
+      !el.closest("[aria-hidden='true'], [data-live-region], [inert]");
     const queue = (el: Element | null, words?: string) => {
-      if (!el || el.closest("[aria-hidden='true'], [data-live-region]") || el.closest("[inert]")) return;
+      if (!el || !eligible(el)) return;
       const log = el.getAttribute("data-announce") === "added";
       const said = log ? (words ?? "") : textOf(el);
       if (!said) return;
-      queued.set(el, log ? `${queued.get(el) ?? ""} ${said}`.trim() : said);
+      queued.set(el, log ? `${queued.get(el) ?? ""} ${said}`.trim() : null);
       if (timer) clearTimeout(timer);
       // a beat to let one change settle (a message and its undo link arrive together), then one announcement
       timer = setTimeout(() => {
-        const all = [...queued.values()];
+        const all = [...queued].flatMap(([element, added]) =>
+          eligible(element) ? [added ?? textOf(element)] : [],
+        );
         queued.clear();
         timer = null;
         announce(all.join(" "));
