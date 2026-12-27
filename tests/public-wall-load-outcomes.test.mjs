@@ -1,0 +1,94 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import ts from 'typescript';
+import vm from 'node:vm';
+import { registerHooks } from 'node:module';
+import { existsSync } from 'node:fs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const compile = (path, imports) => {
+  const code = ts.transpileModule(readFileSync(new URL(path, import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText;
+  const exports = {};
+  vm.runInNewContext(code, { exports, require: (name) => { if (!(name in imports)) throw Error(name); return imports[name]; }, Number, Array, Object, String, Set, Error });
+  return exports;
+};
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.startsWith('@/')) {
+      const path = fileURLToPath(new URL(`../src/${specifier.slice(2)}.ts`, import.meta.url));
+      if (existsSync(path)) return { url: pathToFileURL(path).href, shortCircuit: true };
+    }
+    if (specifier.startsWith('.') && context.parentURL) {
+      const url = new URL(`${specifier}.ts`, context.parentURL);
+      if (existsSync(fileURLToPath(url))) return { url: url.href, shortCircuit: true };
+    }
+    return next(specifier, context);
+  },
+  load(url, context, next) {
+    if (url.endsWith('.ts')) return { format: 'module', shortCircuit: true, source: ts.transpileModule(readFileSync(fileURLToPath(url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText };
+    return next(url, context);
+  },
+});
+const { readableWall } = await import('../src/customer/studio/store.ts');
+const result = () => compile('../src/app/u/[token]/wall-result.ts', { '@/customer/studio/store': { readableWall } });
+const stub = () => ({ id: 's', event: { title: 'Concert', facts: [], city: 'Paris' }, personal: { hiddenFields: [], friends: [] }, versions: [{ id: 'v', edition: 'classic', createdAt: '', art: { seed: 1, kind: 'procedural', provenance: 'simulated' } }], currentVersionId: 'v', finish: 'matte' });
+
+test('reply validation keeps valid public rows and rejects unusable arrays and rows', () => {
+  const { wallResult } = result();
+  assert.equal(wallResult({ stubs: [] }).status, 'success');
+  assert.equal(wallResult({ stubs: [stub()] }).status, 'success');
+  for (const reply of [null, [], {}, { stubs: {} }, { stubs: [null] }, { stubs: [stub(), {}] }, { stubs: [{ ...stub(), id: null }] }, { stubs: [{ ...stub(), versions: [{ ...stub().versions[0], edition: 'unknown' }] }] }, { stubs: [{ ...stub(), event: { title: 'x', facts: [null] } }] }]) {
+    assert.equal(wallResult(reply).status, 'error');
+  }
+});
+
+// Exercise the component's effects and rendered controls with a deterministic hook scheduler.
+function harness() {
+  let slots = [], cursor = 0, pending = [], tree, token, requests = [], events = [];
+  const depsChanged = (a,b) => !a || a.length !== b.length || a.some((x,i) => x !== b[i]);
+  const React = {
+    useState(init) { const i=cursor++; if (!(i in slots)) slots[i]=typeof init === 'function' ? init() : init; return [slots[i], v => { slots[i]=typeof v === 'function' ? v(slots[i]) : v; }]; },
+    useRef(init) { const i=cursor++; return slots[i] ??= { current:init }; },
+    useMemo(fn,deps) { const i=cursor++; if (!slots[i] || depsChanged(slots[i].deps,deps)) slots[i]={deps,value:fn()}; return slots[i].value; },
+    useEffect(fn,deps) { const i=cursor++; if (!slots[i] || depsChanged(slots[i].deps,deps)) pending.push(() => { slots[i]?.cleanup?.(); slots[i]={deps,cleanup:fn()}; }); },
+  };
+  const node = (type, props) => ({ type, props: props ?? {} });
+  const component = compile('../src/app/u/[token]/PublicWall.tsx', {
+    react: React, 'react/jsx-runtime': { jsx: node, jsxs: node }, 'next/link': { default:'a' },
+    '@/customer/account/api': { api: { publicWall: t => new Promise((resolve,reject) => requests.push({t,resolve,reject})) } },
+    '@/customer/desk/Desk': { PaperButton: 'button' }, '@/customer/studio/stub/StubView': { StubView:'stub' },
+    '@/customer/pages/share': { decodeWall: () => [stub()], formatDate: x => x, memoryPath: s => `/s/${s.id}` },
+    '@/customer/pages/useMounted': { useMounted: () => true }, '@/customer/pages/ui': { StampLink:'a' },
+    '@/app/wall/chrome': { DeskPage:'main', Pin:'pin', chrome:{} }, '@/app/wall/Canvas': { Canvas:'canvas' },
+    '@/app/wall/placement': { dealMissing: stubs => ({ stubs }) }, '@/customer/flows/events': { flow: (name, data) => events.push({name,data}) },
+    './public.module.css': { default:{} }, './wall-result': result(),
+  }).default;
+  function render(t=token) { token=t; cursor=0; pending=[]; tree=component({ token }); const effects=pending; pending=[]; effects.forEach(f=>f()); return tree; }
+  function nodes() { const walk = n => !n || typeof n !== 'object' ? [] : [n, ...[n.props?.children].flat(Infinity).flatMap(walk)]; return walk(tree); }
+  function text() { const walk = n => typeof n === 'string' ? n : n && typeof n === 'object' ? [n.props?.children].flat(Infinity).map(walk).join(' ') : ''; return walk(tree); }
+  return { render, nodes, text, requests, events };
+}
+const tick = async () => { await Promise.resolve(); await Promise.resolve(); };
+
+test('loading, success, empty, retry and stale token results remain distinct', async () => {
+  const h=harness(); h.render('first');
+  assert.match(h.text(), /loading/i); assert.ok(h.nodes().some(n => n.props.role === 'status'));
+  h.requests[0].resolve({ stubs:[stub()] }); await tick(); h.render();
+  assert.match(h.text(), /A TicketStub wall/); assert.ok(h.nodes().some(n => n.props.href === '/s/s'));
+  h.render('second'); assert.match(h.text(), /loading/i);
+  h.requests[1].resolve({ stubs:[] }); await tick(); h.render(); assert.match(h.text(), /empty|no .*stubs/i);
+  h.render('third'); h.requests[2].resolve({ stubs:[null] }); await tick(); h.render();
+  assert.match(h.text(), /couldn.t|unable/i); const retry=h.nodes().find(n => n.type === 'button'); assert.ok(retry); retry.props.onClick(); h.render(); assert.match(h.text(), /loading/i);
+  h.requests[3].resolve({stubs:[stub()]}); await tick(); h.render(); assert.match(h.text(), /A TicketStub wall/);
+  h.render('old'); h.render('encoded.link'); h.requests.at(-1).resolve({stubs:[{...stub(), event:{title:'stale title', facts:[]}}]}); await tick(); h.render();
+  assert.match(h.text(), /A TicketStub wall/); assert.equal(h.events.at(-1).data.result, 'valid'); assert.equal(h.events.at(-1).data.link_kind, 'encoded'); assert.doesNotMatch(h.text(), /stale title/);
+  h.render('old'); assert.match(h.text(), /loading/i);
+});
+
+test('404 is missing, transport failure is retryable, and diagnostics never escape', async () => {
+  const h=harness(); h.render('missing'); h.requests[0].reject({status:404, code:'secret'}); await tick(); h.render();
+  assert.match(h.text(), /link/i); assert.equal(h.nodes().filter(n=>n.type === 'button').length,0); assert.equal(h.events.at(-1).data.result,'not_found');
+  h.render('offline'); h.requests[1].reject({code:'secret', message:'private server details'}); await tick(); h.render();
+  assert.ok(h.nodes().some(n=>n.type === 'button')); assert.doesNotMatch(h.text(), /secret|private/); assert.equal(h.events.at(-1).data.result,'error');
+});
