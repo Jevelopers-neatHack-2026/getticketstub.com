@@ -5,7 +5,6 @@ import { sizeCapabilityStatus } from "@/customer/pages/capabilities";
 import { currentVersion, type Stub, type StubOrientation, type StubPerforation, type StubSizePresetId, type StubSizeSpec } from "../types";
 import { EDITION_META } from "../stub/editions";
 import {
-  CUSTOM_SIZE_POLICY,
   STUB_SIZE_PRESETS,
   aspectRatioLabel,
   exportPixelSize,
@@ -13,10 +12,10 @@ import {
   formatDimensionsBothUnits,
   presetSizeSpec,
   stubSizeLabel,
-  validateCustomSize,
   type SizeUnit,
 } from "../stub/sizes";
 import { setStubSize } from "./ops";
+import { axisFromInches, displayAxis, editAxis, validateSizeDraft } from "./size-draft";
 import styles from "./SizePicker.module.css";
 
 interface Props {
@@ -49,8 +48,8 @@ export function SizePicker({ stub, onChange }: Props) {
 
   const initialWidthIn = saved?.widthIn ?? (editionOrientation === "portrait" ? 2 : 5.5);
   const initialHeightIn = saved?.heightIn ?? (editionOrientation === "portrait" ? 3 : 2);
-  const [draftWidth, setDraftWidth] = useState(() => formatDimValue(initialWidthIn, "in"));
-  const [draftHeight, setDraftHeight] = useState(() => formatDimValue(initialHeightIn, "in"));
+  const [draftWidth, setDraftWidth] = useState(() => axisFromInches(initialWidthIn, "in"));
+  const [draftHeight, setDraftHeight] = useState(() => axisFromInches(initialHeightIn, "in"));
   const [draftOrientation, setDraftOrientation] = useState<StubOrientation>(saved?.orientation ?? editionOrientation);
   const [draftPerforation, setDraftPerforation] = useState<StubPerforation>(saved?.perforation ?? "none");
   const [statusNote, setStatusNote] = useState("");
@@ -62,8 +61,8 @@ export function SizePicker({ stub, onChange }: Props) {
   const openCustomEditor = (base?: StubSizeSpec) => {
     const wIn = base?.widthIn ?? saved?.widthIn ?? (editionOrientation === "portrait" ? 2 : 5.5);
     const hIn = base?.heightIn ?? saved?.heightIn ?? (editionOrientation === "portrait" ? 3 : 2);
-    setDraftWidth(formatDimValue(wIn, unit));
-    setDraftHeight(formatDimValue(hIn, unit));
+    setDraftWidth(axisFromInches(wIn, unit));
+    setDraftHeight(axisFromInches(hIn, unit));
     setDraftOrientation(base?.orientation ?? saved?.orientation ?? editionOrientation);
     setDraftPerforation(base?.perforation ?? saved?.perforation ?? "none");
     setCustomOpen(true);
@@ -72,16 +71,8 @@ export function SizePicker({ stub, onChange }: Props) {
   const handleUnitChange = (nextUnit: SizeUnit) => {
     if (nextUnit === unit) return;
     if (customOpen) {
-      const parsedW = Number(draftWidth);
-      const parsedH = Number(draftHeight);
-      if (Number.isFinite(parsedW) && parsedW > 0) {
-        const wIn = unit === "in" ? parsedW : parsedW / 25.4;
-        setDraftWidth(formatDimValue(wIn, nextUnit));
-      }
-      if (Number.isFinite(parsedH) && parsedH > 0) {
-        const hIn = unit === "in" ? parsedH : parsedH / 25.4;
-        setDraftHeight(formatDimValue(hIn, nextUnit));
-      }
+      setDraftWidth((width) => displayAxis(width, nextUnit));
+      setDraftHeight((height) => displayAxis(height, nextUnit));
     }
     setUnit(nextUnit);
   };
@@ -132,13 +123,7 @@ export function SizePicker({ stub, onChange }: Props) {
   };
 
   const draftCheck = customOpen
-    ? validateCustomSize({
-        width: Number(draftWidth),
-        height: Number(draftHeight),
-        unit,
-        orientation: draftOrientation,
-        perforation: draftPerforation,
-      })
+    ? validateSizeDraft(draftWidth, draftHeight, draftOrientation, draftPerforation)
     : null;
 
   const draftPreviewPixels = draftCheck?.ok ? exportPixelSize(draftCheck.spec.widthIn, draftCheck.spec.heightIn) : null;
@@ -230,12 +215,12 @@ export function SizePicker({ stub, onChange }: Props) {
                 id={`${id}-w`}
                 className={styles.input}
                 type="number"
-                step={unit === "in" ? CUSTOM_SIZE_POLICY.stepIn : CUSTOM_SIZE_POLICY.stepMm}
+                step="any"
                 min={0}
-                value={draftWidth}
+                value={draftWidth.text}
                 aria-invalid={draftCheck && !draftCheck.ok ? true : undefined}
                 aria-describedby={`${id}-preview`}
-                onChange={(e) => setDraftWidth(e.target.value)}
+                onChange={(e) => setDraftWidth(editAxis(e.target.value, unit))}
               />
             </label>
             <label className={styles.fieldLabel} htmlFor={`${id}-h`}>
@@ -244,12 +229,12 @@ export function SizePicker({ stub, onChange }: Props) {
                 id={`${id}-h`}
                 className={styles.input}
                 type="number"
-                step={unit === "in" ? CUSTOM_SIZE_POLICY.stepIn : CUSTOM_SIZE_POLICY.stepMm}
+                step="any"
                 min={0}
-                value={draftHeight}
+                value={draftHeight.text}
                 aria-invalid={draftCheck && !draftCheck.ok ? true : undefined}
                 aria-describedby={`${id}-preview`}
-                onChange={(e) => setDraftHeight(e.target.value)}
+                onChange={(e) => setDraftHeight(editAxis(e.target.value, unit))}
               />
             </label>
           </div>
@@ -267,8 +252,8 @@ export function SizePicker({ stub, onChange }: Props) {
                   type="button"
                   onClick={() => {
                     const alt = presetSizeSpec(draftCheck.suggestedPresetId);
-                    setDraftWidth(formatDimValue(alt.widthIn, unit));
-                    setDraftHeight(formatDimValue(alt.heightIn, unit));
+                    setDraftWidth(axisFromInches(alt.widthIn, unit));
+                    setDraftHeight(axisFromInches(alt.heightIn, unit));
                     setDraftOrientation(alt.orientation);
                   }}
                 >
