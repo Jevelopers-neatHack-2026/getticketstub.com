@@ -488,7 +488,10 @@ export class GenerationController {
     const op = this.ops.get(runId);
     if (!op || op.phase !== "pending") return; // canceled, interrupted or already settled: a late rejection changes nothing
     const code = typeof (error as { code?: unknown })?.code === "string" ? (error as { code: string }).code : "unknown";
-    if (code === "aborted") return;
+    if (code === "aborted") {
+      this.finish(runId, { phase: "failed", code, message: "Generation was interrupted and nothing was applied. Your current art and edits are unchanged. Try again starts a new request." });
+      return;
+    }
     const text = error instanceof Error && error.message ? error.message : "We couldn't make new art.";
     this.finish(runId, { phase: "failed", code, message: `${text} Your current art and edits are unchanged. Try again starts a new request.` });
   }
