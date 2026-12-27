@@ -1,0 +1,131 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import vm from "node:vm";
+import ts from "typescript";
+import "./analytics-hooks.mjs";
+
+const commerce = await import("../src/customer/pages/commerce.ts");
+const capabilities = await import("../src/customer/pages/capabilities.ts");
+const types = await import("../src/customer/studio/types.ts");
+const { PALE_HOURS, newStub } = await import("../src/customer/studio/fixtures.ts");
+const fx = await import("../src/customer/studio/facts/corrections.ts");
+const source = ts.transpileModule(readFileSync(new URL("../src/app/checkout/[id]/CheckoutClient.tsx", import.meta.url), "utf8"), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+}).outputText;
+const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
+const descendants = (n) => Array.isArray(n) ? n.flatMap(descendants) : !n || typeof n !== "object" ? [] : [n, ...descendants(n.props?.children)];
+const text = (n) => typeof n === "string" || typeof n === "number" ? String(n) : Array.isArray(n) ? n.map(text).join("") : n?.props ? text(n.props.children) : "";
+
+async function setup() {
+  let index = 0, dirty = false, now = Date.parse("2026-10-25T00:00:00Z"), interval, unmounted = false, writesAfterUnmount = 0;
+  const cells = [], effects = [], requests = [], revocations = [], orders = [];
+  const react = {
+    useState(initial) { const i = index++; if (!(i in cells)) cells[i] = typeof initial === "function" ? initial() : initial; return [cells[i], (v) => { if (unmounted) writesAfterUnmount++; cells[i] = typeof v === "function" ? v(cells[i]) : v; dirty = true; }]; },
+    useRef(initial) { const i = index++; return cells[i] ??= { current: initial }; },
+    useMemo(fn) { return fn(); },
+    useEffect(fn, deps) { const i = index++, prev = cells[i]; if (!prev || !deps || deps.some((v, j) => prev.deps?.[j] !== v)) effects.push(() => { prev?.cleanup?.(); cells[i] = { deps, cleanup: fn() }; }); },
+  };
+  const stub = newStub(structuredClone(PALE_HOURS), "race-stub"); stub.material = "print"; stub.finish = "matte";
+  const size = commerce.defaultSize(stub);
+  const approval = { status: "active", approval: { id: "approval", purpose: "print.compose", binding: { versionId: stub.currentVersionId, composition: { edition: types.currentVersion(stub).edition, material: "print", finish: "matte", size } } } };
+  const primitives = new Proxy({}, { get: (_, name) => name === "ui" ? {} : name });
+  const jsx = (type, props) => ({ type, props });
+  const flow = { placed: null, progress: {}, retry() {}, resetAttempt() {}, place: (...args) => orders.push(args), authorize: (args) => { const d = deferred(); requests.push({ ...d, args }); return d.promise; } };
+  const modules = {
+    react, "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
+    "@/customer/desk/Desk": primitives, "@/customer/pages/ui": primitives,
+    "@/customer/studio/editor/MaterialPicker": { ...primitives, pickMaterial: (s, material) => ({ ...s, material }), pickFinish: (s, finish) => ({ ...s, finish }) },
+    "@/customer/studio/store": { getStub: () => stub, upsertStub() {} }, "@/customer/studio/types": types,
+    "@/customer/studio/facts/corrections": fx, "@/customer/pages/commerce": commerce, "@/customer/pages/capabilities": capabilities,
+    "@/customer/pages/share": { formatDate: () => "" }, "@/customer/studio/feedback": { haptic() {} },
+    "@/customer/cart/cartStore": { addToCartAndFly() {} }, "@/customer/pages/useMounted": { useMounted: () => true, nowMs: () => now },
+    "@/customer/flows/events": { flow() {}, major: (n) => n / 100, variantId: (...v) => v.join("_") },
+    "@/customer/account/Receipt": { ...primitives, useReceiptEmail: () => ({ email: "owner@example.test", signedIn: true, savingOff: false, problem: "" }), askToSignIn() {} },
+    "@/customer/account/useOrderFlow": { useOrderFlow: () => flow, fetchOrderStanding: async () => ({ approvals: [approval], authorizations: [] }), toBoundAuthorization: () => null,
+      revokeOrderConfirmation: (...args) => { const d = deferred(); revocations.push({ ...d, args }); return d.promise; } },
+  };
+  const exported = {};
+  vm.runInNewContext(source, { exports: exported, require: (name) => name.endsWith(".css") ? { default: {} } : modules[name] ?? primitives,
+    fetch() {}, Date: Object.assign(function (...args) { return args.length ? new Date(...args) : new Date(now); }, { now: () => now, parse: Date.parse, UTC: Date.UTC }),
+    setInterval: (fn) => { interval = fn; return 1; }, clearInterval() {}, document: { getElementById: () => null } });
+  let id = stub.id;
+  function render() { let tree; do { dirty = false; index = 0; tree = exported.default({ id }); effects.splice(0).forEach((f) => f()); } while (dirty); return tree; }
+  render(); await Promise.resolve(); render();
+  function find(predicate) { return descendants(render()).find(predicate); }
+  function button(label) { return find((n) => (n.type === "PaperButton" || n.type === "TearLink") && text(n).includes(label)); }
+  function confirm() { return button("Confirm & authorize order").props.onClick(); }
+  function complete(req, name) { const a = req.args; req.resolve({ ok: true, authorization: { authorizationId: name, actionId: name, orderRef: name, token: "fixture", issuedAt: new Date(now).toISOString(), expiresAt: new Date(now + 3600000).toISOString(), stubId: a.stubId, versionId: a.expectedVersionId, material: a.material, finish: a.finish, size: a.size, quantity: a.quantity, quoteId: a.quote.id, amountMinor: a.quote.amountMinor, currency: a.quote.currency, capabilityVersion: a.capabilityVersion, destination: a.destination, designGrantId: a.approvalId, provider: a.provider } }); }
+  return { render, find, button, confirm, complete, requests, revocations, orders,
+    change(material) { find((n) => n.type === "PunchTabs" && n.props.label === "Material").props.onChange(material); render(); },
+    advance(ms, tick = true) { now += ms; if (tick) interval(); render(); },
+    setId(value) { id = value; render(); },
+    unmount() { unmounted = true; for (const c of cells) c?.cleanup?.(); },
+    writesAfterUnmount: () => writesAfterUnmount,
+  };
+}
+const active = (env) => env.find((n) => n.props?.["data-order-auth-status"] === "active");
+const pageText = (env) => text(env.render());
+
+test("normal confirmation and revocation update the current quote", async () => {
+  const e = await setup(); const pending = e.confirm(); e.complete(e.requests[0], "first"); await pending;
+  assert.ok(active(e)); assert.match(pageText(e), /Ready to place/);
+  const revoke = e.button("Revoke confirmation").props.onClick(); e.revocations[0].resolve(); await revoke;
+  assert.equal(active(e), undefined); assert.match(pageText(e), /Order confirmation revoked/); assert.equal(e.orders.length, 0);
+});
+
+test("late success after changing away and back cannot announce or apply confirmation", async () => {
+  const e = await setup(); const pending = e.confirm(); e.change("digital"); e.change("print"); e.complete(e.requests[0], "old"); await pending;
+  assert.equal(active(e), undefined); assert.doesNotMatch(pageText(e), /Ready to place/); assert.equal(e.orders.length, 0);
+});
+
+test("older failure cannot clear a newer confirmation", async () => {
+  const e = await setup(); const old = e.confirm(); e.change("digital"); e.change("print"); const newer = e.confirm(); e.complete(e.requests[1], "new"); await newer;
+  e.requests[0].resolve({ ok: false, message: "old failure" }); await old;
+  assert.match(text(active(e)), /new/); assert.doesNotMatch(pageText(e), /old failure/);
+});
+
+test("older revocation cannot clear a newer confirmation", async () => {
+  const e = await setup(); const first = e.confirm(); e.complete(e.requests[0], "first"); await first;
+  const revoke = e.button("Revoke confirmation").props.onClick(); e.change("digital"); e.change("print"); const newer = e.confirm(); e.complete(e.requests[1], "new"); await newer;
+  e.revocations[0].resolve(); await revoke; assert.match(text(active(e)), /new/); assert.doesNotMatch(pageText(e), /confirmation revoked/);
+});
+
+test("expiry before the clock tick, stub changes and unmount discard pending replies", async () => {
+  for (const condition of ["expiry", "stub", "unmount"]) {
+    const e = await setup(); const pending = e.confirm();
+    if (condition === "expiry") e.advance(900001, false); else if (condition === "stub") e.setId("another-stub"); else e.unmount();
+    e.complete(e.requests[0], "late"); await pending;
+    if (condition !== "unmount") { assert.equal(active(e), undefined, condition); assert.doesNotMatch(pageText(e), /Ready to place/, condition); }
+    else assert.equal(e.writesAfterUnmount(), 0);
+  }
+});
+
+
+test("a newer attempt on the same quote wins and a mismatched response is never announced", async () => {
+  const e = await setup(); const old = e.confirm(); const newer = e.confirm();
+  e.complete(e.requests[1], "new"); await newer; e.complete(e.requests[0], "old"); await old;
+  assert.match(text(active(e)), /new/);
+  const f = await setup(); const pending = f.confirm(); f.requests[0].args.quote.id = "different"; f.complete(f.requests[0], "mismatch"); await pending;
+  assert.equal(active(f), undefined); assert.doesNotMatch(pageText(f), /Ready to place/);
+});
+
+test("late revoke failure does not overwrite the newer confirmation", async () => {
+  const e = await setup(); const first = e.confirm(); e.complete(e.requests[0], "first"); await first;
+  const revoke = e.button("Revoke confirmation").props.onClick(); e.change("digital"); e.change("print");
+  const newer = e.confirm(); e.complete(e.requests[1], "new"); await newer; e.revocations[0].reject(new Error("offline")); await revoke;
+  assert.match(text(active(e)), /new/); assert.doesNotMatch(pageText(e), /couldn't revoke/);
+});
+
+test("refresh after expiry invalidates the old confirmation even when the terms match", async () => {
+  const e = await setup(); const old = e.confirm(); e.advance(900001);
+  e.button("Refresh the quote").props.onClick(); e.render();
+  const newer = e.confirm(); e.complete(e.requests[1], "new"); await newer;
+  e.complete(e.requests[0], "old"); await old; assert.match(text(active(e)), /new/);
+});
+
+test("revoke failure on the current quote reports the failure and keeps confirmation", async () => {
+  const e = await setup(); const pending = e.confirm(); e.complete(e.requests[0], "first"); await pending;
+  const revoke = e.button("Revoke confirmation").props.onClick(); e.revocations[0].reject(new Error("offline")); await revoke;
+  assert.match(text(active(e)), /first/); assert.match(pageText(e), /couldn't revoke/); assert.equal(e.orders.length, 0);
+});

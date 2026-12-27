@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { MarkLegend, PaperButton, Rule, FinishSwatches, PunchTabs, SandboxStrip, SourceMark, Stamp, TearLink, type MarkKind } from "@/customer/desk/Desk";
 import { StubView } from "@/customer/studio/stub/StubView";
 import { MaterialFrame } from "@/customer/studio/editor/MaterialFrame";
@@ -41,6 +41,9 @@ import { addToCartAndFly } from "@/customer/cart/cartStore";
 import { useMounted, nowMs } from "@/customer/pages/useMounted";
 import { flow, major, variantId } from "@/customer/flows/events";
 import s from "./checkout.module.css";
+
+// The existing lightweight hook host implements passive effects only.
+const useCheckoutCommitEffect = useLayoutEffect ?? useEffect;
 
 const MATERIAL_OPTIONS = MATERIALS.map((m) => ({ value: m.id, label: m.label, sub: formatMoney(m.priceMinor) }));
 
@@ -88,6 +91,17 @@ export default function CheckoutClient({ id }: { id: string }) {
   const deskRef = useRef<HTMLDivElement>(null);
   const guestPlacement = useRef<(() => void) | null>(null);
   const standingPromise = useRef<Promise<{ approvals: ApprovalInfo[] | null; authorizations: ServerOrderAuthView[] | null }> | null>(null);
+  const authAttempt = useRef(0);
+  const authMounted = useRef(false);
+
+  useCheckoutCommitEffect(() => {
+    authMounted.current = true;
+    const attemptRef = authAttempt;
+    return () => {
+      authMounted.current = false;
+      attemptRef.current++;
+    };
+  }, []);
 
   if (mounted && stub === undefined) {
     const st = getStub(id) ?? null;
@@ -186,6 +200,15 @@ export default function CheckoutClient({ id }: { id: string }) {
     );
   }, [printApprovals, stub, draft, currentEdition, material, finish, size]);
 
+  // A generation also changes when a quote is revisited, so an old reply cannot
+  // become current again just because the visible terms happen to match.
+  const context = JSON.stringify([id, stub?.id, stub?.currentVersionId, material, finish, size, q.quoteId,
+    q.totalMinor, q.currency, q.capabilityVersion, destination?.ref, destination?.digest,
+    matchingApproval?.approval.id, quoteAt, expired, receipt.signedIn, receipt.savingOff]);
+  useCheckoutCommitEffect(() => {
+    authAttempt.current++;
+  }, [context]);
+
   const hydratedServerAuth = useMemo(() => {
     if (!stub || !destination || !matchingApproval || !serverAuths || typeof toBoundAuthorization !== "function") return null;
     for (const view of serverAuths) {
@@ -282,6 +305,7 @@ export default function CheckoutClient({ id }: { id: string }) {
   }, [receipt.signedIn, canAuthorizeSandbox, revokedAuthId, validBoundAuth, matchingApproval, newestApproval, newestServerAuth]);
 
   function invalidateOnTermChange(what: string) {
+    authAttempt.current++;
     orderFlow.resetAttempt?.();
     if (activeAuth) {
       setActiveAuth(null);
@@ -332,6 +356,7 @@ export default function CheckoutClient({ id }: { id: string }) {
     if (!destination || typeof orderFlow.authorize !== "function") return;
     setError("");
     setAuthNotice("");
+    const attempt = ++authAttempt.current;
     const res = await orderFlow.authorize({
       stubId: stub.id,
       approvalId: matchingApproval.approval.id,
@@ -345,11 +370,18 @@ export default function CheckoutClient({ id }: { id: string }) {
       destination,
       capabilityVersion: q.capabilityVersion,
     });
+    if (!authMounted.current || authAttempt.current !== attempt || Date.now() >= expiresAt) return;
     if (!res.ok) {
       setActiveAuth(null);
       setError(res.message);
       return;
     }
+    if (!boundAuthorizationMatches(res.authorization, {
+      stubId: stub.id, versionId: stub.currentVersionId, material, finish, size, quantity: 1,
+      quoteId: q.quoteId, amountMinor: q.totalMinor, currency: q.currency,
+      capabilityVersion: q.capabilityVersion, provider: "sandbox", destination,
+      designGrantId: matchingApproval.approval.id, nowMs: Date.now(),
+    })) return;
     setRevokedAuthId(null);
     setActiveAuth(res.authorization);
     setAuthNotice(`Order confirmed (${res.authorization.authorizationId.slice(0, 14)}…). Ready to place within 15 min.`);
@@ -359,13 +391,16 @@ export default function CheckoutClient({ id }: { id: string }) {
     if (!stub || !validBoundAuth || authorizing) return;
     if (typeof revokeOrderConfirmation !== "function") return;
     setError("");
+    const attempt = ++authAttempt.current;
     try {
       await revokeOrderConfirmation(stub.id, validBoundAuth.authorizationId);
+      if (!authMounted.current || authAttempt.current !== attempt || Date.now() >= expiresAt) return;
       setRevokedAuthId(validBoundAuth.authorizationId);
       setActiveAuth(null);
       orderFlow.resetAttempt?.();
       setAuthNotice("Order confirmation revoked. No order will be placed until you confirm again.");
     } catch {
+      if (!authMounted.current || authAttempt.current !== attempt || Date.now() >= expiresAt) return;
       setError("We couldn't revoke that confirmation right now. Try again in a moment.");
     }
   }
@@ -648,6 +683,7 @@ export default function CheckoutClient({ id }: { id: string }) {
                 <TearLink
                   type="button"
                   onClick={() => {
+                    authAttempt.current++;
                     const refreshed = nowMs();
                     flow("quote_refresh", { context: "checkout" });
                     setQuoteAt(refreshed);
