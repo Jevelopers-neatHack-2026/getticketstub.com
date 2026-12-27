@@ -263,9 +263,9 @@ export function addOrderStored(order: Omit<Order, "id" | "mode" | "createdAt">):
   const mode = runtimeMode();
   const lines = order.lines.map((l) => {
     const v = variantFor(l.material, l.size, l.finish);
-    // The screens already hold back an unavailable choice in demo mode; live mode is blocked here too, whatever called us.
+    // Enforce the same availability decision for every caller and runtime mode.
     const gate = orderGate(v, mode);
-    if (mode === "live" && !gate.ok) throw new OrderBlocked(gate.message);
+    if (!gate.ok) throw new OrderBlocked(gate.message);
     return { ...l, variantStatus: v?.status };
   });
   const full: Order = { currency: "USD", ...order, lines, capabilityVersion: CAPABILITY_VERSION, id: `sbx_${Math.random().toString(36).slice(2, 10)}`, mode: "sandbox", createdAt: new Date().toISOString() };

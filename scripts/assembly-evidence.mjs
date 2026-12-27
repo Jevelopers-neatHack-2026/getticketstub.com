@@ -162,8 +162,30 @@ function loadMap(root, tree) {
   const bytes = requireTracked(root, tree, "integration/repository-map.json");
   const map = JSON.parse(bytes.toString("utf8"));
   if (!Array.isArray(map.repositories)) throw new Error("repository map has no repositories array");
-  const rootRepo = map.repositories.find((repo) => repo.id === map.integration_root || repo.name === map.integration_root);
-  if (!rootRepo || !Array.isArray(rootRepo.planned_package_dependencies)) throw new Error("repository map has no integration root with planned_package_dependencies");
+  const validIdentity = (value) => typeof value === "string" && value.length > 0 && value.trim() === value;
+  if (!validIdentity(map.integration_root)) throw new Error("repository map has an invalid integration root");
+  const ids = new Set();
+  const names = new Set();
+  for (const repo of map.repositories) {
+    if (!repo || typeof repo !== "object" || Array.isArray(repo) || !validIdentity(repo.id) || !validIdentity(repo.name)) {
+      throw new Error("repository map has an invalid repository identity");
+    }
+    if (ids.has(repo.id) || names.has(repo.name)) throw new Error("repository map has duplicate repository identities");
+    ids.add(repo.id);
+    names.add(repo.name);
+  }
+  const matches = map.repositories.filter((repo) => repo.id === map.integration_root || repo.name === map.integration_root);
+  if (matches.length !== 1) throw new Error("repository map must have exactly one integration root");
+  const [rootRepo] = matches;
+  const dependencies = rootRepo.planned_package_dependencies;
+  if (!Array.isArray(dependencies) || !dependencies.length) throw new Error("repository map has no integration root with nonempty planned_package_dependencies");
+  const seen = new Set();
+  for (const name of dependencies) {
+    if (!validIdentity(name) || name === rootRepo.name || name === rootRepo.id || seen.has(name)) {
+      throw new Error("repository map has invalid, duplicate or self-referencing planned_package_dependencies");
+    }
+    seen.add(name);
+  }
   return { map, rootRepo, sha256: sha256(bytes) };
 }
 
