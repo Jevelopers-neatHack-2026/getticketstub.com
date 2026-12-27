@@ -195,6 +195,65 @@ test("resolves venue timezone consistently for UTC Z multi-performance shows in 
   }
 });
 
+test("asks again for stale date and performance selectors without falling back to Open Graph", async () => {
+  const location = {
+    "@type": "Place",
+    name: "Civic Theatre",
+    address: { "@type": "PostalAddress", addressLocality: "Chicago", addressRegion: "IL", addressCountry: "US" },
+  };
+  // These UTC times fall on the preceding calendar day in Chicago. Two performances
+  // share the first local date, followed by four more distinct dates.
+  const starts = ["13", "13", "14", "15", "16", "17"].map((day, index) =>
+    `2026-11-${day}T0${index === 1 ? 2 : 1}:30:00Z`,
+  );
+  const performances = starts.map((startDate) => ({ "@type": "TheaterEvent", name: "Performance", startDate }));
+  const parent = {
+    "@context": "https://schema.org",
+    "@type": "TheaterEvent",
+    name: "Hadestown Teen Edition",
+    startDate: starts[0],
+    location,
+  };
+  const schedules = [
+    ["subEvent", { ...parent, subEvent: performances }],
+    ["separate records", performances.map((performance, index) => ({
+      ...performance,
+      name: parent.name,
+      ...(index === 0 ? { location } : {}),
+    }))],
+  ];
+  const baseUrl = "https://www.onthestage.com/show/civic-theatre/hadestown-teen-edition";
+  for (const [label, schedule] of schedules) {
+    const html = `<!DOCTYPE html><html><head><meta property="og:title" content="Fallback Open Graph Title">
+      <script type="application/ld+json">${JSON.stringify(schedule)}</script></head><body></body></html>`;
+    setTransport(async () => new Response(html, { status: 200 }));
+
+    for (const selector of ["date", "performance"]) {
+      const context = `${label}, ${selector}`;
+      const response = await POST(request(`${baseUrl}?${selector}=2026-11-20`));
+      assert.equal(response.status, 422, context);
+      const body = await response.json();
+      assert.match(body.error.message, /multiple performances/i, context);
+      assert.match(body.error.message, /pick the performance/i, context);
+      assert.deepEqual(body.error.message.match(/\d{4}-\d{2}-\d{2}/g), [
+        "2026-11-12", "2026-11-13", "2026-11-14", "2026-11-15",
+      ], context);
+      assert.equal(body.title, undefined, context);
+      assert.equal(body.dateISO, undefined, context);
+      assert.doesNotMatch(JSON.stringify(body), /Fallback Open Graph Title/, context);
+    }
+
+    const response = await POST(request(`${baseUrl}?performance=2026-11-16`));
+    assert.equal(response.status, 200, label);
+    const event = await response.json();
+    assert.equal(event.title, parent.name, label);
+    assert.equal(event.dateISO, "2026-11-16", label);
+    assert.equal(event.venue, "Civic Theatre", label);
+    assert.equal(event.city, "Chicago", label);
+    assert.equal(event.facts.find((fact) => fact.id === "date")?.source, "On The Stage", label);
+  }
+});
+
 test("normalizes trailing-dot On The Stage FQDNs so non-event roots are refused pre-fetch", async () => {
   assert.equal(
     parseOnTheStageUrl("https://www.onthestage.tickets./show/civic-theatre/hadestown-teen-edition")?.kind,
