@@ -134,8 +134,8 @@ function questionFor(f: Fact | undefined, id: string, event: Stub["event"]): Que
 
 /**
  * The questions still open. Required facts (date, venue, title) that are missing or conflicting always ask. Other unsure facts ask too.
- * Optional facts that are missing stay explicitly unknown and are not asked. A question closes the moment a correction is recorded, so
- * every surface that reads this list agrees on what is still open and nothing is asked twice.
+ * Optional facts that are missing stay explicitly unknown and are not asked. Corrections close questions except when the event
+ * still lacks a calendar date; every surface that reads this list agrees on what is open and nothing is asked twice.
  */
 export function openQuestions(stub: Stub): Question[] {
   const ev = stub.event;
@@ -143,9 +143,10 @@ export function openQuestions(stub: Stub): Question[] {
   for (const id of REQUIRED_FACTS) {
     const matches = ev.facts.filter(f => f.id === id);
     const have = id === "date" ? ev.dateISO : ev.venue;
-    if (!matches.length && !have) out.push(questionFor(undefined, id, ev));
+    const needsDate = id === "date" && (!ev.dateISO || !isIsoDate(ev.dateISO));
+    if (!matches.length && (!have || needsDate)) out.push(questionFor(undefined, id, ev));
     for (const f of matches) {
-      if (!activeCorrection(stub, factKey(f)) && (isMissingValue(f) || isUnsure(f))) out.push(questionFor(f, id, ev));
+      if (needsDate || (!activeCorrection(stub, factKey(f)) && (isMissingValue(f) || isUnsure(f)))) out.push(questionFor(f, id, ev));
     }
   }
   if (!ev.title.trim()) out.push(questionFor(undefined, "title", ev));
