@@ -25,7 +25,7 @@ registerHooks({
 });
 const make = await import("../src/customer/start/make.ts");
 
-function panel(initialSummary) {
+function panel(initialSummary, findExisting = () => undefined) {
   const state = [], calls = [], attempts = new Map();
   let cursor = 0, tree;
   const hooks = {
@@ -38,7 +38,7 @@ function panel(initialSummary) {
   const source = readFileSync(new URL("../src/customer/start/BatchIntake.tsx", import.meta.url), "utf8");
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const exports = {};
-  const mockMake = { ...make, existingStubForUrl: () => undefined, keepStubResult: (event) => ({ id: `stub-${event.title}`, created: true, stored: true }) };
+  const mockMake = { ...make, existingStubForUrl: findExisting, keepStubResult: (event) => ({ id: `stub-${event.title}`, created: true, stored: true }) };
   const modules = {
     "react": hooks, "react/jsx-runtime": { jsx, jsxs: jsx }, "next/navigation": { useRouter: () => ({ push() {} }) },
     "@/customer/desk/Desk": { PaperButton: "button", Stamp: "button", TearLink: "button" },
@@ -100,4 +100,15 @@ test("starting with an uncommitted duplicate runs the retained pending row once"
   assert.deepEqual(p.calls, ["https://example.com/ok"]);
   assert.ok(p.button("Open stub for line 1"));
   assert.ok(p.nodes().some((n) => p.text(n) === "Finished: 1 added, 0 reopened, 0 failed"));
+});
+
+test("synchronous wall reopening announces the uncommitted duplicate and outcome", async () => {
+  const url = "https://example.com/ok";
+  const p = panel(make.parseBatchPaste(`bad input\n${url}`, () => undefined), () => ({ id: "wall-stub", event: { title: "Existing stub" } }));
+  const input = p.nodes().find((n) => n.type === "input" && n.props.value === "bad input");
+  input.props.onChange({ target: { value: url } }); p.render();
+  p.button("Add 1 link").props.onClick(); await p.flush();
+  assert.deepEqual(p.calls, []);
+  assert.ok(p.button("Open stub for line 1"));
+  assert.ok(p.nodes().some((n) => n.props?.["data-announce"] && p.text(n) === "Line 2 removed as a duplicate of line 1. Batch complete: 1 reopened."));
 });

@@ -322,7 +322,7 @@ export function BatchIntake(props: {
     if (created > 0) outcomeParts.push(`${created} added`);
     if (reopened > 0) outcomeParts.push(`${reopened} reopened`);
     if (failed > 0) outcomeParts.push(`${failed} failed`);
-    setAnnounceText(outcomeParts.length ? `Batch complete: ${outcomeParts.join(", ")}.` : "Batch complete.");
+    setAnnounceText(`${duplicateNotice}${outcomeParts.length ? `Batch complete: ${outcomeParts.join(", ")}.` : "Batch complete."}`);
   };
 
   const startBatch = () => {
