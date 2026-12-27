@@ -1,6 +1,6 @@
 import type { EventData } from "../types";
 import { analyzeJsonLdEvents } from "./jsonLd";
-import { cleanStr, extractMetaTag, extractTitleTag, mapSchemaOrgEvent, type Json } from "./adapters/schemaOrg";
+import { cleanStr, mapSchemaOrgEvent, type Json } from "./adapters/schemaOrg";
 import { resolveEventTimeZone } from "./adapters/timezones";
 
 const PARTIFUL_HOSTS = new Set(["partiful.com", "www.partiful.com"]);
@@ -72,7 +72,7 @@ export type PartifulExtractResult =
   | { kind: "private_manual"; message: string }
   | undefined;
 
-const PRIVATE_PARTIFUL_RE = /\b(?:private event|invite[- ]only|rsvp to see|request to join|guest approval required|partiful invite is private)\b/i;
+const PRIVATE_PARTIFUL_RE = /\b(?:private event|invite[- ]only|request to join|guest approval required|partiful invite is private)\b/i;
 
 /**
  * Extract a public Partiful event with UTC-to-local date conversion and street-address privacy redaction.
@@ -80,6 +80,14 @@ const PRIVATE_PARTIFUL_RE = /\b(?:private event|invite[- ]only|rsvp to see|reque
  * live private variants are documented as unverified in docs/support-matrix.md.
  */
 export function partifulEvent(html: string, link: PartifulEventLink): PartifulExtractResult {
+  const visible = html
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<(head|script|style|template|noscript)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, " ")
+    .replace(/<[^>]+>/g, " ");
+  if (PRIVATE_PARTIFUL_RE.test(visible)) {
+    return { kind: "private_manual", message: PARTIFUL_PRIVATE_MESSAGE };
+  }
+
   const analysis = analyzeJsonLdEvents(html, link.url);
   if (analysis.kind === "multi_event") {
     return { kind: "not_event", message: PARTIFUL_NOT_EVENT_MESSAGE };
@@ -103,13 +111,6 @@ export function partifulEvent(html: string, link: PartifulEventLink): PartifulEx
       event: mapped,
       dateConfidence: dateFact?.confidence ?? 0.9,
     };
-  }
-
-  const title = extractMetaTag(html, "og:title") ?? extractTitleTag(html) ?? "";
-  const desc = extractMetaTag(html, "og:description") ?? extractMetaTag(html, "description") ?? "";
-  const visible = html.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<[^>]+>/g, " ");
-  if (PRIVATE_PARTIFUL_RE.test(`${title} ${desc} ${visible.slice(0, 2000)}`)) {
-    return { kind: "private_manual", message: PARTIFUL_PRIVATE_MESSAGE };
   }
 
   return undefined;
