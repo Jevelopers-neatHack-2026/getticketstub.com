@@ -54,6 +54,11 @@ test("legacy missing and malformed projections ask once per existing row or once
       assert.deepEqual(blockers(s).map(questionKey), [expected]);
       const repaired = applyCorrection(s, { factId: expected, value: "2026-05-20" });
       assert.deepEqual(blockers(repaired), []);
+      const restored = undoCorrection(JSON.parse(JSON.stringify(repaired)), expected);
+      assert.equal(restored.event.dateISO, projection);
+      const restoredKey = withRow ? expected : factKey(repaired.event.facts[0]);
+      assert.deepEqual(dates(restored).map(questionKey), [restoredKey]);
+      assert.deepEqual(blockers(restored).map(questionKey), [restoredKey]);
     }
   }
 });
@@ -79,4 +84,42 @@ test("a valid PALE_HOURS projection keeps its optional alternatives question non
   assert.equal(dates(s).length, 1);
   assert.ok(dates(s)[0].alternatives.length > 1);
   assert.deepEqual(blockers(s), []);
+});
+
+test("undoing a confirmation restores a different event date and old history falls back to the row", () => {
+  const s = makeStub();
+  const row = s.event.facts.find(f => f.id === "date");
+  const key = factKey(row);
+  s.event.dateISO = "2025-12-01";
+  const confirmed = applyCorrection(s, { factId: key, value: row.value });
+  assert.equal(confirmed.event.dateISO, row.value);
+  assert.equal(undoCorrection(confirmed, key).event.dateISO, s.event.dateISO);
+  delete confirmed.corrections.at(-1).previousDateISO;
+  assert.equal(undoCorrection(confirmed, key).event.dateISO, row.value);
+});
+
+test("undoing duplicate date rows out of order keeps the latest answer until both are undone", () => {
+  const s = makeStub();
+  delete s.event.dateISO;
+  const row = s.event.facts.find(f => f.id === "date");
+  s.event.facts = uniqueFacts([row, { ...row }]);
+  const [a, b] = s.event.facts.map(factKey);
+  const first = applyCorrection(s, { factId: a, value: "2026-04-01" });
+  const second = applyCorrection(first, { factId: b, value: "2026-05-01" });
+  const oneLeft = undoCorrection(second, a);
+  assert.equal(oneLeft.event.dateISO, "2026-05-01");
+  const restored = undoCorrection(oneLeft, b);
+  assert.equal(restored.event.dateISO, undefined);
+  assert.deepEqual(blockers(restored).map(questionKey), [a, b]);
+});
+
+test("stale date history cannot prevent undo from restoring a missing date", () => {
+  const s = makeStub();
+  delete s.event.dateISO;
+  const key = factKey(s.event.facts.find(f => f.id === "date"));
+  const repaired = applyCorrection(s, { factId: key, value: "2026-05-01" });
+  repaired.corrections.push({ ...repaired.corrections.at(-1), id: "stale", clientEntityKey: "ce-stale" });
+  const restored = undoCorrection(repaired, key);
+  assert.equal(restored.event.dateISO, undefined);
+  assert.deepEqual(blockers(restored).map(questionKey), [key]);
 });

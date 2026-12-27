@@ -208,6 +208,7 @@ export function applyCorrection(stub: Stub, input: CorrectionInput): Stub {
   const entry: Correction = {
     id: input.id ?? entryId(stub, now),
     factId: base.id,
+    ...(base.id === "date" ? { previousDateISO: stub.event.dateISO ?? null } : {}),
     clientEntityKey: base.clientEntityKey,
     kind: value === base.value && !isMissingValue(base) ? "confirm" : "correct",
     original: { value: base.value, label: base.label, source: base.source, provenance: base.provenance, confidence: base.confidence, kept: base.kept },
@@ -217,6 +218,29 @@ export function applyCorrection(stub: Stub, input: CorrectionInput): Stub {
     ...(input.reason?.trim() ? { reason: input.reason.trim() } : {}),
   };
   return { ...withValue(stub, base, value, label, 1, true), corrections: [...(stub.corrections ?? []), entry] };
+}
+
+/** Date rows share one printed date. If an older answer is undone first, the
+ * next answer inherits its snapshot so a later undo cannot revive it. */
+function dateBeforeAnswer(stub: Stub, active: Correction): string | null {
+  const stack: { answer: Correction; before: string | null }[] = [];
+  for (const c of entries(stub)) {
+    if (c.factId !== "date" || c.unresolvedIdentity) continue;
+    if (resolveFact(stub.event.facts, c.clientEntityKey ?? c.factId)?.id !== "date") continue;
+    if (c.kind !== "undo") {
+      const before = c.previousDateISO === undefined
+        ? (isIsoDate(c.original.value) ? c.original.value : null)
+        : c.previousDateISO;
+      stack.push({ answer: c, before });
+    } else {
+      const i = stack.findIndex(item => item.answer.id === c.undoes);
+      if (i < 0) continue;
+      const [removed] = stack.splice(i, 1);
+      if (stack[i]) stack[i].before = removed.before;
+    }
+  }
+  const latest = stack.at(-1);
+  return latest?.answer === active ? latest.before : stub.event.dateISO ?? null;
 }
 
 /** Undo the entry currently deciding a fact by adding a new entry that restores the value before it. Nothing is rewritten. */
@@ -240,7 +264,13 @@ export function undoCorrection(stub: Stub, factId: string, now = new Date()): St
   // Back to what the research said, unless an earlier correction of yours still stands.
   const still = activeCorrection(restored, factId);
   const first = entries(stub, factId)[0];
-  return withValue(restored, f, back.value, back.label, still ? 1 : (first?.original.confidence ?? back.confidence), still ? true : first?.original.kept);
+  const result = withValue(restored, f, back.value, back.label, still ? 1 : (first?.original.confidence ?? back.confidence), still ? true : first?.original.kept);
+  if (f.id === "date") {
+    const date = dateBeforeAnswer(stub, active);
+    if (date === null) delete result.event.dateISO;
+    else result.event.dateISO = date;
+  }
+  return result;
 }
 
 /** Whether recording this answer would change what is printed on the stub (shown as "This changes the printed stub"). */
