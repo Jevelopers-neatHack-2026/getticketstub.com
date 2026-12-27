@@ -505,6 +505,7 @@ export default function WallClient({ emailSent, pinnedId, liftId }: { emailSent:
             fitKey={activeFilter}
             apiRef={canvasApi}
             onCancelGesture={cancelDrag}
+            notice={moveError ? MOVE_ERROR : null}
             overlay={lift && liftedStub ? <Lamp key={liftedStub.id} stub={liftedStub} lift={lift} onPutBack={putBack} onDelete={remove} /> : null}
           >
             {onCanvas.map((st, i) => (
@@ -554,7 +555,6 @@ export default function WallClient({ emailSent, pinnedId, liftId }: { emailSent:
           </p>
         </section>
       ) : null}
-      {moveError ? <p className={s.hint}>{MOVE_ERROR}</p> : null}
       {mounted && stubs.length > 1 ? <p className={s.hint}>Drag a stub to move it. Scroll to zoom, drag the cork to pan.</p> : null}
     </DeskPage>
   );

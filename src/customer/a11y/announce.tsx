@@ -7,6 +7,7 @@
 //   - call announce(text) / useAnnounce(text) from code.
 // <LiveRegion/> is mounted once, in NavFrame.
 import { useEffect, useRef, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import s from "./a11y.module.css";
 
 interface Line {
@@ -18,6 +19,14 @@ let line: Line = { n: 0, text: "" };
 let clearTimer: ReturnType<typeof setTimeout> | null = null;
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
+let regionTarget: HTMLElement | null = null;
+const targetListeners = new Set<() => void>();
+
+/** Keep the one region inside an element that owns fullscreen, then restore it on exit. */
+export function setLiveRegionTarget(target: HTMLElement | null): void {
+  regionTarget = target;
+  targetListeners.forEach((listener) => listener());
+}
 
 /** Say it once, politely. The same words twice in a row are heard twice; the region empties after a few seconds. */
 export function announce(text: string): void {
@@ -101,14 +110,20 @@ function useWatchMarked(region: React.RefObject<HTMLElement | null>) {
 /** The single live region. Mount it once per app (NavFrame does). */
 export function LiveRegion() {
   const { n, text } = useLine();
+  const target = useSyncExternalStore(
+    (cb) => { targetListeners.add(cb); return () => targetListeners.delete(cb); },
+    () => regionTarget,
+    () => null,
+  );
   const ref = useRef<HTMLDivElement>(null);
   useWatchMarked(ref);
   // A fresh child per announcement makes a repeat of the same words get read again.
-  return (
+  const region = (
     <div ref={ref} className={s.live} role="status" aria-live="polite" aria-atomic="true" data-live-region>
       {text ? <span key={n}>{text}</span> : null}
     </div>
   );
+  return target ? createPortal(region, target) : region;
 }
 
 /** Announce `text` whenever it changes to something new. Empty text says nothing. */

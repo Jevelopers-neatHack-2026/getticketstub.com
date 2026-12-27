@@ -37,7 +37,7 @@ function harness() {
   function nodes(node) { if (Array.isArray(node)) return node.flatMap(nodes); if (!node || typeof node !== 'object') return []; return [node, ...nodes(node.props?.children)]; }
   function button() { return nodes(render()).find(n => n.props?.['data-stub-id'] === 'one'); }
   function area() { return nodes(render()).find(n => n.props?.['data-stub-area'] !== undefined); }
-  function message() { return nodes(render()).map(n => typeof n.props?.children === 'string' ? n.props.children : '').join(' '); }
+  function message() { const canvas = nodes(render()).find(n => n.props?.layoutKey !== undefined); return canvas?.props.notice ?? ''; }
   const style = { values: {}, setProperty(k, v) { this.values[k] = v; } };
   const element = { style, dataset: {}, closest() { return this; }, setPointerCapture() {}, releasePointerCapture() {}, focus() { this.focused = true; }, focused: true };
   function key(key, shiftKey = false) { button().props.onKeyDown({ key, shiftKey, preventDefault() {} }); render(); }
@@ -71,4 +71,66 @@ test('unmount flushes a pending keyboard telemetry timer once', () => {
   const h = harness(); h.key('ArrowRight'); h.unmount(); h.flush();
   assert.equal(h.events.filter(e => e.name === 'wall_reorder').length, 1);
   assert.equal(h.events.filter(e => e.name === 'wall_reorder')[0].storage, 'ok');
+});
+
+function canvasHarness(native) {
+  let index = 0, dirty = false, tree, effects = [], target = null;
+  const cells = [], listeners = new Map();
+  const root = { style: {}, setAttribute() {}, removeAttribute() {} };
+  const stage = { querySelector: () => null, requestFullscreen: () => { document.fullscreenElement = stage; return Promise.resolve(); } };
+  const document = { fullscreenEnabled: native, fullscreenElement: null, documentElement: root, addEventListener: (n, f) => listeners.set(n, f), removeEventListener: n => listeners.delete(n), exitFullscreen: () => { document.fullscreenElement = null; listeners.get('fullscreenchange')?.(); return Promise.resolve(); } };
+  const cam = { scale: () => 1, panning: { current: false }, touched: { current: false }, measure() {}, fitNow() {}, fit() {}, zoomBy() {} };
+  const react = {
+    useState(initial) { const i = index++; if (!(i in cells)) cells[i] = initial; return [cells[i], v => { cells[i] = v; dirty = true; }]; },
+    useRef(initial) { const i = index++; return cells[i] ??= { current: initial }; },
+    useCallback(fn) { index++; return fn; },
+    useEffect(fn, deps) { const i = index++; const prev = cells[i]; if (!prev || !deps || deps.some((v, j) => v !== prev.deps?.[j])) effects.push(() => { prev?.cleanup?.(); cells[i] = { deps, cleanup: fn() }; }); },
+  };
+  const jsx = (type, props) => ({ type, props });
+  const modules = { react, 'react/jsx-runtime': { jsx, jsxs: jsx }, '@/customer/studio/feedback': { play() {}, useMuted: () => [false, () => {}] }, '@/customer/desk/icons': {}, '@/customer/a11y/announce': { setLiveRegionTarget: value => { target = value; } }, './chrome': { chrome: {} }, './useBoardCamera': { useBoardCamera: () => cam } };
+  const exported = {};
+  const source = ts.transpileModule(readFileSync(new URL('../src/app/wall/Canvas.tsx', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
+  vm.runInNewContext(source, { exports: exported, require: name => name.endsWith('.css') ? { default: {} } : modules[name], document, window: { setTimeout: () => 1, addEventListener() {}, removeEventListener() {} }, requestAnimationFrame: () => 1, cancelAnimationFrame() {}, clearTimeout() {} });
+  function render(notice) { do { index = 0; dirty = false; effects = []; tree = exported.Canvas({ label: 'wall', layoutKey: '', notice, children: 'stub' }); tree.props.ref.current = stage; const pending = effects; effects = []; pending.forEach(fn => fn()); } while (dirty); return tree; }
+  function nodes(node) { if (Array.isArray(node)) return node.flatMap(nodes); if (!node || typeof node !== 'object') return []; return [node, ...nodes(node.props?.children)]; }
+  return { render, stage, target: () => target, async enter() { const t = render(); t.props.onKeyDown({ key: 'F', target: { closest: () => null }, preventDefault() {} }); await Promise.resolve(); render(); }, exit() { const t = render(); nodes(t).find(n => n.props?.['aria-label'] === 'Exit fullscreen').props.onClick(); render(); }, unmount() { cells.forEach(c => c?.cleanup?.()); }, nodes };
+}
+
+for (const native of [true, false]) {
+  test(`fullscreen ${native ? 'native' : 'fallback'} keeps the notice and live region in the stage through retry`, async () => {
+    const h = canvasHarness(native);
+    await h.enter();
+    assert.equal(h.target(), h.stage);
+    const failed = h.render('Could not save. Try again.');
+    assert.equal(failed.props['data-fs'], native ? 'native' : 'css');
+    const notice = h.nodes(failed).find(n => n.props?.children === 'Could not save. Try again.');
+    assert.ok(notice);
+    const world = h.nodes(failed).find(n => n.props?.['data-cam-world'] !== undefined);
+    assert.ok(!h.nodes(world).includes(notice));
+    assert.ok(!h.nodes(h.render(null)).some(n => n.props?.children === 'Could not save. Try again.'));
+    h.exit();
+    assert.equal(h.target(), null);
+    await h.enter();
+    h.unmount();
+    assert.equal(h.target(), null);
+  });
+}
+
+test('the single live region follows the fullscreen target and returns after exit', () => {
+  const react = { useEffect() {}, useRef: value => ({ current: value }), useSyncExternalStore: (_subscribe, snapshot) => snapshot() };
+  const jsx = (type, props) => ({ type, props });
+  const modules = { react, 'react/jsx-runtime': { jsx, jsxs: jsx }, 'react-dom': { createPortal: (child, target) => ({ child, target }) } };
+  const exported = {};
+  const source = ts.transpileModule(readFileSync(new URL('../src/customer/a11y/announce.tsx', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
+  vm.runInNewContext(source, { exports: exported, require: name => name.endsWith('.css') ? { default: {} } : modules[name], setTimeout: () => 1, clearTimeout() {} });
+  const stage = {};
+  assert.equal(exported.LiveRegion().props['data-live-region'], true);
+  exported.setLiveRegionTarget(stage);
+  exported.announce('Could not save. Try again.');
+  const portal = exported.LiveRegion();
+  assert.equal(portal.target, stage);
+  assert.equal(portal.child.props.role, 'status');
+  assert.equal(portal.child.props.children.props.children, 'Could not save. Try again.');
+  exported.setLiveRegionTarget(null);
+  assert.equal(exported.LiveRegion().props.role, 'status');
 });

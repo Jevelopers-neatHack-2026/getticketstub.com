@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { play, useMuted } from "@/customer/studio/feedback";
 import { SoundIcon } from "@/customer/desk/icons";
+import { setLiveRegionTarget } from "@/customer/a11y/announce";
 import { chrome as c } from "./chrome";
 import { useBoardCamera } from "./useBoardCamera";
 import s from "./canvas.module.css";
@@ -33,6 +34,8 @@ interface Props {
   apiRef?: RefObject<CanvasApi | null>;
   /** Rendered inside the stage, over the board (the lamp). */
   overlay?: ReactNode;
+  /** A message above the board, independent of the lamp overlay. */
+  notice?: ReactNode;
   children: ReactNode;
 }
 
@@ -59,7 +62,7 @@ const Expand = ({ out }: { out: boolean }) => (
   </svg>
 );
 
-export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCancelGesture, onFullscreen, apiRef, overlay, children }: Props) {
+export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCancelGesture, onFullscreen, apiRef, overlay, notice, children }: Props) {
   const stageRef = useRef<HTMLDivElement>(null);
   const areaRef = useRef<HTMLDivElement>(null);
   const [fs, setFs] = useState<Fs>("off");
@@ -171,6 +174,11 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
       window.removeEventListener("keydown", onKey);
     };
   }, [fs, exit]);
+  useEffect(() => {
+    if (fs === "off" || !stageRef.current) return;
+    setLiveRegionTarget(stageRef.current);
+    return () => setLiveRegionTarget(null);
+  }, [fs]);
   useEffect(
     () => () => {
       if (fsRef.current === "native" && document.fullscreenElement) void document.exitFullscreen().catch(() => {});
@@ -237,6 +245,7 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
           <Expand out={fs !== "off"} />
         </button>
       </div>
+      {notice ? <div className={s.notice} data-cam-ui>{notice}</div> : null}
       {overlay}
     </div>
   );
