@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { registerHooks } from "node:module";
 import { existsSync, readFileSync } from "node:fs";
@@ -9,6 +10,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import * as jsxRuntime from "react/jsx-runtime";
 
 // Render the real component with a small hook driver so requests can be resolved in a controlled order.
+Object.defineProperty(globalThis, "crypto", { value: { subtle: { digest: async (_algorithm, bytes) => createHash("sha256").update(bytes).digest() } }, configurable: true });
 const driver = { values: [], effects: [], cursor: 0, pending: [], controls: {}, api: null };
 globalThis.historyTestDriver = driver;
 const stub = (code) => ({ url: `data:text/javascript,${encodeURIComponent(code)}`, shortCircuit: true });
@@ -42,16 +44,18 @@ globalThis.historyJsx = { ...jsxRuntime, jsx: wrap(jsxRuntime.jsx), jsxs: wrap(j
 function wrap(fn) { return (type, props, key) => { if (type === "select") driver.controls.select = props.onChange; if (type?.name === "PaperButton") driver.controls.refresh = props.onClick; if (type?.name === "FeedbackNote") driver.controls.retry = props.onRetry; return fn(type, props, key); }; }
 const { ProjectHistory } = await import("../src/app/account/ProjectHistory.tsx");
 const schema = "ticketstub.event/1";
-const ref = "0123456789abcdef";
+const refOf = (id) => createHash("sha256").update(`${schema}:${id}`).digest("hex").slice(0, 16);
+const ref = refOf("first");
+const secondRef = refOf("second");
 const row = { schema, type: "art_ready", at: 1700000000000, requestId: "req_12345678", actor: "account", mode: "live", projectRef: ref, fields: { durationMs: 20 } };
-const reply = (events = [row], kind = "stub") => ({ schema, project: { kind, ref }, events });
+const reply = (events = [row], kind = "stub", projectRef = ref) => ({ schema, project: { kind, ref: projectRef }, events });
 function deferred() { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; }
 function setup(projectEvents, initialProject = "stub:first") {
   Object.assign(driver, { values: [], effects: [], cursor: 0, pending: [], controls: {}, api: { sync: async () => ({ stubs: [{ id: "first", event: { title: "First" } }, { id: "second", event: { title: "Second" } }] }), projectEvents } });
   const render = () => { driver.cursor = 0; const html = renderToStaticMarkup(ProjectHistory({ orders: null, initialProject })); for (const effect of driver.pending.splice(0)) effect(); return html; };
   return { render, cleanup: () => driver.effects.forEach((e) => e?.cleanup?.()) };
 }
-const flush = async () => { await Promise.resolve(); await Promise.resolve(); };
+const flush = async () => { await new Promise((resolve) => setImmediate(resolve)); };
 
 test("malformed envelopes and rows show retryable unavailable without payload details", async () => {
   const bad = [null, {}, { ...reply(), events: {} }, { ...reply(), project: { kind: "event", ref } }, { ...reply(), project: { kind: "stub", ref: "private-payload" } }, ...[null, {}, { ...row, fields: null }, { ...row, fields: [] }, { ...row, fields: { secret: { value: "private-payload" } } }, { ...row, at: NaN }, { ...row, at: 0 }, { ...row, at: 1.5 }, { ...row, at: 8.64e15 + 1 }, { ...row, schema: "wrong" }, { ...row, type: "" }, { ...row, requestId: "bad" }, { ...row, fields: { count: Infinity } }, { ...row, mode: "private-payload" }, { ...row, actor: "private-payload" }, { ...row, projectRef: "bad" }].map((r) => reply([r]))];
@@ -75,7 +79,7 @@ test("retry recovers from malformed response", async () => {
 test("a delayed response cannot overwrite the selected project's history", async () => {
   const first = deferred(); const second = deferred(); const m = setup((selector) => selector === "stub:first" ? first.promise : second.promise);
   m.render(); await flush(); m.render(); driver.controls.select({ target: { value: "stub:second" } }); assert.match(m.render(), /data-history-state="loading"/);
-  second.resolve(reply([{ ...row, type: "order_placed" }])); await flush(); assert.match(m.render(), /Order placed/);
+  second.resolve(reply([{ ...row, projectRef: secondRef, type: "order_placed", fields: {} }], "stub", secondRef)); await flush(); assert.match(m.render(), /Order placed/);
   first.resolve(reply([{ ...row, type: "art_ready" }])); await flush(); const html = m.render(); assert.match(html, /Order placed/); assert.doesNotMatch(html, /Art ready/); m.cleanup();
 });
 
@@ -84,4 +88,29 @@ test("organizer event replies accept their own kind and reject stub replies", as
   let count = 0; const m = setup(async () => count++ ? reply([], "event") : reply([], "stub"), "event:first");
   m.render(); await flush(); assert.match(m.render(), /data-history-state="unavailable"/);
   driver.controls.refresh(); m.render(); await flush(); assert.match(m.render(), /No recorded activity/); m.cleanup();
+});
+
+
+async function assertUnavailable(values) {
+  for (const value of values) {
+    const m = setup(async () => value); m.render(); await flush(); const html = m.render();
+    assert.match(html, /data-history-state="unavailable"/);
+    assert.doesNotMatch(html, /private-payload|Art ready|20 ms/);
+    m.cleanup();
+  }
+}
+
+test("wrong or missing project references reject the entire reply", async () => {
+  await assertUnavailable([
+    reply([{ ...row, projectRef: secondRef }], "stub", secondRef),
+    reply([row, { ...row, projectRef: undefined }]),
+  ]);
+});
+
+test("unknown types and unsafe event fields reject the entire reply", async () => {
+  await assertUnavailable([
+    reply([row, { ...row, fields: { note: "private-payload" } }]),
+    reply([row, { ...row, fields: { provider: "private-payload" } }]),
+    reply([row, { ...row, type: "unknown_event", fields: {} }]),
+  ]);
 });

@@ -9,7 +9,7 @@ import type { Order } from "@/customer/pages/commerce";
 import { PaperLink } from "@/customer/pages/ui";
 import { loadWall } from "@/customer/studio/store";
 import s from "./account.module.css";
-import { isProjectEventsReply } from "./project-history-reply";
+import { isProjectEventsReply, projectReference } from "./project-history-reply";
 
 interface ProjectOption {
   selector: string;
@@ -157,11 +157,12 @@ export function ProjectHistory({ orders, initialProject }: { orders: Order[] | n
     const key = `${activeSelector}#${refreshTick}`;
     api
       .projectEvents(activeSelector)
-      .then((reply) => {
+      .then(async (reply) => {
+        const project = await projectReference(activeSelector);
         if (!live) return;
         setResult({
           key,
-          value: isProjectEventsReply(reply, activeSelector)
+          value: project && isProjectEventsReply(reply, project)
             ? { status: "ready", reply }
             : { status: "error", code: "unavailable" },
         });
