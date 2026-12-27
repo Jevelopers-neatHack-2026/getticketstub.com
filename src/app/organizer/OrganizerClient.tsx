@@ -226,14 +226,18 @@ export default function OrganizerClient() {
     }
   }
 
+  function takePendingDraft() {
+    const previous = pending.current;
+    pending.current = null;
+    return previous && localStorage.getItem(DRAFT_KEY) === previous.raw ? previous : null;
+  }
+
   // Only revise this tab's outstanding request. A return in another tab may already
   // have consumed or replaced it. Edits never extend the original expiry.
   useLayoutEffect(() => {
-    const previous = pending.current;
-    if (!previous) return;
-    pending.current = null;
     try {
-      if (localStorage.getItem(DRAFT_KEY) !== previous.raw) return;
+      const previous = takePendingDraft();
+      if (!previous) return;
       if (Date.now() - previous.at >= DRAFT_MAX_AGE) {
         localStorage.removeItem(DRAFT_KEY);
         return;
@@ -249,8 +253,7 @@ export default function OrganizerClient() {
   useEffect(() => {
     const d = takeDraft();
     // the step the wizard settles on, reported once (Strict Mode's second run finds no draft and is ignored)
-    reportOpeningStep(opened, !!d);
-    if (!d) return;
+    if (!d) return reportOpeningStep(opened, 0);
     /* eslint-disable react-hooks/set-state-in-effect */
     setDesign(d.design);
     setList(d.list);
@@ -258,12 +261,15 @@ export default function OrganizerClient() {
     setMap(d.map);
     const restoredMap = d.bulkMap ?? (d.list ? { ...autoMatchBulkColumns(d.list.headers), ...d.map } : null);
     setBulkMap(restoredMap);
-    setParticipants(d.participants ?? (d.list && restoredMap ? extractRosterParticipants(d.list.rows, restoredMap) : []));
+    const restored = d.participants ?? (d.list && restoredMap ? extractRosterParticipants(d.list.rows, restoredMap) : []);
+    const destination = restored.some((row) => row.included) ? 3 : 2;
+    reportOpeningStep(opened, destination);
+    setParticipants(restored);
     setMaterial(d.material);
     setFinish(d.finish);
     setSizePick(d.sizePick);
     setPublish(d.publish);
-    setStep(d.participants?.every((row) => !row.included) ? 2 : 3);
+    setStep(destination);
     setAutoPublish(d.autoPublish === true);
     /* eslint-enable react-hooks/set-state-in-effect */
   }, []);
@@ -346,6 +352,12 @@ export default function OrganizerClient() {
     const { map: auto, bulkMap: autoBulk, participants: imported } = initialRosterMapping(parsed.headers, parsed.rows);
     flow("organizer_mapping", { result: "auto", has_seat: auto.seat >= 0, has_extra: auto.extra >= 0 });
     setFileError("");
+    // A replacement list needs its own sign-in request before it can be saved.
+    try {
+      if (takePendingDraft()) localStorage.removeItem(DRAFT_KEY);
+    } catch (e) {
+      storageFailure("prefs", "write", e);
+    }
     setList(parsed);
     setFileName(name);
     setMap(auto);

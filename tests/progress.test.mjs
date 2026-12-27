@@ -278,7 +278,6 @@ test("organizer sign-in restores edits and only auto-publishes an unchanged rost
     "@/customer/account/orders": "goToCheckout placeOrder resendOrder",
     "@/customer/account/signin": "openSignIn",
     "@/customer/pages/share": "absoluteUrl copyLink",
-    "@/customer/flows/events": "errorCode flow storageFailure",
     "@/customer/pages/ui": "PageShell CopyField OnDesk PaperLink TearAnchor ui",
     "@/customer/pages/useMounted": "useMounted",
     "./LockSwitch": "LockSwitch Padlock",
@@ -288,12 +287,18 @@ test("organizer sign-in restores edits and only auto-publishes an unchanged rost
     resolve(spec, context, next) {
       if (spec === "@/customer/account/api") return stub("export const api = {};");
       if (spec === "@/customer/account/useAccount") return stub("export const session = {status:'out'}; export const useAccount = () => session;");
+      if (spec === "@/customer/flows/events") return stub(`
+        export const steps = [];
+        export const flow = (event, data) => { if (event === "organizer_step") steps.push(data); };
+        export const errorCode = () => null, storageFailure = () => null;
+      `);
       if (screens[spec]) return stub(screens[spec].split(" ").map(name => `export const ${name} = () => null;`).join("\n"));
       return next(spec, context);
     },
   });
   t.after(() => hooks.deregister());
   const { default: Organizer } = await import("@/app/organizer/OrganizerClient");
+  const { steps } = await import("@/customer/flows/events");
   const { session } = await import("@/customer/account/useAccount");
   const { api } = await import("@/customer/account/api");
   const sent = [];
@@ -310,6 +315,7 @@ test("organizer sign-in restores edits and only auto-publishes an unchanged rost
 
   let page;
   async function open(status) {
+    steps.length = 0;
     session.status = status;
     page = mount(Organizer);
     await page.render();
@@ -327,11 +333,15 @@ test("organizer sign-in restores edits and only auto-publishes an unchanged rost
   }
   const click = (label, index = 0) => settle(() => controls(p => p.children === label && p.onClick)[index].onClick());
   const step = label => settle(() => controls(p => p.onClick && Array.isArray(p.children) && p.children.some(c => c?.props?.children === label))[0].onClick());
-  async function requestLink() {
+  async function upload(csv) {
+    const file = { name: "guests.csv", text: async () => csv };
+    await settle(() => controls(p => p.type === "file")[0].onChange({ currentTarget: { files: [file] } }));
+  }
+  async function requestLink(sample = false) {
     await open("out");
     await click("Add your guest list");
-    const file = { name: "guests.csv", text: async () => "name,seat\nAlex,A1\nSam,B2" };
-    await settle(() => controls(p => p.type === "file")[0].onChange({ currentTarget: { files: [file] } }));
+    if (sample) await click("Use a sample list");
+    else await upload("name,seat\nAlex,A1\nSam,B2");
     await step("Publish");
     await settle(() => controls(p => p.label === "How to publish")[0].onChange("claim"));
     await click("Sign in to publish");
@@ -363,6 +373,7 @@ test("organizer sign-in restores edits and only auto-publishes an unchanged rost
   await click("Exclude");
   await page.unmount();
   await open("in");
+  assert.deepEqual(steps, [{ step: "check", via: "restore" }]);
   await click("Include");
   await step("Publish");
   assert.equal(sent.length, 2);
@@ -377,6 +388,30 @@ test("organizer sign-in restores edits and only auto-publishes an unchanged rost
   session.status = "in";
   await page.render();
   assert.equal(sent.length, 2);
+  await page.unmount();
+
+  // Dismissing sign-in for the sample does not opt the next file into persistence.
+  await requestLink(true);
+  await step("Guest list");
+  await upload("name,seat");
+  assert.equal(store.size, 1);
+  await upload("name,seat,address\nGuest,C1,Example");
+  assert.equal(store.size, 0);
+  await step("Check");
+  await click("Exclude");
+  await page.unmount();
+  await open("out");
+  assert.deepEqual(steps, [{ step: "design", via: "open" }]);
+  await page.unmount();
+
+  // Another tab may have replaced the draft while the file was being read.
+  await requestLink();
+  await step("Guest list");
+  const [key] = store.keys();
+  store.set(key, "another tab");
+  await click("Use a sample list");
+  assert.equal(store.get(key), "another tab");
+  store.clear();
   await page.unmount();
 
   // A larger draft may no longer fit. Never fall back to the authorized snapshot.
