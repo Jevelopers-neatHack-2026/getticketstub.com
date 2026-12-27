@@ -123,11 +123,13 @@ async function postJson<T>(api: Api, path: string, body: unknown, fallbackError:
     reportCall(api, started, { status: res.status, result: "failure", parse: res.ok });
     throw Object.assign(new Error(fallbackError), { code: "unavailable" });
   }
-  if (!res.ok || (data && typeof data === "object" && "error" in data)) {
+  const hasError = record(data) && "error" in data;
+  const structuredError = record(data) && hasError && record(data.error) && typeof data.error.code === "string" && !!data.error.code && typeof data.error.message === "string";
+  if (!res.ok || (hasError && (!valid || structuredError))) {
     reportCall(api, started, { status: res.status, result: "failure", code: serverCode(data) });
     throw apiError(data, fallbackError);
   }
-  if (valid && !valid(data)) {
+  if (valid && (hasError || !valid(data))) {
     reportCall(api, started, { status: res.status, result: "failure", parse: true });
     throw Object.assign(new Error(fallbackError), { code: "unavailable" });
   }
@@ -138,14 +140,32 @@ async function postJson<T>(api: Api, path: string, body: unknown, fallbackError:
 
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
 
-/** Validate the fields required to display and normalize a research event. */
+const optional = (value: unknown, check: (value: unknown) => boolean): boolean => value === undefined || check(value);
+const string = (value: unknown): boolean => typeof value === "string";
+const boolean = (value: unknown): boolean => typeof value === "boolean";
+const strings = (value: unknown): boolean => Array.isArray(value) && value.every(string);
+const optionalStrings = (value: Record<string, unknown>, keys: string[]): boolean => keys.every(key => optional(value[key], string));
+
+/** Validate every field retained by pickEvent or used for enrichment. */
 function isEvent(value: unknown): value is EventData {
   if (!record(value) || !["concert", "game", "show", "generic"].includes(value.type as string) || typeof value.title !== "string" || !value.title.trim() || !Array.isArray(value.facts)) return false;
-  return value.facts.every((fact: unknown) => record(fact) &&
+  if (!optionalStrings(value, ["subtitle", "venue", "city", "dateISO", "seat", "sourceUrl"])) return false;
+  if (!value.facts.every((fact: unknown) => record(fact) &&
     typeof fact.id === "string" && !!fact.id.trim() && typeof fact.label === "string" &&
     typeof fact.value === "string" && typeof fact.source === "string" &&
     typeof fact.confidence === "number" && Number.isFinite(fact.confidence) && fact.confidence >= 0 && fact.confidence <= 1 &&
-    ["live", "sandbox", "simulated", "estimated", "pending", "customer"].includes(fact.provenance as string));
+    ["live", "sandbox", "simulated", "estimated", "pending", "customer"].includes(fact.provenance as string) &&
+    optionalStrings(fact, ["clientEntityKey", "sourceUrl", "retrievedAt"]) && optional(fact.alternatives, strings) && optional(fact.kept, boolean))) return false;
+  if (!optional(value.setlist, v => Array.isArray(v) && v.every(item => record(item) && string(item.title) && optional(item.starred, boolean)))) return false;
+  if (!optional(value.cast, v => Array.isArray(v) && v.every(item => record(item) && string(item.name) && optional(item.starred, boolean)))) return false;
+  if (!optional(value.programme, strings)) return false;
+  if (!optional(value.score, v => record(v) && string(v.home) && string(v.away) &&
+    typeof v.homeScore === "number" && Number.isFinite(v.homeScore) && typeof v.awayScore === "number" && Number.isFinite(v.awayScore) &&
+    Array.isArray(v.moments) && v.moments.every(item => record(item) && string(item.minute) && string(item.text) && optional(item.starred, boolean)))) return false;
+  if (!optional(value.assets, v => Array.isArray(v) && v.every(item => record(item) && string(item.id) && string(item.label) &&
+    ["allowed", "blocked", "unknown"].includes(item.status as string) && optionalStrings(item, ["sourceUrl", "reason"])))) return false;
+  return optional(value.ticketmaster, v => record(v) && optional(v.retrievedAt, string) &&
+    optional(v.image, image => record(image) && optional(image.url, string)));
 }
 
 function isSearch(value: unknown): value is { results: EventData[] } {

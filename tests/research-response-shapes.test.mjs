@@ -107,3 +107,43 @@ test("network, invalid JSON, and HTTP failures each record one accurate call", a
   assert.equal(calls[0][1].error_code, "provider");
   assert.ok(!JSON.stringify(calls).includes("SECRET_RESPONSE"));
 });
+
+
+test("all retained optional fields are checked before accepting a mixed search", async () => {
+  const invalid = [
+    ...["subtitle", "venue", "city", "dateISO", "seat", "sourceUrl"].map(key => ({ [key]: 20260101 })),
+    { setlist: [{ title: "Song", starred: "yes" }] }, { setlist: {} },
+    { cast: [{ name: 2 }] }, { programme: [1] },
+    { score: { home: "A", away: "B", homeScore: 1, awayScore: 2, moments: [{ minute: "1", text: "Goal", starred: 1 }] } },
+    { score: { home: "A", away: "B", homeScore: "1", awayScore: 2, moments: [] } },
+    { assets: [{ id: "image", label: "Image", status: "allowed", reason: 1 }] },
+    { assets: [{ id: "image", label: "Image", status: "invalid" }] },
+    ...[{ clientEntityKey: 1 }, { sourceUrl: 1 }, { retrievedAt: 1 }, { kept: "yes" }, { alternatives: [1] }].map(extra => ({ facts: [{ ...fact, ...extra }] })),
+    { ticketmaster: "wrong" }, { ticketmaster: { retrievedAt: 1 } },
+    { ticketmaster: { image: null } }, { ticketmaster: { image: { url: 1 } } },
+  ];
+  for (const extra of invalid) {
+    respond({ results: [event, { ...event, ...extra }] });
+    await assert.rejects(searchEvents("Example"), e => e.code === "unavailable" && e.message === "Search is unavailable right now. Try again in a moment.");
+    outcome("failure", "parse");
+  }
+  respond({ results: [{ ...event, dateISO: "2026-01-01", setlist: [{ title: "Song", starred: true }], cast: [{ name: "Actor" }], programme: ["Act 1"], score: { home: "A", away: "B", homeScore: 1, awayScore: 2, moments: [{ minute: "1", text: "Goal" }] }, assets: [{ id: "i", label: "Image", status: "unknown" }], facts: [{ ...fact, alternatives: ["Other"], kept: false, sourceUrl: "https://example.com", retrievedAt: "today", clientEntityKey: "ce_123" }] }] });
+  const [result] = await searchEvents("Example");
+  assert.equal(result.dateISO, "2026-01-01");
+  assert.equal(result.score.moments[0].text, "Goal");
+  assert.deepEqual(result.facts[0].alternatives, ["Other"]);
+  outcome("success");
+});
+
+test("malformed successful error envelopes fail safely while structured errors remain supported", async () => {
+  for (const [, run] of operations) {
+    for (const error of ["SECRET_RESPONSE", null, {}, { code: 1, message: "SECRET_RESPONSE" }, { code: "provider_unavailable", message: null }]) {
+      respond({ error });
+      await assert.rejects(run(), e => e.code === "unavailable" && !e.message.includes("SECRET_RESPONSE"));
+      outcome("failure", "parse");
+    }
+    respond({ error: { code: "provider_unavailable", message: "SECRET_RESPONSE" } });
+    await assert.rejects(run(), e => e.code === "provider_unavailable" && !e.message.includes("SECRET_RESPONSE"));
+    outcome("failure", "provider");
+  }
+});
