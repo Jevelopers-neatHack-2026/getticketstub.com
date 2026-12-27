@@ -106,12 +106,12 @@ const tidy = (s: string) => s.trim().replace(/^["'“”‘’]+|["'“”‘’
 
 const VERB = String.raw`(?:fix|set|change|correct|update|switch|make|remix|regenerate|redo|show|see|flip|view|turn|keep|include|add|print|unkeep|drop|remove|hide|use|try|go|frame\s+it|simulate|force)\b`;
 const LEAD = String.raw`(?:(?:hi|hey|hello|ok(?:ay)?|so|well|actually|oh|u+m+|uh+|sorry|also|and|then|but|please|pls|kindly|(?:can|could|would|will) you(?: please)?|i'd like you to|i want you to|i (?:want|need|would like) to|i'd like to|let's|lets)\b[\s,.:;!-]*)*`;
-const SEPARATOR = String.raw`(?:[,;.!?]\s*|\s+(?:and|then|also)\s+)`;
+const SEPARATOR = String.raw`(?:[,:;.!?]\s*|\s+(?:and|then|also)\s+)`;
 const COMMAND = String.raw`${LEAD}(?:${VERB}|the\s+(?:title|subtitle|venue|date)\s+(?:is|was|should\s+be)\b)`;
 const nextCommand = new RegExp(String.raw`${SEPARATOR}(?=${COMMAND})`, "i");
 const quotedSuffix = new RegExp(String.raw`^\s*${nextCommand.source}`, "i");
 
-const fieldIntro = (field: string) => String.raw`\b${field}\b[^.?!]*?\b(?:to\s+be|should\s+be|to|is|was|be|as)\b\s+`;
+const fieldIntro = (field: string) => String.raw`\b${field}\b[^.?!]*?\b(?:to|is|was|be|as)\b\s+`;
 function valueAfter(raw: string, field: string): string | undefined {
   const m = new RegExp(`${fieldIntro(field)}(.+)$`, "i").exec(raw);
   return m ? tidy(m[1]) : undefined;
@@ -119,50 +119,84 @@ function valueAfter(raw: string, field: string): string | undefined {
 
 type QuotedField = "title" | "subtitle" | "venue" | "note";
 
-/** Hide quoted field values from the command rules, keeping their exact contents separately. */
-function quotedValues(raw: string, pendingDate?: StateSummary, includeNote = false): { commands: string; values: Partial<Record<QuotedField, string>>; ambiguous?: QuotedField } {
-  const values: Partial<Record<QuotedField, string>> = {};
+/** Leave a marker at each opening quote and preserve offsets for pending dates. */
+function maskQuotes(raw: string) {
+  const spans = new Map<number, { value: string; closing: string; end: number }>();
   const chars = raw.split("");
-  const assigned = new Set<QuotedField>();
-  const boundaries: { field: QuotedField; closing: string; end: number }[] = [];
-  const start = new RegExp(`${fieldIntro(includeNote ? "(title|subtitle|venue|note)" : "(title|subtitle|venue)")}(["'“‘]?)`, "gi");
+  const start = /["“”‘]|(?<![\p{L}\p{N}])['’]|['’](?![\p{L}\p{N}])/gu;
   let match: RegExpExecArray | null;
   while ((match = start.exec(raw))) {
-    const field = match[1].toLowerCase() as QuotedField;
-    if (assigned.has(field)) return { commands: "", values, ambiguous: field };
-    assigned.add(field);
-    const opening = match[2];
-    if (!opening) continue;
+    const opening = match[0];
     const closing = opening === "“" ? "”" : opening === "‘" ? "’" : opening;
+    const single = closing === "'" || closing === "’";
+    // A trailing apostrophe can compete with an earlier single quote.
+    if (single && !spans.size && /[\p{L}\p{N}]/u.test(raw[match.index - 1] ?? "") && opening !== "‘") continue;
     const begin = start.lastIndex;
     let end = begin;
     while (end < raw.length) {
-      if (raw[end] === closing && !((closing === "'" || closing === "’") && /[\p{L}\p{N}]/u.test(raw[end - 1] ?? "") && /[\p{L}\p{N}]/u.test(raw[end + 1] ?? ""))) break;
+      if (raw[end] === closing && !(single && /[\p{L}\p{N}]/u.test(raw[end - 1] ?? "") && /[\p{L}\p{N}]/u.test(raw[end + 1] ?? ""))) break;
       end++;
     }
-    const suffix = raw.slice(end + 1);
-    if (end === raw.length) return { commands: "", values, ambiguous: field };
-    boundaries.push({ field, closing, end });
-    // A pending date can also be a separate bare answer after the quoted edit.
-    if (!/^\s*[.!?]*\s*$/.test(suffix) && !quotedSuffix.test(suffix)) {
-      const date = pendingDate && locateFirst(suffix, stateYear(pendingDate), stubMonth(pendingDate));
-      if (!date || !/^\s*(?:[,;]\s*(?:(?:and|then|also)\s+)?|(?:and|then|also)\s+)(?:the\s+)?$/i.test(suffix.slice(0, date.span.start))) {
-        return { commands: "", values, ambiguous: field };
-      }
-    }
-    values[field] = raw.slice(begin, end);
-    for (let i = begin - 1; i <= end; i++) chars[i] = " ";
+    spans.set(match.index, { value: raw.slice(begin, end), closing, end });
+    chars[match.index] = '"';
+    chars.fill(" ", begin, end + 1);
     start.lastIndex = end + 1;
   }
-  const commands = chars.join("");
-  // Check from the nearest boundary back, after masking all complete assignments.
-  for (const { field, closing, end } of boundaries.reverse()) {
-    const suffix = commands.slice(end + 1);
-    const single = closing === "'" || closing === "’";
-    const remaining = single ? suffix.replace(/(?<=[\p{L}\p{N}])['’](?=[\p{L}\p{N}])/gu, "") : suffix.replace(/"[^"]*"|“[^“”]*”/g, "");
-    if (single ? remaining.includes(closing) : /["“”]/.test(remaining)) return { commands: "", values, ambiguous: field };
+  return { masked: chars.join(""), spans };
+}
+
+function quotedValues(raw: string, state: StateSummary, pendingDate = false, includeNote = false) {
+  const values: Partial<Record<QuotedField, string>> = {};
+  const { masked, spans } = maskQuotes(raw);
+  const assigned = new Set<QuotedField>();
+  const boundaries = new Map<string, { field: QuotedField; index: number }>();
+  const fields = includeNote ? "(title|subtitle|venue|note)" : "(title|subtitle|venue)";
+  // Match assignments or any leftover quote. A replacement consumes the old marker too.
+  const intro = String.raw`\b${fields}\b[^.?!":]*?(?::\s*|\b(?:from\s+"\s+to|to\s+be|should\s+be|to|is|was|be|as)\b\s+)`;
+  const start = new RegExp(`${intro}("?)|"`, "gi");
+  let commands = masked.replaceAll('"', " ");
+  // Only the prefix before an uncertain boundary can answer a pending date.
+  const unclear = (index: number, ambiguous: QuotedField | "unknown") => ({ commands: commands.slice(0, index), values, ambiguous });
+  let match: RegExpExecArray | null;
+  while ((match = start.exec(masked))) {
+    if (!match[1]) {
+      const span = spans.get(match.index)!;
+      // Only restore a date literal when the date parser accounts for the entire span.
+      const prefix = masked.slice(0, match.index);
+      if ((pendingDate && !prefix.trim()) || /\bdate\s+(?:to|is|was|should\s+be)\s+$/i.test(prefix)) {
+        const date = locateDate(span.value, stateYear(state), stubMonth(state));
+        if (span.end < raw.length && date && !span.value.slice(0, date.span.start).trim() && !span.value.slice(date.span.end).trim()) {
+          commands = commands.slice(0, match.index + 1) + span.value + commands.slice(span.end);
+          continue;
+        }
+      }
+      const previous = boundaries.get(span.closing);
+      if (previous) return unclear(previous.index, previous.field);
+      const named = [...prefix.matchAll(new RegExp(String.raw`\b${fields}\b`, "gi"))].at(-1);
+      return unclear(match.index, named ? named[1].toLowerCase() as QuotedField : "unknown");
+    }
+    const field = match[1].toLowerCase() as QuotedField;
+    if (assigned.has(field)) return unclear(match.index, field);
+    assigned.add(field);
+    if (!match[2]) {
+      if (match[0].includes('"')) return unclear(match.index, field);
+      continue;
+    }
+    const { value, closing, end } = spans.get(start.lastIndex - 1)!;
+    if (end === raw.length) return unclear(match.index, field);
+    boundaries.set(closing, { field, index: match.index });
+    const suffix = masked.slice(end + 1);
+    // A pending date can also be a separate bare answer after the quoted edit.
+    if (!/^\s*[.!?]*\s*$/.test(suffix) && !quotedSuffix.test(suffix)) {
+      const date = pendingDate && locateFirst(suffix, stateYear(state), stubMonth(state));
+      if (!date || !/^\s*(?:[,:;]\s*(?:(?:and|then|also)\s+)?|(?:and|then|also)\s+)(?:the\s+)?$/i.test(suffix.slice(0, date.span.start))) {
+        return unclear(match.index, field);
+      }
+    }
+    values[field] = value;
+    start.lastIndex = end + 1;
   }
-  return { commands, values };
+  return { commands, values, ambiguous: undefined };
 }
 
 const EDITION_WORDS: Record<string, Edition> = { letterpress: "letterpress", risograph: "risograph", riso: "risograph", minimal: "minimal", classic: "classic", researched: "researched" };
@@ -177,10 +211,11 @@ function sentence(actions: Action[], state: StateSummary): string {
 }
 
 function fromMessage(message: string, state: StateSummary): AgentPlan {
-  return planCommands(quotedValues(message.trim()), state);
+  return planCommands(quotedValues(message.trim(), state), state);
 }
 
 function planCommands(quoted: ReturnType<typeof quotedValues>, state: StateSummary, includeNote = false): AgentPlan {
+  if (quoted.ambiguous === "unknown") return { reply: "I could not place the quoted text.", actions: [ask("Which field should I change?")] };
   if (quoted.ambiguous) return { reply: `I could not tell where the ${quoted.ambiguous} ends.`, actions: [ask(`What should the ${quoted.ambiguous} be?`, undefined, quoted.ambiguous)] };
   for (const field of (includeNote ? ["title", "subtitle", "venue", "note"] as const : ["title", "subtitle", "venue"] as const)) {
     const value = quoted.values[field];
@@ -348,10 +383,10 @@ export function resolvePending(message: string, pending: PendingQuestion, state:
   const isOption = !!pending.options?.some((o) => o.toLowerCase() === raw.toLowerCase());
   const again = (why: string): AgentPlan => ({ reply: why, actions: [ask(pending.question, pending.options, pending.field)] });
   if (!isOption && (pending.field === "title" || pending.field === "subtitle" || pending.field === "venue" || pending.field === "note") && /^["'“‘]/.test(raw)) {
-    return planCommands(quotedValues(`set ${pending.field} to ${raw}`, undefined, pending.field === "note"), state, pending.field === "note");
+    return planCommands(quotedValues(`set ${pending.field} to ${raw}`, state, false, pending.field === "note"), state, pending.field === "note");
   }
   if (!isOption && raw.endsWith("?")) return undefined;
-  const dateInput = pending.field === "date" && !isOption ? quotedValues(raw, state) : undefined;
+  const dateInput = pending.field === "date" && !isOption ? quotedValues(raw, state, true) : undefined;
   const answer = isOption ? pending.options!.find((o) => o.toLowerCase() === raw.toLowerCase())! : tidy(dateInput?.commands ?? raw);
   const found = pending.field === "date" ? locateDate(answer, stateYear(state), stubMonth(state)) : null;
   // Even an ambiguous date ("the 12th or 13th") is an answer, not a change of topic.

@@ -213,3 +213,50 @@ test("only the final request per fact counts toward the action limit", () => {
     assert.deepEqual(run(`${verb} Opener and ${kept ? "keep" : "hide"} support and show the back`), [{ type: "show_back" }]);
   }
 });
+
+test("colon assignments and replacements isolate both old and new quoted text", () => {
+  for (const field of ["title", "subtitle", "venue"]) {
+    const type = field === "venue" ? "set_fact" : "set_text";
+    assert.deepEqual(plan(`set ${field}: "Digital Foil!"`).actions, [{ type, field, value: "Digital Foil!" }]);
+    assert.deepEqual(plan(`change the ${field} from “Neon” to "Encore"`).actions, [{ type, field, value: "Encore" }]);
+  }
+});
+
+test("unassigned quoted commands require clarification", () => {
+  for (const message of ['set title = "Digital Foil!"', 'change title from "Neon"', '“remix the art”', "set venue called 'Digital'"]) {
+    assert.deepEqual(plan(message).actions.map((a) => a.type), ["ask_user"], message);
+  }
+});
+
+test("Be starts an unquoted value after to", () => {
+  assert.deepEqual(plan("set title to Be My Guest").actions, [{ type: "set_text", field: "title", value: "Be My Guest" }]);
+});
+
+test("a colon separates commands only after a clear value boundary", () => {
+  assert.deepEqual(plan("set title to Encore: remix the art").actions.map(({ type, field }) => [type, field]), [["ask_user", "title"]]);
+  assert.deepEqual(plan('set title to "Encore": remix the art').actions, [
+    { type: "set_text", field: "title", value: "Encore" }, { type: "remix_art" },
+  ]);
+});
+
+test("a pending date survives an unfinished or ambiguous quoted edit", () => {
+  const pending = { field: "date", question: "Which date?" };
+  for (const tail of ['set title to "Encore', 'set title: “2024-10-13 and remix', 'set title to "Neon" Summer']) {
+    const message = `2024-10-12 and ${tail}`;
+    assert.deepEqual(planDemo({ state, pending, message }).actions.map(({ type, field, value }) => [type, field, value]), [
+      ["set_fact", "date", "2024-10-12"], ["ask_user", "title", undefined],
+    ], message);
+  }
+});
+
+test("only a complete quoted date can answer a date request", () => {
+  const pending = { field: "date", question: "Which date?" };
+  const expected = [{ type: "set_fact", field: "date", value: "2024-10-12" }];
+  assert.deepEqual(plan('set date to "2024-10-12"').actions, expected);
+  assert.deepEqual(planDemo({ state, pending, message: '“October 12”' }).actions, expected);
+  assert.deepEqual(plan('set date to "2024-10-12 and remix"').actions.map((a) => a.type), ["ask_user"]);
+});
+
+test("a trailing possessive quote can still close a longer single-quoted title", () => {
+  assert.deepEqual(plan("set title to 'Artists' and Remix Night'").actions.map((a) => a.type), ["ask_user"]);
+});
