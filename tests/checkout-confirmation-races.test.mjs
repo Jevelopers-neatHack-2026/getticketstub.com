@@ -17,7 +17,7 @@ const deferred = () => { let resolve, reject; const promise = new Promise((a, b)
 const descendants = (n) => Array.isArray(n) ? n.flatMap(descendants) : !n || typeof n !== "object" ? [] : [n, ...descendants(n.props?.children)];
 const text = (n) => typeof n === "string" || typeof n === "number" ? String(n) : Array.isArray(n) ? n.map(text).join("") : n?.props ? text(n.props.children) : "";
 
-async function setup() {
+async function setup({ serverAuthorization = false } = {}) {
   let index = 0, dirty = false, now = Date.parse("2026-10-25T00:00:00Z"), interval, unmounted = false, writesAfterUnmount = 0;
   const cells = [], effects = [], requests = [], revocations = [], orders = [];
   const react = {
@@ -29,6 +29,12 @@ async function setup() {
   const stub = newStub(structuredClone(PALE_HOURS), "race-stub"); stub.material = "print"; stub.finish = "matte";
   const size = commerce.defaultSize(stub);
   const approval = { status: "active", approval: { id: "approval", purpose: "print.compose", binding: { versionId: stub.currentVersionId, composition: { edition: types.currentVersion(stub).edition, material: "print", finish: "matte", size } } } };
+  const q = commerce.quote(stub.material, stub.finish, size);
+  const serverBound = { authorizationId: "server-auth", actionId: "server-action", orderRef: "server-order", token: "fixture",
+    issuedAt: new Date(now).toISOString(), expiresAt: new Date(now + 3600000).toISOString(), stubId: stub.id,
+    versionId: stub.currentVersionId, material: stub.material, finish: stub.finish, size, quantity: 1,
+    quoteId: q.quoteId, amountMinor: q.totalMinor, currency: q.currency, capabilityVersion: q.capabilityVersion,
+    destination: commerce.buildOrderDestination(stub.id, stub.material, stub.finish, size), designGrantId: approval.approval.id, provider: "sandbox" };
   const primitives = new Proxy({}, { get: (_, name) => name === "ui" ? {} : name });
   const jsx = (type, props) => ({ type, props });
   const flow = { placed: null, progress: {}, retry() {}, resetAttempt() {}, place: (...args) => orders.push(args), authorize: (args) => { const d = deferred(); requests.push({ ...d, args }); return d.promise; } };
@@ -42,7 +48,7 @@ async function setup() {
     "@/customer/cart/cartStore": { addToCartAndFly() {} }, "@/customer/pages/useMounted": { useMounted: () => true, nowMs: () => now },
     "@/customer/flows/events": { flow() {}, major: (n) => n / 100, variantId: (...v) => v.join("_") },
     "@/customer/account/Receipt": { ...primitives, useReceiptEmail: () => ({ email: "owner@example.test", signedIn: true, savingOff: false, problem: "" }), askToSignIn() {} },
-    "@/customer/account/useOrderFlow": { useOrderFlow: () => flow, fetchOrderStanding: async () => ({ approvals: [approval], authorizations: [] }), toBoundAuthorization: () => null,
+    "@/customer/account/useOrderFlow": { useOrderFlow: () => flow, fetchOrderStanding: async () => ({ approvals: [approval], authorizations: serverAuthorization ? [{ status: "active", authorization: { id: serverBound.authorizationId }, bound: serverBound }] : [] }), toBoundAuthorization: (view) => view.bound,
       revokeOrderConfirmation: (...args) => { const d = deferred(); revocations.push({ ...d, args }); return d.promise; } },
   };
   const exported = {};
@@ -128,4 +134,24 @@ test("revoke failure on the current quote reports the failure and keeps confirma
   const e = await setup(); const pending = e.confirm(); e.complete(e.requests[0], "first"); await pending;
   const revoke = e.button("Revoke confirmation").props.onClick(); e.revocations[0].reject(new Error("offline")); await revoke;
   assert.match(text(active(e)), /first/); assert.match(pageText(e), /couldn't revoke/); assert.equal(e.orders.length, 0);
+});
+
+
+test("successful stale revocation removes a server-loaded confirmation after returning to its quote", async () => {
+  const e = await setup({ serverAuthorization: true });
+  assert.match(text(active(e)), /server-auth/);
+  const revoke = e.button("Revoke confirmation").props.onClick();
+  e.change("digital"); e.revocations[0].resolve(); await revoke; e.change("print");
+  assert.equal(active(e), undefined);
+  assert.doesNotMatch(pageText(e), /Order confirmation revoked/);
+});
+
+test("duplicate revocations for the same confirmation are coalesced", async () => {
+  const e = await setup(); const pending = e.confirm(); e.complete(e.requests[0], "first"); await pending;
+  const click = e.button("Revoke confirmation").props.onClick;
+  const first = click(); const second = click();
+  assert.equal(e.revocations.length, 1);
+  e.revocations[0].resolve(); await Promise.all([first, second]);
+  assert.equal(active(e), undefined); assert.match(pageText(e), /Order confirmation revoked/);
+  assert.doesNotMatch(pageText(e), /couldn't revoke/);
 });

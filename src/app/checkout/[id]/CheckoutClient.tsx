@@ -88,6 +88,8 @@ export default function CheckoutClient({ id }: { id: string }) {
   } | null>(null);
   const [activeAuth, setActiveAuth] = useState<BoundOrderAuthorization | null>(null);
   const [revokedAuthId, setRevokedAuthId] = useState<string | null>(null);
+  const [revokedAuthIds, setRevokedAuthIds] = useState<Set<string>>(() => new Set());
+  const pendingRevocations = useRef(new Set<string>());
   const deskRef = useRef<HTMLDivElement>(null);
   const guestPlacement = useRef<(() => void) | null>(null);
   const standingPromise = useRef<Promise<{ approvals: ApprovalInfo[] | null; authorizations: ServerOrderAuthView[] | null }> | null>(null);
@@ -212,7 +214,7 @@ export default function CheckoutClient({ id }: { id: string }) {
   const hydratedServerAuth = useMemo(() => {
     if (!stub || !destination || !matchingApproval || !serverAuths || typeof toBoundAuthorization !== "function") return null;
     for (const view of serverAuths) {
-      if (revokedAuthId && view.authorization.id === revokedAuthId) continue;
+      if (revokedAuthIds.has(view.authorization.id)) continue;
       const candidate = toBoundAuthorization(view);
       if (!candidate) continue;
       const bound = { ...candidate, stubId: stub.id };
@@ -238,12 +240,12 @@ export default function CheckoutClient({ id }: { id: string }) {
       }
     }
     return null;
-  }, [stub, destination, matchingApproval, serverAuths, revokedAuthId, material, finish, size, q, now]);
+  }, [stub, destination, matchingApproval, serverAuths, revokedAuthIds, material, finish, size, q, now]);
 
   const validBoundAuth = useMemo(() => {
-    const candidate = activeAuth ?? hydratedServerAuth;
+    const candidate = activeAuth && !revokedAuthIds.has(activeAuth.authorizationId) ? activeAuth : hydratedServerAuth;
     if (!canAuthorizeSandbox || !stub || !destination || !candidate || expired) return null;
-    if (revokedAuthId === candidate.authorizationId) return null;
+    if (revokedAuthIds.has(candidate.authorizationId)) return null;
     const ok = boundAuthorizationMatches(candidate, {
       stubId: stub.id,
       versionId: stub.currentVersionId,
@@ -261,7 +263,7 @@ export default function CheckoutClient({ id }: { id: string }) {
       nowMs: now,
     });
     return ok ? candidate : null;
-  }, [canAuthorizeSandbox, stub, destination, activeAuth, hydratedServerAuth, expired, revokedAuthId, material, finish, size, q, matchingApproval, now]);
+  }, [canAuthorizeSandbox, stub, destination, activeAuth, hydratedServerAuth, expired, revokedAuthIds, material, finish, size, q, matchingApproval, now]);
 
   const handoff = useMemo(
     () =>
@@ -390,18 +392,25 @@ export default function CheckoutClient({ id }: { id: string }) {
   async function revokeAuth() {
     if (!stub || !validBoundAuth || authorizing) return;
     if (typeof revokeOrderConfirmation !== "function") return;
+    const authorizationId = validBoundAuth.authorizationId;
+    if (pendingRevocations.current.has(authorizationId)) return;
+    pendingRevocations.current.add(authorizationId);
     setError("");
     const attempt = ++authAttempt.current;
     try {
-      await revokeOrderConfirmation(stub.id, validBoundAuth.authorizationId);
-      if (!authMounted.current || authAttempt.current !== attempt || Date.now() >= expiresAt) return;
-      setRevokedAuthId(validBoundAuth.authorizationId);
+      await revokeOrderConfirmation(stub.id, authorizationId);
+      if (!authMounted.current) return;
+      setRevokedAuthIds((ids) => new Set(ids).add(authorizationId));
+      if (authAttempt.current !== attempt || Date.now() >= expiresAt) return;
+      setRevokedAuthId(authorizationId);
       setActiveAuth(null);
       orderFlow.resetAttempt?.();
       setAuthNotice("Order confirmation revoked. No order will be placed until you confirm again.");
     } catch {
       if (!authMounted.current || authAttempt.current !== attempt || Date.now() >= expiresAt) return;
       setError("We couldn't revoke that confirmation right now. Try again in a moment.");
+    } finally {
+      pendingRevocations.current.delete(authorizationId);
     }
   }
 
