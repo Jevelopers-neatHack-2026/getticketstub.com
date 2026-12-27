@@ -74,7 +74,7 @@ test('unmount flushes a pending keyboard telemetry timer once', () => {
   assert.equal(h.events.filter(e => e.name === 'wall_reorder')[0].storage, 'ok');
 });
 
-function canvasHarness(native) {
+function canvasHarness(native, board) {
   let index = 0, dirty = false, tree, effects = [], target = null;
   const cells = [], listeners = new Map();
   const root = { style: {}, setAttribute() {}, removeAttribute() {} };
@@ -88,11 +88,40 @@ function canvasHarness(native) {
     useEffect(fn, deps) { const i = index++; const prev = cells[i]; if (!prev || !deps || deps.some((v, j) => v !== prev.deps?.[j])) effects.push(() => { prev?.cleanup?.(); cells[i] = { deps, cleanup: fn() }; }); },
   };
   const jsx = (type, props) => ({ type, props });
+  react.useLayoutEffect = react.useEffect;
   const modules = { react, 'react/jsx-runtime': { jsx, jsxs: jsx }, '@/customer/studio/feedback': { play() {}, useMuted: () => [false, () => {}] }, '@/customer/desk/icons': {}, '@/customer/a11y/announce': { setLiveRegionTarget: value => { target = value; } }, './chrome': { chrome: {} }, './useBoardCamera': { useBoardCamera: () => cam } };
   const exported = {};
   const source = ts.transpileModule(readFileSync(new URL('../src/app/wall/Canvas.tsx', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
-  vm.runInNewContext(source, { exports: exported, require: name => name.endsWith('.css') ? { default: {} } : modules[name], document, window: { setTimeout: () => 1, addEventListener() {}, removeEventListener() {} }, requestAnimationFrame: () => 1, cancelAnimationFrame() {}, clearTimeout() {} });
-  function render(notice) { do { index = 0; dirty = false; effects = []; tree = exported.Canvas({ label: 'wall', layoutKey: '', notice, children: 'stub' }); tree.props.ref.current = stage; const pending = effects; effects = []; pending.forEach(fn => fn()); } while (dirty); return tree; }
+  class Observer {
+    constructor(callback) { this.callback = callback; }
+    observe(el) { el.changed = this.callback; }
+    disconnect() {}
+  }
+  vm.runInNewContext(source, { ResizeObserver: Observer, MutationObserver: Observer, exports: exported, require: name => name.endsWith('.css') ? { default: {} } : modules[name], document, window: { setTimeout: () => 1, addEventListener() {}, removeEventListener() {} }, requestAnimationFrame: () => 1, cancelAnimationFrame() {}, clearTimeout() {} });
+  let messageRef;
+  function render(notice) {
+    do {
+      index = 0;
+      dirty = false;
+      effects = [];
+      tree = exported.Canvas({ label: 'wall', layoutKey: '', notice, children: 'stub' });
+      tree.props.ref.current = stage;
+      if (board) {
+        if (messageRef) messageRef.current = null;
+        for (const { props } of nodes(tree)) {
+          if (props?.['data-lost'] !== undefined) props.ref.current = board.area;
+          if (notice && props?.children === notice && props.ref) {
+            messageRef = props.ref;
+            messageRef.current = board.message;
+          }
+        }
+      }
+      const pending = effects;
+      effects = [];
+      pending.forEach(fn => fn());
+    } while (dirty);
+    return tree;
+  }
   function nodes(node) { if (Array.isArray(node)) return node.flatMap(nodes); if (!node || typeof node !== 'object') return []; return [node, ...nodes(node.props?.children)]; }
   return { render, stage, target: () => target, async enter() { const t = render(); t.props.onKeyDown({ key: 'F', target: { closest: () => null }, preventDefault() {} }); await Promise.resolve(); render(); }, exit() { const t = render(); nodes(t).find(n => n.props?.['aria-label'] === 'Exit fullscreen').props.onClick(); render(); }, unmount() { cells.forEach(c => c?.cleanup?.()); }, nodes };
 }
@@ -158,4 +187,36 @@ test('lost board keeps the notice above the back button and its focus ring', () 
   assert.equal(declarations('.back:focus-visible')['outline-offset'], '3px');
   assert.equal(declarations('.area[data-lost="true"] ~ .notice').bottom,
     'calc(max(26px, env(safe-area-inset-bottom)) + 54px)');
+});
+
+test('a failed move and subsequent Tab keep the focused stub clear of the notice at 20% zoom', () => {
+  const height = 440;
+  let center = height - 40;
+  const stub = { getBoundingClientRect: () => ({ left: 37, right: 83, top: center - 9.6, bottom: center + 9.6 }) };
+  const area = {
+    getBoundingClientRect: () => ({ top: 0, bottom: height }),
+    querySelector: selector => selector === '[data-stub-id]:focus' ? stub : null,
+    addEventListener(name, handler) { this[name] = handler; },
+    removeEventListener(name) { delete this[name]; },
+  };
+  const message = { style: {}, offsetTop: height - 18 - 42, offsetHeight: 42 };
+  const h = canvasHarness(false, { area, message });
+  h.stage.querySelector = () => ({ getBoundingClientRect: () => ({ bottom: 68 }) });
+  const checkClear = () => {
+    const top = message.offsetTop + parseFloat(message.style.translate?.split(' ')[1] ?? '0');
+    const rect = stub.getBoundingClientRect();
+    assert.ok(top >= 78 && top + message.offsetHeight <= height - 18);
+    assert.ok(top + message.offsetHeight <= rect.top - 1.2 || top >= rect.bottom + 1.2);
+  };
+  h.render();
+  h.render('Could not save. Try again.');
+  checkClear();
+  center = 98;
+  area.focusin();
+  checkClear();
+  center = height - 40;
+  area.changed();
+  checkClear();
+  h.render();
+  assert.equal(area.focusin, undefined);
 });

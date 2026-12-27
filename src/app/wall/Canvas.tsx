@@ -2,7 +2,7 @@
 // The corkboard as an endless canvas, shared by /wall and /u/[token]: cork that tiles in every direction under a
 // camera (wheel, pinch, drag), a paper control cluster (zoom, fit, fullscreen) and a way back when the stubs are out of sight.
 // The stage is the element that goes fullscreen, so `overlay` (the lamp) renders inside it and stays visible.
-import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { play, useMuted } from "@/customer/studio/feedback";
 import { SoundIcon } from "@/customer/desk/icons";
 import { setLiveRegionTarget } from "@/customer/a11y/announce";
@@ -65,6 +65,7 @@ const Expand = ({ out }: { out: boolean }) => (
 export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCancelGesture, onFullscreen, apiRef, overlay, notice, children }: Props) {
   const stageRef = useRef<HTMLDivElement>(null);
   const areaRef = useRef<HTMLDivElement>(null);
+  const noticeRef = useRef<HTMLDivElement>(null);
   const [fs, setFs] = useState<Fs>("off");
   const [muted, setMuted] = useMuted();
   const fsRef = useRef<Fs>("off");
@@ -75,6 +76,43 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
     notifyRef.current = onFullscreen;
   });
   const cam = useBoardCamera({ areaRef, grabStubs: panOverStubs, onCancelGesture: () => cancelRef.current?.() });
+
+  useLayoutEffect(() => {
+    const area = areaRef.current;
+    const message = noticeRef.current;
+    const toolbar = stageRef.current?.querySelector<HTMLElement>('[role="toolbar"]');
+    if (!area || !message || !toolbar) return;
+
+    const placeNotice = () => {
+      const stub = area.querySelector<HTMLElement>("[data-stub-id]:focus");
+      if (!stub) {
+        message.style.translate = "";
+        return;
+      }
+      // Compare the free space on either side of the transformed button. offsetTop
+      // keeps the original CSS position even when the notice has already moved.
+      const rect = stub.getBoundingClientRect();
+      const top = toolbar.getBoundingClientRect().bottom + 10;
+      const base = area.getBoundingClientRect().top + message.offsetTop;
+      const above = rect.top - top;
+      const below = base + message.offsetHeight - rect.bottom;
+      message.style.translate = above > below && top < base ? `0 ${top - base}px` : "";
+    };
+
+    placeNotice();
+    area.addEventListener("focusin", placeNotice);
+    // The camera pans and zooms by writing transforms outside React.
+    const moves = new MutationObserver(placeNotice);
+    moves.observe(area, { subtree: true, attributes: true, attributeFilter: ["style", "data-lost"] });
+    const sizes = new ResizeObserver(placeNotice);
+    sizes.observe(area);
+    sizes.observe(message);
+    return () => {
+      area.removeEventListener("focusin", placeNotice);
+      moves.disconnect();
+      sizes.disconnect();
+    };
+  }, [notice]);
 
   useEffect(() => {
     if (!apiRef) return;
@@ -245,7 +283,7 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
           <Expand out={fs !== "off"} />
         </button>
       </div>
-      {notice ? <div className={s.notice} data-cam-ui>{notice}</div> : null}
+      {notice ? <div ref={noticeRef} className={s.notice} data-cam-ui>{notice}</div> : null}
       {overlay}
     </div>
   );
