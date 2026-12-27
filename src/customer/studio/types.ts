@@ -252,6 +252,8 @@ export interface Stub {
   setId?: string; // matching set / claim set
   /** Immutable history of fact corrections, oldest first. */
   corrections?: Correction[];
+  /** Date entries in event edit order after a merge. Omitted when the audit trail itself is authoritative. */
+  dateCorrectionIds?: string[];
   /** Epoch ms of the last change. Set on every upsert; the newer one wins when a device and an account merge. */
   updatedAt?: number;
 }

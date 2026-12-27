@@ -138,3 +138,49 @@ test("stale date history cannot prevent undo from restoring a missing date", () 
   assert.equal(restored.event.dateISO, undefined);
   assert.deepEqual(blockers(restored).map(questionKey), [key]);
 });
+
+const { mergePeerStub } = await import("../src/customer/studio/wall-merge.ts");
+const { keepCrossTabSelection } = await import("../src/customer/studio/versions/versions.ts");
+
+function offlineDates() {
+  const s = makeStub();
+  delete s.event.dateISO;
+  s.event.facts = uniqueFacts(["Spring", "Summer"].map(value => ({
+    id: "date", value, label: "Date", source: "page", confidence: 1, provenance: "live",
+  })));
+  const keys = s.event.facts.map(factKey);
+  const winner = applyCorrection(s, { factId: keys[0], value: "2026-04-01", now: new Date(100) });
+  const peer = applyCorrection(s, { factId: keys[1], value: "2026-05-01", now: new Date(200) });
+  return { s, keys, winner: { ...winner, updatedAt: 300 }, peer: { ...peer, updatedAt: 200 } };
+}
+
+test("undo after peer sync restores the winning event's missing date and both blockers", () => {
+  const { keys, winner, peer } = offlineDates();
+  const merged = JSON.parse(JSON.stringify(mergePeerStub(peer, winner)));
+  assert.equal(merged.event.dateISO, "2026-04-01");
+  assert.deepEqual(merged.corrections, JSON.parse(JSON.stringify([...winner.corrections, ...peer.corrections])));
+  const restored = undoCorrection(merged, keys[0]);
+  assert.equal(restored.event.dateISO, undefined);
+  assert.deepEqual(blockers(restored).map(questionKey), keys);
+  assert.equal(undoCorrection(restored, keys[1]), restored);
+});
+
+test("a peer undo of the same answer stays audit-only through another merge and local edits", () => {
+  const { keys, winner, peer } = offlineDates();
+  const withdrawn = undoCorrection(winner, keys[0], new Date(150));
+  const merged = mergePeerStub(mergePeerStub(winner, withdrawn), peer);
+  const edited = applyCorrection(merged, { factId: keys[1], value: "2026-06-01", now: new Date(400) });
+  const back = undoCorrection(edited, keys[1]);
+  assert.equal(back.event.dateISO, "2026-04-01");
+  assert.equal(undoCorrection(back, keys[0]).event.dateISO, undefined);
+});
+
+test("cross-tab history keeps peer dates for audit without making them local answers", () => {
+  const { s, winner, peer, keys } = offlineDates();
+  const conflict = { stubId: s.id, remoteStub: peer };
+  const merged = keepCrossTabSelection(winner, conflict);
+  assert.equal(undoCorrection(merged, keys[0]).event.dateISO, undefined);
+  const untouched = keepCrossTabSelection(s, conflict);
+  assert.deepEqual(untouched.corrections, peer.corrections);
+  assert.equal(undoCorrection(untouched, keys[1]), untouched);
+});

@@ -5,7 +5,7 @@ import { factKey, resolveFact, uniqueFacts } from "./identity";
 import type { Correction, Fact, ReviewAsset, Stub } from "../types";
 
 /** Anything that carries a correction history. Facts on the printing receipt have none yet. */
-export type History = Pick<Stub, "corrections"> & Partial<Pick<Stub, "event">>;
+export type History = Pick<Stub, "corrections" | "dateCorrectionIds"> & Partial<Pick<Stub, "event">>;
 
 export type FactGroup = "source" | "corrected" | "unsure" | "missing";
 
@@ -42,10 +42,40 @@ export function entries(stub: History, factId?: string): Correction[] {
     : !c.clientEntityKey && c.factId === factId));
 }
 
+/** The event comes from the winner. Save its date history before sorting the combined audit by device time. */
+export function mergeCorrectionHistory(winner: Stub, peer: Stub): Stub {
+  if (!peer.corrections?.length) return winner;
+  const own = winner.corrections ?? [];
+  const seen = new Set(own.map(c => c.id));
+  const extra = peer.corrections.filter(c => !seen.has(c.id));
+  if (!extra.length) return winner;
+
+  const corrections = [...own, ...extra].sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0);
+  if (!corrections.some(c => c.factId === "date")) return { ...winner, corrections };
+  const dateCorrectionIds = winner.dateCorrectionIds ?? own.filter(c => c.factId === "date").map(c => c.id);
+  return { ...winner, corrections, dateCorrectionIds };
+}
+
+/** Peer-only entries remain visible in entries(), but cannot decide or undo a date. */
+function eventEntries(stub: History, factId?: string): Correction[] {
+  const history = entries(stub, factId);
+  if (!Array.isArray(stub.dateCorrectionIds) || (factId && history[0]?.factId !== "date")) return history;
+  const byId = new Map(history.map(c => [c.id, c]));
+  return stub.dateCorrectionIds.flatMap(id => byId.get(id) ?? []);
+}
+
+function appendEntry(stub: Stub, entry: Correction): Stub {
+  const corrections = [...(stub.corrections ?? []), entry];
+  if (entry.factId === "date" && Array.isArray(stub.dateCorrectionIds)) {
+    return { ...stub, corrections, dateCorrectionIds: [...stub.dateCorrectionIds, entry.id] };
+  }
+  return { ...stub, corrections };
+}
+
 /** The entry that currently decides a fact: corrections and confirmations not yet undone, latest first. Undefined when there is none. */
 export function activeCorrection(stub: History, factId: string): Correction | undefined {
   const stack: Correction[] = [];
-  for (const c of entries(stub, factId)) {
+  for (const c of eventEntries(stub, factId)) {
     if (c.kind === "undo") {
       const i = stack.findIndex((s) => s.id === c.undoes);
       if (i >= 0) stack.splice(i, 1);
@@ -56,7 +86,7 @@ export function activeCorrection(stub: History, factId: string): Correction | un
 
 /** The original researched value of a fact: the first thing the history recorded about it, or the fact as it stands. */
 export function originalOf(stub: History, fact: Fact): Correction["original"] {
-  const first = entries(stub, factKey(fact))[0];
+  const first = eventEntries(stub, factKey(fact))[0];
   return first?.original ?? { value: fact.value, label: fact.label, source: fact.source, provenance: fact.provenance, confidence: fact.confidence, kept: fact.kept };
 }
 
@@ -218,14 +248,14 @@ export function applyCorrection(stub: Stub, input: CorrectionInput): Stub {
     at: now.toISOString(),
     ...(input.reason?.trim() ? { reason: input.reason.trim() } : {}),
   };
-  return { ...withValue(stub, base, value, label, 1, true), corrections: [...(stub.corrections ?? []), entry] };
+  return appendEntry(withValue(stub, base, value, label, 1, true), entry);
 }
 
 /** Date rows share one printed date. If an older answer is undone first, the
  * next answer inherits its snapshot so a later undo cannot revive it. */
 function dateBeforeAnswer(stub: Stub, active: Correction): string | null {
   const stack: { answer: Correction; before: string | null }[] = [];
-  for (const c of entries(stub)) {
+  for (const c of eventEntries(stub)) {
     if (c.factId !== "date" || c.unresolvedIdentity) continue;
     if (resolveFact(stub.event.facts, c.clientEntityKey ?? c.factId)?.id !== "date") continue;
     if (c.kind !== "undo") {
@@ -261,10 +291,10 @@ export function undoCorrection(stub: Stub, factId: string, now = new Date()): St
     at: now.toISOString(),
     undoes: active.id,
   };
-  const restored = { ...stub, corrections: [...(stub.corrections ?? []), entry] };
+  const restored = appendEntry(stub, entry);
   // Back to what the research said, unless an earlier correction of yours still stands.
   const still = activeCorrection(restored, factId);
-  const first = entries(stub, factId)[0];
+  const first = eventEntries(stub, factId)[0];
   const result = withValue(restored, f, back.value, back.label, still ? 1 : (first?.original.confidence ?? back.confidence), still ? true : first?.original.kept);
   if (f.id === "date") {
     const date = dateBeforeAnswer(stub, active);

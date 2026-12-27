@@ -4,6 +4,7 @@
 // A DesignVersion is art plus edition. Restoring only changes which version is selected: it overwrites nothing and
 // generates nothing, and the next edit branches from the restored version because new versions take the selected one as parent.
 import type { ArtLayer, Correction, DesignVersion, Stub, VersionContext } from "../types";
+import { mergeCorrectionHistory } from "../facts/corrections";
 import { artUnavailable, retainArt, type ResolvedArtifactRef } from "./retention";
 import { sameStubSize, stubSizeLabel } from "../stub/sizes";
 
@@ -466,18 +467,7 @@ function mergeImmutableHistory(primary: Stub, secondary: Stub): Stub {
   const seenVersionIds = new Set(primary.versions.map((v) => v.id));
   const extraVersions = (secondary.versions ?? []).filter((v) => isReadableVersion(v) && !seenVersionIds.has(v.id));
   const withVersions = extraVersions.length > 0 ? { ...primary, versions: [...primary.versions, ...extraVersions] } : primary;
-  const withRetainedArt = retainArt(withVersions, secondary);
-
-  const secondaryCorrections = secondary.corrections ?? [];
-  if (secondaryCorrections.length === 0) return withRetainedArt;
-  const primaryCorrections = withRetainedArt.corrections ?? [];
-  const seenCorrectionIds = new Set(primaryCorrections.map((c) => c.id));
-  const extraCorrections = secondaryCorrections.filter((c) => !seenCorrectionIds.has(c.id));
-  if (extraCorrections.length === 0) return withRetainedArt;
-  const mergedCorrections = [...primaryCorrections, ...extraCorrections].sort((a, b) =>
-    a.at < b.at ? -1 : a.at > b.at ? 1 : 0,
-  );
-  return { ...withRetainedArt, corrections: mergedCorrections };
+  return mergeCorrectionHistory(retainArt(withVersions, secondary), secondary);
 }
 
 /**
