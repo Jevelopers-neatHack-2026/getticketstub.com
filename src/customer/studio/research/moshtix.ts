@@ -146,7 +146,7 @@ export type MoshtixExtractResult =
 
 /** Extract the matching Moshtix event from multi-node AU/NZ JSON-LD without falling back to unrelated nodes or title. */
 export function moshtixEvent(html: string, link: MoshtixEventLink): MoshtixExtractResult {
-  const nodes = findJsonLdEvents(html);
+  const nodes = findJsonLdEvents(html, link.url);
   const node = selectMatchingEventNode(nodes, link);
   if (!node) return undefined;
 

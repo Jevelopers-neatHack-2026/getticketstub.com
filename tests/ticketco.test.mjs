@@ -688,3 +688,65 @@ test("an aliased URL set selects the unique matching event", async () => {
   const url = { "@context": { links: "@set", ref: "@id" }, links: { ref: "/no/nb/e/show" } };
   await checkShow([other, { ...event, url }], 200, { fallback: "" });
 });
+
+test("TicketCo expands @vocab URL values for both selection and validation", async () => {
+  const context = (target, type = "@vocab") => ["https://schema.org", {
+    page: { "@id": "schema:url", "@type": type }, show: target, ticket: showUrl,
+  }];
+  const other = "https://beta.ticketco.events/no/en/e/other";
+  await checkShow({ ...show, "@context": context(other), page: "show" }, 422);
+  await checkShow({ ...show, "@context": context(showUrl), page: "show" }, 200);
+  await checkShow({ ...show, "@context": context(other, "@id"), page: "show" }, 200);
+  await checkShow({ ...show, "@context": context(other), page: { "@set": ["ticket", "show"] } }, 422);
+  await checkShow({ ...show, "@context": context(undefined), page: "show" }, 422);
+  const event = { "@type": "Event", name: show.name, startDate: show.startDate, page: "ticket" };
+  await checkShow({ "@context": context(other), "@graph": [event, { ...event, page: "show", startDate: "2026-12-23" }] }, 200);
+});
+
+test("ordered lists expose primary events with their scoped context", async () => {
+  const page = (url) => ({
+    "@context": ["https://schema.org", { mainEntity: { "@context": { ordered: "@list", page: "schema:url" } } }],
+    "@type": "WebPage", mainEntity: { ordered: [{ ...show, page: url }] },
+  });
+  await checkShow(page("/no/en/e/other"), 422);
+  await checkShow(page("/no/nb/e/show"), 200);
+  await checkShow({ "@type": "WebPage", mainEntity: { "@list": [show] } }, 200);
+});
+
+test("ordered lists of ItemList entries stay separate from standalone events", async () => {
+  const listing = { "@type": "ItemList", itemListElement: { "@list": [{ "@type": "ListItem", item: show }] } };
+  await checkShow(listing, 422);
+  await checkShow([listing, { ...show, startDate: "2026-12-26" }], 200, { date: "2026-12-26" });
+});
+
+test("primary events on untyped and typed pages take precedence over the dated header", async () => {
+  for (const type of [undefined, "WebPage"]) {
+    const page = { "@context": "https://schema.org", "@type": type };
+    await checkShow({ ...page, mainEntity: { ...show, url: "/no/en/e/other" } }, 422);
+    await checkShow({ ...page, mainEntity: { ...show, url: "/no/nb/e/show" } }, 200);
+  }
+  await checkShow({ "@context": { mainEntity: "https://example.org/mainEntity" }, mainEntity: show }, 200, { date: "2026-12-24" });
+});
+
+test("TicketCo uses ID map keys to select and validate events and related descriptions", async () => {
+  const page = (mainEntity, container = "@id") => ({
+    "@context": ["https://schema.org", { mainEntity: { "@id": "schema:mainEntity", "@container": container } }],
+    "@type": "WebPage", mainEntity,
+  });
+  const event = { "@type": "Event", name: show.name, startDate: show.startDate };
+  await checkShow(page({ "/no/en/e/other": event }), 422);
+  await checkShow(page({ "/no/nb/e/show": event }), 200);
+  await checkShow(page({ "/no/en/e/other": { ...event, startDate: "2026-12-23" }, "#show": [event] }, ["@id", "@set"]), 200);
+  await checkShow(page({ "#show": { ...event, url: "/no/en/e/other" } }), 422);
+  await checkShow([show, page({ "#show": { url: "/no/en/e/other" } })], 422);
+  await checkShow(page({ "@none": event }), 200);
+});
+
+test("TicketCo validates every URL inside ordered lists and ID maps", async () => {
+  await checkShow({ ...show, url: { "@list": [showUrl, "/no/nb/e/show"] } }, 200);
+  await checkShow({ ...show, url: { "@list": [showUrl, "/no/nb/e/other"] } }, 422);
+  const context = ["https://schema.org", { url: { "@container": "@id" } }];
+  await checkShow({ ...show, "@context": context, url: { [showUrl]: {} } }, 200);
+  await checkShow({ ...show, "@context": context, url: { "/no/en/e/other": {} } }, 422);
+  await checkShow({ ...show, "@context": context, url: {} }, 422);
+});

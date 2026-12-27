@@ -225,3 +225,58 @@ test('TICKETINO 403 challenge attributes manual fallback to ticketino without re
   assert.equal(body.fallback.provider, 'ticketino');
   assert.equal(pageCalls.length, 1);
 });
+
+test('TICKETINO keeps a single dated event with a typed mainEntity reference in either order', async () => {
+  const url = 'https://www.ticketino.com/de/Event/example/217466';
+  const link = parseTicketinoUrl(url);
+  const event = { '@id': url, '@type': 'MusicEvent', name: 'Winter show', startDate: '2026-12-25', url };
+  const reference = { '@id': url, '@type': 'Event' };
+  const page = (mainEntity) => ({ '@type': 'WebPage', mainEntity });
+  const html = (graph) => `<script type="application/ld+json">${JSON.stringify({ '@context': 'https://schema.org', '@graph': graph })}</script>`;
+  for (const first of [true, false]) {
+    const graph = (entry) => html(first ? [entry, event] : [event, entry]);
+    const nodes = findJsonLdEvents(graph(page(reference)));
+    assert.equal(nodes.length, 1);
+    assert.equal(ticketinoEvent(nodes, link)?.type, 'concert');
+    setTransport(async () => new Response(graph(page({ ...reference, '@id': '/de/Event/example/217466' }))));
+    const response = await POST(request(url));
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).dateISO, event.startDate);
+    for (const entry of [
+      page({ ...reference, url: '/de/Event/other/42' }),
+      page({ ...reference, '@id': url + '#other' }),
+      { ...event, startDate: '2026-12-26' },
+      { '@id': url + '#separate', '@graph': [page(reference)] },
+    ]) {
+      assert.equal(ticketinoEvent(findJsonLdEvents(graph(entry)), link), undefined);
+    }
+  }
+});
+
+test('TICKETINO validates IDs supplied by a primary event map', () => {
+  const link = parseTicketinoUrl('https://www.ticketino.com/de/Event/example/217466');
+  const event = { '@type': 'Event', name: 'Winter show', startDate: '2026-12-25' };
+  const read = (id) => {
+    const data = {
+      '@context': ['https://schema.org', { mainEntity: { '@container': '@id' } }],
+      '@type': 'WebPage', mainEntity: { [id]: event },
+    };
+    const nodes = findJsonLdEvents(`<script type="application/ld+json">${JSON.stringify(data)}</script>`, link.url);
+    return ticketinoEvent(nodes, link);
+  };
+  assert.equal(read('/de/Event/other/42'), undefined);
+  assert.equal(read('/de/Event/example/217466')?.dateISO, event.startDate);
+});
+
+test('TICKETINO retains the resolved ID when grouping a reference with an aliased description', () => {
+  const link = parseTicketinoUrl('https://www.ticketino.com/de/Event/example/217466');
+  const read = (id) => {
+    const event = { '@type': 'Event', id, name: 'Winter show', startDate: '2026-12-25' };
+    const page = { mainEntity: { '@type': 'Event', '@id': id } };
+    const graph = { '@context': 'https://schema.org', '@graph': [page, event] };
+    const nodes = findJsonLdEvents(`<script type="application/ld+json">${JSON.stringify(graph)}</script>`, link.url);
+    return ticketinoEvent(nodes, link);
+  };
+  assert.equal(read('/de/Event/other/42'), undefined);
+  assert.equal(read('/de/Event/example/217466')?.dateISO, '2026-12-25');
+});

@@ -97,7 +97,7 @@ const ticketinoAdapter: ResearchAdapter = {
           return next?.kind === "event" && next.id === parsed.id;
         },
         extract: (html) => {
-          const event = ticketinoEvent(findJsonLdEvents(html), parsed);
+          const event = ticketinoEvent(findJsonLdEvents(html, parsed.url), parsed);
           return event ? { kind: "ok", event } : undefined;
         },
       },

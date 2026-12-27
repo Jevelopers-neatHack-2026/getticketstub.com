@@ -355,7 +355,7 @@ function buildEvent(
 export function showpassEvent(html: string, link: ShowpassEventLink): EventData | undefined {
   if (isHomeOrNonEventPage(html)) return undefined;
 
-  const jsonLdNodes = findJsonLdEvents(html);
+  const jsonLdNodes = findJsonLdEvents(html, link.url);
   if (jsonLdNodes.length === 1) {
     const node = jsonLdNodes[0];
     for (const identity of [node.url, node["@id"]]) {

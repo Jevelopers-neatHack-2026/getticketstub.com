@@ -1,7 +1,7 @@
 import type { EventData, EventType, Fact } from "../types";
 import { guessDateRangeFromText, localCalendarDate } from "./dates";
 import { analyzeJsonLdEvents, decodeHtmlEntities } from "./jsonLd";
-import { isUrlProperty, readJsonLdNode, resolveIdentity, urlValues, type JsonLdContext, type JsonLdNode } from "./jsonLdContext";
+import { isUrlProperty, jsonLdNodes, resolveIdentity, urlValues, type JsonLdValue, type JsonLdNode } from "./jsonLdContext";
 import { cleanEventName } from "./names";
 
 const ROOT_HOSTS = new Set(["ticketco.events", "www.ticketco.events"]);
@@ -86,8 +86,7 @@ const str = (v: unknown): string | undefined => (typeof v === "string" && v.trim
 
 type Description = JsonLdNode & { graph: string | Json; ids: string[] };
 
-function describe(node: Json, active: JsonLdContext, graph: string | Json): Description {
-  const description = readJsonLdNode(node, active);
+function describe(description: JsonLdNode, graph: string | Json): Description {
   const ids: string[] = [];
   for (const { iri, value, context } of description.properties) {
     if (iri !== "@id") continue;
@@ -110,7 +109,7 @@ function matchesIdentities(description: JsonLdNode, link: TicketCoEventLink): bo
       return !!id && matchesTicketCoUrl(id, link);
     }
     if (!isUrlProperty(property)) return true;
-    for (const item of urlValues(property.value, property.context)) {
+    for (const item of urlValues(property)) {
       if (!item) return false;
       if (item instanceof URL) {
         if (!matchesTicketCoUrl(item, link)) return false;
@@ -124,33 +123,30 @@ function matchesIdentities(description: JsonLdNode, link: TicketCoEventLink): bo
 
 function matchesEvent(blocks: unknown[], events: Set<Json>, link: TicketCoEventLink, base: string | undefined): boolean {
   const descriptions: Description[] = [];
-  function visit(value: unknown, context: JsonLdContext, graph: string | Json, topLevel = false) {
-    if (Array.isArray(value)) {
-      for (const item of value) visit(item, context, graph, topLevel);
-      return;
-    }
-    if (!value || typeof value !== "object") return;
-    const current = describe(value as Json, context, graph);
-    if (events.has(current.node) || current.ids.length) descriptions.push(current);
-    for (const property of current.properties) {
-      if (property.iri === "@value") continue;
-      let childGraph = graph;
-      // Only a top-level @graph wrapper without other properties is transparent.
-      if (property.iri === "@graph" && (!topLevel || current.properties.length > 1)) {
-        childGraph = current.ids[0] ?? current.node;
+  function visit(input: JsonLdValue, graph: string | Json, topLevel = false) {
+    for (const node of jsonLdNodes(input)) {
+      const current = describe(node, graph);
+      if (events.has(current.source) || current.ids.length) descriptions.push(current);
+      for (const property of current.properties) {
+        if (property.iri === "@value") continue;
+        let childGraph = graph;
+        // Only a top-level @graph wrapper without other properties is transparent.
+        if (property.iri === "@graph" && (!topLevel || current.properties.length > 1)) {
+          childGraph = current.ids[0] ?? current.source;
+        }
+        visit(property, childGraph);
       }
-      visit(property.value, property.context, childGraph);
     }
   }
-  visit(blocks, { terms: new Map(), base, documentBase: base }, "", true);
+  visit({ value: blocks, context: { terms: new Map(), base, documentBase: base } }, "", true);
   // Duplicates have the same resolved IDs, but may include additional invalid
   // identity values. Validate each description and its graph's other statements.
-  const selected = descriptions.filter(({ node }) => events.has(node));
+  const selected = descriptions.filter(({ source }) => events.has(source));
   if (!selected.length || !selected.every((entry) => matchesIdentities(entry, link))) return false;
   const graphs = new Set(selected.map(({ graph }) => graph));
   const ids = new Set(selected[0].ids);
   for (const other of descriptions) {
-    if (events.has(other.node) || !graphs.has(other.graph)) continue;
+    if (events.has(other.source) || !graphs.has(other.graph)) continue;
     if (other.ids.some((id) => ids.has(id)) && !matchesIdentities(other, link)) return false;
   }
   return true;

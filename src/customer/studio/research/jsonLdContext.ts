@@ -1,5 +1,5 @@
 type Json = Record<string, unknown>;
-type Term = { iri?: string; scope?: unknown; prefix: boolean };
+type Term = { iri?: string; scope?: unknown; prefix: boolean; type?: string; idMap?: boolean };
 export type JsonLdContext = { terms: Map<string, Term>; base: string | undefined; documentBase?: string; vocab?: string; child?: JsonLdContext };
 
 function expandTerm(key: string, { terms, vocab = "" }: JsonLdContext): string {
@@ -51,7 +51,13 @@ function defineTerms(active: JsonLdContext, value: unknown): JsonLdContext {
     } else if (id === null) {
       iri = "";
     }
-    terms.set(key, { iri, scope: definition?.["@context"], prefix: definition?.["@prefix"] !== false });
+    const type = definition?.["@type"];
+    const container = definition?.["@container"];
+    terms.set(key, {
+      iri, scope: definition?.["@context"], prefix: definition?.["@prefix"] !== false,
+      type: typeof type === "string" ? type : undefined,
+      idMap: container === "@id" || (Array.isArray(container) && container.includes("@id")),
+    });
   }
   if (typeof rawVocab === "string") {
     if (rawVocab.includes(":")) define(rawVocab.split(":")[0]);
@@ -70,25 +76,29 @@ function defineTerms(active: JsonLdContext, value: unknown): JsonLdContext {
   return { terms, base, vocab, documentBase: active.documentBase };
 }
 
-type Property = { key: string; iri: string; value: unknown; context: JsonLdContext };
-export type JsonLdNode = { node: Json; types: string[]; properties: Property[]; valid: boolean };
+export type JsonLdValue = { value: unknown; context: JsonLdContext; mapId?: string };
+type Property = JsonLdValue & { key: string; iri: string; type?: string };
+export type JsonLdNode = { source: Json; node: Json; types: string[]; properties: Property[]; valid: boolean };
 
 export function isUrlProperty({ iri }: Property): boolean {
   return iri === "url" || /^https?:\/\/schema\.org\/url$/.test(iri);
 }
 
-export function resolveIdentity(value: unknown, context: JsonLdContext): URL | undefined {
+export function resolveIdentity(value: unknown, context: JsonLdContext, type?: string): URL | undefined {
   if (typeof value !== "string" || !value.trim()) return undefined;
   try {
     const raw = value.trim();
-    return new URL(raw.includes(":") ? expandTerm(raw, context) : raw, context.base);
+    const iri = type === "@vocab" || raw.includes(":") ? expandTerm(raw, context) : raw;
+    return iri ? new URL(iri, context.base) : undefined;
   } catch {
     return undefined;
   }
 }
 
 // @nest groups properties of this node, even when the grouping term has its own scope.
-export function readJsonLdNode(node: Json, active: JsonLdContext): JsonLdNode {
+export function readJsonLdNode(node: Json, active: JsonLdContext, mapId?: string): JsonLdNode {
+  const source = node;
+  const mapContext = active;
   const properties: Property[] = [];
   const types: string[] = [];
   let valid = true;
@@ -108,7 +118,8 @@ export function readJsonLdNode(node: Json, active: JsonLdContext): JsonLdNode {
     for (const [key, value] of Object.entries(group)) {
       if (key === "@context") continue;
       const iri = expandTerm(key, context);
-      const scope = context.terms.get(key)?.scope;
+      const term = context.terms.get(key);
+      const scope = term?.scope;
       if (iri === "@nest") {
         const scoped = applyContext(context, scope);
         for (const nested of Array.isArray(value) ? value : [value]) {
@@ -123,7 +134,15 @@ export function readJsonLdNode(node: Json, active: JsonLdContext): JsonLdNode {
         const child = applyContext(context.child ?? context, scope);
         scoped = context.child || child.child ? { ...applyContext(context, scope), child } : child;
       }
-      properties.push({ key, iri, value, context: scoped });
+      const property = { key, iri, value, context: scoped, type: term?.type };
+      if (term?.idMap && value && typeof value === "object" && !Array.isArray(value)) {
+        const entries = Object.entries(value);
+        if (!entries.length) properties.push(property);
+        for (const [index, items] of entries) {
+          const mapId = expandTerm(index, scoped) === "@none" ? undefined : index;
+          properties.push({ ...property, value: items, mapId });
+        }
+      } else properties.push(property);
     }
   }
   // Type scopes apply to this node's values, references and @nest groups.
@@ -133,24 +152,38 @@ export function readJsonLdNode(node: Json, active: JsonLdContext): JsonLdNode {
     if (!keys.includes("@value") && !(keys.length === 1 && keys[0] === "@id")) active = active.child;
   }
   addGroup(node, active);
-  return { node, types, properties, valid };
+  // The map supplies a missing ID in the map's context, before any local overrides.
+  // Keep the original object so discovery and validation identify the same node.
+  if (mapId !== undefined && !properties.some(({ iri }) => iri === "@id")) {
+    properties.push({ key: "@id", iri: "@id", value: mapId, context: mapContext });
+    node = { ...source, "@id": resolveIdentity(mapId, mapContext)?.href ?? mapId };
+  }
+  return { source, node, types, properties, valid };
+}
+
+export function* jsonLdNodes({ value, context, mapId }: JsonLdValue): Generator<JsonLdNode> {
+  if (Array.isArray(value)) {
+    for (const item of value) yield* jsonLdNodes({ value: item, context, mapId });
+  } else if (value && typeof value === "object") {
+    yield readJsonLdNode(value as Json, context, mapId);
+  }
 }
 
 // Keep invalid or empty values visible to providers that require every URL to match.
-export function* urlValues(value: unknown, context: JsonLdContext): Generator<URL | JsonLdNode | undefined> {
+export function* urlValues({ value, context, mapId, type }: JsonLdValue & { type?: string }): Generator<URL | JsonLdNode | undefined> {
   if (Array.isArray(value)) {
     if (!value.length) yield undefined;
-    for (const item of value) yield* urlValues(item, context);
+    for (const item of value) yield* urlValues({ value: item, context, mapId, type });
   } else if (value && typeof value === "object") {
-    const reference = readJsonLdNode(value as Json, context);
-    const sets = reference.properties.filter(({ iri }) => iri === "@set");
-    if (!sets.length) yield reference;
-    else if (!reference.valid || sets.length !== 1 || reference.properties.some(({ iri }) => iri !== "@set" && iri !== "@index")) {
+    const reference = readJsonLdNode(value as Json, context, mapId);
+    const wrappers = reference.properties.filter(({ iri }) => iri === "@set" || iri === "@list");
+    if (!wrappers.length) yield reference;
+    else if (!reference.valid || wrappers.length !== 1 || reference.properties.some((property) => property !== wrappers[0] && property.iri !== "@index")) {
       yield undefined;
     } else {
-      yield* urlValues(sets[0].value, sets[0].context);
+      yield* urlValues({ ...wrappers[0], type });
     }
   } else {
-    yield resolveIdentity(value, context);
+    yield resolveIdentity(value, context, type);
   }
 }
