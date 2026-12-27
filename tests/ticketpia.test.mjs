@@ -221,3 +221,32 @@ test("ignores cards in double-escaped script text", async () => {
   assert.ok(readManualFallback(body.fallback));
   assert.doesNotMatch(JSON.stringify(body), /Inactive Venue|2025-02-01/);
 });
+
+test("encoded card in an attribute retains manual fallback", async () => {
+  const encoded = inactiveCard.replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&#39;");
+  setTransport(async () => new Response(`<title>Manual show</title><div data-example="${encoded}"></div>`));
+  const res = await POST(request("https://t.pia.jp/pia/event/event.do?eventBundleCd=b9999999"));
+  assert.equal(res.status, 422);
+  const body = await res.json();
+  assert.equal(body.error.code, "access_restricted");
+  assert.equal(body.fallback.title, "Manual show");
+});
+
+test("quoted greater-than in a card attribute preserves both performances", async () => {
+  const cards = activeCards.replace('<li itemscope', '<li aria-label="A &gt; B" itemscope');
+  setTransport(async () => new Response(`<title>Active show</title><ul>${cards}</ul>`));
+  const res = await POST(request("https://t.pia.jp/pia/event/event.do?eventBundleCd=b9999999"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.dateISO, "2027-01-30");
+  assert.equal(event.venue, "Active Venue");
+  assert.deepEqual(event.facts.find((f) => f.id === "date")?.alternatives, ["2027-01-24", "2027-01-30"]);
+});
+
+test("uses the complete decoded microdata name without a page title", async () => {
+  const card = syntheticCard("2027-01-30", "Active Venue", '<meta itemprop="name" content="New Year&#39;s Concert">');
+  setTransport(async () => new Response(`<ul>${card}</ul>`));
+  const res = await POST(request("https://t.pia.jp/pia/event/event.do?eventBundleCd=b9999999"));
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).title, "New Year's Concert");
+});

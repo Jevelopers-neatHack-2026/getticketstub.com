@@ -1,4 +1,4 @@
-import { parse, serialize, type DefaultTreeAdapterTypes } from "parse5";
+import { parse, type DefaultTreeAdapterTypes } from "parse5";
 import type { EventData, EventType, Fact } from "../types";
 import { localCalendarDate } from "./dates";
 import { decodeHtmlEntities } from "./jsonLd";
@@ -74,81 +74,54 @@ interface PiaMicrodataPerf {
   city?: string;
 }
 
-// Parse with HTML tokenization before removing inactive subtrees. In particular,
-// scripts can contain escaped end tags and SVG elements have different rules.
-function activeMarkup(html: string): string {
-  const document = parse(html);
+// Parse with HTML tokenization so inactive subtrees and attribute text cannot
+// be mistaken for event elements, including in scripts and foreign markup.
+function extractMicrodataEvents(html: string): PiaMicrodataPerf[] {
+  type Element = DefaultTreeAdapterTypes.Element;
+  type Parent = DefaultTreeAdapterTypes.ParentNode;
   const inactiveHtml = new Set([
     "template", "script", "style", "textarea", "title", "xmp", "iframe",
     "noembed", "noframes", "noscript", "plaintext",
   ]);
-  function filter(node: DefaultTreeAdapterTypes.ParentNode): void {
-    node.childNodes = node.childNodes.filter((child) => {
-      if (child.nodeName === "#comment") return false;
-      if ("tagName" in child) {
-        if ((child.namespaceURI === "http://www.w3.org/1999/xhtml" && inactiveHtml.has(child.tagName))
-          || child.tagName === "script" || child.tagName === "style") return false;
-        filter(child);
-      }
-      return true;
-    });
-  }
-  filter(document);
-  return serialize(document);
-}
-
-function extractEventLiBlocks(html: string): string[] {
-  const active = activeMarkup(html);
-  const openRe = /<li(?=\s|>)[^>]*itemtype=["']https?:\/\/schema\.org\/Event["'][^>]*>/gi;
-  const liTagRe = /<(\/?)li(?=\s|\/?>)[^>]*>/gi;
-  const opens: { start: number; contentStart: number }[] = [];
-  for (const m of active.matchAll(openRe)) {
-    if (m.index !== undefined) {
-      opens.push({ start: m.index, contentStart: m.index + m[0].length });
+  const attr = (node: Element, name: string) => node.attrs.find((a) => a.name === name)?.value;
+  const inactive = (node: Element) =>
+    (node.namespaceURI === "http://www.w3.org/1999/xhtml" && inactiveHtml.has(node.tagName))
+      || node.tagName === "script" || node.tagName === "style";
+  const isEvent = (node: Element) => node.tagName === "li"
+    && /^https?:\/\/schema\.org\/Event$/i.test(attr(node, "itemtype") ?? "");
+  function descendants(node: Parent, stopAtEvents = false): Element[] {
+    const elements: Element[] = [];
+    for (const child of node.childNodes) {
+      if (!("tagName" in child) || inactive(child)) continue;
+      if (stopAtEvents && isEvent(child)) continue;
+      elements.push(child, ...descendants(child, stopAtEvents));
     }
+    return elements;
   }
-  const blocks: string[] = [];
-  for (let i = 0; i < opens.length; i++) {
-    const { contentStart } = opens[i];
-    const nextEventStart = i + 1 < opens.length ? opens[i + 1].start : active.length;
-    liTagRe.lastIndex = contentStart;
-    let depth = 1;
-    let blockEnd: number | undefined;
-    while (depth > 0) {
-      const tag = liTagRe.exec(active);
-      if (!tag || tag.index >= nextEventStart) break;
-      if (tag[1] === "/") {
-        depth--;
-        if (depth === 0) {
-          blockEnd = tag.index;
-          break;
-        }
-      } else if (!tag[0].endsWith("/>")) {
-        depth++;
-      }
-    }
-    blocks.push(active.slice(contentStart, blockEnd ?? nextEventStart));
+  function textContent(node: Parent): string {
+    return node.childNodes.map((child) => {
+      if (child.nodeName === "#text" && "value" in child) return child.value;
+      if ("tagName" in child && !inactive(child)) return ` ${textContent(child)} `;
+      return "";
+    }).join("").replace(/\s+/g, " ").trim();
   }
-  return blocks;
-}
-
-function extractMicrodataEvents(html: string): PiaMicrodataPerf[] {
   const items: PiaMicrodataPerf[] = [];
-  for (const block of extractEventLiBlocks(html)) {
-    const dtMatch = /<time\b[^>]*itemprop=["']startDate["'][^>]*datetime=["']([^"']+)["']/i.exec(block)
-      ?? /<time\b[^>]*datetime=["']([^"']+)["'][^>]*itemprop=["']startDate["']/i.exec(block);
-    const dateISO = dtMatch?.[1] ? localCalendarDate(dtMatch[1], TIME_ZONE) : undefined;
+  for (const card of descendants(parse(html)).filter(isEvent)) {
+    const nodes = descendants(card, true);
+    const time = nodes.find((node) => node.tagName === "time" && attr(node, "itemprop") === "startDate");
+    const dateISO = time && localCalendarDate(attr(time, "datetime") ?? "", TIME_ZONE);
     if (!dateISO) continue;
-    const nameMatch = /<meta\b[^>]*itemprop=["']name["'][^>]*content=["']([^"']+)["']/i.exec(block)
-      ?? /<meta\b[^>]*content=["']([^"']+)["'][^>]*itemprop=["']name["']/i.exec(block);
-    const venueMatch = /class=["'][^"']*ticketSalesCard-2024__place[^"']*["'][^>]*>([\s\S]*?)<\/span>/i.exec(block)
-      ?? /itemprop=["']location["'][\s\S]{0,400}?itemprop=["']name["'][^>]*>([\s\S]*?)<\/span>/i.exec(block);
-    const regionMatch = /class=["'][^"']*ticketSalesCard-2024__region[^"']*["'][^>]*>([\s\S]*?)<\/span>/i.exec(block);
+    const nameNode = nodes.find((node) => node.tagName === "meta" && attr(node, "itemprop") === "name" && attr(node, "content"));
+    const place = nodes.find((node) => (attr(node, "class") ?? "").includes("ticketSalesCard-2024__place"));
+    const location = nodes.find((node) => attr(node, "itemprop") === "location");
+    const locationName = location && descendants(location, true).find((node) => node.tagName === "span" && attr(node, "itemprop") === "name");
+    const region = nodes.find((node) => (attr(node, "class") ?? "").includes("ticketSalesCard-2024__region"));
+    const name = nameNode && attr(nameNode, "content")?.replace(/\s+/g, " ").trim();
     items.push({
-      name: nameMatch?.[1] ? decodeHtmlEntities(nameMatch[1]).replace(/\s+/g, " ").trim() : undefined,
+      name: name || undefined,
       dateISO,
-      venue: venueMatch?.[1] ? decodeHtmlEntities(venueMatch[1].replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim() : undefined,
-      city: regionMatch?.[1] ? decodeHtmlEntities(regionMatch[1].replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim() : undefined,
+      venue: (place || locationName) ? textContent((place || locationName)!) || undefined : undefined,
+      city: region ? textContent(region) || undefined : undefined,
     });
   }
   return items;
