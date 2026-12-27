@@ -50,7 +50,7 @@ delete process.env.TICKETMASTER_API_KEY;
 
 const { POST } = await import("../src/app/api/research/route.ts");
 const { setTransport } = await import("../src/server/intake-url.ts");
-const { parseEventbeeUrl } = await import("../src/customer/studio/research/eventbee.ts");
+const { parseEventbeeUrl, eventbeeEvent } = await import("../src/customer/studio/research/eventbee.ts");
 const { normalizeIntakeUrlKey } = await import("../src/customer/start/intake-url-parse.ts");
 
 const fixture = (name) => readFileSync(new URL(`../fixtures/research/eventbee/${name}`, import.meta.url), "utf8");
@@ -141,6 +141,59 @@ test("online-only Eventbee fixture suppresses weather lookup", async () => {
   assert.equal(event.facts.find((f) => f.id === "attendance")?.value, "Online");
   assert.equal(event.facts.some((f) => f.id === "weather"), false);
   assert.equal(weatherCalls.length, 0);
+});
+
+const structured = (value) => `<script type="application/ld+json">${JSON.stringify(value)}</script>`;
+const targetLink = parseEventbeeUrl("https://eventbee.com/v/requested/event?eid=222&utm_source=mail");
+const schemaEvent = (url, name, city) => ({
+  "@type": "Event", url, name, startDate: new Date().toISOString().slice(0, 10),
+  location: { "@type": "Place", name: `${city} Hall`, address: { addressLocality: city } },
+});
+
+test("selects the requested eid in second position and sends only its city to weather", async () => {
+  const other = schemaEvent("https://www.eventbee.com/event?eid=111", "Wrong Event", "Wrongtown");
+  const requested = schemaEvent("https://eventbee.com/event?utm_campaign=x&eid=222", "Right Event", "Righttown");
+  setTransport(async () => new Response(structured([other, requested])));
+  const res = await POST(request("https://www.eventbee.com/v/requested/event?eid=222&tracking=1"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.title, "Right Event");
+  assert.equal(event.venue, "Righttown Hall");
+  assert.equal(event.city, "Righttown");
+  assert.equal(event.sourceUrl, "https://www.eventbee.com/event?eid=222");
+  const providerFacts = event.facts.filter((fact) => fact.source === "Eventbee");
+  assert.ok(providerFacts.some((fact) => fact.id === "venue"));
+  assert.ok(providerFacts.every((fact) => fact.sourceUrl === event.sourceUrl));
+  assert.equal(weatherCalls.length, 1);
+  assert.match(decodeURIComponent(weatherCalls[0]), /Righttown/);
+  assert.doesNotMatch(decodeURIComponent(weatherCalls[0]), /Wrongtown/);
+});
+
+test("rejects mismatched, conflicting and ambiguous Eventbee identities without weather", async () => {
+  const wrong = schemaEvent("https://eventbee.com/event?eid=111", "Wrong Event", "Wrongtown");
+  const right = schemaEvent("https://eventbee.com/v/requested/event?eid=222", "Right Event", "Righttown");
+  const cases = [
+    wrong,
+    { ...right, "@id": "https://www.eventbee.com/event?eid=111" },
+    [right, { ...right, name: "Conflicting event", location: wrong.location }],
+    [ { ...right, url: undefined }, { ...wrong, url: undefined } ],
+    { "@type": "ItemList", itemListElement: [right] },
+  ];
+  for (const data of cases) {
+    setTransport(async () => new Response(structured(data)));
+    const res = await POST(request(targetLink.url));
+    assert.equal(res.status, 422, JSON.stringify(data));
+    assert.notEqual(eventbeeEvent(structured(data), targetLink)?.kind, "ok");
+  }
+  assert.equal(weatherCalls.length, 0);
+});
+
+test("accepts repeated equivalent nodes across Eventbee URL forms and anonymous single events", () => {
+  const right = schemaEvent("https://eventbee.com/event?eid=222&utm_source=x", "Right Event", "Righttown");
+  const equivalent = { ...right, url: "https://www.eventbee.com/v/requested/event?tracking=1&eid=222#event" };
+  assert.equal(eventbeeEvent(structured([right, equivalent]), targetLink)?.kind, "ok");
+  const anonymous = { ...right, url: undefined };
+  assert.equal(eventbeeEvent(structured(anonymous), targetLink)?.kind, "ok");
 });
 
 test("Eventbee promotion pages are refused without fetching, saved promo HTML never yields a stub, and 404/403 give honest errors", async () => {

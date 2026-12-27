@@ -1,6 +1,6 @@
 import type { EventData, EventType, Fact } from "../types";
 import { localCalendarDate } from "./dates";
-import { analyzeJsonLdEvents, decodeHtmlEntities } from "./jsonLd";
+import { decodeHtmlEntities, findStandaloneJsonLdEvents } from "./jsonLd";
 import { cleanEventName } from "./names";
 
 const HOSTS = new Set(["eventbee.com", "www.eventbee.com"]);
@@ -103,15 +103,55 @@ export type EventbeeExtractResult =
   | { kind: "not_event"; message: string }
   | undefined;
 
+/** Ignore only node identity fields when comparing repeated descriptions of one event. */
+function eventContentKey(node: Json): string {
+  const sort = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(sort);
+    if (value && typeof value === "object") {
+      return Object.fromEntries(Object.entries(value as Json).sort(([a], [b]) => a.localeCompare(b)).map(([key, v]) => [key, sort(v)]));
+    }
+    return value;
+  };
+  const content = Object.fromEntries(Object.entries(node).filter(([key]) => key !== "url" && key !== "@id"));
+  return JSON.stringify(sort(content));
+}
+
+function nodeEids(node: Json, pageUrl: string): Set<string> | undefined {
+  const ids = new Set<string>();
+  for (const raw of [node.url, node["@id"]]) {
+    if (typeof raw !== "string" || !raw.trim()) continue;
+    let url: URL;
+    try {
+      url = new URL(raw.trim(), pageUrl);
+    } catch {
+      continue;
+    }
+    if (!HOSTS.has(url.hostname.toLowerCase().replace(/\.$/, "")) || !url.searchParams.has("eid")) continue;
+    const parsed = parseEventbeeUrl(url);
+    const values = url.searchParams.getAll("eid");
+    if (parsed?.kind !== "event" || values.some((value) => value.trim() !== parsed.eid)) return undefined;
+    ids.add(parsed.eid);
+  }
+  return ids;
+}
+
 /** Extract an Eventbee event from schema.org Event JSON-LD, respecting Mixed/Online attendance modes. */
 export function eventbeeEvent(html: string, link: EventbeeEventLink): EventbeeExtractResult {
-  const analysis = analyzeJsonLdEvents(html, link.url);
-  if (analysis.kind === "multi_event") {
-    return { kind: "not_event", message: EVENTBEE_NOT_EVENT_MESSAGE };
+  const { events, hasListingEvents } = findStandaloneJsonLdEvents(html);
+  const reject = (): EventbeeExtractResult => ({ kind: "not_event", message: EVENTBEE_NOT_EVENT_MESSAGE });
+  if (!events.length) return hasListingEvents ? reject() : undefined;
+  const identified = events.map((node) => ({ node, ids: nodeEids(node, link.url) }));
+  if (identified.some(({ ids }) => !ids || ids.size > 1)) return reject();
+  const matches = identified.filter(({ ids }) => ids?.has(link.eid)).map(({ node }) => node);
+  let node: Json;
+  if (matches.length) {
+    if (new Set(matches.map(eventContentKey)).size !== 1) return reject();
+    node = matches[0];
+  } else if (events.length === 1 && identified[0].ids?.size === 0) {
+    node = events[0];
+  } else {
+    return reject();
   }
-  if (analysis.kind !== "event") return undefined;
-
-  const node = analysis.node;
   const rawName = str(node.name);
   const title = rawName ? cleanEventName(rawName) : undefined;
   const dateISO = localCalendarDate(node.startDate);

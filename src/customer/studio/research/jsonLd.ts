@@ -153,6 +153,14 @@ export type JsonLdAnalysis =
   | { kind: "multi_event" }
   | { kind: "none" };
 
+/** Return standalone events separately from listing entries for provider-specific identity matching. */
+export function findStandaloneJsonLdEvents(html: string): { events: Json[]; hasListingEvents: boolean } {
+  const standalone: Json[] = [];
+  const itemListEvents: Json[] = [];
+  for (const block of parseJsonLdBlocks(html)) collectNodes(block, standalone, itemListEvents);
+  return { events: standalone.filter((node) => hasSchemaType(node, EVENT_TYPES)), hasListingEvents: itemListEvents.length > 0 };
+}
+
 /**
  * Analyze JSON-LD blocks on a generic event page:
  * - Rejects multi-event pages and ItemList event listings unless exactly one standalone
