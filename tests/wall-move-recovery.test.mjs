@@ -78,7 +78,7 @@ function canvasHarness(native, board) {
   let index = 0, dirty = false, tree, effects = [], target = null;
   const cells = [], listeners = new Map();
   const root = { style: {}, setAttribute() {}, removeAttribute() {} };
-  const stage = { querySelector: () => null, requestFullscreen: () => { document.fullscreenElement = stage; return Promise.resolve(); } };
+  const stage = { style: {}, querySelector: () => null, requestFullscreen: () => { document.fullscreenElement = stage; return Promise.resolve(); } };
   const document = { fullscreenEnabled: native, fullscreenElement: null, documentElement: root, addEventListener: (n, f) => listeners.set(n, f), removeEventListener: n => listeners.delete(n), exitFullscreen: () => { document.fullscreenElement = null; listeners.get('fullscreenchange')?.(); return Promise.resolve(); } };
   const cam = { scale: () => 1, panning: { current: false }, touched: { current: false }, measure() {}, fitNow() {}, fit() {}, zoomBy() {} };
   const react = {
@@ -288,9 +288,11 @@ function clippedWall(x, y, width, viewportWidth) {
   const wall = harness();
   wall.refuse();
   wall.key('ArrowRight');
-  const stub = { getBoundingClientRect: () => ({ left: x + 25, right: x + 85, top: y + 18, bottom: y + 48 }) };
+  let scroll = 0;
+  const boardTop = () => y + (parseFloat(h.stage.style.marginTop) || 0) - scroll;
+  const stub = { getBoundingClientRect: () => ({ left: x + 25, right: x + 85, top: boardTop() + 18, bottom: boardTop() + 48 }) };
   const area = {
-    getBoundingClientRect: () => ({ left: x, right: x + width, top: y, bottom: y + 440 }),
+    getBoundingClientRect: () => ({ left: x, right: x + width, top: boardTop(), bottom: boardTop() + 440 }),
     querySelector: () => stub,
     addEventListener() {}, removeEventListener() {},
   };
@@ -303,17 +305,48 @@ function clippedWall(x, y, width, viewportWidth) {
     get offsetTop() { return 440 - 18 - this.offsetHeight; },
   };
   const h = canvasHarness(false, { area, message });
-  h.stage.querySelector = () => ({ getBoundingClientRect: () => ({ left: x + width - 290, bottom: y + 60 }) });
+  h.window.scrollBy = options => { scroll += options.top; };
+  h.stage.querySelector = () => ({ getBoundingClientRect: () => ({ left: x + width - 290, bottom: boardTop() + 60 }) });
   const viewport = h.window.visualViewport = Object.assign(new EventTarget(), {
     offsetTop: 0, offsetLeft: 0, width: viewportWidth, height: 320,
   });
   h.render(wall.message());
   function bounds() {
     const [dx, dy] = message.style.translate.split(' ').map(parseFloat);
-    const left = x + message.offsetLeft + dx, top = y + message.offsetTop + dy;
+    const left = x + message.offsetLeft + dx, top = boardTop() + message.offsetTop + dy;
     return { left, top, right: left + message.offsetWidth, bottom: top + message.offsetHeight };
   }
-  return { bounds, viewport, stub };
+  return {
+    bounds, viewport, stub, boardTop,
+    controlsBottom: () => y - scroll - 20,
+    hintTop: () => boardTop() + 440 + (parseFloat(h.stage.style.marginBottom) || 0) + 12,
+    retry: () => h.render(null),
+  };
+}
+
+for (const [control, height] of [['Public page switch', 48], ['event filters', 96]]) {
+  test(`the notice reserves space after the ${control} with only 60px of board visible`, () => {
+    const wall = clippedWall(16, 260, 328, 360);
+    const notice = wall.bounds();
+    const bottom = wall.controlsBottom();
+    assert.ok(notice.bottom <= wall.boardTop() && notice.top >= 0);
+    assert.ok(notice.top >= bottom || notice.bottom <= bottom - height, 'controls remain clear');
+    assert.equal(wall.boardTop(), 260, 'focused stub stays in place');
+    const resize = height => {
+      wall.viewport.height = height;
+      wall.viewport.dispatchEvent(new Event('resize'));
+    };
+    resize(250);
+    assert.equal(wall.controlsBottom(), bottom, 'no scroll jump as the board leaves view');
+    resize(600);
+    assert.equal(wall.controlsBottom(), 240, 'space released when the notice fits inside');
+    assert.ok(wall.bounds().top >= wall.boardTop());
+    resize(320);
+    assert.ok(wall.controlsBottom() <= wall.bounds().top);
+    wall.retry();
+    assert.equal(wall.controlsBottom(), 240, 'retry releases the space');
+    assert.equal(wall.boardTop(), 260);
+  });
 }
 
 test('a refused move with only the top 60px of the wall visible leaves the notice and focus in view', () => {
@@ -335,9 +368,12 @@ test('a zoomed viewport limits the notice to the inset wall before measuring wra
 });
 
 test('the notice clears the frame when only the bottom 60px of the wall remains visible', () => {
-  const { bounds, viewport } = clippedWall(0, 0, 560, 560);
+  const { bounds, viewport, hintTop, retry } = clippedWall(0, 0, 560, 560);
   viewport.offsetTop = 380;
   viewport.dispatchEvent(new Event('scroll'));
   const notice = bounds();
   assert.ok(notice.top >= 440 && notice.bottom <= viewport.offsetTop + viewport.height);
+  assert.ok(notice.bottom <= hintTop(), 'notice clears the drag hint');
+  retry();
+  assert.equal(hintTop(), 452);
 });

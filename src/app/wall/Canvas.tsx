@@ -80,10 +80,24 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
   useLayoutEffect(() => {
     const area = areaRef.current;
     const message = noticeRef.current;
-    const toolbar = stageRef.current?.querySelector<HTMLElement>('[role="toolbar"]');
-    if (!area || !message || !toolbar) return;
+    const stage = stageRef.current;
+    const toolbar = stage?.querySelector<HTMLElement>('[role="toolbar"]');
+    if (!area || !message || !stage || !toolbar) return;
 
     const viewport = window.visualViewport;
+    // Outside the frame the notice needs its own space in the page grid.
+    // Keep the focused stub still, accounting for browser scroll anchoring.
+    const reserveSpace = (above: number, below: number) => {
+      const top = above ? `${above}px` : "";
+      const bottom = below ? `${below}px` : "";
+      if (stage.style.marginTop === top && stage.style.marginBottom === bottom) return;
+      const before = area.getBoundingClientRect().top;
+      stage.style.marginTop = top;
+      stage.style.marginBottom = bottom;
+      const shift = area.getBoundingClientRect().top - before;
+      if (shift) window.scrollBy({ top: shift, behavior: "instant" });
+    };
+
     const placeNotice = () => {
       const board = area.getBoundingClientRect();
       const controls = toolbar.getBoundingClientRect();
@@ -93,6 +107,9 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
       const vy = viewport?.offsetTop ?? 0;
       const vw = viewport?.width ?? window.innerWidth;
       const vh = viewport?.height ?? window.innerHeight;
+
+      // Dropping the margin as the board leaves view would scroll it back in.
+      if (board.top >= vy + vh || board.bottom <= vy) return;
 
       // Offsets ignore our previous translation and retain the CSS safe-area and back button clearance.
       const baseX = board.left + message.offsetLeft;
@@ -120,6 +137,7 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
             const overlapsY = y < stub.bottom + ring && y + height > stub.top - ring;
             if (overlapsX && overlapsY) continue;
           }
+          reserveSpace(0, 0);
           message.style.translate = `${x - baseX}px ${y - baseY}px`;
           return;
         }
@@ -131,13 +149,12 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
 
       // With only a sliver of the board visible, use viewport space just outside
       // the frame. The notice remains a stage child in both fullscreen modes.
-      if (board.top < vy + vh && board.bottom > vy) {
-        const above = board.top - 10 - height;
-        const below = board.bottom + 10;
-        if (above >= vy) y = above;
-        else if (below + height <= vy + vh) y = below;
-        else y = Math.max(vy, Math.min(y, vy + vh - height));
-      }
+      const above = board.top - 10 - height;
+      const below = board.bottom + 10;
+      if (above >= vy) y = above;
+      else if (below + height <= vy + vh) y = below;
+      else y = Math.max(vy, Math.min(y, vy + vh - height));
+      reserveSpace(Math.max(0, board.top - y), Math.max(0, y + height - board.bottom));
       message.style.translate = `${left - baseX}px ${y - baseY}px`;
     };
 
@@ -162,8 +179,9 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
       viewport?.removeEventListener("resize", placeNotice);
       moves.disconnect();
       sizes.disconnect();
+      reserveSpace(0, 0);
     };
-  }, [cam, notice]);
+  }, [cam, notice, fs]);
 
   useEffect(() => {
     if (!apiRef) return;
