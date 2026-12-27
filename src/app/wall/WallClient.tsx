@@ -396,6 +396,8 @@ export default function WallClient({ emailSent, pinnedId, liftId }: { emailSent:
     return true;
   }
 
+  const lamp = lift && liftedStub ? <Lamp key={liftedStub.id} stub={liftedStub} lift={lift} onPutBack={putBack} onDelete={remove} /> : null;
+
   return (
     <DeskPage>
       {landing ? <div className={`desk-surface ${s.lights}`} aria-hidden="true" /> : null}
@@ -505,8 +507,8 @@ export default function WallClient({ emailSent, pinnedId, liftId }: { emailSent:
             fitKey={activeFilter}
             apiRef={canvasApi}
             onCancelGesture={cancelDrag}
-            notice={moveError ? MOVE_ERROR : null}
-            overlay={lift && liftedStub ? <Lamp key={liftedStub.id} stub={liftedStub} lift={lift} onPutBack={putBack} onDelete={remove} /> : null}
+            notice={moveError && !lamp ? MOVE_ERROR : null}
+            overlay={lamp}
           >
             {onCanvas.map((st, i) => (
               <div

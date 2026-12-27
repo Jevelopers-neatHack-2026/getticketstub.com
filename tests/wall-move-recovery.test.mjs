@@ -33,17 +33,18 @@ function harness() {
   };
   const exported = {};
   const source = ts.transpileModule(readFileSync(new URL('../src/app/wall/WallClient.tsx', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
-  vm.runInNewContext(source, { exports: exported, require: name => name.endsWith('.css') ? { default: {} } : modules[name] ?? primitive, window: { addEventListener() {}, removeEventListener() {}, setTimeout: timeout }, localStorage: { getItem: () => null }, setTimeout: timeout, clearTimeout: id => timers.delete(id), Date, Math, structuredClone });
+  vm.runInNewContext(source, { exports: exported, require: name => name.endsWith('.css') ? { default: {} } : modules[name] ?? primitive, document: { querySelector: () => element }, CSS: { escape: id => id }, window: { addEventListener() {}, removeEventListener() {}, setTimeout: timeout }, localStorage: { getItem: () => null }, setTimeout: timeout, clearTimeout: id => timers.delete(id), Date, Math, structuredClone });
   function render() { do { dirty = false; index = 0; tree = exported.default({ emailSent: false }); } while (dirty); return tree; }
   function nodes(node) { if (Array.isArray(node)) return node.flatMap(nodes); if (!node || typeof node !== 'object') return []; return [node, ...nodes(node.props?.children)]; }
   function button() { return nodes(render()).find(n => n.props?.['data-stub-id'] === 'one'); }
   function area() { return nodes(render()).find(n => n.props?.['data-stub-area'] !== undefined); }
-  function message() { const canvas = nodes(render()).find(n => n.props?.layoutKey !== undefined); return canvas?.props.notice ?? ''; }
+  function canvas() { return nodes(render()).find(n => n.props?.layoutKey !== undefined).props; }
+  function message() { return canvas().notice ?? ''; }
   const style = { values: {}, setProperty(k, v) { this.values[k] = v; } };
   const element = { style, dataset: {}, closest() { return this; }, setPointerCapture() {}, releasePointerCapture() {}, focus() { this.focused = true; }, focused: true };
   function key(key, shiftKey = false) { button().props.onKeyDown({ key, shiftKey, preventDefault() {} }); render(); }
   function drag(dx, dy) { const b = button(); const event = (x, y) => ({ button: 0, pointerId: 1, clientX: x, clientY: y, currentTarget: element }); b.props.onPointerDown(event(0, 0)); b.props.onPointerMove(event(dx, dy)); b.props.onPointerUp(event(dx, dy)); render(); }
-  return { key, drag, area, message, element, events, sounds, announcements, saved: () => saved, refuse: () => writable = false, allow: () => writable = true, flush: () => { const pending = [...timers.values()]; timers.clear(); pending.forEach(fn => fn()); }, unmount: () => cells.forEach(c => c?.cleanup?.()) };
+  return { key, drag, area, button, canvas, message, element, events, sounds, announcements, saved: () => saved, refuse: () => writable = false, allow: () => writable = true, flush: () => { const pending = [...timers.values()]; timers.clear(); pending.forEach(fn => fn()); }, unmount: () => cells.forEach(c => c?.cleanup?.()) };
 }
 
 test('drag restores the last saved position and angle on repeated refusals and recovers', () => {
@@ -101,12 +102,12 @@ function canvasHarness(native, board) {
   const window = Object.assign(new EventTarget(), { innerWidth: 800, innerHeight: 600, setTimeout: () => 1 });
   vm.runInNewContext(source, { ResizeObserver: Observer, MutationObserver: Observer, exports: exported, require: name => name.endsWith('.css') ? { default: {} } : modules[name], document, window, requestAnimationFrame: () => 1, cancelAnimationFrame() {}, clearTimeout() {} });
   let messageRef;
-  function render(notice) {
+  function render(notice, overlay) {
     do {
       index = 0;
       dirty = false;
       effects = [];
-      tree = exported.Canvas({ label: 'wall', layoutKey: '', notice, children: 'stub' });
+      tree = exported.Canvas({ label: 'wall', layoutKey: '', notice, overlay, children: 'stub' });
       tree.props.ref.current = stage;
       if (board) {
         if (messageRef) messageRef.current = null;
@@ -134,7 +135,10 @@ function shortWall(narrowHeight, stubY, toolbarBottom = 68) {
   const parent = { children: [header] };
   const areaTop = () => (parseFloat(h.stage.style.marginTop) || 0) - scroll;
   const stub = { getBoundingClientRect: () => ({ left: 140, right: 200, top: areaTop() + stubY, bottom: areaTop() + stubY + 20 }) };
-  const area = { getBoundingClientRect: () => ({ left: 0, right: 340, top: areaTop(), bottom: areaTop() + 440 }), querySelector: () => stub, addEventListener() {}, removeEventListener() {} };
+  const area = Object.assign(new EventTarget(), {
+    getBoundingClientRect: () => ({ left: 0, right: 340, top: areaTop(), bottom: areaTop() + 440 }),
+    querySelector: () => stub,
+  });
   const message = { style: { setProperty(_, value) { cap = parseFloat(value); } }, offsetLeft: 18, get offsetWidth() { return Math.min(340, cap); }, get offsetHeight() { return cap < 200 ? narrowHeight : 63; }, get offsetTop() { return 440 - 18 - this.offsetHeight; } };
   const h = canvasHarness(false, { area, message });
   parent.children.push(h.stage);
@@ -142,10 +146,11 @@ function shortWall(narrowHeight, stubY, toolbarBottom = 68) {
   h.stage.querySelector = () => ({ getBoundingClientRect: () => ({ left: 230, bottom: areaTop() + toolbarBottom }) });
   h.cam.scale = () => 0.2;
   h.window.innerWidth = 340; h.window.innerHeight = 160;
+  h.window.visualViewport = Object.assign(new EventTarget(), { width: 340, height: 160, offsetLeft: 0, offsetTop: 0 });
   h.window.scrollBy = ({ top }) => { scroll = Math.max(0, scroll + top); };
   h.render('Could not save. Try again.');
   const bounds = () => { const [dx, dy] = message.style.translate.split(' ').map(parseFloat); return { left: 18 + dx, right: 18 + dx + message.offsetWidth, top: areaTop() + message.offsetTop + dy, bottom: areaTop() + message.offsetTop + dy + message.offsetHeight }; };
-  return { h, header, stub, bounds, areaTop };
+  return { h, header, area, stub, bounds, areaTop };
 }
 
 test('short viewport wraps beside the focused stub at the actual camera scale', () => {
@@ -163,6 +168,25 @@ test('short viewport reserves space and scrolls notice and focus together when c
   assert.ok(box.bottom <= focus.top - 1.2);
   assert.ok(parseFloat(wall.h.stage.style.marginTop) > 0);
 });
+
+for (const [side, stubY, step] of [['above', 65, 1], ['below', 355, -1]]) {
+  test(`small scrolls keep moving the page with the save error ${side} the focused stub`, () => {
+    const { h, area, areaTop, bounds } = shortWall(180, stubY, 125);
+    const initial = areaTop();
+    for (let i = 1; i <= 15; i++) {
+      h.window.scrollBy({ top: step });
+      h.window.dispatchEvent(new Event('scroll'));
+      h.window.visualViewport.dispatchEvent(new Event('scroll'));
+      area.changed();
+      assert.equal(areaTop(), initial - i * step);
+      const box = bounds();
+      if (i <= 10) assert.ok(box.top >= 0 && box.bottom <= 160);
+      assert.ok(side === 'above' ? box.bottom <= areaTop() : box.top >= areaTop() + 440);
+    }
+    area.dispatchEvent(new Event('focusin'));
+    assert.equal(areaTop(), initial, 'a new focus can reveal the notice and stub together');
+  });
+}
 
 test('a header growing above the board repositions a visible error without scrolling', () => {
   const wall = clippedWall(0, 0, 340, 340);
@@ -381,7 +405,12 @@ function clippedWall(x, y, width, viewportWidth, navigation) {
   }
   return {
     bounds, viewport, stub, boardTop, message, stage: h.stage,
-    show: () => h.render(wall.message()),
+    wall,
+    show() {
+      const { notice, overlay } = wall.canvas();
+      h.render(notice, overlay);
+      return overlay;
+    },
     shift: amount => { y += amount; },
     scrollTo(top) { y = top; h.window.dispatchEvent(new Event('scroll')); },
     controlsBottom: () => y - scroll - 20,
@@ -525,4 +554,29 @@ test('a 20px strip of either board edge puts the save error above the sidebar un
     assert.equal(message.popover, null);
     assert.equal(bounds().left, 400);
   }
+});
+
+test('lifting a stub hides the floating error until the lamp finishes closing', () => {
+  const { wall, show, viewport, message, bounds } = clippedWall(276, 0, 800, 160);
+  viewport.offsetLeft = 136;
+  viewport.dispatchEvent(new Event('scroll'));
+  assert.ok(message.open);
+  const error = wall.message();
+
+  wall.button().props.onClick({ detail: 0 });
+  const lamp = show();
+  assert.equal(lamp.props.lift.id, 'one');
+  assert.equal(message.open, false);
+  assert.equal(message.popover, null);
+  lamp.props.onPutBack();
+  assert.ok(show().props.lift.leaving);
+  viewport.offsetLeft = 1056;
+  viewport.dispatchEvent(new Event('scroll'));
+  assert.equal(message.open, false);
+
+  wall.flush();
+  assert.equal(show(), null);
+  assert.equal(wall.message(), error);
+  assert.ok(message.open);
+  assert.equal(bounds().left, viewport.offsetLeft);
 });

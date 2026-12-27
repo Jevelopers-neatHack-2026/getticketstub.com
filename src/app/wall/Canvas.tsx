@@ -107,7 +107,7 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
       message.style.translate = "";
     };
 
-    const positionNotice = (useViewport: boolean): void => {
+    const positionNotice = (revealFocus: boolean, useViewport = false): void => {
       const board = area.getBoundingClientRect();
       const controls = toolbar.getBoundingClientRect();
       const stub = area.querySelector<HTMLElement>("[data-stub-id]:focus")?.getBoundingClientRect();
@@ -216,10 +216,10 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
       // wrapping across the viewport before accepting an overlap.
       const constrained = columns.some(({ min, max }) => min > vy || max < lastRow);
       if (!outside && constrained && !expand && width < vw && typeof message.showPopover === "function") {
-        return positionNotice(true);
+        return positionNotice(revealFocus, true);
       }
-      // If the focused stub and an outside notice fit together, make room in
-      // the page and scroll them into the viewport as a single group.
+      // Reserve space for the pair, but only bring it into view on failure or
+      // focus change. Scroll and layout events must let the user move past it.
       if (!outside && stub && fs === "off") {
         const aboveFocus = stub.bottom + ring - (board.top - 10 - height);
         const belowFocus = board.bottom + 10 + height - (stub.top - ring);
@@ -230,20 +230,27 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
         const upperScroll = Math.min(target - columns[0].min, stub.top - ring - vy);
         if (span <= vh && lowerScroll <= upperScroll) {
           reserveSpace(useAbove ? height + 10 : 0, useAbove ? 0 : height + 10);
-          const movedBoard = area.getBoundingClientRect();
-          const movedStub = area.querySelector<HTMLElement>("[data-stub-id]:focus")?.getBoundingClientRect();
-          if (movedStub) {
-            const target = useAbove ? movedBoard.top - 10 - height : movedBoard.bottom + 10;
-            const lower = Math.max(target - columns[0].max, movedStub.bottom + ring - (vy + vh));
-            const upper = Math.min(target - columns[0].min, movedStub.top - ring - vy);
-            const scroll = Math.max(lower, Math.min(0, upper));
-            if (scroll) window.scrollBy({ top: scroll, behavior: "instant" });
-            const updatedBoard = area.getBoundingClientRect();
-            const newBaseY = floating ? message.offsetTop : updatedBoard.top + message.offsetTop;
-            const noticeY = useAbove ? updatedBoard.top - 10 - height : updatedBoard.bottom + 10;
-            message.style.translate = `${columns[0].x - baseX}px ${noticeY - newBaseY}px`;
-            return;
+          const { x, min, max } = columns[0];
+          if (revealFocus) {
+            const movedBoard = area.getBoundingClientRect();
+            const movedStub = area.querySelector<HTMLElement>("[data-stub-id]:focus")?.getBoundingClientRect();
+            if (movedStub) {
+              const target = useAbove ? movedBoard.top - 10 - height : movedBoard.bottom + 10;
+              const lower = Math.max(target - max, movedStub.bottom + ring - (vy + vh));
+              const upper = Math.min(target - min, movedStub.top - ring - vy);
+              const scroll = Math.max(lower, Math.min(0, upper));
+              if (scroll) window.scrollBy({ top: scroll, behavior: "instant" });
+            }
           }
+          const updatedBoard = area.getBoundingClientRect();
+          const newBaseY = floating ? message.offsetTop : updatedBoard.top + message.offsetTop;
+          // Use the gap before letting the notice scroll away with the board.
+          const edgeY = useAbove ? updatedBoard.top - height : updatedBoard.bottom;
+          const noticeY = useAbove
+            ? Math.min(edgeY, Math.max(edgeY - 10, min))
+            : Math.max(edgeY, Math.min(edgeY + 10, max));
+          message.style.translate = `${x - baseX}px ${noticeY - newBaseY}px`;
+          return;
         }
       }
       const { x, min, max, start, bottom } = outside ?? columns[0];
@@ -259,8 +266,9 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
     };
 
     const placeNotice = () => positionNotice(false);
-    placeNotice();
-    area.addEventListener("focusin", placeNotice);
+    const revealNotice = () => positionNotice(true);
+    revealNotice();
+    area.addEventListener("focusin", revealNotice);
     window.addEventListener("scroll", placeNotice);
     window.addEventListener("resize", placeNotice);
     viewport?.addEventListener("scroll", placeNotice);
@@ -282,7 +290,7 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
     if (cart) sizes.observe(cart);
     if (demo) sizes.observe(demo);
     return () => {
-      area.removeEventListener("focusin", placeNotice);
+      area.removeEventListener("focusin", revealNotice);
       window.removeEventListener("scroll", placeNotice);
       window.removeEventListener("resize", placeNotice);
       viewport?.removeEventListener("scroll", placeNotice);
