@@ -8,7 +8,7 @@ const mock = (source) => `data:text/javascript,${encodeURIComponent(source)}`;
 registerHooks({
   resolve(specifier, context, next) {
     if (specifier === "react/jsx-runtime") return { url: mock("export const jsx = (type, props) => ({ type, props }); export const jsxs = jsx; export const Fragment = Symbol.for(\"fragment\");"), shortCircuit: true };
-    if (specifier === "react") return { url: mock("export const useState = (...a) => globalThis.proofHooks.useState(...a); export const useEffect = (...a) => globalThis.proofHooks.useEffect(...a); export const useCallback = f => f; export const useId = () => 'test';"), shortCircuit: true };
+    if (specifier === "react") return { url: mock("export const useState = (...a) => globalThis.proofHooks.useState(...a); export const useEffect = (...a) => globalThis.proofHooks.useEffect(...a); export const useCallback = f => f; export const useMemo = f => f(); export const useId = () => 'test';"), shortCircuit: true };
     if (specifier === "react-dom/client") return { url: mock("export const createRoot = () => ({ render() {}, unmount() {} });"), shortCircuit: true };
     if (specifier === "react-dom") return { url: mock("export const flushSync = f => f(); export const createPortal = element => element;"), shortCircuit: true };
     const approvalMocks = {
@@ -22,6 +22,12 @@ registerHooks({
       "./ApproveSheet.module.css": "export default {};",
     };
     if (context.parentURL?.includes('/approval/ApproveSheet.tsx') && approvalMocks[specifier]) return { url: mock(approvalMocks[specifier]), shortCircuit: true };
+    const panelMocks = {
+      "@/customer/desk/Desk": "export const PaperButton = 'paper-button', PunchTabs = 'tabs', TearLink = 'tear-link';",
+      "@/customer/studio/feedback": "export const play = () => {};",
+      "./TypographyPanel.module.css": "export default {};",
+    };
+    if (context.parentURL?.includes('/editor/TypographyPanel.tsx') && panelMocks[specifier]) return { url: mock(panelMocks[specifier]), shortCircuit: true };
     if (specifier.endsWith("/stub/StubView")) return { url: mock("export const StubView = () => null;"), shortCircuit: true };
     return next(specifier, context);
   },
@@ -167,4 +173,34 @@ test("failure notices give retries without inventing overflow", async () => {
     assert.ok(text.includes(label));
     assert.doesNotMatch(text, /overflow|Selected fact/);
   }
+});
+
+
+test("typography panel exposes failure and retry, then restores findings", async () => {
+  const { TypographyPanel } = await import("../src/customer/studio/editor/TypographyPanel.tsx");
+  const pending = deferred();
+  const fonts = browser(pending.promise);
+  const current = newStub({ type: "generic", title: "東京", venue: "Hall", dateISO: "2026-10-10", facts: [] }, "panel");
+  const props = { stub: current, onChange() {} };
+  const render = harness(TypographyPanel);
+  const nodes = (node) => !node || typeof node !== "object" ? [] : [node, ...[].concat(node.props?.children ?? []).flat(Infinity).flatMap(nodes)];
+  render(props);
+  pending.reject(new Error("unavailable"));
+  await settle();
+  let tree = render(props);
+  assert.match(JSON.stringify(tree), /Could not check typography locally/);
+  assert.doesNotMatch(JSON.stringify(tree), /contains glyphs outside/);
+  const retry = nodes(tree).find((n) => n.type === "button" && n.props.children === "Retry typography check");
+  assert.ok(retry);
+  assert.doesNotMatch(JSON.stringify(render({ ...props, hideProof: true })), /Could not check typography locally|Retry typography check/);
+  const recovery = deferred();
+  fonts.ready = recovery.promise;
+  retry.props.onClick();
+  assert.doesNotMatch(JSON.stringify(render(props)), /Could not check typography locally|contains glyphs outside/);
+  recovery.resolve();
+  await settle();
+  tree = render(props);
+  assert.match(JSON.stringify(tree), /Title contains glyphs outside curated Latin font coverage/);
+  assert.doesNotMatch(JSON.stringify(tree), /Retry typography check/);
+  assert.doesNotMatch(JSON.stringify(render({ ...props, hideProof: true })), /contains glyphs outside/);
 });
