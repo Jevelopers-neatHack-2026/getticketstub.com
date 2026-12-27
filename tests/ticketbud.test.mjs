@@ -180,7 +180,7 @@ test("Ticketbud 404 yields not_found and search/org home URLs and saved HTML fix
   assert.equal((await res.json()).error.code, "not_found");
 });
 
-test("Ticketbud dates use the structured venue zone and retain local date semantics", async () => {
+test("Ticketbud dates use the structured venue zone and retain local date semantics", async (t) => {
   const cases = [
     { name: "Milwaukee same local evening", address: { addressLocality: "Milwaukee", addressRegion: "WI", addressCountry: "US" }, start: "2026-12-06T01:00:00Z", end: "2026-12-06T04:00:00Z", date: "2026-12-05" },
     { name: "Milwaukee spans local days", address: { addressLocality: "Milwaukee", addressRegion: "WI", addressCountry: "US" }, start: "2026-12-06T01:00:00Z", end: "2026-12-06T07:00:00Z", date: "2026-12-05", range: "2026-12-05 – 2026-12-06" },
@@ -193,24 +193,36 @@ test("Ticketbud dates use the structured venue zone and retain local date semant
     { name: "date only", address: { addressRegion: "GA", addressCountry: "US" }, start: "2027-02-07", end: "2027-02-08", date: "2027-02-07", range: "2027-02-07 – 2027-02-08" },
     { name: "nonzero offset", address: { addressRegion: "GA", addressCountry: "US" }, start: "2027-02-07T01:00:00+02:00", end: "2027-02-07T03:00:00+02:00", date: "2027-02-07" },
     { name: "unknown zone retains UTC calendar date", address: { addressLocality: "Unknown", addressCountry: "ZZ" }, start: "2026-12-06T01:00:00Z", end: "2026-12-07T01:00:00Z", date: "2026-12-06", range: "2026-12-06 – 2026-12-07" },
+    { name: "Perth without a country", address: { addressLocality: "Perth", addressRegion: "WA" }, start: "2026-06-07T01:00:00Z", end: "2026-06-07T16:30:00Z", date: "2026-06-07", range: "2026-06-07 – 2026-06-08" },
+    { name: "ambiguous WA without a city", address: { addressRegion: "WA" }, start: "2026-06-07T01:00:00Z", end: "2026-06-07T08:00:00Z", date: "2026-06-07" },
+    { name: "Palermo PA without a country", address: { addressLocality: "Palermo", addressRegion: "PA" }, start: "2026-06-07T01:00:00Z", end: "2026-06-07T08:00:00Z", date: "2026-06-07" },
+    { name: "Washington with a country", address: { addressLocality: "Seattle", addressRegion: "WA", addressCountry: "US" }, start: "2026-06-07T01:00:00Z", end: "2026-06-07T08:00:00Z", date: "2026-06-06", range: "2026-06-06 – 2026-06-07" },
+    { name: "Broken Hill overnight", address: { addressLocality: "Broken Hill", addressRegion: "NSW", addressCountry: "AU" }, start: "2026-06-06T14:15:00Z", end: "2026-06-06T15:00:00Z", date: "2026-06-06", range: "2026-06-06 – 2026-06-07" },
+    { name: "Broken Hill full state name", address: { addressLocality: "Broken Hill", addressRegion: "New South Wales", addressCountry: "Australia" }, start: "2026-06-06T15:00:00Z", end: "2026-06-06T16:00:00Z", date: "2026-06-07" },
+    { name: "Lord Howe Island", address: { addressLocality: "Lord Howe Island", addressRegion: "NSW", addressCountry: "AU" }, start: "2026-06-06T13:45:00Z", end: "2026-06-06T14:15:00Z", date: "2026-06-07" },
+    { name: "Sydney overnight", address: { addressLocality: "Sydney", addressRegion: "NSW", addressCountry: "AU" }, start: "2026-06-06T13:45:00Z", end: "2026-06-06T14:15:00Z", date: "2026-06-06", range: "2026-06-06 – 2026-06-07" },
+    { name: "unqualified NSW", address: { addressRegion: "NSW", addressCountry: "AU" }, start: "2026-06-06T14:15:00Z", end: "2026-06-06T15:00:00Z", date: "2026-06-06" },
+    { name: "Eucla overnight", address: { addressLocality: "Eucla", addressRegion: "WA", addressCountry: "AU" }, start: "2026-06-06T15:00:00Z", end: "2026-06-06T15:30:00Z", date: "2026-06-06", range: "2026-06-06 – 2026-06-07" },
   ];
   for (const scenario of cases) {
-    const node = {
-      "@context": "https://schema.org", "@type": "Event", name: "Synthetic Event",
-      startDate: scenario.start, endDate: scenario.end,
-      location: { "@type": "Place", name: "Example Venue", address: { "@type": "PostalAddress", ...scenario.address } },
-    };
-    setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(node)}</script>`));
-    const res = await POST(request("https://example.ticketbud.com/synthetic-event"));
-    assert.equal(res.status, 200, scenario.name);
-    const event = await res.json();
-    assert.equal(event.dateISO, scenario.date, scenario.name);
-    const dateFact = event.facts.find((f) => f.id === "date");
-    assert.equal(dateFact?.value, scenario.date, scenario.name);
-    assert.equal(dateFact?.kept, true, scenario.name);
-    assert.equal(dateFact?.source, "Ticketbud", scenario.name);
-    const rangeFact = event.facts.find((f) => f.id === "date_range");
-    assert.equal(rangeFact?.value, scenario.range, scenario.name);
-    if (rangeFact) assert.equal(rangeFact.source, "Ticketbud", scenario.name);
+    await t.test(scenario.name, async () => {
+      const node = {
+        "@context": "https://schema.org", "@type": "Event", name: "Synthetic Event",
+        startDate: scenario.start, endDate: scenario.end,
+        location: { "@type": "Place", name: "Example Venue", address: { "@type": "PostalAddress", ...scenario.address } },
+      };
+      setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(node)}</script>`));
+      const res = await POST(request("https://example.ticketbud.com/synthetic-event"));
+      assert.equal(res.status, 200, scenario.name);
+      const event = await res.json();
+      assert.equal(event.dateISO, scenario.date, scenario.name);
+      const dateFact = event.facts.find((f) => f.id === "date");
+      assert.equal(dateFact?.value, scenario.date, scenario.name);
+      assert.equal(dateFact?.kept, true, scenario.name);
+      assert.equal(dateFact?.source, "Ticketbud", scenario.name);
+      const rangeFact = event.facts.find((f) => f.id === "date_range");
+      assert.equal(rangeFact?.value, scenario.range, scenario.name);
+      if (rangeFact) assert.equal(rangeFact.source, "Ticketbud", scenario.name);
+    });
   }
 });

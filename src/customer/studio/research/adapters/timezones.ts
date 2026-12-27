@@ -163,6 +163,9 @@ for (const [zone, states] of Object.entries({
 }
 
 const QUALIFIED_US_CITIES: Record<string, string> = {
+  "SEATTLE|WA": "America/Los_Angeles",
+  "MILWAUKEE|WI": "America/Chicago",
+  "MORROW|GA": "America/New_York",
   "AUSTIN|TX": "America/Chicago",
   "AUSTIN|TEXAS": "America/Chicago",
 };
@@ -172,12 +175,32 @@ export function resolveTicketbudTimeZone(opts: { country?: string; region?: stri
   const country = opts.country?.trim().toUpperCase();
   const region = opts.region?.trim().toUpperCase();
   const city = opts.city?.trim().toUpperCase();
-  if (!country || country === "US" || country === "USA" || country === "UNITED STATES" || country === "UNITED STATES OF AMERICA") {
-    if (region && UNAMBIGUOUS_US_STATES[region]) return UNAMBIGUOUS_US_STATES[region];
-    if (region && city) return QUALIFIED_US_CITIES[`${city}|${region}`];
-    return undefined;
+  const australia = country === "AU" || country === "AUSTRALIA";
+  // NSW and Western Australia each span multiple zones.
+  if (region && (australia || !country)) {
+    if (region === "NSW" || region === "NEW SOUTH WALES") {
+      if (city === "BROKEN HILL") return "Australia/Broken_Hill";
+      if (city === "LORD HOWE ISLAND") return "Australia/Lord_Howe";
+      if (city === "SYDNEY") return "Australia/Sydney";
+      return undefined;
+    }
+    if (region === "WA" || region === "WESTERN AUSTRALIA") {
+      if (city === "PERTH") return "Australia/Perth";
+      if (city === "EUCLA") return "Australia/Eucla";
+      if (australia) return undefined;
+    }
   }
-  if (country === "AU" || country === "AUSTRALIA") return region ? AU_REGION_TZ[region] : undefined;
+  if (australia) return region ? AU_REGION_TZ[region] : undefined;
+
+  if (!country || country === "US" || country === "USA" || country === "UNITED STATES" || country === "UNITED STATES OF AMERICA") {
+    if (!region) return undefined;
+    // Short codes can refer to regions in other countries, e.g. WA.
+    if (country || region.length > 2) {
+      const zone = UNAMBIGUOUS_US_STATES[region];
+      if (zone) return zone;
+    }
+    return city ? QUALIFIED_US_CITIES[`${city}|${region}`] : undefined;
+  }
   const singleZoneCountries: Record<string, string> = {
     GB: "Europe/London", UK: "Europe/London", "UNITED KINGDOM": "Europe/London",
     DE: "Europe/Berlin", GERMANY: "Europe/Berlin",
