@@ -24,7 +24,6 @@ import {
   SAMPLE_BULK_CSV,
   SAMPLE_CSV,
   SANDBOX_SHARED_ADDRESS,
-  autoMatch,
   autoMatchBulkColumns,
   buildBulkOrderQuote,
   defaultDesign,
@@ -32,6 +31,9 @@ import {
   encodeDesign,
   csvSummary,
   extractRosterParticipants,
+  initialRosterMapping,
+  patchRosterParticipant,
+  remapRosterParticipants,
   mappedCounts,
   parseCsv,
   reportOpeningStep,
@@ -262,19 +264,13 @@ export default function OrganizerClient() {
     if (list && bulkMap) {
       const nextBulk: BulkColumnMap = { ...bulkMap, ...next };
       setBulkMap(nextBulk);
-      const remapped = extractRosterParticipants(list.rows, nextBulk);
-      setParticipants((prev) => prev.map((p, i) => ({
-        ...p,
-        ...(next.name !== map.name ? { name: remapped[i].name } : {}),
-        ...(next.seat !== map.seat ? { seat: remapped[i].seat } : {}),
-        ...(next.extra !== map.extra ? { extra: remapped[i].extra } : {}),
-      })));
+      setParticipants((prev) => remapRosterParticipants(prev, list.rows, map, nextBulk));
       setOrdered(null);
     }
   }
 
   function updateParticipant(rowId: string, patchRow: Partial<RosterParticipant>) {
-    setParticipants((prev) => prev.map((p) => (p.rowId === rowId ? { ...p, ...patchRow } : p)));
+    setParticipants((prev) => prev.map((p) => (p.rowId === rowId ? patchRosterParticipant(p, patchRow) : p)));
     setOrdered(null);
   }
 
@@ -291,15 +287,14 @@ export default function OrganizerClient() {
       setFileError("We couldn't find any guests in that file. Use a CSV with a header row, like name,seat.");
       return;
     }
-    const auto = autoMatch(parsed.headers);
-    const autoBulk = autoMatchBulkColumns(parsed.headers);
+    const { map: auto, bulkMap: autoBulk, participants: imported } = initialRosterMapping(parsed.headers, parsed.rows);
     flow("organizer_mapping", { result: "auto", has_seat: auto.seat >= 0, has_extra: auto.extra >= 0 });
     setFileError("");
     setList(parsed);
     setFileName(name);
     setMap(auto);
     setBulkMap(autoBulk);
-    setParticipants(extractRosterParticipants(parsed.rows, autoBulk));
+    setParticipants(imported);
     setPage(0);
     setSelectedRowId(null);
     setShown(PAGE);
