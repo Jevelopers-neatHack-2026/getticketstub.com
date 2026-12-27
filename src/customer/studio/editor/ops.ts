@@ -81,7 +81,20 @@ export function toggleKept(stub: Stub, factId: string): Stub {
   if (isCoreFact(target) || target.provenance === "pending" || !target.value.trim()) return stub;
   const adding = !isFactIncluded(stub, target);
   const facts = stub.event.facts.map((f) => (f === target ? { ...f, kept: adding } : f));
-  const hiddenFields = adding ? stub.personal.hiddenFields.filter((id) => id !== factKey(target) && id !== target.id && id !== "facts") : stub.personal.hiddenFields;
+  let hiddenFields = stub.personal.hiddenFields;
+  if (adding) {
+    const groupHidden = hiddenFields.includes("facts");
+    const sourceHidden = hiddenFields.includes(target.id);
+    const retained = hiddenFields.filter((id) => id !== factKey(target) && id !== target.id && id !== "facts");
+    // Expand lifted shared overrides to sibling keys before showing this row.
+    for (const sibling of stub.event.facts) {
+      if (sibling !== target && ((groupHidden && !isCoreFact(sibling)) || (sourceHidden && sibling.id === target.id))) {
+        const key = factKey(sibling);
+        if (!retained.includes(key)) retained.push(key);
+      }
+    }
+    hiddenFields = retained;
+  }
   return { ...stub, event: { ...stub.event, facts }, personal: { ...stub.personal, hiddenFields } };
 }
 
