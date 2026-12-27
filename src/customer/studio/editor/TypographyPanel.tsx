@@ -22,6 +22,7 @@ import {
   setFieldFontFamily,
   setFieldFontSize,
 } from "./ops";
+import { stepPointSize, validatePointSize } from "./point-size-draft";
 import styles from "./TypographyPanel.module.css";
 
 interface Props {
@@ -104,49 +105,16 @@ export function TypographyPanel({ stub, onChange, field: controlledField, onFiel
         </p>
       ) : null}
 
-      <div className={styles.sizeBox}>
-        <label htmlFor={`${id}-size`} className="desk-label">
-          {FIELD_LABELS[activeField]} size (pt) · {effectiveSizePt} pt
-        </label>
-        <div className={styles.sizeRow}>
-          <button
-            type="button"
-            className={styles.stepBtn}
-            aria-label={`Decrease ${FIELD_LABELS[activeField]} font size`}
-            disabled={readOnly || effectiveSizePt <= bounds.minPt}
-            onClick={() => commitSize(effectiveSizePt - bounds.stepPt)}
-          >
-            −
-          </button>
-          <input
-            id={`${id}-size`}
-            type="number"
-            className={styles.sizeInput}
-            min={bounds.minPt}
-            max={bounds.maxPt}
-            step={bounds.stepPt}
-            value={effectiveSizePt}
-            disabled={readOnly}
-            onChange={(e) => {
-              const v = Number(e.target.value);
-              if (Number.isFinite(v) && v >= bounds.minPt && v <= bounds.maxPt) commitSize(v);
-            }}
-          />
-          <button
-            type="button"
-            className={styles.stepBtn}
-            aria-label={`Increase ${FIELD_LABELS[activeField]} font size`}
-            disabled={readOnly || effectiveSizePt >= bounds.maxPt}
-            onClick={() => commitSize(effectiveSizePt + bounds.stepPt)}
-          >
-            +
-          </button>
-          <span className="desk-label">pt</span>
-        </div>
-        <p className={styles.lockNote}>
-          Allowed: {bounds.minPt}–{bounds.maxPt} pt (step {bounds.stepPt} pt · 1 pt = 1/72 in on {dims.widthIn} × {dims.heightIn} in). Preview zoom never changes stored pt size.
-        </p>
-      </div>
+      <PointSizeInput
+        key={`${stub.id}:${activeField}:${locked}:${readOnly}:${bounds.minPt}:${bounds.maxPt}:${bounds.stepPt}`}
+        id={`${id}-size`}
+        label={FIELD_LABELS[activeField]}
+        value={effectiveSizePt}
+        bounds={bounds}
+        dims={dims}
+        readOnly={readOnly}
+        onCommit={commitSize}
+      />
 
       <label htmlFor={`${id}-search`} className="desk-label">
         Font family ({fonts.length} cleared · {resolved.font?.name ?? "Edition default"})
@@ -244,6 +212,63 @@ export function TypographyPanel({ stub, onChange, field: controlledField, onFiel
           ) : null}
         </div>
       ) : null}
+    </div>
+  );
+}
+
+function PointSizeInput({ id, label, value, bounds, dims, readOnly, onCommit }: {
+  id: string;
+  label: string;
+  value: number;
+  bounds: { minPt: number; maxPt: number; stepPt: number };
+  dims: { widthIn: number; heightIn: number };
+  readOnly: boolean;
+  onCommit: (value: number) => void;
+}) {
+  const [draft, setDraft] = useState<{ text: string; base: number; invalid: boolean } | null>(null);
+  // An external reset or size change supersedes any unfinished edit.
+  if (draft && draft.base !== value) setDraft(null);
+  const currentDraft = draft?.base === value ? draft : null;
+  const commit = () => {
+    if (!currentDraft || readOnly) return;
+    const next = validatePointSize(currentDraft.text, bounds);
+    if (next === null) {
+      setDraft({ ...currentDraft, invalid: true });
+      return;
+    }
+    setDraft(null);
+    onCommit(next);
+  };
+  const step = (direction: -1 | 1) => {
+    setDraft(null);
+    if (!readOnly) onCommit(stepPointSize(value, direction, bounds));
+  };
+  return (
+    <div className={styles.sizeBox}>
+      <label htmlFor={id} className="desk-label">{label} size (pt) · {value} pt</label>
+      <div className={styles.sizeRow}>
+        <button type="button" className={styles.stepBtn} aria-label={`Decrease ${label} font size`}
+          disabled={readOnly || value <= bounds.minPt} onMouseDown={(e) => e.preventDefault()} onClick={() => step(-1)}>−</button>
+        <input id={id} type="text" inputMode="decimal" className={styles.sizeInput}
+          value={currentDraft?.text ?? String(value)} disabled={readOnly}
+          aria-invalid={currentDraft?.invalid || undefined}
+          aria-describedby={`${id}-help${currentDraft?.invalid ? ` ${id}-error` : ""}`}
+          onChange={(e) => setDraft({ text: e.target.value, base: value, invalid: false })}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") { e.preventDefault(); commit(); }
+            if (e.key === "Escape") { e.preventDefault(); setDraft(null); }
+          }} />
+        <button type="button" className={styles.stepBtn} aria-label={`Increase ${label} font size`}
+          disabled={readOnly || value >= bounds.maxPt} onMouseDown={(e) => e.preventDefault()} onClick={() => step(1)}>+</button>
+        <span className="desk-label">pt</span>
+      </div>
+      {currentDraft?.invalid ? <p id={`${id}-error`} role="alert" className={styles.lockNote}>
+        Enter a size from {bounds.minPt} to {bounds.maxPt} pt in steps of {bounds.stepPt} pt. The saved size is unchanged.
+      </p> : null}
+      <p id={`${id}-help`} className={styles.lockNote}>
+        Allowed: {bounds.minPt}–{bounds.maxPt} pt (step {bounds.stepPt} pt · 1 pt = 1/72 in on {dims.widthIn} × {dims.heightIn} in). Preview zoom never changes stored pt size.
+      </p>
     </div>
   );
 }
