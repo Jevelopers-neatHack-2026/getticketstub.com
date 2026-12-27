@@ -288,22 +288,18 @@ function dateBeforeAnswer(stub: Stub, active: Correction): string | null {
       if (stack[i]) stack[i].before = removed.before;
     }
   }
-  const latest = stack.at(-1);
-  if (latest?.answer === active) return latest.before;
-  if (!Array.isArray(stub.dateCorrectionIds)) {
-    // Old merges combined both devices' audits without recording which event won.
-    // A later entry can preserve the current date only if the winning projection
-    // actually contains that answer in its row and in the shared event date.
-    const activeIndex = stack.findIndex(item => item.answer === active);
-    const appliedLater = stack.slice(activeIndex + 1).some(({ answer }) => {
-      const row = resolveFact(stub.event.facts, answer.clientEntityKey ?? answer.factId);
-      const value = answer.corrected.value;
-      const date = isIsoDate(value) ? value : null;
-      return row?.value === value && (stub.event.dateISO ?? null) === date;
-    });
-    if (!appliedLater && activeIndex >= 0) return stack[activeIndex].before;
-  }
-  return stub.event.dateISO ?? null;
+  const activeIndex = stack.findIndex(item => item.answer === active);
+  if (activeIndex < 0) return stub.event.dateISO ?? null;
+
+  // A saved replay order can include an older combined audit. Even after
+  // another merge, verify later answers against both the row and printed date.
+  const appliedLater = stack.slice(activeIndex + 1).some(({ answer }) => {
+    const row = resolveFact(stub.event.facts, answer.clientEntityKey ?? answer.factId);
+    const value = answer.corrected.value;
+    const date = isIsoDate(value) ? value : null;
+    return row?.value === value && (stub.event.dateISO ?? null) === date;
+  });
+  return appliedLater ? (stub.event.dateISO ?? null) : stack[activeIndex].before;
 }
 
 /** Undo the entry currently deciding a fact by adding a new entry that restores the value before it. Nothing is rewritten. */
