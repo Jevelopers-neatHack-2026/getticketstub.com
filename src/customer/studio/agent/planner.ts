@@ -109,6 +109,35 @@ function valueAfter(raw: string, field: RegExp): string | undefined {
   return m ? tidy(m[1]) : undefined;
 }
 
+type QuotedField = "title" | "subtitle" | "venue";
+
+/** Hide quoted field values from the command rules, keeping their exact contents separately. */
+function quotedValues(raw: string): { commands: string; values: Partial<Record<QuotedField, string>>; ambiguous?: QuotedField } {
+  const values: Partial<Record<QuotedField, string>> = {};
+  const chars = raw.split("");
+  const start = /\b(title|subtitle|venue)\s+(?:to|is|was|as|should\s+be|be)\s+(["'“‘])/gi;
+  let match: RegExpExecArray | null;
+  while ((match = start.exec(raw))) {
+    const field = match[1].toLowerCase() as QuotedField;
+    const opening = match[2];
+    const closing = opening === "“" ? "”" : opening === "‘" ? "’" : opening;
+    const begin = start.lastIndex;
+    let end = begin;
+    while (end < raw.length) {
+      if (raw[end] === closing && !((closing === "'" || closing === "’") && /[\p{L}\p{N}]/u.test(raw[end - 1] ?? "") && /[\p{L}\p{N}]/u.test(raw[end + 1] ?? ""))) break;
+      end++;
+    }
+    const suffix = raw.slice(end + 1);
+    // A closing quote must end the message or be followed by a clearly introduced instruction.
+    const separate = /^\s*(?:(?:[,;.!?]\s*(?:(?:and|then|also)\s+)?)|(?:(?:and|then|also)\s+))(?:(?:please\s+)?(?:set|change|fix|correct|update|remix|regenerate|redo|switch|make|show|use|try|keep|remove|hide|add|print|go|flip|view|turn)\b|the\s+(?:title|subtitle|venue|date)\s+(?:is|was|should\s+be)\b)/i;
+    if (end === raw.length || (!/^\s*[.!?]*\s*$/.test(suffix) && !separate.test(suffix)) || field in values) return { commands: "", values, ambiguous: field };
+    values[field] = raw.slice(begin, end);
+    for (let i = begin - 1; i <= end; i++) chars[i] = " ";
+    start.lastIndex = end + 1;
+  }
+  return { commands: chars.join(""), values };
+}
+
 const EDITION_WORDS: Record<string, Edition> = { letterpress: "letterpress", risograph: "risograph", riso: "risograph", minimal: "minimal", classic: "classic", researched: "researched" };
 const VIBES = ["neon", "70s", "moodier", "minimal", "risograph"] as const;
 
@@ -121,7 +150,18 @@ function sentence(actions: Action[], state: StateSummary): string {
 }
 
 function fromMessage(message: string, state: StateSummary): AgentPlan {
-  const raw = message.trim();
+  const input = message.trim();
+  const quoted = quotedValues(input);
+  if (quoted.ambiguous) return { reply: `I could not tell where the ${quoted.ambiguous} ends.`, actions: [ask(`What should the ${quoted.ambiguous} be?`, undefined, quoted.ambiguous)] };
+  for (const field of ["title", "subtitle", "venue"] as const) {
+    const value = quoted.values[field];
+    const max = field === "venue" ? LIMITS.value : field === "title" ? LIMITS.title : LIMITS.subtitle;
+    if (value !== undefined && (!value.trim() || value.length > max || /[<>]/.test(value))) return { reply: `I need a usable ${field} to propose it.`, actions: [ask(`What should the ${field} be?`, undefined, field)] };
+    if (value === undefined && new RegExp(String.raw`\b${field}\s+(?:to|is|was|as|should\s+be|be)\s+.+?\s+(?:and|then|also)\s+(?:set|change|fix|remix|regenerate|redo|make|switch|show|use)\b`, "i").test(quoted.commands)) {
+      return { reply: `I could not tell where the ${field} ends. Please put the value in quotes.`, actions: [ask(`What should the ${field} be?`, undefined, field)] };
+    }
+  }
+  const raw = quoted.commands;
   const t = raw.toLowerCase();
   const actions: Action[] = [];
   const year = stateYear(state);
@@ -144,14 +184,14 @@ function fromMessage(message: string, state: StateSummary): AgentPlan {
   }
   // venue
   if (/\bvenue\b/.test(t)) {
-    const v = valueAfter(raw, /\bvenue\b/);
+    const v = quoted.values.venue ?? valueAfter(raw, /\bvenue\b/);
     if (v && v.length <= LIMITS.value && !/[<>]/.test(v)) actions.push({ type: "set_fact", field: "venue", value: v });
     else if (!actions.length) return { reply: "I need the venue's name to change it.", actions: [ask("Where was it?", undefined, "venue")] };
   }
   // title and subtitle
   for (const field of ["title", "subtitle"] as const) {
     if (!new RegExp(`\\b${field}\\b`).test(t)) continue;
-    const v = valueAfter(raw, new RegExp(`\\b${field}\\b`));
+    const v = quoted.values[field] ?? valueAfter(raw, new RegExp(`\\b${field}\\b`));
     if (v && v.length <= (field === "title" ? LIMITS.title : LIMITS.subtitle) && !/[<>]/.test(v)) actions.push({ type: "set_text", field, value: v });
   }
   // keep / unkeep a fact by its label
@@ -272,13 +312,17 @@ export function resolvePending(message: string, pending: PendingQuestion, state:
   const raw = message.trim();
   const isOption = !!pending.options?.some((o) => o.toLowerCase() === raw.toLowerCase());
   const again = (why: string): AgentPlan => ({ reply: why, actions: [ask(pending.question, pending.options, pending.field)] });
+  if (!isOption && (pending.field === "title" || pending.field === "subtitle" || pending.field === "venue") && /^["'“‘]/.test(raw)) {
+    return fromMessage(`set ${pending.field} to ${raw}`, state);
+  }
   if (!isOption) {
     // a different request (a question, or something the planner can act on) is a change of topic
     if (raw.endsWith("?")) return undefined;
     // a day that is plainly meant as the date but is ambiguous ("the 12th or 13th") stays an attempt at the answer
-    const attempt = pending.field === "date" && hasDateCandidate(raw);
+    const dateText = quotedValues(raw).commands;
+    const attempt = pending.field === "date" && hasDateCandidate(dateText);
     // (including one that only asks, like "fix the date to the 12th or 13th": it is never the literal answer to another field)
-    if (isInstruction(raw, state, pending.field) && !(pending.field === "date" && (attempt || findDate(raw, stateYear(state), stubMonth(state))))) return undefined;
+    if (isInstruction(raw, state, pending.field) && !(pending.field === "date" && (attempt || findDate(dateText, stateYear(state), stubMonth(state))))) return undefined;
   }
   const answer = isOption ? pending.options!.find((o) => o.toLowerCase() === raw.toLowerCase())! : tidy(raw);
   if (pending.field === "date") {
