@@ -143,6 +143,69 @@ test("maps AU and NZ local dates cleanly and refuses country landing pages witho
   assert.equal(postLanding.status, 422);
 });
 
+// Synthetic JSON-LD keeps timezone hints under each test's control; no provider request is made.
+const syntheticEventHtml = (startDate, endDate, extra = {}) => `<!doctype html><html><head>
+  <script type="application/ld+json">${JSON.stringify({
+    "@context": "https://schema.org",
+    "@type": "Event",
+    name: "Synthetic Evening",
+    startDate,
+    endDate,
+    ...extra,
+  })}</script></head><body></body></html>`;
+
+const seasons = [
+  { start: "2026-07-10T23:30:00Z", end: "2026-07-11T23:30:00Z", london: ["2026-07-11", "2026-07-12"], auckland: ["2026-07-11", "2026-07-12"] },
+  { start: "2026-01-10T23:30:00Z", end: "2026-01-11T23:30:00Z", london: ["2026-01-10", "2026-01-11"], auckland: ["2026-01-11", "2026-01-12"] },
+];
+
+async function extractSynthetic(url, html, expectedDates, canonicalUrl) {
+  pageCalls = [];
+  setTransport(async (pageUrl) => {
+    pageCalls.push(pageUrl.href);
+    return new Response(html, { status: 200 });
+  });
+  const res = await POST(request(url));
+  assert.equal(res.status, 200, url);
+  const event = await res.json();
+  assert.deepEqual(pageCalls, [canonicalUrl]);
+  assert.equal(event.dateISO, expectedDates[0]);
+  assert.equal(event.sourceUrl, canonicalUrl);
+  for (const [id, value] of [["date", expectedDates[0]], ["date_range", expectedDates.join(" – ")]]) {
+    const fact = event.facts.find((item) => item.id === id);
+    assert.equal(fact?.value, value, `${url}: ${id}`);
+    assert.equal(fact?.source, "TryBooking");
+    assert.equal(fact?.sourceUrl, canonicalUrl);
+  }
+  return event;
+}
+
+test("extracts UK regional dates and canonical facts across host aliases in summer and winter", async () => {
+  const canonical = "https://www.trybooking.com/uk/UK5678";
+  for (const season of seasons) {
+    const html = syntheticEventHtml(season.start, season.end);
+    const host = await extractSynthetic("https://www.trybooking.co.uk/UK5678", html, season.london, canonical);
+    const path = await extractSynthetic(canonical, html, season.london, canonical);
+    assert.deepEqual(host.facts, path.facts);
+  }
+});
+
+test("uses GBP on a neutral AU link unless an Auckland venue supplies the timezone", async () => {
+  const url = "https://www.trybooking.com/CYXYZ";
+  const offers = { "@type": "Offer", priceCurrency: "GBP", price: "20" };
+  for (const season of seasons) {
+    await extractSynthetic(url, syntheticEventHtml(season.start, season.end, { offers }), season.london, url);
+    const location = { "@type": "Place", address: { "@type": "PostalAddress", addressLocality: "Auckland" } };
+    const event = await extractSynthetic(url, syntheticEventHtml(season.start, season.end, { offers, location }), season.auckland, url);
+    assert.equal(event.city, "Auckland");
+  }
+});
+
+test("keeps a UK date-only start unchanged", async () => {
+  const canonical = "https://www.trybooking.com/uk/UK5678";
+  await extractSynthetic("https://www.trybooking.co.uk/UK5678", syntheticEventHtml("2026-07-10", "2026-07-11"), ["2026-07-10", "2026-07-11"], canonical);
+});
+
 test("allows TryBooking short-code -> eid redirects while blocking non-event, off-site, and cross-eid redirects", async () => {
   // Short code /CYXYZ -> /events/landing?eid=123456 succeeds.
   pageCalls = [];

@@ -47,7 +47,7 @@ delete process.env.ANTHROPIC_API_KEY;
 delete process.env.OPENAI_API_KEY;
 delete process.env.TICKETMASTER_API_KEY;
 
-const { parseWeezeventUrl } = await import("../src/customer/studio/research/weezevent.ts");
+const { parseWeezeventUrl, weezeventEvent } = await import("../src/customer/studio/research/weezevent.ts");
 const { parseBatchPaste } = await import("../src/customer/start/make.ts");
 const { POST } = await import("../src/app/api/research/route.ts");
 const { setTransport } = await import("../src/server/intake-url.ts");
@@ -179,4 +179,78 @@ test("Weezevent 404 yields not_found and 403 challenge attributes fallback provi
   assert.equal(cfBody.error.code, "access_restricted");
   assert.equal(cfBody.fallback.provider, "weezevent");
   assert.equal(pageCalls.length, 1);
+});
+
+// These minisites are synthetic and call the adapter directly, without fetching pages.
+test("structured Canadian localities take precedence over a misleading postal city", () => {
+  const link = parseWeezeventUrl("https://my.weezevent.com/synthetic-canada");
+  assert.equal(link?.kind, "event");
+  for (const [city, date] of [["Toronto", "2026-07-18"], ["Vancouver", "2026-07-17"]]) {
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@type": "Event", name: "Synthetic event", startDate: "2026-07-18T06:00:00Z",
+      description: "Unrelated postal reference: 51100 REIMS",
+      location: { "@type": "Place", name: "Synthetic Hall", address: {
+        "@type": "PostalAddress", addressLocality: city, addressCountry: "CA",
+      } },
+    })}</script>`;
+    const result = weezeventEvent(html, link);
+    assert.equal(result?.kind, "ok");
+    const event = result.event;
+    assert.equal(event.city, city);
+    assert.equal(event.dateISO, date);
+    const cityFacts = event.facts.filter((fact) => fact.id === "city");
+    assert.equal(cityFacts.length, 1);
+    assert.equal(cityFacts[0].value, city);
+    assert.equal(cityFacts[0].source, "Weezevent");
+    assert.equal(cityFacts[0].sourceUrl, link.url);
+    const dateFact = event.facts.find((fact) => fact.id === "date");
+    assert.equal(dateFact?.confidence, 0.9);
+    assert.equal(dateFact?.kept, true);
+    assert.equal(dateFact?.alternatives, undefined);
+  }
+});
+
+test("postal description supplies a cited city when locality is absent", () => {
+  const link = parseWeezeventUrl("https://my.weezevent.com/synthetic-postal");
+  assert.equal(link?.kind, "event");
+  const html = `<script type="application/ld+json">${JSON.stringify({
+    "@type": "Event", name: "Synthetic event", startDate: "2026-07-17T23:00:00Z",
+    description: "Halle du Boulingrin, 51100 REIMS",
+    location: { "@type": "Place", name: "Synthetic Hall", address: { "@type": "PostalAddress" } },
+  })}</script>`;
+  const result = weezeventEvent(html, link);
+  assert.equal(result?.kind, "ok");
+  assert.equal(result.event.city, "Reims");
+  assert.equal(result.event.dateISO, "2026-07-18");
+  const cityFacts = result.event.facts.filter((fact) => fact.id === "city");
+  assert.equal(cityFacts.length, 1);
+  assert.equal(cityFacts[0].value, "Reims");
+  assert.equal(cityFacts[0].source, "Weezevent");
+  assert.equal(cityFacts[0].sourceUrl, link.url);
+  assert.equal(cityFacts[0].provenance, "live");
+});
+
+test("unknown location requires confirmation for UTC but preserves an explicit offset date", () => {
+  const link = parseWeezeventUrl("https://my.weezevent.com/synthetic-unknown");
+  assert.equal(link?.kind, "event");
+  const parse = (startDate) => weezeventEvent(`<script type="application/ld+json">${JSON.stringify({
+    "@type": "Event", name: "Synthetic event", startDate, description: "Location to be announced",
+  })}</script>`, link);
+  for (const [startDate, confidence, kept, alternatives] of [
+    ["2026-07-18T06:00:00Z", 0.5, undefined, ["2026-07-17", "2026-07-18", "2026-07-19"]],
+    ["2026-07-18T00:30:00+02:00", 0.9, true, undefined],
+  ]) {
+    const result = parse(startDate);
+    assert.equal(result?.kind, "ok");
+    assert.equal(result.event.city, undefined);
+    assert.equal(result.event.facts.some((fact) => fact.id === "city"), false);
+    assert.equal(result.event.dateISO, "2026-07-18");
+    const dateFact = result.event.facts.find((fact) => fact.id === "date");
+    assert.equal(dateFact?.value, "2026-07-18");
+    assert.equal(dateFact?.confidence, confidence);
+    assert.equal(dateFact?.kept, kept);
+    assert.deepEqual(dateFact?.alternatives, alternatives);
+    assert.equal(dateFact?.source, "Weezevent");
+    assert.equal(dateFact?.sourceUrl, link.url);
+  }
 });
