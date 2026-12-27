@@ -79,6 +79,7 @@ export function parseBandsintownUrl(input: string | URL): BandsintownUrlMatch | 
 export type BandsintownExtractResult =
   | { kind: "ok"; event: EventData }
   | { kind: "not_event"; message: string }
+  | { kind: "access_restricted"; message: string }
   | undefined;
 
 /** Parses readable Bandsintown MusicEvent JSON-LD and surfaces any primary supported ticketer hand-off link. */
@@ -92,7 +93,12 @@ export function bandsintownEvent(html: string, link: BandsintownEventLink): Band
   let canonicalUrl = link.canonicalUrl;
   if (typeof analysis.node.url === "string") {
     const declared = parseBandsintownUrl(analysis.node.url);
-    if (declared?.kind === "event") canonicalUrl = declared.canonicalUrl;
+    if (declared?.kind === "event") {
+      if (/^\d+$/.test(link.id) && /^\d+$/.test(declared.id) && link.id !== declared.id) {
+        return { kind: "access_restricted", message: "The Bandsintown page describes a different event. Enter the event details manually." };
+      }
+      canonicalUrl = declared.canonicalUrl;
+    }
   }
 
   const event = mapSchemaOrgEvent(analysis.node, {
