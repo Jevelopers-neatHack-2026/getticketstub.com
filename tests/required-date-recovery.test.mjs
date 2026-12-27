@@ -231,25 +231,35 @@ test("undoing a losing legacy edit cannot pass its source date to the winning an
   }
 });
 
-test("a peer undo already in the legacy audit cannot fill a missing snapshot", () => {
-  const { s, keys } = offlineDates();
-  s.event.facts[1].value = "2026-03-01";
-  const peer = applyCorrection(s, { factId: keys[1], value: "2026-05-01", now: new Date(50) });
-  const withdrawn = undoCorrection(peer, keys[1], new Date(150));
-  const [edit, undo] = withdrawn.corrections;
-  delete edit.previousDateISO;
-  const winner = applyCorrection(s, { factId: keys[0], value: "2026-04-01", now: new Date(100) });
-  for (const legacy of [false, true]) {
-    const answer = { ...winner.corrections[0] };
+for (const [original, legacy] of [
+  [undefined, false],
+  [undefined, true],
+  ["2026-02-01", false],
+  ["2026-02-01", true],
+  ["2026-05-01", true], // A matching row alone does not show the event inherited the peer edit.
+]) {
+  test(`a saved peer undo preserves the winning ${legacy ? "row" : "snapshot"} date (${original ?? "missing"})`, () => {
+    const { s, keys } = offlineDates();
+    if (original) {
+      s.event.dateISO = original;
+      s.event.facts[0].value = original;
+    }
+    s.event.facts[1].value = "2026-03-01";
+    const peer = applyCorrection(s, { factId: keys[1], value: "2026-05-01", now: new Date(50) });
+    const [edit, undo] = undoCorrection(peer, keys[1], new Date(150)).corrections;
+    delete edit.previousDateISO;
+    const winner = applyCorrection(s, { factId: keys[0], value: "2026-04-01", now: new Date(100) });
+    const [answer] = winner.corrections;
     if (legacy) delete answer.previousDateISO;
     const saved = { ...winner, corrections: [edit, answer, undo] };
     for (const stub of withVenueMerges(saved)) {
       const restored = undoCorrection(stub, keys[0]);
-      assert.equal(restored.event.dateISO, undefined);
-      assert.deepEqual(blockers(restored).map(questionKey), keys);
+      assert.equal(restored.event.facts[0].value, s.event.facts[0].value);
+      assert.equal(restored.event.dateISO, original);
+      assert.deepEqual(blockers(restored).map(questionKey), original ? [] : keys);
     }
-  }
-});
+  });
+}
 
 test("a real answer matching an earlier losing edit inherits the winning snapshot", () => {
   const value = "2026-05-01";

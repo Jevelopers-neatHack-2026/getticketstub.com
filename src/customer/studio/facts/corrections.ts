@@ -317,9 +317,9 @@ function dateBeforeAnswer(stub: Stub, active: Correction): string | null {
       const [removed] = stack.splice(i, 1);
       const next = stack[i];
       if (!next) continue;
-      // An already-undone peer edit leaves no row evidence. A saved snapshot
-      // must follow its printed value, and a source guess cannot fill a gap.
-      if (!next.fromRow && next.before !== calendarDate(removed.answer.corrected.value)) continue;
+      // Only a saved event snapshot can show that the next answer inherited
+      // this edit. A legacy row can match the peer's date by coincidence.
+      if (next.fromRow || next.before !== calendarDate(removed.answer.corrected.value)) continue;
       if (removed.fromRow && next.before === null) continue;
       next.before = removed.before;
       next.fromRow = removed.fromRow;
