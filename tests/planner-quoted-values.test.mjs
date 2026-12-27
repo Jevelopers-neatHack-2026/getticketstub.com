@@ -260,3 +260,37 @@ test("only a complete quoted date can answer a date request", () => {
 test("a trailing possessive quote can still close a longer single-quoted title", () => {
   assert.deepEqual(plan("set title to 'Artists' and Remix Night'").actions.map((a) => a.type), ["ask_user"]);
 });
+
+test("colon assignments need a clear end to the preceding value", () => {
+  for (const [field, type] of [["venue", "set_fact"], ["subtitle", "set_text"], ["title", "set_text"]]) {
+    const first = field === "title" ? "venue" : "title";
+    const tail = field === "subtitle" ? 'and the subtitle : "Hall"' : `and ${field}: "Hall"`;
+    assert.deepEqual(plan(`set ${first} to Encore ${tail}`).actions.map(({ type, field }) => [type, field]), [["ask_user", first]]);
+    const actions = plan(`set ${first} to "Encore" ${tail}`).actions;
+    assert.equal(actions.length, 2);
+    assert.deepEqual(actions.find((a) => a.field === field), { type, field, value: "Hall" });
+    assert.equal(actions.find((a) => a.field === first).value, "Encore");
+  }
+});
+
+test("a quoted assignment switches topics before a pending answer is cleaned up", () => {
+  for (const field of ["venue", "date", "note", "subtitle"]) {
+    const pending = { field, question: "What should it be?" };
+    assert.deepEqual(planDemo({ state, pending, message: 'title: "Encore!"' }).actions, [
+      { type: "set_text", field: "title", value: "Encore!" },
+    ]);
+    assert.deepEqual(planDemo({ state, pending, message: 'title: "Encore' }).actions.map(({ type, field }) => [type, field]), [["ask_user", "title"]]);
+  }
+});
+
+test("a trailing question preserves a complete leading quoted date and the next command", () => {
+  const pending = { field: "date", question: "Which date?" };
+  for (const message of ['"2024-10-12", then show the back?', "‘October 12’ and show the back?"]) {
+    assert.deepEqual(planDemo({ state, pending, message }).actions, [
+      { type: "set_fact", field: "date", value: "2024-10-12" }, { type: "show_back" },
+    ]);
+  }
+  for (const message of ['"2024-10-12 and remix", then show the back?', "Was it 2024-10-12?"]) {
+    assert.deepEqual(planDemo({ state, pending, message }), plan(message));
+  }
+});
