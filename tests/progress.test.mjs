@@ -276,7 +276,6 @@ test("organizer sign-in restores edits and only auto-publishes an unchanged rost
     "@/customer/studio/editor/MaterialPicker": "VariantNote",
     "@/customer/studio/feedback": "haptic play",
     "@/customer/account/orders": "goToCheckout placeOrder resendOrder",
-    "@/customer/account/signin": "openSignIn",
     "@/customer/pages/share": "absoluteUrl copyLink",
     "@/customer/pages/ui": "PageShell CopyField OnDesk PaperLink TearAnchor ui",
     "@/customer/pages/useMounted": "useMounted",
@@ -285,6 +284,7 @@ test("organizer sign-in restores edits and only auto-publishes an unchanged rost
   };
   const hooks = registerHooks({
     resolve(spec, context, next) {
+      if (spec === "@/customer/account/signin") return stub("export const prompts = []; export const openSignIn = data => prompts.push(data);");
       if (spec === "@/customer/account/api") return stub("export const api = {};");
       if (spec === "@/customer/account/useAccount") return stub("export const session = {status:'out'}; export const useAccount = () => session;");
       if (spec === "@/customer/flows/events") return stub(`
@@ -299,6 +299,7 @@ test("organizer sign-in restores edits and only auto-publishes an unchanged rost
   t.after(() => hooks.deregister());
   const { default: Organizer } = await import("@/app/organizer/OrganizerClient");
   const { steps } = await import("@/customer/flows/events");
+  const { prompts } = await import("@/customer/account/signin");
   const { session } = await import("@/customer/account/useAccount");
   const { api } = await import("@/customer/account/api");
   const sent = [];
@@ -337,11 +338,15 @@ test("organizer sign-in restores edits and only auto-publishes an unchanged rost
     const file = { name: "guests.csv", text: async () => csv };
     await settle(() => controls(p => p.type === "file")[0].onChange({ currentTarget: { files: [file] } }));
   }
-  async function requestLink(sample = false) {
+  async function requestLink(sample = false, edit = false) {
     await open("out");
     await click("Add your guest list");
     if (sample) await click("Use a sample list");
     else await upload("name,seat\nAlex,A1\nSam,B2");
+    if (edit) {
+      await step("Check");
+      await settle(() => controls(p => p.placeholder === "Seat")[0].onChange({ target: { value: "D4" } }));
+    }
     await step("Publish");
     await settle(() => controls(p => p.label === "How to publish")[0].onChange("claim"));
     await click("Sign in to publish");
@@ -414,10 +419,71 @@ test("organizer sign-in restores edits and only auto-publishes an unchanged rost
   store.clear();
   await page.unmount();
 
+  const share = "Share one link without guest names";
+  await requestLink(false, true);
+  await page.unmount();
+  await open("loading");
+  await click(share);
+  session.status = "in";
+  await page.render();
+  assert.equal(sent.length, 2);
+  assert.equal(controls(p => p.label === "Guest claim link").length, 1);
+  await page.unmount();
+
+  await requestLink(false, true);
+  const original = JSON.parse(store.get(key));
+  await click(share);
+  assert.deepEqual(JSON.parse(store.get(key)), { ...original, autoPublish: false });
+  await page.unmount();
+  await open("in");
+  assert.equal(sent.length, 2);
+  await page.unmount();
+
+  await requestLink();
+  store.set(key, "another tab");
+  await click(share);
+  assert.equal(store.get(key), "another tab");
+  store.clear();
+  await page.unmount();
+
+  // If access is revoked, warn that the email link can still publish the saved roster.
+  await requestLink();
+  const remove = globalThis.localStorage.removeItem;
+  globalThis.localStorage.removeItem = () => { throw new Error("storage blocked"); };
+  await click(share);
+  assert.equal(controls(p => p.role === "alert" && /may still publish/.test(p.children)).length, 1);
+  globalThis.localStorage.removeItem = remove;
+  store.clear();
+  await page.unmount();
+
   // A larger draft may no longer fit. Never fall back to the authorized snapshot.
   await requestLink();
   await step("Check");
+  const write = globalThis.localStorage.setItem;
+  const warning = () => controls(p => p.role === "alert" && /draft/i.test(p.children));
   globalThis.localStorage.setItem = () => { throw new Error("storage full"); };
   await click("Exclude");
   assert.equal(store.size, 0);
+  assert.equal(warning().length, 1);
+  await step("Publish");
+  prompts.length = 0;
+  await click("Sign in to publish");
+  assert.equal(prompts.length, 0);
+  assert.equal(warning().length, 1);
+  globalThis.localStorage.setItem = write;
+  await click("Sign in to publish");
+  assert.equal(prompts.length, 1);
+  assert.equal(warning().length, 0);
+  assert.equal(JSON.parse(store.get(key)).participants[0].included, false);
+  await page.unmount();
+
+  api.publishEvent = async () => { throw { code: "signin_expired" }; };
+  await open("in");
+  store.clear();
+  prompts.length = 0;
+  globalThis.localStorage.setItem = () => { throw new Error("storage full"); };
+  await settle(() => controls(p => p.onSignIn)[0].onSignIn());
+  assert.equal(prompts.length, 0);
+  assert.equal(warning().length, 1);
+  await page.unmount();
 });

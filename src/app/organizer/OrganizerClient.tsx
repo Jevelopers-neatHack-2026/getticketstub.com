@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { FinishSwatches, Field, PaperButton, PunchTabs, Rule, MarkLegend, SandboxStrip, SourceMark, Stamp, Stamped, Tag, Tags, TearLink, type MarkKind } from "@/customer/desk/Desk";
 import d from "@/customer/desk/Desk.module.css";
 import { StubView } from "@/customer/studio/stub/StubView";
@@ -86,6 +86,7 @@ type Guest = { name: string; seat?: string; extra?: string };
 /** Signing in leaves the page, so the work in progress waits in the browser for the trip. It is used once. */
 const DRAFT_KEY = "ticketstub.organizer.draft.v1";
 const DRAFT_MAX_AGE = 30 * 60_000;
+const DRAFT_ACCESS_WARNING = "We couldn't update your saved draft. An earlier version may still publish if you follow the sign-in link.";
 interface Draft {
   autoPublish?: boolean;
   at: number;
@@ -198,6 +199,7 @@ export default function OrganizerClient() {
   const { publication, progress: publishProgress, invalidateClaims: resetClaims, publishGuests, publishLocal } = useClaimPublication();
   const orderProgress = useProgress();
   const [heldOrder, setHeldOrder] = useState<Placed | null>(null);
+  const [draftWarning, setDraftWarning] = useState("");
   const [autoPublish, setAutoPublish] = useState(false);
   const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>("shared");
   const [sharedAddress, setSharedAddress] = useState<ShippingAddress>(() => ({ ...SANDBOX_SHARED_ADDRESS }));
@@ -215,14 +217,21 @@ export default function OrganizerClient() {
 
   function saveDraft(draft: Draft) {
     pending.current = null;
+    let cleared = false;
     try {
       // A failed replacement (e.g. storage full) must not leave the old roster authorized.
       localStorage.removeItem(DRAFT_KEY);
+      cleared = true;
       const raw = JSON.stringify(draft);
       localStorage.setItem(DRAFT_KEY, raw);
       pending.current = { raw, at: draft.at };
+      return true;
     } catch (e) {
       storageFailure("prefs", "write", e);
+      setDraftWarning(cleared
+        ? "We couldn't save your draft. Keep this tab open, free up browser storage and try signing in to publish again."
+        : DRAFT_ACCESS_WARNING);
+      return false;
     }
   }
 
@@ -234,7 +243,7 @@ export default function OrganizerClient() {
 
   // Only revise this tab's outstanding request. A return in another tab may already
   // have consumed or replaced it. Edits never extend the original expiry.
-  useLayoutEffect(() => {
+  const disarmPendingDraft = useCallback(() => {
     try {
       const previous = takePendingDraft();
       if (!previous) return;
@@ -245,8 +254,13 @@ export default function OrganizerClient() {
       saveDraft({ ...draftFields, at: previous.at, autoPublish: false });
     } catch (e) {
       storageFailure("prefs", "read", e);
+      setDraftWarning(DRAFT_ACCESS_WARNING);
     }
   }, [draftFields]);
+
+  // Only storage failures trigger a render here. Show the warning with the unsaved edit.
+  // eslint-disable-next-line react-hooks/set-state-in-effect
+  useLayoutEffect(disarmPendingDraft, [disarmPendingDraft]);
 
   // Back from the emailed link: put the design, the guest list and the choices back as they were.
   const opened = useRef(false);
@@ -355,8 +369,10 @@ export default function OrganizerClient() {
     // A replacement list needs its own sign-in request before it can be saved.
     try {
       if (takePendingDraft()) localStorage.removeItem(DRAFT_KEY);
+      setDraftWarning("");
     } catch (e) {
       storageFailure("prefs", "write", e);
+      setDraftWarning(DRAFT_ACCESS_WARNING);
     }
     setList(parsed);
     setFileName(name);
@@ -528,20 +544,21 @@ export default function OrganizerClient() {
     }
   }
 
-  /** Publishing keeps the guest links on the server, so it needs an account. Signed out, the sheet opens first. */
+  function signInToPublish() {
+    setAutoPublish(false);
+    if (!saveDraft({ ...draftFields, at: Date.now(), autoPublish: true })) return;
+    setDraftWarning("");
+    openSignIn({
+      reason: "claim",
+      returnTo: "/organizer",
+      title: "Sign in to publish",
+      lede: "Guest links live in your account, so you can find them again. We'll email you a link.",
+    });
+  }
+
   async function publishClaims() {
     if (!canPublishGuests) return;
-    if (acct !== "in") {
-      setAutoPublish(false);
-      saveDraft({ ...draftFields, at: Date.now(), autoPublish: true });
-      openSignIn({
-        reason: "claim",
-        returnTo: "/organizer",
-        title: "Sign in to publish",
-        lede: "Guest links live in your account, so you can find them again. We'll email you a link.",
-      });
-      return;
-    }
+    if (acct !== "in") return signInToPublish();
     const base = { ...designStub(design, { id: `${design.setId}-base` }), material, finish };
     const res = await publishGuests(() =>
       api
@@ -606,6 +623,7 @@ export default function OrganizerClient() {
             <span className={s.stepTitleNo}>{step + 1}</span>
             {STEPS[step]}
           </h2>
+          {draftWarning ? <p className={ui.err} role="alert">{draftWarning}</p> : null}
 
           {step === 0 ? (
             <div className={s.body}>
@@ -1286,13 +1304,15 @@ export default function OrganizerClient() {
                         state={publishProgress.state}
                         labels={{ sending: "Publishing your guest links" }}
                         onRetry={() => void publishClaims()}
-                        onSignIn={() => openSignIn({ reason: "claim", returnTo: "/organizer", title: "Sign in to publish", lede: "Your session ran out. We'll email you a link, and your design and guest list are kept." })}
+                        onSignIn={signInToPublish}
                       />
                       <TearLink
                         type="button"
                         onClick={() => {
                           // one shared link made on this device: nothing goes to the server
                           flow("organizer_publish", { mode: "links", result: "local", guest_count: n });
+                          setAutoPublish(false);
+                          disarmPendingDraft();
                           publishLocal();
                         }}
                       >
