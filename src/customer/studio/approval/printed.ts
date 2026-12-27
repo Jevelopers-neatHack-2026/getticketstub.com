@@ -134,16 +134,39 @@ export function changesSince(prev: ChangeSource | undefined, now: { printed: Pri
     if (a !== b) items.push(`${label}: ${label === "Size" ? sizeWords(a) : cap(a)} → ${label === "Size" ? sizeWords(b) : cap(b)}`);
   }
   if (prev.summary) {
-    const was = new Map(prev.summary.printed.map((l) => [l.key, l]));
-    const is = new Map(now.printed.map((l) => [l.key, l]));
+    const group = (lines: PrintedLine[]) => {
+      const groups = new Map<string, PrintedLine[]>();
+      for (const line of lines) groups.set(line.key, [...(groups.get(line.key) ?? []), line]);
+      return groups;
+    };
+    const was = group(prev.summary.printed);
+    const is = group(now.printed);
     const names: string[] = [];
-    for (const [k, l] of is) {
-      const o = was.get(k);
-      if (!o) names.push(`${l.label} added`);
-      else if (o.value !== l.value || o.label !== l.label) names.push(`${l.label} changed`);
+    for (const [k, lines] of is) {
+      const remaining = [...(was.get(k) ?? [])];
+      const added: PrintedLine[] = [];
+      for (const line of lines) {
+        const match = remaining.findIndex((old) => old.label === line.label && old.value === line.value && old.provenance === line.provenance);
+        if (match >= 0) remaining.splice(match, 1);
+        else added.push(line);
+      }
+      if (remaining.length && added.length && (remaining.length > 1 || added.length > 1)) {
+        const changed = Math.min(remaining.length, added.length);
+        const extra = added.length - remaining.length;
+        names.push(`shared source: ${changed} changed${extra ? `, ${Math.abs(extra)} ${extra > 0 ? "added" : "removed"}` : ""}`);
+      } else if (remaining.length && added.length) {
+        names.push(`${added[0].label} changed`);
+      } else {
+        for (const line of added) names.push(`${line.label} added`);
+        for (const line of remaining) names.push(`${line.label} removed`);
+      }
     }
-    for (const [k, l] of was) if (!is.has(k)) names.push(`${l.label} removed`);
-    for (const n of names) items.push(`Facts: ${n}`);
+    for (const [k, lines] of was) if (!is.has(k)) for (const line of lines) names.push(`${line.label} removed`);
+    // The sheet uses the text as a React key, so combine identical descriptions
+    // while keeping the number of occurrences visible.
+    const counts = new Map<string, number>();
+    for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
+    for (const [name, count] of counts) items.push(`Facts: ${name}${count > 1 ? ` (${count} occurrences)` : ""}`);
   } else if (d?.facts) items.push("Facts changed");
   if (d?.facts && !items.some((i) => i.startsWith("Facts"))) items.push("Facts: a source or detail changed");
   // Something in the signed settings moved that the words above don't name (typography, size/dimensions, uploaded asset, hidden fields, note).
