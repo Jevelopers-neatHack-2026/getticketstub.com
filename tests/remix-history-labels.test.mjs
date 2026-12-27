@@ -1,0 +1,77 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import vm from "node:vm";
+import ts from "typescript";
+import "./analytics-hooks.mjs";
+
+const history = await import("../src/customer/studio/editor/remix-history.ts");
+const versions = await import("../src/customer/studio/versions/versions.ts");
+const types = await import("../src/customer/studio/types.ts");
+const make = (id, vibe, edition = "classic", artId = id, parentId = "parent") => ({
+  id, edition, parentId, createdAt: "2026-01-01T00:00:00Z",
+  art: { kind: "image", src: artId, seed: 1, ...(vibe ? { vibe } : {}) },
+});
+const stub = (items, current = "current") => ({ id: "stub", versions: items, currentVersionId: current, event: { facts: [] } });
+
+test("reserves literal names while allocating unique suffixes across all choices", () => {
+  const items = [make("a", "Neon"), make("b", "Neon"), make("c", "Neon 2"), make("d", "Neon 3"),
+    make("e", "photo"), make("f", "photo"), make("g", "Your photo 2"),
+    make("h"), make("i"), make("j", "Remix 2"), make("k", null, "classic", "k", null), make("l", "First art")];
+  const choices = history.earlierArtChoices(stub([make("current", "current"), ...items]));
+  const labels = choices.map((c) => c.label);
+  assert.equal(new Set(labels).size, items.length);
+  assert.deepEqual(choices, history.earlierArtChoices(stub([make("current", "current"), ...items])));
+  for (const base of ["Neon 2", "Neon 3", "Your photo 2", "Remix 2"]) assert.ok(labels.includes(base));
+  assert.ok(labels.includes("Neon 4"));
+});
+
+test("equal timestamps keep history order, exclude current art and prefer current edition", () => {
+  const current = make("current", "current", "classic", "same-current");
+  const sameCurrent = make("same-current-other", "current", "other", "same-current");
+  const oldPreferred = make("preferred", "Neon", "classic", "shared");
+  const newerOther = make("other", "Neon", "other", "shared");
+  const newestPreferred = make("preferred-new", "Neon", "classic", "shared");
+  const later = make("later", "photo");
+  const s = stub([oldPreferred, newestPreferred, newerOther, sameCurrent, later, current]);
+  const choices = history.earlierArtChoices(s);
+  assert.deepEqual(choices.map((c) => c.version.id), ["later", "preferred-new"]);
+  assert.equal(choices[1].version, newestPreferred);
+});
+
+const jsx = (type, props) => ({ type, props });
+const descendants = (node) => Array.isArray(node) ? node.flatMap(descendants) : !node || typeof node !== "object" ? [] : [node, ...descendants(node.props?.children)];
+test("each rendered chip names and selects its exact existing version without generation", () => {
+  const items = [make("a", "Neon"), make("b", "Neon"), make("c", "Neon 2"), make("current", "current")];
+  const s = stub(items), changes = [], starts = [];
+  const react = { useState: (v) => [v, () => {}], useRef: (v) => ({ current: v }), useEffect() {}, useLayoutEffect() {} };
+  const modules = {
+    react, "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
+    "../types": types, "../versions/versions": versions, "./remix-history": history,
+    "@/customer/desk/Desk": new Proxy({}, { get: (_, key) => key }),
+    "../generation/useGeneration": { useGenerationOp: () => null },
+    "../generation/focus-handoff": {}, "../generation/producers": {},
+    "@/customer/studio/feedback": { play() {} },
+    "../facts/corrections": { requiredBlockers: () => [], blockerMessage: () => null },
+    "@/customer/flows/events": {}, "./overlays.module.css": { default: {} },
+  };
+  const source = readFileSync(new URL("../src/customer/studio/editor/RemixSheet.tsx", import.meta.url), "utf8");
+  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
+  const exports = {};
+  vm.runInNewContext(code, { exports, require: (name) => { if (!(name in modules)) throw new Error(name); return modules[name]; } });
+  const tree = exports.RemixPanel({ stub: s, onChange: (value) => changes.push(value), generation: { start: (...args) => starts.push(args) }, onDescribe() {} });
+  const chips = descendants(tree).filter((n) => n.type === "Tag" && n.props["aria-label"]?.startsWith("Go back to "));
+  const choices = history.earlierArtChoices(s);
+  assert.equal(chips.length, choices.length);
+  chips.forEach((chip, i) => {
+    const { version, label } = choices[i];
+    assert.equal(chip.props.children, label);
+    assert.equal(chip.props["aria-label"], `Go back to ${label}, version ${versions.versionHash(version)}`);
+    chip.props.onClick();
+    assert.equal(changes[i].currentVersionId, version.id);
+    assert.equal(changes[i].versions, s.versions);
+    assert.equal(changes[i].versions.length, items.length);
+  });
+  assert.equal(starts.length, 0);
+  assert.equal(s.currentVersionId, "current");
+});

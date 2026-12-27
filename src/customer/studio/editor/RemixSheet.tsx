@@ -1,7 +1,6 @@
 "use client";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { DesignVersion, Stub } from "../types";
-import { currentVersion } from "../types";
+import type { Stub } from "../types";
 import { PaperButton, PaperSheet, Tag, Tags, TearLink } from "@/customer/desk/Desk";
 import type { GenerationController } from "../generation/operations";
 import { useGenerationOp } from "../generation/useGeneration";
@@ -9,7 +8,8 @@ import { captureFocusHandoff, type FocusHandoff } from "../generation/focus-hand
 import { photoProducer, remixProducer } from "../generation/producers";
 import { play } from "@/customer/studio/feedback";
 import { blockerMessage, requiredBlockers } from "../facts/corrections";
-import { listVersions, restoreVersion, sameArt, versionHash } from "../versions/versions";
+import { restoreVersion, versionHash } from "../versions/versions";
+import { earlierArtChoices } from "./remix-history";
 import { vibeOf } from "@/customer/flows/events";
 import styles from "./overlays.module.css";
 
@@ -26,29 +26,6 @@ interface PanelProps {
   onDone?: () => void;
 }
 
-/** Earlier looks to go back to: one version per distinct art, the current look left out, the same style preferred. Going back selects that version. */
-function earlierVersions(stub: Stub): DesignVersion[] {
-  const cur = currentVersion(stub);
-  const byArt: DesignVersion[] = [];
-  for (const v of listVersions(stub)) {
-    if (sameArt(v.art, cur.art)) continue;
-    const i = byArt.findIndex((x) => sameArt(x.art, v.art));
-    if (i < 0) byArt.push(v);
-    else if (v.edition === cur.edition && byArt[i].edition !== cur.edition) byArt[i] = v;
-  }
-  return byArt;
-}
-
-/** One name per chip, told apart when two remixes used the same vibe ("Neon", "Neon 2"). */
-function chipNames(versions: DesignVersion[]): string[] {
-  const seen: Record<string, number> = {};
-  return versions.map((v) => {
-    const base = v.art.vibe === "photo" ? "Your photo" : v.art.vibe ? v.art.vibe : v.parentId ? "Remix" : "First art";
-    seen[base] = (seen[base] ?? 0) + 1;
-    return seen[base] > 1 ? `${base} ${seen[base]}` : base;
-  });
-}
-
 /** Vibe tags, a photo option and one action. Free text lives behind "Describe it instead". */
 export function RemixPanel({ stub, onChange, generation, onDescribe, onReviewFacts, onDone }: PanelProps) {
   const [vibe, setVibe] = useState<string | null>(null);
@@ -56,8 +33,7 @@ export function RemixPanel({ stub, onChange, generation, onDescribe, onReviewFac
   const statusRef = useRef<HTMLParagraphElement>(null);
   const focusHandoff = useRef<FocusHandoff | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  const earlier = earlierVersions(stub);
-  const names = chipNames(earlier);
+  const earlier = earlierArtChoices(stub);
   const op = useGenerationOp(generation, stub.id);
   const busy = op?.phase === "pending";
   const blockers = requiredBlockers(stub);
@@ -148,11 +124,11 @@ export function RemixPanel({ stub, onChange, generation, onDescribe, onReviewFac
         <>
           <span className="desk-label">Go back to</span>
           <Tags label="Earlier art">
-            {earlier.map((v, i) => (
+            {earlier.map(({ version: v, label }) => (
               <Tag
                 key={v.id}
                 disabled={busy}
-                aria-label={`Go back to ${names[i]}, version ${versionHash(v)}`}
+                aria-label={`Go back to ${label}, version ${versionHash(v)}`}
                 onClick={() => {
                   // Selects the version that already exists. Nothing is made again, and the next edit branches from it.
                   onChange(restoreVersion(stub, v.id));
@@ -160,7 +136,7 @@ export function RemixPanel({ stub, onChange, generation, onDescribe, onReviewFac
                   onDone?.();
                 }}
               >
-                {names[i]}
+                {label}
               </Tag>
             ))}
           </Tags>
