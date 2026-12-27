@@ -1,6 +1,6 @@
 "use client";
 import { useRouter } from "next/navigation";
-import { useEffect, useId, useRef, useState } from "react";
+import { useLayoutEffect, useId, useRef, useState } from "react";
 import { PaperButton, Stamp, TearLink } from "@/customer/desk/Desk";
 import { openSignIn } from "@/customer/account/signin";
 import { useAccount } from "@/customer/account/useAccount";
@@ -108,6 +108,7 @@ export function EmailScanIntake(props: {
   const materialId = useId();
   const noteId = useId();
   const activeRef = useRef(true);
+  const sessionRef = useRef(0);
   const cancelRequestedRef = useRef(false);
   const runningRef = useRef(false);
 
@@ -128,32 +129,54 @@ export function EmailScanIntake(props: {
   const [recovery, setRecovery] = useState<{ code: string; message: string } | null>(null);
   const [announceText, setAnnounceText] = useState("Connect the read-only demo mailbox to scan for ticket confirmations.");
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const session = sessionRef;
     activeRef.current = true;
     return () => {
       activeRef.current = false;
+      session.current++;
     };
   }, []);
 
-  useEffect(() => {
+  const clearSession = () => {
+    sessionRef.current++;
+    runningRef.current = false;
+    cancelRequestedRef.current = false;
+    setBusy(false);
+    setRunning(false);
+    setBatch(null);
+    setScanMeta(null);
+    setEditingId(null);
+    setEditDraft({ title: "", dateISO: "", venue: "", seat: "" });
+    setRecovery(null);
+    setAnnounceText("Connect the read-only demo mailbox to scan for ticket confirmations.");
+  };
+
+  useLayoutEffect(() => {
     if (accountStatus !== "in") {
+      clearSession();
       setConn(null);
       return;
     }
     let live = true;
+    const generation = sessionRef;
+    const session = generation.current;
     fetch("/api/mail-intake", { credentials: "same-origin" })
       .then(async (res) => {
         if (!res.ok) return;
         const data = (await res.json()) as ConnectionView;
-        if (live) setConn(data);
+        if (live && activeRef.current && sessionRef.current === session) setConn(data);
       })
       .catch(() => {});
     return () => {
       live = false;
+      generation.current++;
     };
   }, [accountStatus]);
 
   const callMailApi = async <T,>(method: "POST" | "DELETE", body?: unknown): Promise<T | null> => {
+    const session = sessionRef.current;
+    const current = () => activeRef.current && sessionRef.current === session;
     setBusy(true);
     setRecovery(null);
     try {
@@ -164,50 +187,56 @@ export function EmailScanIntake(props: {
         body: body === undefined ? undefined : JSON.stringify(body),
       });
       const data = (await res.json().catch(() => null)) as (T & { error?: { code?: string; message?: string } }) | null;
+      if (!current()) return null;
       if (!res.ok || !data) {
         const code = data?.error?.code ?? "unavailable";
         const message = data?.error?.message ?? "We couldn't reach your mailbox connector right now.";
-        setRecovery({ code, message });
-        setAnnounceText(message);
         if (code === "unauthorized" || code === "expired") {
+          clearSession();
           setConn((prev) => (prev ? { ...prev, connected: false } : prev));
         }
+        setRecovery({ code, message });
+        setAnnounceText(message);
         return null;
       }
       return data;
     } catch {
+      if (!current()) return null;
       const message = "We couldn't reach the mailbox service. Try again in a moment.";
       setRecovery({ code: "network", message });
       setAnnounceText(message);
       return null;
     } finally {
-      if (activeRef.current) setBusy(false);
+      if (current()) setBusy(false);
     }
   };
 
   const connect = async () => {
+    const session = ++sessionRef.current;
     const res = await callMailApi<ConnectionView>("POST", { action: "connect", provider: "mock_gmail" });
-    if (!res) return;
+    if (!res || !activeRef.current || sessionRef.current !== session) return;
+    clearSession();
     setConn(res);
     setAnnounceText("Connected read-only demo mailbox. Choose a scan range and scan for tickets.");
   };
 
   const disconnect = async () => {
+    const session = ++sessionRef.current;
     const res = await callMailApi<{ connected: false; revoked: true }>("DELETE");
-    if (!res) return;
+    if (!res || !activeRef.current || sessionRef.current !== session) return;
+    clearSession();
     setConn((prev) => (prev ? { ...prev, connected: false, connectedAt: null } : null));
-    setBatch(null);
-    setScanMeta(null);
     setAnnounceText("Mailbox disconnected and access revoked.");
   };
 
   const scan = async (cursor?: string | null) => {
+    const session = sessionRef.current;
     const res = await callMailApi<ScanReply>("POST", {
       action: "scan",
       range,
       ...(cursor ? { cursor } : {}),
     });
-    if (!res) return;
+    if (!res || !activeRef.current || sessionRef.current !== session) return;
     const wall = loadWall();
     const nextBatch = buildMailReviewBatch(res.candidates, wall, cursor ? batch : null);
     setBatch(nextBatch);
@@ -248,6 +277,8 @@ export function EmailScanIntake(props: {
 
   const executeBatch = async (targetIds: string[]) => {
     if (!batch || runningRef.current || targetIds.length === 0) return;
+    const session = sessionRef.current;
+    const current = () => activeRef.current && sessionRef.current === session;
     runningRef.current = true;
     cancelRequestedRef.current = false;
     setRunning(true);
@@ -258,8 +289,8 @@ export function EmailScanIntake(props: {
     const snapshotRows = batch.rows.filter((r) => targetSet.has(r.id));
 
     for (const row of snapshotRows) {
-      if (!activeRef.current || cancelRequestedRef.current) {
-        if (activeRef.current) {
+      if (!current() || cancelRequestedRef.current) {
+        if (current()) {
           setBatch((prev) => (prev ? cancelQueuedRows(prev) : prev));
         }
         break;
@@ -277,7 +308,7 @@ export function EmailScanIntake(props: {
       setBatch((prev) => (prev ? patchBatchRow(prev, row.id, { status: "processing" }) : prev));
       try {
         const event = await resolveMailCandidateEvent(row, researchEvent);
-        if (!activeRef.current) break;
+        if (!current()) break;
         const saved = saveMailCandidateStub(event, freshId(), prefs);
         if (!saved.stored) {
           setBatch((prev) =>
@@ -302,7 +333,7 @@ export function EmailScanIntake(props: {
             : prev,
         );
       } catch (err) {
-        if (!activeRef.current) break;
+        if (!current()) break;
         setBatch((prev) =>
           prev
             ? patchBatchRow(prev, row.id, {
@@ -315,7 +346,7 @@ export function EmailScanIntake(props: {
       }
     }
 
-    if (!activeRef.current) return;
+    if (!current()) return;
     runningRef.current = false;
     setRunning(false);
     setAnnounceText(cancelRequestedRef.current ? "Batch cancelled. Completed stubs remain saved." : "Batch complete.");
