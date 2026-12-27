@@ -112,3 +112,27 @@ test("synchronous wall reopening announces the uncommitted duplicate and outcome
   assert.ok(p.button("Open stub for line 1"));
   assert.ok(p.nodes().some((n) => n.props?.["data-announce"] && p.text(n) === "Line 2 removed as a duplicate of line 1. Batch complete: 1 reopened."));
 });
+
+test("removing the row matched by a draft restores its ready and wall counts", () => {
+  const url = "https://example.com/ok";
+  const wall = { id: "wall-stub", event: { title: "Existing stub" } };
+  let summary = make.parseBatchPaste(`bad input\n${url}`, () => wall);
+  summary = make.updateBatchRowText(summary, summary.rows[0].id, url, { findExisting: () => wall });
+  assert.equal(summary.rows[0].duplicateOfLine, 2);
+  summary = make.removeBatchRow(summary, summary.rows[1].id);
+  assert.equal(summary.rows[0].duplicateOfLine, undefined);
+  assert.equal(summary.validCount, 1);
+  assert.equal(summary.existingCount, 1);
+});
+
+test("blur before Add retains duplicate line numbers through synchronous reopening", async () => {
+  const url = "https://example.com/ok";
+  const p = panel(make.parseBatchPaste(`bad input\n${url}`, () => undefined), () => ({ id: "wall-stub", event: { title: "Existing stub" } }));
+  let input = p.nodes().find((n) => n.type === "input" && n.props.value === "bad input");
+  input.props.onChange({ target: { value: url } }); p.render();
+  input = p.nodes().find((n) => n.type === "input" && n.props.value === url);
+  input.props.onBlur(); p.render();
+  p.button("Add 1 link").props.onClick(); await p.flush();
+  assert.deepEqual(p.calls, []);
+  assert.ok(p.nodes().some((n) => n.props?.["data-announce"] && p.text(n) === "Line 2 removed as a duplicate of line 1. Batch complete: 1 reopened."));
+});

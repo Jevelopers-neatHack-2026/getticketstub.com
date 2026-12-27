@@ -299,8 +299,11 @@ export function updateBatchRowText(
   return summarizeBatchRows(collapsed, summary.lineCount, summary.duplicateCount + addedDupes);
 }
 
-/** Removes one row from the batch summary without touching other rows. */
+/** Removes one row and clears duplicate references to it. */
 export function removeBatchRow(summary: BatchSummary, rowId: string): BatchSummary {
-  const nextRows = summary.rows.filter((row) => row.id !== rowId);
+  const removed = summary.rows.find((row) => row.id === rowId);
+  const nextRows = summary.rows.filter((row) => row.id !== rowId).map((row) =>
+    removed && row.duplicateOfLine === removed.lineNumber ? { ...row, duplicateOfLine: undefined } : row,
+  );
   return summarizeBatchRows(nextRows, summary.lineCount, summary.duplicateCount);
 }

@@ -73,6 +73,7 @@ export function BatchIntake(props: {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const activeRef = useRef(true);
   const runningRef = useRef(false);
+  const duplicateNoticeRef = useRef("");
 
   const [rawText, setRawText] = useState(props.initialRawText ?? "");
   const [summary, setSummary] = useState<BatchSummary | null>(props.initialSummary);
@@ -101,6 +102,7 @@ export function BatchIntake(props: {
   }, [props.initialSummary]);
 
   const parseAndShow = (text: string, via: "button" | "field" | "manual") => {
+    duplicateNoticeRef.current = "";
     const trimmed = text.trim();
     if (!trimmed) {
       flow("intake_invalid", { entry, reason: "empty" });
@@ -152,6 +154,7 @@ export function BatchIntake(props: {
   };
 
   const handleRowChange = (rowId: string, nextValue: string) => {
+    duplicateNoticeRef.current = "";
     setEditingId(rowId);
     setSummary((prev) => (prev ? updateBatchRowText(prev, rowId, nextValue, { commitDuplicates: false }) : prev));
   };
@@ -166,16 +169,20 @@ export function BatchIntake(props: {
     const removed = summary.rows.find((r) => !next.rows.some((kept) => kept.id === r.id));
     if (removed) {
       const kept = next.rows.find((r) => r.dedupeKey && r.dedupeKey === (removed.id === rowId ? currentRow?.dedupeKey : row?.dedupeKey));
-      setAnnounceText(`Line ${removed.lineNumber} removed as a duplicate${kept ? ` of line ${kept.lineNumber}` : ""}. ${next.validCount} ${next.validCount === 1 ? "link" : "links"} ready.`);
+      duplicateNoticeRef.current = `Line ${removed.lineNumber} removed as a duplicate${kept ? ` of line ${kept.lineNumber}` : ""}. `;
+      setAnnounceText(`${duplicateNoticeRef.current}${next.validCount} ${next.validCount === 1 ? "link" : "links"} ready.`);
     } else if (row?.status === "valid") {
+      duplicateNoticeRef.current = "";
       setAnnounceText(`Line ${row.lineNumber} is valid. ${next.validCount} ${next.validCount === 1 ? "link" : "links"} ready.`);
     } else {
+      duplicateNoticeRef.current = "";
       setAnnounceText(`Line ${row?.lineNumber ?? currentRow?.lineNumber}: ${row?.errorMessage ?? "Invalid link."}`);
     }
   };
 
   const handleRemoveRow = (rowId: string) => {
     if (!summary) return;
+    duplicateNoticeRef.current = "";
     const target = summary.rows.find((r) => r.id === rowId);
     const next = removeBatchRow(summary, rowId);
     if (next.rows.length === 0) {
@@ -207,11 +214,12 @@ export function BatchIntake(props: {
     const removed = summary.rows.find((r) => !committed.rows.some((kept) => kept.id === r.id));
     const edited = summary.rows.find((r) => r.id === editingId);
     const kept = removed && committed.rows.find((r) => r.dedupeKey && r.dedupeKey === edited?.dedupeKey);
-    const duplicateNotice = removed ? `Line ${removed.lineNumber} removed as a duplicate${kept ? ` of line ${kept.lineNumber}` : ""}. ` : "";
+    const duplicateNotice = removed ? `Line ${removed.lineNumber} removed as a duplicate${kept ? ` of line ${kept.lineNumber}` : ""}. ` : duplicateNoticeRef.current;
+    duplicateNoticeRef.current = "";
 
     if (committed.overLimit) {
       setSummary(committed);
-      setAnnounceText(`Remove ${committed.rows.length - BATCH_LINK_LIMIT} links before starting.`);
+      setAnnounceText(`${duplicateNotice}Remove ${committed.rows.length - BATCH_LINK_LIMIT} links before starting.`);
       return;
     }
 
