@@ -1,6 +1,5 @@
 "use client";
-// Docks the floating toolbar to the element that is selected on the stub: just above it, or just
-// below when the top of the stage is too close. Positions come from the element's real rectangle,
+// Docks the floating toolbar to the element that is selected on the stub. Positions come from its rectangle,
 // so it follows zoom, frames, the deal and the stub's own tilt.
 import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 
@@ -9,10 +8,13 @@ interface Spot {
   y: number;
   place: "above" | "below";
   arrow: number;
+  maxWidth: number;
+  maxHeight: number;
+  scroll: boolean;
 }
 
 const GAP = 10;
-const NEEDS = 150; // room the toolbar and its picker need above the element
+const MARGIN = 8;
 
 export function DockedToolbar({ container, active, track, clip = false, children }: { container: RefObject<HTMLElement | null>; active: boolean; track: string; clip?: boolean; children: ReactNode }) {
   const dock = useRef<HTMLDivElement>(null);
@@ -24,23 +26,34 @@ export function DockedToolbar({ container, active, track, clip = false, children
     const measure = () => {
       const box = container.current;
       const el = box?.querySelector<HTMLElement>("figure[data-edition] button[aria-pressed='true']");
-      if (!box || !el) return;
+      if (!box || !el) {
+        setSpot(null);
+        return;
+      }
       const b = box.getBoundingClientRect();
       const r = el.getBoundingClientRect();
-      const w = dock.current?.offsetWidth ?? 0;
+      const viewport = window.visualViewport;
+      const left = Math.max(viewport?.offsetLeft ?? 0, clip ? b.left : -Infinity);
+      const top = Math.max(viewport?.offsetTop ?? 0, clip ? b.top : -Infinity);
+      const right = Math.min((viewport?.offsetLeft ?? 0) + (viewport?.width ?? window.innerWidth), clip ? b.right : Infinity);
+      const bottom = Math.min((viewport?.offsetTop ?? 0) + (viewport?.height ?? window.innerHeight), clip ? b.bottom : Infinity);
+      const maxWidth = Math.max(0, right - left - 2 * MARGIN);
+      const maxHeight = Math.max(0, bottom - top - 2 * MARGIN);
+      const w = Math.min(dock.current?.offsetWidth ?? 0, maxWidth);
+      const h = Math.min(dock.current?.offsetHeight ?? 0, maxHeight);
+      const content = dock.current?.firstElementChild as HTMLElement | null;
+      const scroll = (content?.offsetHeight ?? h) > maxHeight || (content?.offsetWidth ?? w) > maxWidth;
       const centre = r.left + r.width / 2 - b.left;
       const half = w / 2;
-      const x = Math.min(Math.max(centre, half + 8), Math.max(half + 8, b.width - half - 8));
-      // On the cutting mat the stage is a window onto a camera: room is measured in it, and the dock stays inside it.
-      const room = clip ? r.top - b.top : r.top;
-      const place: Spot["place"] = room > NEEDS ? "above" : "below";
-      let y = place === "above" ? r.top - b.top - GAP : r.bottom - b.top + GAP;
-      if (clip) {
-        const h = dock.current?.offsetHeight ?? 0;
-        y = place === "above" ? Math.min(Math.max(y, h + 8), Math.max(h + 8, b.height - 8)) : Math.min(Math.max(y, 8), Math.max(8, b.height - h - 8));
-      }
+      const x = Math.min(Math.max(centre, left - b.left + MARGIN + half), Math.max(left - b.left + MARGIN + half, right - b.left - MARGIN - half));
+      const above = r.top - GAP - (top + MARGIN);
+      const below = bottom - MARGIN - (r.bottom + GAP);
+      const place: Spot["place"] = above >= h || (below < h && above >= below) ? "above" : "below";
+      const desiredTop = place === "above" ? r.top - GAP - h : r.bottom + GAP;
+      const dockTop = Math.min(Math.max(desiredTop, top + MARGIN), Math.max(top + MARGIN, bottom - MARGIN - h));
+      const y = dockTop - b.top + (place === "above" ? h : 0);
       const arrow = Math.min(Math.max(centre - x + half, 18), Math.max(18, w - 18));
-      setSpot((p) => (p && Math.abs(p.x - x) < 0.5 && Math.abs(p.y - y) < 0.5 && p.place === place && Math.abs(p.arrow - arrow) < 0.5 ? p : { x, y, place, arrow }));
+      setSpot((p) => (p && Math.abs(p.x - x) < 0.5 && Math.abs(p.y - y) < 0.5 && p.place === place && Math.abs(p.arrow - arrow) < 0.5 && p.maxWidth === maxWidth && p.maxHeight === maxHeight && p.scroll === scroll ? p : { x, y, place, arrow, maxWidth, maxHeight, scroll }));
     };
     measure();
     let raf = 0;
@@ -51,15 +64,25 @@ export function DockedToolbar({ container, active, track, clip = false, children
     };
     raf = requestAnimationFrame(tick);
     window.addEventListener("resize", measure);
+    window.addEventListener("scroll", measure);
     window.addEventListener("ts-camera", measure);
+    window.visualViewport?.addEventListener("resize", measure);
+    window.visualViewport?.addEventListener("scroll", measure);
     const ro = new ResizeObserver(measure);
     if (container.current) ro.observe(container.current);
     if (dock.current) ro.observe(dock.current);
+    if (dock.current?.firstElementChild) ro.observe(dock.current.firstElementChild);
+    const mo = new MutationObserver(measure);
+    if (container.current) mo.observe(container.current, { subtree: true, childList: true, attributes: true, attributeFilter: ["aria-pressed"] });
     return () => {
       cancelAnimationFrame(raf);
       window.removeEventListener("resize", measure);
+      window.removeEventListener("scroll", measure);
       window.removeEventListener("ts-camera", measure);
+      window.visualViewport?.removeEventListener("resize", measure);
+      window.visualViewport?.removeEventListener("scroll", measure);
       ro.disconnect();
+      mo.disconnect();
     };
   }, [active, track, container, clip]);
 
@@ -75,6 +98,9 @@ export function DockedToolbar({ container, active, track, clip = false, children
         top: spot?.y ?? 0,
         transform: spot?.place === "below" ? "translate(-50%, 0)" : "translate(-50%, -100%)",
         visibility: spot ? "visible" : "hidden",
+        maxWidth: spot?.maxWidth,
+        maxHeight: spot?.maxHeight,
+        overflow: spot?.scroll ? "auto" : "visible",
         zIndex: 30,
         ["--arrow" as string]: `${spot?.arrow ?? 0}px`,
       }}
