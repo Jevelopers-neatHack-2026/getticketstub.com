@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import "./analytics-hooks.mjs";
 
-const { activeCorrection, applyCorrection, undoCorrection, openQuestions, requiredBlockers, questionKey } = await import("../src/customer/studio/facts/corrections.ts");
+const { activeCorrection, applyCorrection, undoCorrection, factGroup, openQuestions, requiredBlockers, questionKey } = await import("../src/customer/studio/facts/corrections.ts");
 const { normalizeStubFacts, uniqueFacts, factKey } = await import("../src/customer/studio/facts/identity.ts");
 const { newStub, PALE_HOURS } = await import("../src/customer/studio/fixtures.ts");
 const makeStub = () => newStub(structuredClone(PALE_HOURS), "date-recovery");
@@ -162,6 +162,57 @@ function withVenueMerges(saved) {
   return [saved, tab, reload(mergePeerStub({ ...tab, updatedAt: 500 }, { ...peer, updatedAt: 400 }))];
 }
 
+test("unchanged legacy confirmations keep their history and Undo after reload and sync", () => {
+  const s = makeStub();
+  s.event.dateISO = "2026-04-01";
+  s.event.facts = uniqueFacts([{
+    id: "date", value: s.event.dateISO, label: "1 Apr", source: "page", confidence: 1, kept: true, provenance: "live",
+  }]);
+  const key = factKey(s.event.facts[0]);
+  const confirmed = applyCorrection(s, { factId: key, value: s.event.dateISO, id: "confirmed" });
+  delete confirmed.corrections[0].previousDateISO;
+  for (const keyed of [true, false]) {
+    const saved = JSON.parse(JSON.stringify(confirmed));
+    if (!keyed) delete saved.corrections[0].clientEntityKey;
+    for (const stub of withVenueMerges(normalizeStubFacts(saved))) {
+      const row = stub.event.facts[0];
+      assert.equal(factGroup(stub, row), "corrected");
+      assert.equal(activeCorrection(stub, key)?.id, "confirmed");
+      const back = undoCorrection(stub, key);
+      assert.equal(back.corrections.at(-1).undoes, "confirmed");
+      assert.deepEqual(back.corrections.slice(0, -1), stub.corrections);
+      assert.deepEqual(back.event, stub.event);
+      assert.equal(factGroup(back, row), "source");
+      assert.equal(undoCorrection(back, key), back);
+    }
+  }
+});
+
+test("undoing an unchanged legacy confirmation cannot copy a row date into a missing event date", () => {
+  const { s, keys } = offlineDates();
+  const value = "2026-04-01";
+  Object.assign(s.event.facts[0], { value, label: "1 Apr", kept: true });
+  const confirmed = applyCorrection(s, { factId: keys[0], value });
+  delete confirmed.corrections[0].previousDateISO;
+  delete confirmed.event.dateISO;
+  const back = undoCorrection(normalizeStubFacts(JSON.parse(JSON.stringify(confirmed))), keys[0]);
+  assert.equal(back.corrections.at(-1).undoes, confirmed.corrections[0].id);
+  assert.equal(back.event.dateISO, undefined);
+  assert.deepEqual(blockers(back).map(questionKey), keys);
+});
+
+test("undo of a repeated legacy confirmation exposes the earlier answer and its missing date snapshot", () => {
+  const { winner, keys } = offlineDates();
+  const confirmed = applyCorrection(winner, { factId: keys[0], value: winner.event.dateISO, id: "confirmed" });
+  delete confirmed.corrections.at(-1).previousDateISO;
+  const saved = normalizeStubFacts(JSON.parse(JSON.stringify(confirmed)));
+  assert.equal(activeCorrection(saved, keys[0])?.id, "confirmed");
+  const back = undoCorrection(saved, keys[0]);
+  assert.equal(back.event.dateISO, winner.event.dateISO);
+  assert.equal(activeCorrection(back, keys[0])?.id, winner.corrections[0].id);
+  assert.deepEqual(blockers(undoCorrection(back, keys[0])).map(questionKey), keys);
+});
+
 test("legacy merged audit does not let a losing peer keep the withdrawn date printable", () => {
   const { keys, winner, peer } = offlineDates();
   const corrections = structuredClone([...winner.corrections, ...peer.corrections]);
@@ -202,12 +253,29 @@ function legacyPeerDates(source, peerValue, peerFirst = false) {
   return { keys, saved: normalizeStubFacts(JSON.parse(JSON.stringify({ ...winner, corrections }))) };
 }
 
+test("sequential legacy answers on different rows can confirm the same date", () => {
+  const { s, keys } = offlineDates();
+  const value = "2026-04-01";
+  Object.assign(s.event.facts[1], { value, label: "1 Apr", kept: true });
+  const first = applyCorrection(s, { factId: keys[0], value, now: new Date(100) });
+  const second = applyCorrection(first, { factId: keys[1], value, now: new Date(200) });
+  for (const entry of second.corrections) delete entry.previousDateISO;
+  for (const stub of withVenueMerges(normalizeStubFacts(JSON.parse(JSON.stringify(second))))) {
+    assert.equal(activeCorrection(stub, keys[1])?.kind, "confirm");
+    const back = undoCorrection(stub, keys[1]);
+    assert.equal(back.corrections.at(-1).undoes, second.corrections[1].id);
+    assert.equal(back.event.dateISO, value);
+    assert.deepEqual(blockers(undoCorrection(back, keys[0])).map(questionKey), keys);
+  }
+});
+
 test("a losing legacy confirmation matching the printed date cannot keep it after undo", () => {
   const value = "2026-04-01";
   for (const [confidence, kept] of [[0.3, false], [0.3, true], [1, false], [1, true]]) {
     const { keys, saved } = legacyPeerDates({ value, label: "1 Apr", confidence, kept }, value);
     assert.equal(saved.corrections[1].kind, "confirm");
     for (const stub of withVenueMerges(saved)) {
+      assert.equal(activeCorrection(stub, keys[1]), undefined);
       const restored = undoCorrection(stub, keys[0]);
       assert.equal(restored.event.dateISO, undefined);
       assert.deepEqual(blockers(restored).map(questionKey), keys);

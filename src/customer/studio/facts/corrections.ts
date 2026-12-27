@@ -74,6 +74,14 @@ function dateReplayIds(stub: History): string[] {
   return [...saved, ...appended.map(c => c.id)];
 }
 
+function matchesAnswer(state: Correction["original"], answer: Correction): boolean {
+  return state.value === answer.corrected.value && state.label === answer.corrected.label && state.confidence === 1 && state.kept === true;
+}
+
+function unchangedLegacyAnswer(c: Correction): boolean {
+  return c.kind !== "undo" && c.previousDateISO === undefined && matchesAnswer(c.original, c);
+}
+
 /** A legacy merge can leave peer answers in the audit, even after a later
  * merge saves its order. Trace standing answers back from each winning row.
  * Undone pairs stay in order so that out-of-order undos can pass on snapshots. */
@@ -89,11 +97,7 @@ function appliedDates(facts: Fact[], history: Correction[]): Correction[] {
     if (c.kind === "undo") {
       if (c.undoes) undone.add(c.undoes);
     } else if (!undone.has(c.id)) {
-      const matches = (state: Correction["original"]) =>
-        state.value === c.corrected.value && state.label === c.corrected.label && state.confidence === 1 && state.kept === true;
-      if (!matches(rows.get(row) ?? row)) continue;
-      // Without a date snapshot, an unchanged confirmation is indistinguishable from a losing peer's.
-      if (c.previousDateISO === undefined && matches(c.original)) continue;
+      if (!matchesAnswer(rows.get(row) ?? row, c)) continue;
       rows.set(row, c.original);
     }
     applied.push(c);
@@ -101,15 +105,43 @@ function appliedDates(facts: Fact[], history: Correction[]): Correction[] {
   return applied.reverse();
 }
 
+/** Older editors encoded the append position in entryId. Two edits at the
+ * same position came from different branches. Custom IDs give no such hint. */
+function legacyPosition(entry: Correction): string | undefined {
+  const match = /^c([1-9]\d*)-([a-z0-9]+)$/.exec(entry.id);
+  return match && match[2] === Date.parse(entry.at).toString(36) ? match[1] : undefined;
+}
+
+/** In an old combined audit, another row may explain the same date. Keep
+ * the unchanged confirmation audit-only if their positions conflict or are
+ * unknown. An undo of the competing edit must not revive that confirmation. */
+function ambiguousConfirmation(answer: Correction, competing: Correction[]): boolean {
+  const position = legacyPosition(answer);
+  return competing.some(other => {
+    if (other.corrected.value !== answer.corrected.value) return false;
+    const otherPosition = legacyPosition(other);
+    return !position || !otherPosition || position === otherPosition;
+  });
+}
+
 /** Peer-only entries remain visible in entries(), but cannot decide or undo a date. */
 function eventEntries(stub: History, factId?: string): Correction[] {
-  let history = entries(stub, factId);
+  const history = entries(stub, factId);
   if (factId && history[0]?.factId !== "date") return history;
+  let replay = entries(stub);
   if (Array.isArray(stub.dateCorrectionIds)) {
-    const byId = new Map(history.map(c => [c.id, c]));
-    history = dateReplayIds(stub).flatMap(id => byId.get(id) ?? []);
+    const byId = new Map(replay.map(c => [c.id, c]));
+    replay = dateReplayIds(stub).flatMap(id => byId.get(id) ?? []);
   }
-  return stub.event ? appliedDates(stub.event.facts, history) : history;
+  const applied = stub.event ? appliedDates(stub.event.facts, replay) : replay;
+  if (!factId) return applied;
+
+  const target = new Set(history);
+  const own = applied.filter(c => target.has(c));
+  if (!stub.event || !own.some(unchangedLegacyAnswer)) return own;
+  const competing = applied.filter(c => !target.has(c) && c.kind !== "undo" &&
+    c.previousDateISO === undefined && !matchesAnswer(c.original, c));
+  return own.filter(c => !unchangedLegacyAnswer(c) || !ambiguousConfirmation(c, competing));
 }
 
 function appendEntry(stub: Stub, entry: Correction): Stub {
@@ -308,6 +340,9 @@ function calendarDate(value: string): string | null {
 function dateBeforeAnswer(stub: Stub, active: Correction): string | null {
   const stack: { answer: Correction; before: string | null; fromRow: boolean }[] = [];
   for (const c of eventEntries(stub)) {
+    // A confirmation that changed no row fields and saved no snapshot can
+    // be undone in review, but cannot establish or restore the printed date.
+    if (unchangedLegacyAnswer(c)) continue;
     if (c.kind !== "undo") {
       const before = c.previousDateISO === undefined ? calendarDate(c.original.value) : c.previousDateISO;
       stack.push({ answer: c, before, fromRow: c.previousDateISO === undefined });
