@@ -163,3 +163,40 @@ test("extracts all performances when tagList contains nested <li> elements and s
   assert.equal(rangeFact?.value, "2027-01-24 – 2027-01-30");
   assert.equal(rangeFact?.label, "24 Jan 2027 – 30 Jan 2027");
 });
+
+const syntheticCard = (date, venue, nested = "") => `
+  <li itemscope itemtype="http://schema.org/Event">
+    <time itemprop="startDate" datetime="${date}"></time>
+    <span class="ticketSalesCard-2024__place">${venue}</span>${nested}
+  </li>`;
+const inactiveCard = syntheticCard("2025-02-01", "Inactive Venue");
+const nestedTags = '<ul><li>First tag<ul><li>Nested tag</li></ul></li><li>Second tag</li></ul>';
+const activeCards = syntheticCard("2027-01-30", "Active Venue", nestedTags)
+  + syntheticCard("2027-01-24", "Other Venue", nestedTags);
+
+test("ignores template and script cards while retaining adjacent active cards with nested lists", async () => {
+  const html = `<title>Active show</title><template><template>${inactiveCard}</template></template>
+    <script>const example = '${inactiveCard}';</script><ul>${activeCards}</ul>`;
+  setTransport(async () => new Response(html));
+  const res = await POST(request("https://t.pia.jp/pia/event/event.do?eventBundleCd=b9999999"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.dateISO, "2027-01-30");
+  assert.equal(event.venue, "Active Venue");
+  assert.deepEqual(event.facts.find((f) => f.id === "date")?.alternatives, ["2027-01-24", "2027-01-30"]);
+  assert.equal(event.facts.find((f) => f.id === "date_range")?.value, "2027-01-24 – 2027-01-30");
+  assert.doesNotMatch(JSON.stringify(event.facts), /Inactive Venue|2025-02-01/);
+});
+
+test("inactive-only markup retains the manual details outcome", async () => {
+  const html = `<title>Manual show</title><template>${inactiveCard}</template><script>const example = '${inactiveCard}';</script>`;
+  setTransport(async () => new Response(html));
+  const res = await POST(request("https://t.pia.jp/pia/event/event.do?eventBundleCd=b9999999"));
+  assert.equal(res.status, 422);
+  const body = await res.json();
+  assert.equal(body.error.code, "access_restricted");
+  assert.equal(body.fallback.provider, "ticketpia");
+  assert.equal(body.fallback.title, "Manual show");
+  assert.ok(readManualFallback(body.fallback));
+  assert.doesNotMatch(JSON.stringify(body), /Inactive Venue|2025-02-01/);
+});
