@@ -1,0 +1,119 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+import ts from 'typescript';
+
+const source = ts.transpileModule(readFileSync(new URL('../src/customer/studio/editor/useCamera.ts', import.meta.url), 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText;
+
+class Element {
+  constructor() { this.listeners = new Map(); this.dataset = {}; this.style = { setProperty() {} }; this.clientWidth = 800; this.clientHeight = 600; this.captures = new Set(); }
+  addEventListener(type, fn) { const a = this.listeners.get(type) ?? []; a.push(fn); this.listeners.set(type, a); }
+  removeEventListener(type, fn) { this.listeners.set(type, (this.listeners.get(type) ?? []).filter(f => f !== fn)); }
+  emit(type, props = {}) {
+    const e = { type, target: this, pointerId: 1, pointerType: 'mouse', button: 0, clientX: 0, clientY: 0, detail: 1, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; }, ...props };
+    for (const f of [...(this.listeners.get(type) ?? [])]) f(e);
+    return e;
+  }
+  closest() { return null; }
+  contains(t) { return t === this; }
+  getBoundingClientRect() { return { left: 0, top: 0, width: 800, height: 600 }; }
+  setPointerCapture(id) { this.captures.add(id); }
+  releasePointerCapture(id) { this.captures.delete(id); }
+  querySelectorAll() { return []; }
+}
+
+function setup() {
+  const area = new Element(), body = new Element(), world = new Element(), mini = new Element(), win = new Element();
+  const fig = new Element(); fig.dataset.edition = 'test'; fig.getBoundingClientRect = () => ({ left: 200, top: 150, width: 400, height: 300 });
+  body.querySelector = () => fig;
+  const mat = new Element();
+  mat.querySelector = s => ({ '[data-cam-body]': body, '[data-cam-world]': world, '[data-cam-mini]': mini }[s] ?? null);
+  win.dispatchEvent = () => {}; win.matchMedia = () => ({ matches: true }); win.setTimeout = () => 1; win.clearTimeout = () => {};
+  const effects = []; let nextFrame = 0; const frames = new Map();
+  const react = { useRef: value => ({ current: value }), useCallback: fn => fn, useEffect: fn => effects.push(fn) };
+  const context = { exports: {}, require: () => react, window: win, document: { body: new Element(), querySelector: () => null }, navigator: { platform: '' }, performance: { now: () => 2000 }, Event: class {}, ResizeObserver: class { constructor(fn) { this.fn = fn; } observe() { this.fn(); } disconnect() {} }, requestAnimationFrame: fn => { frames.set(++nextFrame, fn); return nextFrame; }, cancelAnimationFrame: id => frames.delete(id) };
+  vm.runInNewContext(source, context);
+  let cancels = 0;
+  const api = context.exports.useCamera({ enabled: true, matRef: { current: mat }, areaRef: { current: area }, layoutKey: '', inchesWide: () => 2, numClass: '', onCancelGesture: () => cancels++ });
+  const cleanups = effects.map(fn => fn()).filter(Boolean);
+  const flush = () => { const work = [...frames.values()]; frames.clear(); work.forEach(fn => fn(2016)); };
+  return { area, mini, win, world, api, flush, cancels: () => cancels, cleanup: () => cleanups.reverse().forEach(fn => fn()) };
+}
+const pointer = (id, x, y, pointerType = 'mouse') => ({ pointerId: id, clientX: x, clientY: y, pointerType });
+
+test('blur abandons mouse drag and allows keyboard click and a new pan', () => {
+  const h = setup();
+  h.area.emit('pointerenter'); h.win.emit('keydown', { code: 'Space', target: h.area });
+  h.area.emit('pointerdown', pointer(1, 100, 100)); h.area.emit('pointermove', pointer(1, 140, 100));
+  assert.equal(h.api.panning.current, true);
+  h.win.emit('blur');
+  assert.equal(h.api.panning.current, false); assert.equal(h.area.dataset.panning, undefined); assert.equal(h.area.dataset.space, undefined);
+  assert.equal(h.area.captures.size, 0);
+  assert.equal(h.area.emit('click', { detail: 0 }).prevented, undefined);
+  h.area.emit('pointerdown', pointer(2, 100, 100)); h.area.emit('pointermove', pointer(2, 120, 100));
+  assert.equal(h.api.panning.current, true); h.area.emit('pointerup', pointer(2, 120, 100));
+  assert.equal(h.area.emit('click').prevented, true);
+  h.cleanup();
+});
+
+test('capture loss ignores unrelated pointers and interrupts the active pan', () => {
+  const h = setup(); h.area.emit('pointerdown', pointer(1, 0, 0));
+  h.area.emit('lostpointercapture', pointer(9, 0, 0)); assert.equal(h.api.panning.current, true);
+  h.area.emit('lostpointercapture', pointer(1, 0, 0)); assert.equal(h.api.panning.current, false);
+  h.area.emit('pointerdown', pointer(2, 0, 0)); assert.equal(h.api.panning.current, true); h.cleanup();
+});
+
+test('pinch transitions to pan after normal lift but recovers from interruption', () => {
+  const h = setup();
+  h.area.emit('pointerdown', pointer(1, 100, 100, 'touch')); h.area.emit('pointerdown', pointer(2, 200, 100, 'touch'));
+  assert.equal(h.cancels(), 1); h.area.emit('pointermove', pointer(2, 250, 100, 'touch')); assert.equal(h.api.read().s, 1.5);
+  h.area.emit('pointerup', pointer(1, 100, 100, 'touch')); h.area.emit('lostpointercapture', pointer(1, 100, 100, 'touch'));
+  assert.equal(h.api.panning.current, true); h.flush(); const before = h.world.style.transform;
+  h.area.emit('pointermove', pointer(2, 270, 100, 'touch')); h.flush(); assert.notEqual(h.world.style.transform, before);
+  h.area.emit('lostpointercapture', pointer(2, 270, 100, 'touch')); assert.equal(h.api.panning.current, false);
+  h.area.emit('pointerdown', pointer(3, 100, 100, 'touch')); assert.equal(h.api.panning.current, true);
+  h.win.emit('blur'); h.area.emit('pointerdown', pointer(4, 100, 100, 'touch')); assert.equal(h.cancels(), 1); h.cleanup();
+});
+
+test('minimap capture loss and cleanup clear dragging and permit the next drag', () => {
+  const h = setup(); h.mini.emit('pointerdown', pointer(5, 20, 20)); assert.equal(h.mini.dataset.dragging, 'true');
+  h.mini.emit('lostpointercapture', pointer(9, 0, 0)); assert.equal(h.mini.dataset.dragging, 'true');
+  h.mini.emit('lostpointercapture', pointer(5, 0, 0)); assert.equal(h.mini.dataset.dragging, undefined);
+  h.mini.emit('pointerdown', pointer(6, 20, 20)); h.win.emit('blur'); assert.equal(h.mini.dataset.dragging, undefined); assert.equal(h.mini.captures.size, 0);
+  h.mini.emit('pointerdown', pointer(7, 20, 20)); h.area.emit('pointerdown', pointer(8, 0, 0)); h.cleanup();
+  assert.equal(h.mini.dataset.dragging, undefined); assert.equal(h.api.panning.current, false); assert.equal(h.mini.captures.size, 0); assert.equal(h.area.captures.size, 0);
+});
+
+test('keyboard zoom and bounded pan still jump under reduced motion', () => {
+  const h = setup(); h.area.emit('keydown', { key: '+' }); assert.equal(h.api.read().s, 1.25);
+  for (let i = 0; i < 30; i++) h.area.emit('keydown', { key: 'ArrowRight', shiftKey: true });
+  h.flush(); assert.match(h.world.style.transform, /translate\(-686px, /);
+  h.area.emit('keydown', { key: '0' }); assert.equal(h.api.read().s, 1); h.cleanup();
+});
+
+test('capture loss or cancellation during a pinch clears all fingers', () => {
+  for (const interruption of ['lostpointercapture', 'pointercancel', 'blur']) {
+    const h = setup();
+    h.area.emit('pointerdown', pointer(1, 100, 100, 'touch'));
+    h.area.emit('pointerdown', pointer(2, 200, 100, 'touch'));
+    if (interruption === 'blur') h.win.emit('blur');
+    else h.area.emit(interruption, pointer(1, 100, 100, 'touch'));
+    assert.equal(h.api.panning.current, false);
+    const scale = h.api.read().s;
+    h.area.emit('pointermove', pointer(2, 300, 100, 'touch'));
+    assert.equal(h.api.read().s, scale);
+    h.area.emit('pointerdown', pointer(3, 100, 100, 'touch'));
+    assert.equal(h.cancels(), 1);
+    h.cleanup();
+  }
+});
+
+test('keyboard click is not swallowed after a completed drag', () => {
+  const h = setup();
+  h.area.emit('pointerdown', pointer(1, 100, 100)); h.area.emit('pointermove', pointer(1, 150, 100)); h.area.emit('pointerup', pointer(1, 150, 100));
+  assert.equal(h.area.emit('click', { detail: 0 }).prevented, undefined);
+  h.cleanup();
+});

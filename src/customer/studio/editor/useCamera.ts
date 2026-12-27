@@ -554,6 +554,22 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
       panning.current = false;
       delete area.dataset.panning;
     };
+    const abandonDrag = () => {
+      const ids = new Set(touches.keys());
+      if (drag.id !== -1) ids.add(drag.id);
+      drag.id = -1;
+      drag.moved = 0;
+      touches.clear();
+      pinch = null;
+      stop();
+      for (const id of ids) {
+        try {
+          area.releasePointerCapture(id);
+        } catch {
+          /* capture may already have gone */
+        }
+      }
+    };
     const onDown = (e: PointerEvent) => {
       if (drag.id === -1 && !pinch) drag.moved = 0;
       if (e.pointerType === "touch") {
@@ -643,6 +659,10 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
     };
     // a drag that moved is not a click; a plain click on the empty mat still deselects
     const onClickCap = (e: MouseEvent) => {
+      if (e.detail === 0) {
+        drag.moved = 0;
+        return;
+      }
       if (drag.moved > 4) {
         drag.moved = 0;
         e.stopPropagation();
@@ -759,22 +779,49 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
         /* already released */
       }
     };
+    const abandonMini = () => {
+      const id = mdrag.id;
+      mdrag.id = -1;
+      if (!miniEl) return;
+      delete miniEl.dataset.dragging;
+      if (id !== -1) {
+        try {
+          miniEl.releasePointerCapture(id);
+        } catch {
+          /* capture may already have gone */
+        }
+      }
+    };
+    const onMiniLost = (e: PointerEvent) => {
+      if (e.pointerId === mdrag.id) abandonMini();
+    };
+    const onLost = (e: PointerEvent) => {
+      if (miniEl && (e.target === miniEl || miniEl.contains(e.target as Node))) return;
+      if (e.pointerId === drag.id || touches.has(e.pointerId)) abandonDrag();
+    };
+    const onCancel = (e: PointerEvent) => {
+      if (e.pointerId === drag.id || touches.has(e.pointerId)) abandonDrag();
+    };
     if (miniEl) {
       miniEl.addEventListener("pointerdown", onMiniDown);
       miniEl.addEventListener("pointermove", onMiniMove);
       miniEl.addEventListener("pointerup", onMiniUp);
       miniEl.addEventListener("pointercancel", onMiniUp);
+      miniEl.addEventListener("lostpointercapture", onMiniLost);
     }
     const onBlur = () => {
       space = false;
       setMode();
+      abandonDrag();
+      abandonMini();
     };
 
     area.addEventListener("wheel", onWheel, { passive: false });
     area.addEventListener("pointerdown", onDown, true);
     area.addEventListener("pointermove", onMove);
     area.addEventListener("pointerup", onUp);
-    area.addEventListener("pointercancel", onUp);
+    area.addEventListener("pointercancel", onCancel);
+    area.addEventListener("lostpointercapture", onLost);
     area.addEventListener("click", onClickCap, true);
     area.addEventListener("auxclick", noMiddle);
     area.addEventListener("mousedown", noMiddle);
@@ -791,7 +838,8 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
       area.removeEventListener("pointerdown", onDown, true);
       area.removeEventListener("pointermove", onMove);
       area.removeEventListener("pointerup", onUp);
-      area.removeEventListener("pointercancel", onUp);
+      area.removeEventListener("pointercancel", onCancel);
+      area.removeEventListener("lostpointercapture", onLost);
       area.removeEventListener("click", onClickCap, true);
       area.removeEventListener("auxclick", noMiddle);
       area.removeEventListener("mousedown", noMiddle);
@@ -805,12 +853,12 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
         miniEl.removeEventListener("pointermove", onMiniMove);
         miniEl.removeEventListener("pointerup", onMiniUp);
         miniEl.removeEventListener("pointercancel", onMiniUp);
+        miniEl.removeEventListener("lostpointercapture", onMiniLost);
       }
       window.removeEventListener("keydown", onSpaceDown);
       window.removeEventListener("keyup", onSpaceUp);
       window.removeEventListener("blur", onBlur);
-      delete area.dataset.space;
-      stop();
+      onBlur();
     };
   }, [enabled, areaRef, zoomAt, jump, bound, glide, zoomBy, fit, paintMeasure]);
 
