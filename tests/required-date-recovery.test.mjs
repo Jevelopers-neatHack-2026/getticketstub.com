@@ -496,3 +496,59 @@ test("legacy answers survive a new edit and a second merge despite clock rollbac
     assert.equal(activeCorrection(undoCorrection(answered, key), key), undefined);
   }
 });
+
+test("undoing the middle, first and last date answers restores all three blockers", () => {
+  const { s } = offlineDates();
+  s.event.facts = uniqueFacts(["Spring", "Summer", "Autumn"].map(value => ({
+    id: "date", value, label: "Date", source: "page", confidence: 0.3, provenance: "live",
+  })));
+  const keys = s.event.facts.map(factKey);
+  const april = applyCorrection(s, { factId: keys[0], value: "2026-04-01" });
+  const may = applyCorrection(april, { factId: keys[1], value: "2026-05-01" });
+  const june = applyCorrection(may, { factId: keys[2], value: "2026-06-01" });
+  for (const stub of withVenueMerges(june)) {
+    const remaining = undoCorrection(undoCorrection(stub, keys[1]), keys[0]);
+    assert.equal(remaining.event.dateISO, "2026-06-01");
+    const restored = undoCorrection(JSON.parse(JSON.stringify(remaining)), keys[2]);
+    assert.equal(restored.event.dateISO, undefined);
+    assert.deepEqual(blockers(restored).map(questionKey), keys);
+  }
+});
+
+test("a legacy venue edit at the winning date's position exposes a fork before a peer confirmation", () => {
+  const { s, keys } = offlineDates();
+  const value = "2026-04-01";
+  Object.assign(s.event.facts[1], { value, label: "1 Apr", kept: true });
+  const winner = applyCorrection(s, { factId: keys[0], value, now: new Date(100) });
+  const venue = applyCorrection(s, { factId: "venue", value: "Town Hall", now: new Date(200) });
+  const peer = applyCorrection(venue, { factId: keys[1], value, now: new Date(300) });
+  const corrections = [...winner.corrections, ...peer.corrections];
+  for (const entry of corrections) {
+    delete entry.previousDateISO;
+    delete entry.previousDateClearedBy;
+  }
+  for (const stub of withVenueMerges({ ...winner, corrections })) {
+    const restored = undoCorrection(stub, keys[0]);
+    assert.equal(restored.event.dateISO, undefined);
+    assert.deepEqual(blockers(restored).map(questionKey), keys);
+    assert.equal(activeCorrection(stub, keys[1]), undefined);
+    assert.equal(undoCorrection(restored, keys[1]), restored);
+    assert.ok(restored.corrections.some(c => c.id === peer.corrections.at(-1).id));
+  }
+});
+
+for (const original of ["2026-05-01", undefined]) {
+  test(`a forked peer undo cannot replace an unlinked ${original ?? "missing"} snapshot after a venue edit`, () => {
+    const { s, keys } = offlineDates();
+    s.event.dateISO = "2026-03-01";
+    const peer = applyCorrection(s, { factId: keys[1], value: original ?? "Springtime", now: new Date(50) });
+    const [edit, undo] = undoCorrection(peer, keys[1], new Date(200)).corrections;
+    s.event.dateISO = original;
+    const venue = applyCorrection(s, { factId: "venue", value: "Town Hall", now: new Date(100) });
+    const winner = applyCorrection(venue, { factId: keys[0], value: "2026-04-01", now: new Date(150) });
+    delete winner.corrections.at(-1).previousDateAnswerId;
+    delete winner.corrections.at(-1).previousDateClearedBy;
+    const saved = { ...winner, corrections: [edit, ...winner.corrections, undo] };
+    assert.equal(undoCorrection(saved, keys[0]).event.dateISO, original);
+  });
+}

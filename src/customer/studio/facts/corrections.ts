@@ -112,15 +112,29 @@ function legacyPosition(entry: Correction): string | undefined {
   return match && match[2] === Date.parse(entry.at).toString(36) ? match[1] : undefined;
 }
 
+/** Positions count every fact. A fork may start with a venue edit even if
+ * the two branches only disagree about which date answer was applied. */
+function firstForkPosition(stub: History): number {
+  const seen = new Set<string>();
+  let first = Infinity;
+  for (const entry of entries(stub)) {
+    const position = legacyPosition(entry);
+    if (!position) continue;
+    if (seen.has(position)) first = Math.min(first, Number(position));
+    seen.add(position);
+  }
+  return first;
+}
+
 /** In an old combined audit, another row may explain the same date. Keep
  * the unchanged confirmation audit-only if their positions conflict or are
  * unknown. An undo of the competing edit must not revive that confirmation. */
-function ambiguousConfirmation(answer: Correction, competing: Correction[]): boolean {
+function ambiguousConfirmation(answer: Correction, competing: Correction[], fork: number): boolean {
   const position = legacyPosition(answer);
   return competing.some(other => {
     if (other.corrected.value !== answer.corrected.value) return false;
     const otherPosition = legacyPosition(other);
-    return !position || !otherPosition || position === otherPosition;
+    return !position || !otherPosition || position === otherPosition || Math.max(Number(position), Number(otherPosition)) >= fork;
   });
 }
 
@@ -141,7 +155,8 @@ function eventEntries(stub: History, factId?: string): Correction[] {
   if (!stub.event || !own.some(unchangedLegacyAnswer)) return own;
   const competing = applied.filter(c => !target.has(c) && c.kind !== "undo" &&
     c.previousDateISO === undefined && !matchesAnswer(c.original, c));
-  return own.filter(c => !unchangedLegacyAnswer(c) || !ambiguousConfirmation(c, competing));
+  const fork = firstForkPosition(stub);
+  return own.filter(c => !unchangedLegacyAnswer(c) || !ambiguousConfirmation(c, competing, fork));
 }
 
 function appendEntry(stub: Stub, entry: Correction): Stub {
@@ -347,41 +362,56 @@ function dateSnapshot(stub: Stub) {
 /** Date rows share one printed date. If an older answer is undone first, the
  * next answer inherits its snapshot so a later undo cannot revive it. */
 function dateStack(stub: Stub) {
-  const stack: { answer: Correction; before: string | null; clearedBy?: string | null; fromRow: boolean }[] = [];
+  const stack: {
+    answer: Correction;
+    before: string | null;
+    previousAnswerId?: string | null;
+    clearedBy?: string | null;
+    fromRow: boolean;
+  }[] = [];
   const history = eventEntries(stub);
+  const fork = firstForkPosition(stub);
   for (const c of history) {
     // An unchanged legacy row only supports the date when its position shows
     // that it followed another answer, and no competing peer is ambiguous.
     if (unchangedLegacyAnswer(c)) {
       const position = legacyPosition(c);
       const competing = history.filter(other => other.kind !== "undo" && other !== c && other.corrected.value === c.corrected.value && !unchangedLegacyAnswer(other));
-      if (!position || ambiguousConfirmation(c, competing) || !competing.some(other => {
+      if (!position || ambiguousConfirmation(c, competing, fork) || !competing.some(other => {
         const previous = legacyPosition(other);
         return previous !== undefined && Number(previous) < Number(position);
       })) continue;
     }
     if (c.kind !== "undo") {
       const before = c.previousDateISO === undefined ? calendarDate(c.original.value) : c.previousDateISO;
-      stack.push({ answer: c, before, clearedBy: c.previousDateClearedBy, fromRow: c.previousDateISO === undefined });
+      stack.push({
+        answer: c, before, previousAnswerId: c.previousDateAnswerId,
+        clearedBy: c.previousDateClearedBy, fromRow: c.previousDateISO === undefined,
+      });
     } else {
       const i = stack.findIndex(item => item.answer.id === c.undoes);
       if (i < 0) continue;
       const [removed] = stack.splice(i, 1);
       // An unrelated peer edit and undo can sit between linked answers in the audit.
-      const next = stack.slice(i).find(item => item.clearedBy === removed.answer.id || item.answer.previousDateAnswerId === removed.answer.id) ?? stack[i];
+      const next = stack.slice(i).find(item => item.clearedBy === removed.answer.id || item.previousAnswerId === removed.answer.id) ?? stack[i];
       if (!next) continue;
       // A matching date alone does not establish inheritance: older entries
       // need sequential positions, and new snapshots record the prior answer.
       const previousPosition = legacyPosition(removed.answer);
       const nextPosition = legacyPosition(next.answer);
-      const sequential = previousPosition !== undefined && nextPosition !== undefined && Number(previousPosition) < Number(nextPosition);
-      const linked = next.answer.previousDateAnswerId === removed.answer.id ||
-        (next.answer.previousDateAnswerId === undefined && sequential);
+      const sequential = previousPosition !== undefined && nextPosition !== undefined &&
+        Number(previousPosition) < Number(nextPosition) && Number(nextPosition) < fork;
+      const linked = next.previousAnswerId === removed.answer.id ||
+        (next.previousAnswerId === undefined && sequential);
       if (next.before !== calendarDate(removed.answer.corrected.value)) continue;
       if (next.fromRow ? !(unchangedLegacyAnswer(next.answer) && sequential) : next.before !== null && !linked) continue;
       // Missing dates compare equal even on unrelated branches. For older
       // snapshots without a link, keep the conservative legacy fallback.
-      if (next.before === null && (next.clearedBy === undefined ? removed.fromRow : next.clearedBy !== removed.answer.id)) continue;
+      if (next.before === null) {
+        const fallback = !removed.fromRow && (fork === Infinity || sequential);
+        if (next.clearedBy === undefined ? !fallback : next.clearedBy !== removed.answer.id) continue;
+      }
+      next.previousAnswerId = removed.previousAnswerId;
       next.clearedBy = removed.clearedBy;
       next.before = removed.before;
       next.fromRow = removed.fromRow;
