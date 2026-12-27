@@ -289,7 +289,21 @@ function dateBeforeAnswer(stub: Stub, active: Correction): string | null {
     }
   }
   const latest = stack.at(-1);
-  return latest?.answer === active ? latest.before : stub.event.dateISO ?? null;
+  if (latest?.answer === active) return latest.before;
+  if (!Array.isArray(stub.dateCorrectionIds)) {
+    // Old merges combined both devices' audits without recording which event won.
+    // A later entry can preserve the current date only if the winning projection
+    // actually contains that answer in its row and in the shared event date.
+    const activeIndex = stack.findIndex(item => item.answer === active);
+    const appliedLater = stack.slice(activeIndex + 1).some(({ answer }) => {
+      const row = resolveFact(stub.event.facts, answer.clientEntityKey ?? answer.factId);
+      const value = answer.corrected.value;
+      const date = isIsoDate(value) ? value : null;
+      return row?.value === value && (stub.event.dateISO ?? null) === date;
+    });
+    if (!appliedLater && activeIndex >= 0) return stack[activeIndex].before;
+  }
+  return stub.event.dateISO ?? null;
 }
 
 /** Undo the entry currently deciding a fact by adding a new entry that restores the value before it. Nothing is rewritten. */

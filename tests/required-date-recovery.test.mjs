@@ -154,6 +154,30 @@ function offlineDates() {
   return { s, keys, winner: { ...winner, updatedAt: 300 }, peer: { ...peer, updatedAt: 200 } };
 }
 
+test("legacy merged audit does not let a losing peer keep the withdrawn date printable", () => {
+  const { keys, winner, peer } = offlineDates();
+  const corrections = structuredClone([...winner.corrections, ...peer.corrections]);
+  for (const entry of corrections) delete entry.previousDateISO;
+  const saved = normalizeStubFacts(JSON.parse(JSON.stringify({ ...winner, corrections })));
+  assert.equal(saved.dateCorrectionIds, undefined);
+  assert.equal(saved.auditOnlyDateIds, undefined);
+  const restored = undoCorrection(saved, keys[0]);
+  assert.equal(restored.event.facts[0].value, "Spring");
+  assert.equal(restored.event.dateISO, undefined);
+  assert.deepEqual(blockers(restored).map(questionKey), keys);
+});
+
+test("legacy sequential answers on distinct rows retain the later applied date on undo", () => {
+  const { s, keys } = offlineDates();
+  const first = applyCorrection(s, { factId: keys[0], value: "2026-04-01" });
+  const second = applyCorrection(first, { factId: keys[1], value: "2026-05-01" });
+  const saved = JSON.parse(JSON.stringify(second));
+  for (const entry of saved.corrections) delete entry.previousDateISO;
+  const restored = undoCorrection(saved, keys[0]);
+  assert.equal(restored.event.dateISO, "2026-05-01");
+  assert.deepEqual(blockers(restored), []);
+});
+
 test("undo after peer sync restores the winning event's missing date and both blockers", () => {
   const { keys, winner, peer } = offlineDates();
   const merged = JSON.parse(JSON.stringify(mergePeerStub(peer, winner)));
