@@ -76,11 +76,15 @@ function publicArtSource(a: DesignVersion["art"]) {
   return typeof a.src === "string" && /^(\/api\/files\/|\/brand\/|https:\/\/)/.test(a.src) ? a.src : undefined;
 }
 
+function versionId(id: unknown): string {
+  return typeof id === "string" ? id : String(num(id) ?? "");
+}
+
 function version(v: DesignVersion): DesignVersion {
   const a = v.art;
   const src = publicArtSource(a);
   return {
-    id: v.id.slice(0, 128),
+    id: versionId(v.id).slice(0, 128) || "legacy",
     ...(typeof v.parentId === "string" ? { parentId: v.parentId.slice(0, 128) } : {}),
     edition: EDITIONS.includes(v.edition) ? v.edition : "researched",
     art: {
@@ -129,35 +133,35 @@ function publicOwnAsset(a: OwnAssetRecord): OwnAssetRecord | null {
 /** The part of a stub a link holder may see. No friends, note, photos or claim set. */
 export function publicStub(s: Stub): Stub {
   const p = s.personal;
-  const requestedId = typeof s.currentVersionId === "string" ? s.currentVersionId : "";
-  const withArt = Array.isArray(s.versions)
+  const requestedId = versionId(s.currentVersionId);
+  const records = Array.isArray(s.versions)
     ? s.versions.filter((v) => !!v && typeof v === "object" && !Array.isArray(v)
-        && !!v.art && typeof v.art === "object" && !Array.isArray(v.art)
-        && ((v.art.kind === "image" && !!publicArtSource(v.art)) || num(v.art.seed) !== undefined))
+        && !!v.art && typeof v.art === "object" && !Array.isArray(v.art))
     : [];
-  const usableVersions = withArt.flatMap((v) => {
-    const id: unknown = v.id;
-    if (typeof id === "string" && id.length > 0) return [v];
-    if (typeof id === "number" && Number.isFinite(id)) return [{ ...v, id: String(id) }];
-    return [];
-  });
-  const matching = usableVersions.find((v) => v.id === requestedId);
+  const available = records.filter((v) => v.art.unavailable !== true);
+  const withArt = available.filter(({ art }) =>
+    (art.kind === "image" && publicArtSource(art)) || num(art.seed) !== undefined);
+  const usableVersions = withArt.filter((v) => versionId(v.id) !== "");
+  // Legacy numbers and strings can name different images until projected.
+  const matching = usableVersions.find((v) => v.id === s.currentVersionId)
+    ?? usableVersions.find((v) => versionId(v.id) === requestedId);
   // Preserve fallback if truncation would make a missing ID match a retained version.
-  const selected = matching ?? (usableVersions.slice(0, 50).some((v) => v.id.slice(0, 128) === requestedId) ? usableVersions[0] : undefined);
-  const projectedId = selected ? selected.id.slice(0, 128) : requestedId;
+  const selected = matching ?? (usableVersions.slice(0, 50).some((v) => versionId(v.id).slice(0, 128) === requestedId) ? usableVersions[0] : undefined);
+  const projectedId = selected ? versionId(selected.id).slice(0, 128) : requestedId;
   // A truncated ID must not make an earlier version shadow the selected artwork.
-  const candidates = selected ? usableVersions.filter((v) => v === selected || v.id.slice(0, 128) !== projectedId) : usableVersions;
+  const candidates = selected ? usableVersions.filter((v) => v === selected || versionId(v.id).slice(0, 128) !== projectedId) : usableVersions;
   const retained = candidates.slice(0, 50);
   if (selected && !retained.includes(selected)) retained.splice(49, 1, selected);
   const baseVersions = retained.map(version);
   let currentVersionId = projectedId;
-  // Some legacy histories have artwork but no usable IDs. Never stringify an untrusted object.
+  // Prefer real artwork without an ID, then a seed-zero preview, then an unavailable marker.
   if (!baseVersions.length) {
     const legacy = withArt.find(({ art }) => art.kind === "image" && publicArtSource(art))
-      ?? withArt.find(({ art }) => num(art.seed) !== undefined);
+      ?? withArt[0] ?? available[0] ?? records[0];
     if (legacy) {
-      currentVersionId = "legacy";
-      baseVersions.push(version({ ...legacy, id: currentVersionId }));
+      const fallback = version(legacy);
+      currentVersionId = fallback.id;
+      baseVersions.push(fallback);
     }
   }
   const stubStub = { versions: baseVersions, currentVersionId, personal: { stubSize: p?.stubSize } } as Pick<Stub, "versions" | "currentVersionId" | "personal">;

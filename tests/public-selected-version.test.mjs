@@ -266,3 +266,68 @@ test("source-less legacy image with a seed remains renderable", async () => {
   assert.ok(renderToStaticMarkup(createElement(StubView, { stub: fallback, still: true })).length > 0);
   assert.deepEqual(publicStub(fallback), fallback);
 });
+
+for (const [first, second, requested] of [
+  [41, 42, 42], [41, "42", 42], [42, "42", "42"], ["42", 42, 42], [1, 0, 0],
+]) {
+  test(`selects ${JSON.stringify(requested)} from ${JSON.stringify([first, second])} before normalizing IDs`, () => {
+    const stub = makeStub();
+    stub.versions = [{ ...stub.versions[0], id: first }, { ...stub.versions[1], id: second }];
+    stub.currentVersionId = requested;
+    const written = publicStub(stub);
+    const read = publicStub(written);
+    assert.equal(currentVersion(read).art.src, stub.versions[1].art.src);
+    assert.equal(read.currentVersionId, String(requested));
+    assert.deepEqual(read, written);
+  });
+}
+
+async function renderShare(stub) {
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { StubView } = await import("../src/customer/studio/stub/StubView.tsx");
+  return renderToStaticMarkup(createElement(StubView, { stub, still: true }));
+}
+
+test("empty legacy art renders with seed zero after share write and read", async () => {
+  const stub = makeStub();
+  stub.versions = [{ ...stub.versions[0], art: {} }];
+  const written = publicStub(stub);
+  const read = publicStub(written);
+  assert.ok((await renderShare(read)).length > 0);
+  assert.equal(currentVersion(read).art.kind, "procedural");
+  assert.equal(currentVersion(read).art.seed, 0);
+  assert.deepEqual(read, written);
+});
+
+const { releaseArt } = await import("../src/customer/studio/versions/retention.ts");
+
+for (const index of [1, 50]) {
+  test(`released version at index ${index} cannot displace an intact image`, () => {
+    const stub = makeStub(index);
+    stub.versions.length = 51;
+    stub.versions[index] = releaseArt(stub.versions[index]);
+    const written = publicStub(stub);
+    const read = publicStub(written);
+    assert.deepEqual(read.versions.map((v) => v.id), stub.versions.filter((_, i) => i !== index).map((v) => v.id));
+    assert.equal(currentVersion(read).art.src, stub.versions[0].art.src);
+    assert.deepEqual(read, written);
+  });
+}
+
+test("a released image yields to legacy art even without usable IDs", () => {
+  const stub = makeStub();
+  stub.versions = [releaseArt(stub.versions[0]), { art: stub.versions[1].art }];
+  const written = publicStub(stub);
+  assert.equal(currentVersion(written).art.src, stub.versions[1].art.src);
+  assert.deepEqual(publicStub(written), written);
+});
+
+test("a released-only share shows unavailable artwork", async () => {
+  const stub = makeStub();
+  stub.versions = [releaseArt(stub.versions[0])];
+  const written = publicStub(stub);
+  const read = publicStub(written);
+  assert.match(await renderShare(read), /Art unavailable/);
+  assert.deepEqual(read, written);
+});

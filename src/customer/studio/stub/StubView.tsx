@@ -276,6 +276,7 @@ function OwnAssetLayer({ c, layer }: { c: Ctx; layer: "background" | "overlay" }
 }
 
 function ArtLayers({ art, edition, overlay }: { art: ArtLayer; edition: Edition; overlay?: Stub["personal"]["assetOverlay"] }) {
+  if (art.unavailable === true) return <span>Art unavailable</span>;
   if (art.kind === "image" && art.src) {
     const match = overlay && overlay.role === "artwork" && (!art.assetId || art.assetId === overlay.assetId);
     const imgStyle: CSSProperties | undefined = match
