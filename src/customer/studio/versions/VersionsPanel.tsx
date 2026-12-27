@@ -15,7 +15,7 @@ import { WALL_SYNCED } from "@/customer/account/sync";
 import { WALL_STORAGE_KEY } from "../store";
 import { ApproveSheet, compositionNow } from "../approval/ApproveSheet";
 import { printedLines, sameComposition } from "../approval/printed";
-import { atVersion } from "../editor/ops";
+import { previewStubForVersion } from "./preview";
 import { whenLabel } from "../facts/FactsReview";
 import {
   applyResolvedArtifacts,
@@ -52,28 +52,6 @@ interface Props {
   layout: "side" | "switch";
   /** Optional page size override for history pagination (defaults to DEFAULT_VERSION_PAGE_SIZE). */
   pageSize?: number;
-}
-
-/** Build the preview stub for a specific version, reflecting recorded historical material/finish/personalization when available. */
-function previewStubForVersion(stub: Stub, v: DesignVersion): Stub {
-  const base = atVersion(stub, v.id);
-  if (v.id === stub.currentVersionId || !v.context) return base;
-  return {
-    ...base,
-    material: v.context.material,
-    finish: v.context.finish,
-    personal: {
-      ...base.personal,
-      titleFont: v.context.personal.titleFont as 0 | 1 | 2 | 3,
-      titleColor: v.context.personal.titleColor,
-      foilTitle: v.context.personal.foilTitle,
-      hiddenFields: [...v.context.personal.hiddenFields],
-      note: v.context.personal.note,
-      ...(v.context.personal.stubSize ? { stubSize: v.context.personal.stubSize } : {}),
-      ...(v.context.personal.typography ? { typography: v.context.personal.typography } : {}),
-      ...(v.context.personal.assetOverlay ? { assetOverlay: v.context.personal.assetOverlay } : {}),
-    },
-  };
 }
 
 function Thumb({ stub, v, flipped = false }: { stub: Stub; v: DesignVersion; flipped?: boolean }) {
