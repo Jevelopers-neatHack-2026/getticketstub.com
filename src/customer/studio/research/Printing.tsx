@@ -1,8 +1,9 @@
 "use client";
 import { factKey, normalizeEventFacts } from "../facts/identity";
+import { isCoreFact, isFactIncluded } from "../facts/inclusion";
 // The printing reveal, shared by /new and the start section. It paints no ground of its own: the parent
 // supplies the paper desk (desk-surface). The stub feeds out of the printer slot with a slight curl and
-// the ink settles, while researched facts arrive as receipt lines. Tap a line to stamp it "Kept".
+// the ink settles, while researched facts arrive as receipt lines. Choose optional facts for the stub.
 // Minimum 2.5s on screen, then the ink settles and onDone fires.
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -10,7 +11,7 @@ import { newStub } from "../fixtures";
 import type { EventData } from "../types";
 import { StubView } from "@/customer/studio/stub/StubView";
 import { haptic, play, stopPrint, type PrintBurst } from "@/customer/studio/feedback";
-import { MarkLegend, SourceMark, Stamped, TearLink } from "@/customer/desk/Desk";
+import { MarkLegend, SourceMark, TearLink } from "@/customer/desk/Desk";
 import { PathTrack } from "@/customer/wayfinding/PathTrack";
 import { researchEvent } from "./client";
 import { factGroup, type FactGroup } from "../facts/corrections";
@@ -114,7 +115,6 @@ export function Printing(props: {
     Object.fromEntries((event?.facts ?? []).map(f => [keyOf(f), !!f.kept])),
   );
   const [showSkip, setShowSkip] = useState(false);
-  const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [settling, setSettling] = useState(false);
 
   // Refs mirror state for the finish timer (no stale closures).
@@ -274,9 +274,10 @@ export function Printing(props: {
   const toggle = (k: string) => {
     const turningOn = !keptRef.current[k];
     flow("reveal_fact_toggle", { kept: turningOn });
-    setKept((m) => ({ ...m, [k]: !m[k] }));
-    setTouched((m) => ({ ...m, [k]: true }));
-    // The "Kept" stamp plays its own thunk; taking a line off is a quiet tap.
+    const next = { ...keptRef.current, [k]: turningOn };
+    keptRef.current = next;
+    setKept(next);
+    // Removing a line is a quiet tap; adding one gives optional haptic feedback.
     if (!turningOn) {
       try {
         play("tap", { emphasis: "subtle" });
@@ -311,7 +312,7 @@ export function Printing(props: {
       <h1 className={styles.headline} key={headline} data-announce>
         {headline}
       </h1>
-      <p className={styles.hint}>{shown > 0 ? "Choose a line to keep it on your stub." : " "}</p>
+      <p className={styles.hint}>{shown > 0 ? "Choose which extra facts to add to your stub." : " "}</p>
 
       <div className={styles.layout}>
         <div className={styles.printer}>
@@ -338,12 +339,16 @@ export function Printing(props: {
                 <p className={`desk-label ${styles.groupHead}`}>{GROUP_TITLE[g]}</p>
                 <ol className={styles.lines}>
                   {inGroup.map(({ f, k }) => {
-                    const on = !!kept[k];
+                    const core = isCoreFact(f);
+                    const previewFact = preview?.event.facts.find((fact) => keyOf(fact) === k);
+                    const included = preview && previewFact ? isFactIncluded(preview, previewFact) : false;
                     const missing = g === "missing";
                     const when = whenLabel(f.retrievedAt);
+                    const status = core ? (included ? "Included by default" : "Core detail hidden or missing") : missing ? "Unavailable" : included ? "Selected for stub" : "Not selected";
+                    const action = included ? "Remove from stub" : "Add to stub";
                     return (
                       <li key={k} className={styles.lineItem}>
-                        <button type="button" className={styles.line} aria-pressed={missing ? undefined : on} aria-disabled={missing || undefined} onClick={() => !missing && toggle(k)}>
+                        <div className={styles.line}>
                           <span className={styles.lineText}>
                             <span className={styles.lineLabel}>
                               {f.label}
@@ -354,21 +359,12 @@ export function Printing(props: {
                               {when ? ` · read ${when}` : ""}
                               {g === "unsure" ? ` · unsure, ${Number.isFinite(f.confidence) ? `${Math.round(f.confidence * 100)}%` : "unknown confidence"}` : ""}
                             </span>
+                            <span className={styles.lineStatus} id={`receipt-status-${k}`}>{status}</span>
                           </span>
-                          <span className={styles.lineAction}>
-                            {missing ? (
-                              <span className={styles.keep}>Unknown</span>
-                            ) : on ? (
-                              touched[k] ? (
-                                <Stamped>Kept</Stamped>
-                              ) : (
-                                <span className={styles.keptStatic}>Kept</span>
-                              )
-                            ) : (
-                              <span className={styles.keep}>Keep</span>
-                            )}
-                          </span>
-                        </button>
+                          {!core && !missing ? (
+                            <button type="button" className={styles.lineAction} aria-label={`${action}: ${f.label}`} aria-describedby={`receipt-status-${k}`} disabled={settling} onClick={() => toggle(k)}>{action}</button>
+                          ) : null}
+                        </div>
                       </li>
                     );
                   })}
