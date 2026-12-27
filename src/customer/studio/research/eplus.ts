@@ -180,7 +180,7 @@ export function eplusEvent(html: string, link: EplusEventLink): EplusExtractResu
   }
   if (multiPerfs) {
     facts.push({
-      ...fact("performance", `${uniquePerfLabels.length} performances`, uniquePerfLabels[0], 0.65),
+      ...fact("performance", `${uniquePerfLabels.length} performances`, primary.label, 0.65),
       alternatives: uniquePerfLabels,
     });
   }

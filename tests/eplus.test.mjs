@@ -89,6 +89,9 @@ test("unsorted performances have chronological choices and an extreme-to-extreme
     "2026-10-31",
     "2026-11-01T13:00",
   ]);
+  assert.equal(event.dateISO, "2026-11-03");
+  assert.equal(event.facts.find((f) => f.id === "date")?.value, event.dateISO);
+  assert.equal(event.facts.find((f) => f.id === "performance")?.value, "2026-11-03 18:00");
   assert.deepEqual(event.facts.find((f) => f.id === "date")?.alternatives, ["2026-10-31", "2026-11-01", "2026-11-03"]);
   assert.equal(event.facts.find((f) => f.id === "date_range")?.value, "2026-10-31 – 2026-11-03");
   assert.deepEqual(event.facts.find((f) => f.id === "performance")?.alternatives, [
