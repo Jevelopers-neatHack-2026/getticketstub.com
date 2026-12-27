@@ -19,9 +19,11 @@ function hasSchemaType(node: Json, pattern: RegExp): boolean {
   return types.some((t) => typeof t === "string" && pattern.test(t.replace(/^https?:\/\/schema\.org\//, "")));
 }
 
-function collectNodes(value: unknown, out: Json[], itemListOut?: Json[], parents?: WeakMap<Json, Json>, parent?: Json): void {
+type ParentEdge = { parent: Json; property: string };
+
+function collectNodes(value: unknown, out: Json[], itemListOut?: Json[], parents?: WeakMap<Json, ParentEdge>, edge?: ParentEdge): void {
   if (Array.isArray(value)) {
-    value.forEach((item) => collectNodes(item, out, itemListOut, parents, parent));
+    value.forEach((item) => collectNodes(item, out, itemListOut, parents, edge));
     return;
   }
   if (!value || typeof value !== "object") return;
@@ -30,10 +32,11 @@ function collectNodes(value: unknown, out: Json[], itemListOut?: Json[], parents
     collectItemListEvents(node.itemListElement, itemListOut);
     return;
   }
-  if (parent) parents?.set(node, parent);
+  if (edge) parents?.set(node, edge);
   out.push(node);
-  if (node["@graph"]) collectNodes(node["@graph"], out, itemListOut, parents, node);
-  if (node.subEvent) collectNodes(node.subEvent, out, itemListOut, parents, node);
+  for (const property of ["@graph", "subEvent"]) {
+    if (node[property]) collectNodes(node[property], out, itemListOut, parents, { parent: node, property });
+  }
 }
 
 function collectItemListEvents(value: unknown, out: Json[]): void {
@@ -77,25 +80,18 @@ function parseJsonLdBlocks(html: string): unknown[] {
   return blocks;
 }
 
-export function hasHtmlBase(html: string): boolean {
+export function hasChangedHtmlBase(html: string, documentUrl: string): boolean {
   const markup = html.replace(/<!--[\s\S]*?(?:-->|$)/g, "").replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, "");
   for (const match of markup.matchAll(/<base(?=\s|\/?>)((?:[^>"']|"[^"]*"|'[^']*')*)>/gi)) {
-    if (attributeValue(match[1], "href") !== undefined) return true;
+    const href = attributeValue(match[1], "href");
+    if (href === undefined) continue;
+    try {
+      return new URL(decodeHtmlEntities(href), documentUrl).href !== new URL(documentUrl).href;
+    } catch {
+      return true;
+    }
   }
   return false;
-}
-
-/** Unknown remote contexts can change the base used by relative identities. */
-export function hasUncertainContext(value: unknown, terms: string[] = []): boolean {
-  if (Array.isArray(value)) return value.some((item) => hasUncertainContext(item, terms));
-  if (typeof value === "string") return !/^https?:\/\/schema\.org\/?$/i.test(value);
-  if (!value || typeof value !== "object") return false;
-  const context = value as Json;
-  if (Object.hasOwn(context, "@base") || hasUncertainContext(context["@import"])) return true;
-  return terms.some((term) => {
-    const definition = context[term];
-    return definition && typeof definition === "object" && hasUncertainContext((definition as Json)["@context"]);
-  });
 }
 
 /** Entity-encoded MIME attributes occur on TICKETINO and are valid HTML. */
@@ -173,7 +169,7 @@ function nodeMatchesTargets(node: Json, pageUrl: string, targets: Set<string>): 
 }
 
 export type JsonLdAnalysis =
-  | { kind: "event"; node: Json; contexts: unknown[] }
+  | { kind: "event"; node: Json; ancestors: ParentEdge[] }
   | { kind: "multi_event" }
   | { kind: "none" };
 
@@ -185,15 +181,15 @@ export type JsonLdAnalysis =
 export function analyzeJsonLdEvents(html: string, pageUrl: string): JsonLdAnalysis {
   const standalone: Json[] = [];
   const itemListEvents: Json[] = [];
-  const parents = new WeakMap<Json, Json>();
+  const parents = new WeakMap<Json, ParentEdge>();
   for (const block of parseJsonLdBlocks(html)) collectNodes(block, standalone, itemListEvents, parents);
 
   function selected(node: Json): JsonLdAnalysis {
-    const contexts: unknown[] = [];
-    for (let current: Json | undefined = node; current; current = parents.get(current)) {
-      if (Object.hasOwn(current, "@context")) contexts.push(current["@context"]);
+    const ancestors: ParentEdge[] = [];
+    for (let edge = parents.get(node); edge; edge = parents.get(edge.parent)) {
+      ancestors.push(edge);
     }
-    return { kind: "event", node, contexts: contexts.reverse() };
+    return { kind: "event", node, ancestors: ancestors.reverse() };
   }
 
   const distinct = new Map<string, Json>();

@@ -1,6 +1,6 @@
 import type { EventData, EventType, Fact } from "../types";
 import { guessDateRangeFromText, localCalendarDate } from "./dates";
-import { analyzeJsonLdEvents, decodeHtmlEntities, hasHtmlBase, hasUncertainContext } from "./jsonLd";
+import { analyzeJsonLdEvents, decodeHtmlEntities, hasChangedHtmlBase } from "./jsonLd";
 import { cleanEventName } from "./names";
 
 const ROOT_HOSTS = new Set(["ticketco.events", "www.ticketco.events"]);
@@ -82,21 +82,82 @@ export function parseTicketCoUrl(input: string | URL): TicketCoUrlMatch | undefi
 
 type Json = Record<string, unknown>;
 const str = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? decodeHtmlEntities(v) : undefined);
-function matchesIdentity(raw: unknown, link: TicketCoEventLink, documentUrl: string, uncertainBase: boolean): boolean {
-  if (Array.isArray(raw)) return raw.length > 0 && raw.every((value) => matchesIdentity(value, link, documentUrl, uncertainBase));
-  if (raw && typeof raw === "object") {
-    const node = raw as Json;
-    return matchesIdentity(node["@id"], link, documentUrl, uncertainBase || hasUncertainContext(node["@context"]));
+
+type Term = { iri?: string; scope?: unknown; prefix: boolean };
+type IdentityContext = { terms: Map<string, Term>; uncertainBase: boolean };
+
+function expandTerm(key: string, terms: Map<string, Term>): string {
+  const colon = key.indexOf(":");
+  if (key.includes("://")) return key;
+  if (colon < 0) return terms.get(key)?.iri ?? key;
+  const prefix = terms.get(key.slice(0, colon));
+  return prefix?.iri && prefix.prefix ? prefix.iri + key.slice(colon + 1) : key;
+}
+
+// Only interpret local identity terms. Never fetch a remote context to resolve a base.
+function applyContext(active: IdentityContext, value: unknown): IdentityContext {
+  if (Array.isArray(value)) return value.reduce<IdentityContext>(applyContext, active);
+  if (value === null) return { ...active, terms: new Map() };
+  if (typeof value === "string" && !/^https?:\/\/schema\.org\/?$/i.test(value)) {
+    return { ...active, uncertainBase: true };
   }
+  if (!value || typeof value !== "object") return active;
+  const context = value as Json;
+  const terms = new Map(active.terms);
+  // Define dependencies first so compact IRIs can precede their prefix declaration.
+  const pending = new Set(Object.keys(context).filter((key) => !key.startsWith("@")));
+  function define(key: string) {
+    if (!pending.delete(key)) return;
+    const raw = context[key];
+    const definition = raw && typeof raw === "object" ? raw as Json : undefined;
+    const id = definition ? definition["@id"] : raw;
+    let iri: string | undefined;
+    if (typeof id === "string") {
+      define(id.split(":")[0]);
+      iri = expandTerm(id, terms);
+    }
+    terms.set(key, { iri, scope: definition?.["@context"], prefix: definition?.["@prefix"] !== false });
+  }
+  pending.forEach(define);
+  const uncertainBase = active.uncertainBase || Object.hasOwn(context, "@base") || Object.hasOwn(context, "@import");
+  return { terms, uncertainBase };
+}
+
+function nodeContext(active: IdentityContext, node: Json): IdentityContext {
+  let context = applyContext(active, node["@context"]);
+  const terms = context.terms;
+  for (const type of [node["@type"]].flat()) {
+    if (typeof type === "string") context = applyContext(context, terms.get(type)?.scope);
+  }
+  return context;
+}
+
+function matchesIdentities(node: Json, link: TicketCoEventLink, documentUrl: string, active: IdentityContext, requireId = false): boolean {
+  const context = nodeContext(active, node);
+  let hasId = false;
+  for (const [key, value] of Object.entries(node)) {
+    const iri = expandTerm(key, context.terms);
+    if (iri === "@id") hasId = true;
+    else if (key !== "url" && iri !== "url" && !/^https?:\/\/schema\.org\/url$/.test(iri)) continue;
+    const scoped = applyContext(context, context.terms.get(key)?.scope);
+    if (!matchesIdentity(value, link, documentUrl, scoped)) return false;
+  }
+  return !requireId || hasId;
+}
+
+function matchesIdentity(raw: unknown, link: TicketCoEventLink, documentUrl: string, context: IdentityContext): boolean {
+  if (Array.isArray(raw)) return raw.length > 0 && raw.every((value) => matchesIdentity(value, link, documentUrl, context));
+  if (raw && typeof raw === "object") return matchesIdentities(raw as Json, link, documentUrl, context, true);
   if (typeof raw !== "string" || !raw.trim()) return false;
   try {
-    if (uncertainBase && !/^[a-z][a-z0-9+.-]*:/i.test(raw.trim())) return false;
+    if (context.uncertainBase && !/^[a-z][a-z0-9+.-]*:/i.test(raw.trim())) return false;
     const identity = parseTicketCoUrl(new URL(raw.trim(), documentUrl));
     return identity?.kind === "event" && identity.canonicalId === link.canonicalId;
   } catch {
     return false;
   }
 }
+
 const shortDate = (date: string) =>
   new Date(`${date}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 
@@ -159,14 +220,13 @@ export function ticketcoEvent(html: string, link: TicketCoEventLink, documentUrl
 
   if (analysis.kind === "event") {
     const node = analysis.node;
-    const htmlBase = hasHtmlBase(html);
-    const types = [node["@type"]].flat().filter((type): type is string => typeof type === "string");
-    for (const key of ["url", "http://schema.org/url", "https://schema.org/url", "@id"]) {
-      if (!Object.hasOwn(node, key)) continue;
-      const uncertainBase = htmlBase || hasUncertainContext(analysis.contexts, [key, ...types]);
-      if (!matchesIdentity(node[key], link, documentUrl, uncertainBase)) {
-        return { kind: "not_event", message: TICKETCO_NOT_EVENT_MESSAGE };
-      }
+    let context: IdentityContext = { terms: new Map(), uncertainBase: hasChangedHtmlBase(html, documentUrl) };
+    for (const { parent, property } of analysis.ancestors) {
+      context = nodeContext(context, parent);
+      context = applyContext(context, context.terms.get(property)?.scope);
+    }
+    if (!matchesIdentities(node, link, documentUrl, context)) {
+      return { kind: "not_event", message: TICKETCO_NOT_EVENT_MESSAGE };
     }
     const rawName = str(node.name);
     const title = rawName ? cleanEventName(rawName) : undefined;
