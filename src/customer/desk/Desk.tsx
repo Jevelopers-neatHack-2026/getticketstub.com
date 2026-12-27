@@ -390,27 +390,40 @@ export function SandboxStrip({ children = "Sandbox prices. Nothing is charged." 
   );
 }
 
+// Track openings independently of DOM order and callback identity.
+const openSheets: HTMLElement[] = [];
+
 /** A sheet of paper that slides up (phone) or in from the side (desktop). */
 export function PaperSheet({ open, onClose, title, wide, children }: { open: boolean; onClose: () => void; title: string; /** A wider sheet on desktop, for two things side by side. */ wide?: boolean; children: ReactNode }) {
   const opened = useRef(false);
   const box = useRef<HTMLElement>(null);
   const titleId = useId();
+  const closeRef = useRef(onClose);
+  useEffect(() => { closeRef.current = onClose; }, [onClose]);
   useDialogFocus(box, open);
   useEffect(() => {
     if (open && !opened.current) play("open");
     if (!open && opened.current) play("close");
     opened.current = open;
     if (!open) return;
-    // Esc closes the sheet on top only: a sheet opened from inside another leaves the first one open.
+    const sheet = box.current;
+    if (!sheet) return;
+    openSheets.push(sheet);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      const modals = document.querySelectorAll('[aria-modal="true"]');
-      if (box.current && modals[modals.length - 1] !== box.current) return;
-      onClose();
+      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.repeat) return;
+      if (openSheets[openSheets.length - 1] !== sheet) return;
+      const activeModal = document.activeElement?.closest('[aria-modal="true"]');
+      if (activeModal && activeModal !== sheet && !openSheets.includes(activeModal as HTMLElement)) return;
+      e.preventDefault();
+      closeRef.current();
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      const index = openSheets.indexOf(sheet);
+      if (index !== -1) openSheets.splice(index, 1);
+    };
+  }, [open]);
   if (!open) return null;
   return (
     <>
