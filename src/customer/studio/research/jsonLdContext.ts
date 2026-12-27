@@ -1,6 +1,6 @@
 type Json = Record<string, unknown>;
 type Term = { iri?: string; scope?: unknown; prefix: boolean };
-export type JsonLdContext = { terms: Map<string, Term>; base: string | undefined; vocab?: string; child?: JsonLdContext };
+export type JsonLdContext = { terms: Map<string, Term>; base: string | undefined; documentBase?: string; vocab?: string; child?: JsonLdContext };
 
 function expandTerm(key: string, { terms, vocab = "" }: JsonLdContext): string {
   const colon = key.indexOf(":");
@@ -23,7 +23,7 @@ function applyContext(active: JsonLdContext, value: unknown, propagate = true): 
 }
 
 function defineTerms(active: JsonLdContext, value: unknown): JsonLdContext {
-  if (value === null) return { terms: new Map(), base: active.base };
+  if (value === null) return { terms: new Map(), base: active.documentBase, documentBase: active.documentBase };
   if (typeof value === "string") {
     if (!/^https?:\/\/schema\.org\/?$/i.test(value)) return { ...active, base: undefined };
     const terms = new Map(active.terms);
@@ -63,14 +63,14 @@ function defineTerms(active: JsonLdContext, value: unknown): JsonLdContext {
       base = undefined;
     }
   }
-  return { terms, base, vocab };
+  return { terms, base, vocab, documentBase: active.documentBase };
 }
 
 type Property = { key: string; iri: string; value: unknown; context: JsonLdContext };
 export type JsonLdNode = { node: Json; types: string[]; properties: Property[]; valid: boolean };
 
-export function isUrlProperty({ key, iri }: Property): boolean {
-  return key === "url" || iri === "url" || /^https?:\/\/schema\.org\/url$/.test(iri);
+export function isUrlProperty({ iri }: Property): boolean {
+  return iri === "url" || /^https?:\/\/schema\.org\/url$/.test(iri);
 }
 
 export function resolveIdentity(value: unknown, context: JsonLdContext): URL | undefined {
@@ -91,14 +91,16 @@ export function readJsonLdNode(node: Json, active: JsonLdContext): JsonLdNode {
   function addGroup(group: Json, inherited: JsonLdContext) {
     const local = applyContext(inherited, group["@context"]);
     let context = local;
+    const scopedTypes: string[] = [];
     for (const [key, value] of Object.entries(group)) {
       if (expandTerm(key, local) !== "@type") continue;
       for (const type of Array.isArray(value) ? value : [value]) {
         if (typeof type !== "string") continue;
         types.push(expandTerm(type, local));
-        context = applyContext(context, local.terms.get(type)?.scope, false);
+        scopedTypes.push(type);
       }
     }
+    for (const type of scopedTypes.sort()) context = applyContext(context, local.terms.get(type)?.scope, false);
     for (const [key, value] of Object.entries(group)) {
       if (key === "@context") continue;
       const iri = expandTerm(key, context);

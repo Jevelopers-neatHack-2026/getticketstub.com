@@ -26,14 +26,18 @@ function hasSchemaType(node: JsonLdNode, pattern: RegExp): boolean {
   return node.types.some((type) => pattern.test(schemaTerm(type)));
 }
 
+type CollectedNode = JsonLdNode & { graph: string | Json };
+
 function collectNodes(
   value: unknown,
-  out: JsonLdNode[],
+  out: CollectedNode[],
   itemListOut?: Json[],
   active: JsonLdContext = { terms: new Map(), base: undefined },
+  graph: string | Json = "",
+  topLevel = true,
 ): void {
   if (Array.isArray(value)) {
-    value.forEach((item) => collectNodes(item, out, itemListOut, active));
+    value.forEach((item) => collectNodes(item, out, itemListOut, active, graph, topLevel));
     return;
   }
   if (!value || typeof value !== "object") return;
@@ -44,12 +48,17 @@ function collectNodes(
     }
     return;
   }
-  out.push(node);
+  out.push({ ...node, graph });
   const isPage = hasSchemaType(node, WEB_PAGE_TYPE);
   for (const { iri, value, context } of node.properties) {
     const term = schemaTerm(iri);
-    if (iri === "@graph" || term === "subEvent" || (isPage && term === "mainEntity")) {
-      collectNodes(value, out, itemListOut, context);
+    if (iri === "@graph" || iri === "@included" || iri === "@set" || term === "subEvent" || (isPage && term === "mainEntity")) {
+      let childGraph = graph;
+      if (iri === "@graph" && (!topLevel || node.properties.length > 1)) {
+        const id = node.properties.find((property) => property.iri === "@id");
+        childGraph = (id && resolveIdentity(id.value, id.context)?.href) || node.node;
+      }
+      collectNodes(value, out, itemListOut, context, childGraph, false);
     }
   }
 }
@@ -66,7 +75,7 @@ function collectItemListEvents(value: unknown, out: Json[], active: JsonLdContex
     return;
   }
   for (const { iri, value, context } of entry.properties) {
-    if (schemaTerm(iri) === "item") collectItemListEvents(value, out, context);
+    if (schemaTerm(iri) === "item" || iri === "@set" || iri === "@included") collectItemListEvents(value, out, context);
   }
 }
 
@@ -112,22 +121,26 @@ function htmlBaseUrl(href: string | undefined, documentUrl: string): string | un
 
 /** Entity-encoded MIME attributes occur on TICKETINO and are valid HTML. */
 export function findJsonLdEvents(html: string): Json[] {
-  const nodes: JsonLdNode[] = [];
+  const nodes: CollectedNode[] = [];
   for (const block of parseJsonLdPage(html).blocks) collectNodes(block, nodes);
   return nodes.filter((node) => hasSchemaType(node, EVENT_TYPES)).map(({ node }) => node);
 }
 
 /** Index all JSON-LD nodes carrying `@id` so cross-referenced `@graph` entities (e.g. Organizer) can be resolved. */
 export function findJsonLdById(html: string): Map<string, Json> {
-  const nodes: JsonLdNode[] = [];
+  const nodes: CollectedNode[] = [];
   for (const block of parseJsonLdPage(html).blocks) collectNodes(block, nodes);
   const byId = new Map<string, Json>();
-  for (const { node, properties } of nodes) {
+  for (const { node } of nodes) {
     const id = typeof node["@id"] === "string" && node["@id"].trim();
     if (!id) continue;
-    // A reference can precede or follow the description it points to.
-    if (byId.has(id) && properties.every(({ iri }) => iri === "@id")) continue;
-    byId.set(id, node);
+    // References can precede or follow more complete descriptions.
+    const previous = byId.get(id);
+    if (previous) {
+      const combined = { ...previous };
+      for (const [key, value] of Object.entries(node)) if (combined[key] === undefined) combined[key] = value;
+      byId.set(id, combined);
+    } else byId.set(id, node);
   }
   return byId;
 }
@@ -193,7 +206,7 @@ function eventIdentities(entry: JsonLdNode) {
     node.startDate, node.endDate,
     !ids.length && !urls.length && typeof node.name === "string" ? node.name.trim() : undefined,
   ]);
-  return { key, identities: urls.concat(ids) };
+  return { key, identities: urls.concat(ids), ids: ids.map((id) => id.href) };
 }
 
 export type JsonLdAnalysis =
@@ -211,22 +224,30 @@ function pageIdentityMatcher(html: string, pageUrl: string) {
 
 /** Refuse listings unless a single standalone event matches the provider or page identity. */
 export function analyzeJsonLdEvents(html: string, pageUrl: string, matchesIdentity?: (url: URL) => boolean): JsonLdAnalysis {
-  const standalone: JsonLdNode[] = [];
+  const standalone: CollectedNode[] = [];
   const itemListEvents: Json[] = [];
   const { blocks, baseHref } = parseJsonLdPage(html);
   const baseUrl = htmlBaseUrl(baseHref, pageUrl);
-  collectNodes(blocks, standalone, itemListEvents, { terms: new Map(), base: baseUrl });
+  collectNodes(blocks, standalone, itemListEvents, { terms: new Map(), base: baseUrl, documentBase: baseUrl });
 
-  const distinct = new Map<string, { node: Json; descriptions: Set<Json>; identities: URL[] }>();
+  const distinct: { key: string; graph: string | Json; ids: string[]; node: Json; descriptions: Set<Json>; identities: URL[] }[] = [];
   for (const entry of standalone) {
     if (!hasSchemaType(entry, EVENT_TYPES)) continue;
     const { node } = entry;
-    const { key, identities } = eventIdentities(entry);
-    const existing = distinct.get(key);
-    if (existing) existing.descriptions.add(node);
-    else distinct.set(key, { node, descriptions: new Set([node]), identities });
+    const { key, identities, ids } = eventIdentities(entry);
+    const existing = distinct.find((candidate) => candidate.key === key || (
+      candidate.graph === entry.graph && ids.some((id) => candidate.ids.includes(id)) &&
+      ((!node.startDate && !node.endDate) || (!candidate.node.startDate && !candidate.node.endDate) ||
+        (candidate.node.startDate === node.startDate && candidate.node.endDate === node.endDate))
+    ));
+    if (existing) {
+      existing.descriptions.add(node);
+      existing.identities.push(...identities);
+      for (const id of ids) if (!existing.ids.includes(id)) existing.ids.push(id);
+      existing.node = { ...node, ...existing.node };
+    } else distinct.push({ key, graph: entry.graph, ids, node, descriptions: new Set([node]), identities });
   }
-  let events = [...distinct.values()];
+  let events = distinct;
   if (events.length === 0) {
     return itemListEvents.length > 0 ? { kind: "multi_event" } : { kind: "none" };
   }

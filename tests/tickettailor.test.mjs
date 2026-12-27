@@ -139,7 +139,7 @@ test("Ticket Tailor keeps a named organizer alongside a mainEntity reference in 
   const link = parseTicketTailorUrl("https://www.tickettailor.com/events/minetymusicfestival/2297455");
   const organizer = { "@type": "Organization", "@id": "#org", name: "Festival Club" };
   const event = { "@type": "Event", name: "Winter show", startDate: "2026-12-25", organizer: { "@id": "#org" } };
-  const page = { "@type": "WebPage", mainEntity: { "@id": "#org" } };
+  const page = { "@type": "WebPage", mainEntity: { "@type": "Organization", "@id": "#org" } };
   for (const graph of [[event, organizer, page], [event, page, organizer]]) {
     const html = `<script type="application/ld+json">${JSON.stringify({ "@graph": graph })}</script>`;
     const result = ticketTailorEvent(html, link);

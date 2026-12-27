@@ -621,3 +621,40 @@ test("TicketCo ignores inert JSON-LD while live conflicts still override the dat
   await checkShow(other, 422, { prefix: `<template>${script(show)}</template>` });
   await checkShow(show, 200, { prefix: `<template>${script(other)}</template>` });
 });
+
+test("included and set wrappers expose structured events before the dated header", async () => {
+  for (const wrap of [
+    (event) => ({ "@included": [event] }),
+    (event) => ({ "@type": "WebPage", mainEntity: { "@set": [event] } }),
+    (event) => ({ "@context": { included: "@included", set: "@set" }, included: { set: event } }),
+  ]) {
+    await checkShow(wrap(show), 200);
+    await checkShow(wrap({ ...show, url: "/no/en/e/other" }), 422);
+  }
+  await checkShow({ "@type": "WebPage", mainEntity: { "@set": { "@type": "ItemList", itemListElement: [{ item: show }] } } }, 422);
+});
+
+test("typed references combine with same graph event descriptions", async () => {
+  const reference = { "@type": "Event", "@id": "#show" };
+  for (const graph of [[show, { "@type": "WebPage", mainEntity: reference }], [{ "@type": "WebPage", mainEntity: reference }, show]]) {
+    await checkShow({ "@graph": graph }, 200);
+    await checkShow({ "@graph": [...graph, { ...show, startDate: "2026-12-26" }] }, 422);
+    await checkShow({ "@graph": [...graph, { ...reference, url: "/no/en/e/other" }] }, 422);
+  }
+});
+
+test("type scoped contexts apply in lexicographic order", async () => {
+  const context = ["https://schema.org", { A: { "@context": { page: "https://example.org/link" } }, Z: { "@context": { page: "https://schema.org/url" } } }];
+  for (const types of [["Z", "A", "Event"], ["A", "Z", "Event"]]) {
+    await checkShow({ ...show, "@context": context, "@type": types, page: "/no/en/e/other" }, 422);
+  }
+});
+
+test("null contexts restore the document base", async () => {
+  await checkShow({ "@context": { "@base": "https://beta.ticketco.events/no/en/e/show" }, "@graph": [{ ...show, "@context": [null, "https://schema.org"] }] }, 200);
+});
+
+test("explicit url term overrides do not identify events", async () => {
+  await checkShow({ ...show, "@context": ["https://schema.org", { url: "https://example.org/link" }], url: "/no/en/e/other" }, 200);
+  await checkShow({ ...show, url: "/no/en/e/other" }, 422);
+});

@@ -139,7 +139,7 @@ function matchesEvent(blocks: unknown[], events: Set<Json>, link: TicketCoEventL
       visit(property.value, property.context, childGraph);
     }
   }
-  visit(blocks, { terms: new Map(), base }, "", true);
+  visit(blocks, { terms: new Map(), base, documentBase: base }, "", true);
   // Duplicates have the same resolved IDs, but may include additional invalid
   // identity values. Validate each description and its graph's other statements.
   const selected = descriptions.filter(({ node }) => events.has(node));
