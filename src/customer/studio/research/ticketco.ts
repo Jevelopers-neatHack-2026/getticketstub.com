@@ -144,6 +144,18 @@ export function ticketcoEvent(html: string, link: TicketCoEventLink): TicketCoEx
 
   if (analysis.kind === "event") {
     const node = analysis.node;
+    for (const raw of [node.url, node["@id"]]) {
+      if (typeof raw !== "string" || !raw.trim()) continue;
+      let identity: TicketCoUrlMatch | undefined;
+      try {
+        identity = parseTicketCoUrl(new URL(raw.trim(), link.url));
+      } catch {
+        // An invalid explicit identity cannot establish that this is the requested event.
+      }
+      if (identity?.kind !== "event" || identity.canonicalId !== link.canonicalId) {
+        return { kind: "not_event", message: TICKETCO_NOT_EVENT_MESSAGE };
+      }
+    }
     const rawName = str(node.name);
     const title = rawName ? cleanEventName(rawName) : undefined;
     const dateISO = localCalendarDate(node.startDate, link.timeZone);

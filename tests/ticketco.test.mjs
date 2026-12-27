@@ -214,3 +214,46 @@ test("18-node listing fixture is rejected by ticketcoEvent(), and 404/403 return
   assert.equal(cfBody.fallback.provider, "ticketco");
   assert.equal(pageCalls.length, 1);
 });
+
+test("structured event identities must match the requested tenant and slug", async () => {
+  const requested = "https://alpha.ticketco.events/no/en/e/shared_show";
+  const link = parseTicketCoUrl(requested);
+  const htmlFor = (identity) => `<!DOCTYPE html><html><head>
+    <meta property="og:title" content="Header title @TicketCo">
+    <script type="application/ld+json">${JSON.stringify({
+      "@type": "Event", name: "Structured show", startDate: "2026-12-25T23:30:00Z",
+      location: { name: "Structured venue", address: { addressLocality: "Oslo" } }, ...identity,
+    })}</script></head><body><h3><strong>25 Dec 2026</strong></h3>
+    <div class="js-google-map" data-location-name="Header venue"></div></body></html>`;
+
+  for (const identity of [
+    { url: "https://beta.ticketco.events/no/en/e/shared_show" },
+    { url: "https://alpha.ticketco.events/no/en/e/another_show" },
+    { url: "/no/en/e/another_show" },
+    { url: requested, "@id": "https://beta.ticketco.events/no/en/e/shared_show" },
+    { "@id": "/no/en/e/another_show#event" },
+    { url: "https://example.com/no/en/e/shared_show" },
+  ]) {
+    const html = htmlFor(identity);
+    assert.equal(ticketcoEvent(html, link)?.kind, "not_event", JSON.stringify(identity));
+    setTransport(async () => new Response(html));
+    const res = await POST(request(requested));
+    assert.equal(res.status, 422, JSON.stringify(identity));
+    assert.equal((await res.json()).error.code, "unsupported_url");
+  }
+
+  for (const identity of [
+    {},
+    { url: requested },
+    { url: "/no/en/e/shared_show?ref=example#event" },
+    { url: "https://alpha.ticketco.events/no/nb/e/shared_show" },
+    { "@id": "#event" },
+    { url: requested, "@id": "/no/nb/e/shared_show#event" },
+  ]) {
+    const result = ticketcoEvent(htmlFor(identity), link);
+    assert.equal(result?.kind, "ok", JSON.stringify(identity));
+    assert.equal(result.event.title, "Structured show");
+    assert.equal(result.event.dateISO, "2026-12-26");
+    assert.equal(result.event.venue, "Structured venue");
+  }
+});
