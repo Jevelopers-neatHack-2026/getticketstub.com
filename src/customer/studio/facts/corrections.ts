@@ -50,7 +50,10 @@ export function mergeCorrectionHistory(winner: Stub, peer: Stub): Stub {
   const extra = peer.corrections.filter(c => !seen.has(c.id));
   if (!extra.length) return winner;
 
-  const corrections = [...own, ...extra].sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0);
+  // A single history already has replay order. A clock rollback can timestamp an undo before its answer.
+  const corrections = own.length
+    ? [...own, ...extra].sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0)
+    : extra;
   if (!corrections.some(c => c.factId === "date")) return { ...winner, corrections };
   const dateCorrectionIds = winner.dateCorrectionIds ?? own.filter(c => c.factId === "date").map(c => c.id);
   return { ...winner, corrections, dateCorrectionIds };

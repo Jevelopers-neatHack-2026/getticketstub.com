@@ -184,3 +184,28 @@ test("cross-tab history keeps peer dates for audit without making them local ans
   assert.deepEqual(untouched.corrections, peer.corrections);
   assert.equal(undoCorrection(untouched, keys[1]), untouched);
 });
+
+test("a peer clock rollback cannot revive an undone venue when the winner has no corrections", () => {
+  const s = makeStub();
+  delete s.event.venue;
+  s.event.facts = uniqueFacts([
+    { id: "venue", value: "pending", label: "Venue", source: "page", confidence: 0, provenance: "pending" },
+    { id: "date", value: s.event.dateISO, label: "Date", source: "page", confidence: 1, provenance: "live" },
+  ]);
+  const [venue, date] = s.event.facts.map(factKey);
+  const answered = applyCorrection(s, { factId: venue, value: "Town Hall", now: new Date(200) });
+  const undone = undoCorrection(answered, venue, new Date(100));
+  const peer = applyCorrection(undone, { factId: date, value: "2026-05-01", now: new Date(300) });
+  const winner = { ...s, updatedAt: 400 };
+  peer.updatedAt = 300;
+
+  for (const merged of [
+    mergePeerStub(winner, peer),
+    keepCrossTabSelection(winner, { stubId: s.id, remoteStub: peer }),
+  ]) {
+    assert.deepEqual(requiredBlockers(merged).map(questionKey), [venue]);
+    assert.deepEqual(merged.corrections, peer.corrections);
+    assert.deepEqual(merged.dateCorrectionIds, []);
+    assert.equal(undoCorrection(merged, date), merged);
+  }
+});
