@@ -10,23 +10,33 @@ const source = ts.transpileModule(readFileSync(new URL('../src/customer/studio/e
 
 class Element {
   constructor() { this.listeners = new Map(); this.dataset = {}; this.style = { setProperty() {} }; this.clientWidth = 800; this.clientHeight = 600; this.captures = new Set(); }
-  addEventListener(type, fn) { const a = this.listeners.get(type) ?? []; a.push(fn); this.listeners.set(type, a); }
-  removeEventListener(type, fn) { this.listeners.set(type, (this.listeners.get(type) ?? []).filter(f => f !== fn)); }
+  addEventListener(type, fn, capture = false) { const a = this.listeners.get(type) ?? []; a.push({ fn, capture: capture === true || capture?.capture === true }); this.listeners.set(type, a); }
+  removeEventListener(type, fn) { this.listeners.set(type, (this.listeners.get(type) ?? []).filter(f => f.fn !== fn)); }
   emit(type, props = {}) {
     const e = { type, target: this, pointerId: 1, pointerType: 'mouse', button: 0, clientX: 0, clientY: 0, detail: 1, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; }, ...props };
-    for (const f of [...(this.listeners.get(type) ?? [])]) f(e);
+    if (type === 'lostpointercapture') this.captures.delete(e.pointerId);
+    const path = [this]; while (path.at(-1).parent) path.push(path.at(-1).parent);
+    for (const node of [...path].reverse()) {
+      for (const listener of node.listeners.get(type) ?? []) if (listener.capture) listener.fn(e);
+    }
+    for (const node of path) {
+      for (const listener of node.listeners.get(type) ?? []) if (!listener.capture) listener.fn(e);
+      if (e.stopped) break;
+    }
     return e;
   }
   closest() { return null; }
-  contains(t) { return t === this; }
+  contains(t) { for (let node = t; node; node = node.parent) if (node === this) return true; return false; }
   getBoundingClientRect() { return { left: 0, top: 0, width: 800, height: 600 }; }
   setPointerCapture(id) { this.captures.add(id); }
   releasePointerCapture(id) { this.captures.delete(id); }
+  hasPointerCapture(id) { return this.captures.has(id); }
   querySelectorAll() { return []; }
 }
 
 function setup() {
   const area = new Element(), body = new Element(), world = new Element(), mini = new Element(), win = new Element();
+  mini.parent = area;
   const fig = new Element(); fig.dataset.edition = 'test'; fig.getBoundingClientRect = () => ({ left: 200, top: 150, width: 400, height: 300 });
   body.querySelector = () => fig;
   const mat = new Element();
@@ -115,5 +125,37 @@ test('keyboard click is not swallowed after a completed drag', () => {
   const h = setup();
   h.area.emit('pointerdown', pointer(1, 100, 100)); h.area.emit('pointermove', pointer(1, 150, 100)); h.area.emit('pointerup', pointer(1, 150, 100));
   assert.equal(h.area.emit('click', { detail: 0 }).prevented, undefined);
+  h.cleanup();
+});
+
+
+test('capture transfer from stub to area preserves the first touch for pinch zoom', () => {
+  const h = setup();
+  const stub = new Element(); stub.parent = h.area;
+  stub.closest = selector => selector === '[data-stub-area]' ? stub : null;
+  stub.emit('pointerdown', pointer(1, 100, 100, 'touch'));
+  h.area.setPointerCapture(1);
+  stub.emit('lostpointercapture', pointer(1, 110, 100, 'touch'));
+  h.area.emit('pointerdown', pointer(2, 200, 100, 'touch'));
+  assert.equal(h.cancels(), 1);
+  h.area.emit('pointermove', pointer(2, 250, 100, 'touch'));
+  assert.equal(h.api.read().s, 1.5);
+  h.cleanup();
+});
+
+test('nested minimap touch capture loss leaves the next mat touch free to pan', () => {
+  const h = setup();
+  const miniChild = new Element(); miniChild.parent = h.mini;
+  miniChild.emit('pointerdown', pointer(1, 20, 20, 'touch'));
+  assert.equal(h.mini.dataset.dragging, 'true');
+  h.mini.emit('lostpointercapture', pointer(1, 20, 20, 'touch'));
+  assert.equal(h.mini.dataset.dragging, undefined);
+  h.area.emit('pointerdown', pointer(2, 100, 100, 'touch'));
+  assert.equal(h.cancels(), 0);
+  h.flush(); const before = h.world.style.transform;
+  h.area.emit('pointermove', pointer(2, 150, 100, 'touch'));
+  h.flush();
+  assert.notEqual(h.world.style.transform, before);
+  assert.equal(h.api.read().s, 1);
   h.cleanup();
 });

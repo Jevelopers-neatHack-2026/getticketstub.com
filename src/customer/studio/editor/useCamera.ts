@@ -571,6 +571,7 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
       }
     };
     const onDown = (e: PointerEvent) => {
+      if (miniEl && (e.target === miniEl || miniEl.contains(e.target as Node))) return;
       if (drag.id === -1 && !pinch) drag.moved = 0;
       if (e.pointerType === "touch") {
         touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -796,6 +797,7 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
       if (e.pointerId === mdrag.id) abandonMini();
     };
     const onLost = (e: PointerEvent) => {
+      if (e.target !== area && area.hasPointerCapture(e.pointerId)) return;
       if (miniEl && (e.target === miniEl || miniEl.contains(e.target as Node))) return;
       if (e.pointerId === drag.id || touches.has(e.pointerId)) abandonDrag();
     };
