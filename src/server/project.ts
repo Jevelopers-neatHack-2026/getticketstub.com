@@ -87,7 +87,7 @@ function version(v: DesignVersion): DesignVersion {
       ...(num(a.assetVersion) !== undefined ? { assetVersion: num(a.assetVersion) } : {}),
       ...(a.unavailable === true ? { unavailable: true } : {}),
     },
-    createdAt: String(v.createdAt ?? "").slice(0, 40),
+    createdAt: str(v.createdAt, 40) ?? "",
   };
 }
 
@@ -125,7 +125,7 @@ export function publicStub(s: Stub): Stub {
   const p = s.personal;
   const requestedId = typeof s.currentVersionId === "string" ? s.currentVersionId : "";
   const usableVersions = Array.isArray(s.versions)
-    ? s.versions.filter((v): v is DesignVersion => !!v && typeof v === "object" && typeof v.id === "string" && !!v.art && typeof v.art === "object")
+    ? s.versions.filter((v): v is DesignVersion => !!v && typeof v === "object" && typeof v.id === "string" && v.id.length > 0 && !!v.art && typeof v.art === "object")
     : [];
   const matching = usableVersions.find((v) => v.id === requestedId);
   // Preserve fallback if truncation would make a missing ID match a retained version.

@@ -79,7 +79,7 @@ test("keeps legacy empty history and missing selection fallback", () => {
 
 test("skips malformed version IDs even beyond the history cap", () => {
   const stub = makeStub();
-  stub.versions.splice(1, 0, { id: { toString: null }, art: {} }, { art: {} }, { id: 42, art: {} });
+  stub.versions.splice(1, 0, { id: { toString: null }, art: {} }, { art: {} }, { id: 42, art: {} }, { id: "", art: {} });
   stub.versions.push({ id: { toString: null }, art: {} });
   const projected = publicStub(stub);
   assert.equal(projected.versions.length, 50);
@@ -99,5 +99,24 @@ test("missing selection still falls back when a retained ID truncates to it", ()
   const projected = publicStub(stub);
   assert.equal(currentVersion(projected).art.seed, 0);
   assert.equal(projected.currentVersionId, projected.versions[0].id);
+  assert.deepEqual(publicStub(projected), projected);
+});
+
+test("an empty ID beyond the cap cannot override the first artwork when selection is absent", () => {
+  const stub = makeStub();
+  delete stub.currentVersionId;
+  stub.versions[50].id = "";
+  const projected = publicStub(stub);
+  assert.equal(currentVersion(projected).art.seed, 0);
+  assert.deepEqual(projected.versions.map((v) => v.id), stub.versions.slice(0, 50).map((v) => v.id));
+  assert.deepEqual(publicStub(projected), projected);
+});
+
+test("a malformed date on the selected 51st version leaves its artwork usable", () => {
+  const stub = makeStub(50);
+  stub.versions[50].createdAt = { toString: null };
+  const projected = publicStub(stub);
+  assert.equal(currentVersion(projected).art.seed, 50);
+  assert.equal(currentVersion(projected).createdAt, "");
   assert.deepEqual(publicStub(projected), projected);
 });
