@@ -17,7 +17,7 @@ const deferred = () => { let resolve, reject; const promise = new Promise((a, b)
 const descendants = (n) => Array.isArray(n) ? n.flatMap(descendants) : !n || typeof n !== "object" ? [] : [n, ...descendants(n.props?.children)];
 const text = (n) => typeof n === "string" || typeof n === "number" ? String(n) : Array.isArray(n) ? n.map(text).join("") : n?.props ? text(n.props.children) : "";
 
-async function setup({ serverAuthorization = false } = {}) {
+async function setup({ serverAuthIds = [], digitalApproval = false } = {}) {
   let index = 0, dirty = false, now = Date.parse("2026-10-25T00:00:00Z"), interval, unmounted = false, writesAfterUnmount = 0;
   const cells = [], effects = [], requests = [], revocations = [], orders = [];
   const react = {
@@ -29,12 +29,23 @@ async function setup({ serverAuthorization = false } = {}) {
   const stub = newStub(structuredClone(PALE_HOURS), "race-stub"); stub.material = "print"; stub.finish = "matte";
   const size = commerce.defaultSize(stub);
   const approval = { status: "active", approval: { id: "approval", purpose: "print.compose", binding: { versionId: stub.currentVersionId, composition: { edition: types.currentVersion(stub).edition, material: "print", finish: "matte", size } } } };
+  const approvals = [approval];
+  if (digitalApproval) {
+    const digital = structuredClone(approval);
+    digital.approval.id = "digital-approval";
+    digital.approval.binding.composition.material = "digital";
+    digital.approval.binding.composition.size = commerce.defaultSize(stub, "digital");
+    approvals.push(digital);
+  }
   const q = commerce.quote(stub.material, stub.finish, size);
   const serverBound = { authorizationId: "server-auth", actionId: "server-action", orderRef: "server-order", token: "fixture",
     issuedAt: new Date(now).toISOString(), expiresAt: new Date(now + 3600000).toISOString(), stubId: stub.id,
     versionId: stub.currentVersionId, material: stub.material, finish: stub.finish, size, quantity: 1,
     quoteId: q.quoteId, amountMinor: q.totalMinor, currency: q.currency, capabilityVersion: q.capabilityVersion,
     destination: commerce.buildOrderDestination(stub.id, stub.material, stub.finish, size), designGrantId: approval.approval.id, provider: "sandbox" };
+  const serverViews = serverAuthIds.map((id) => ({
+    status: "active", authorization: { id }, bound: { ...serverBound, authorizationId: id },
+  }));
   const primitives = new Proxy({}, { get: (_, name) => name === "ui" ? {} : name });
   const jsx = (type, props) => ({ type, props });
   const flow = { placed: null, progress: {}, retry() {}, resetAttempt() {}, place: (...args) => orders.push(args), authorize: (args) => { const d = deferred(); requests.push({ ...d, args }); return d.promise; } };
@@ -48,7 +59,7 @@ async function setup({ serverAuthorization = false } = {}) {
     "@/customer/cart/cartStore": { addToCartAndFly() {} }, "@/customer/pages/useMounted": { useMounted: () => true, nowMs: () => now },
     "@/customer/flows/events": { flow() {}, major: (n) => n / 100, variantId: (...v) => v.join("_") },
     "@/customer/account/Receipt": { ...primitives, useReceiptEmail: () => ({ email: "owner@example.test", signedIn: true, savingOff: false, problem: "" }), askToSignIn() {} },
-    "@/customer/account/useOrderFlow": { useOrderFlow: () => flow, fetchOrderStanding: async () => ({ approvals: [approval], authorizations: serverAuthorization ? [{ status: "active", authorization: { id: serverBound.authorizationId }, bound: serverBound }] : [] }), toBoundAuthorization: (view) => view.bound,
+    "@/customer/account/useOrderFlow": { useOrderFlow: () => flow, fetchOrderStanding: async () => ({ approvals, authorizations: serverViews }), toBoundAuthorization: (view) => view.bound,
       revokeOrderConfirmation: (...args) => { const d = deferred(); revocations.push({ ...d, args }); return d.promise; } },
   };
   const exported = {};
@@ -95,6 +106,8 @@ test("older revocation cannot clear a newer confirmation", async () => {
   const e = await setup(); const first = e.confirm(); e.complete(e.requests[0], "first"); await first;
   const revoke = e.button("Revoke confirmation").props.onClick(); e.change("digital"); e.change("print"); const newer = e.confirm(); e.complete(e.requests[1], "new"); await newer;
   e.revocations[0].resolve(); await revoke; assert.match(text(active(e)), /new/); assert.doesNotMatch(pageText(e), /confirmation revoked/);
+  assert.equal(e.find((n) => n.type === "Stamp").props.disabled, false);
+  e.find((n) => n.type === "Stamp").props.onClick(); assert.equal(e.orders.length, 1);
 });
 
 test("expiry before the clock tick, stub changes and unmount discard pending replies", async () => {
@@ -138,12 +151,53 @@ test("revoke failure on the current quote reports the failure and keeps confirma
 
 
 test("successful stale revocation removes a server-loaded confirmation after returning to its quote", async () => {
-  const e = await setup({ serverAuthorization: true });
+  const e = await setup({ serverAuthIds: ["server-auth"] });
   assert.match(text(active(e)), /server-auth/);
   const revoke = e.button("Revoke confirmation").props.onClick();
   e.change("digital"); e.revocations[0].resolve(); await revoke; e.change("print");
   assert.equal(active(e), undefined);
   assert.doesNotMatch(pageText(e), /Order confirmation revoked/);
+  const pay = e.find((n) => n.type === "Stamp");
+  assert.equal(pay.props.disabled, true);
+  pay.props.onClick();
+  assert.equal(e.orders.length, 0);
+  const fresh = e.confirm(); e.complete(e.requests[0], "fresh"); await fresh;
+  assert.equal(e.find((n) => n.type === "Stamp").props.disabled, false);
+  e.find((n) => n.type === "Stamp").props.onClick();
+  assert.equal(e.orders.length, 1);
+  assert.equal(e.orders[0][2].existing.authorizationId, "fresh");
+});
+
+test("confirming another approved quote leaves the revoked quote blocked", async () => {
+  const e = await setup({ serverAuthIds: ["server-auth"], digitalApproval: true });
+  const revoke = e.button("Revoke confirmation").props.onClick();
+  e.revocations[0].resolve();
+  await revoke;
+  e.change("digital");
+  assert.equal(e.find((n) => n.type === "Stamp").props.disabled, false);
+  const confirm = e.confirm();
+  e.complete(e.requests[0], "digital-auth");
+  await confirm;
+  assert.match(text(active(e)), /digital-auth/);
+  e.change("print");
+  const pay = e.find((n) => n.type === "Stamp");
+  assert.equal(pay.props.disabled, true);
+  pay.props.onClick();
+  assert.equal(e.orders.length, 0);
+});
+
+test("an older cached confirmation cannot substitute for explicit reconfirmation", async () => {
+  const e = await setup({ serverAuthIds: ["server-auth", "older-server-auth"] });
+  assert.match(text(active(e)), /server-auth/);
+  const revoke = e.button("Revoke confirmation").props.onClick();
+  e.revocations[0].resolve();
+  await revoke;
+  assert.equal(active(e), undefined);
+  assert.ok(e.button("Confirm & authorize order"));
+  const pay = e.find((n) => n.type === "Stamp");
+  assert.equal(pay.props.disabled, true);
+  pay.props.onClick();
+  assert.equal(e.orders.length, 0);
 });
 
 test("duplicate revocations for the same confirmation are coalesced", async () => {
