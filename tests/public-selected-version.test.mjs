@@ -6,6 +6,7 @@ import "./analytics-hooks.mjs";
 registerHooks({
   resolve(spec, ctx, next) {
     if (spec === "server-only") return { url: "data:text/javascript,export{}", shortCircuit: true };
+    if (spec.endsWith(".module.css")) return { url: "data:text/javascript,export default {}", shortCircuit: true };
     return next(spec, ctx);
   },
 });
@@ -171,5 +172,48 @@ test("selected array art beyond the cap falls back to the first usable artwork",
   const projected = publicStub(stub);
   assert.equal(currentVersion(projected).art.src, stub.versions[0].art.src);
   assert.deepEqual(projected.versions.map((v) => v.id), stub.versions.slice(0, 50).map((v) => v.id));
+  assert.deepEqual(publicStub(projected), projected);
+});
+
+test("a sole numeric legacy ID keeps its image through share write, read and render", async () => {
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { StubView } = await import("../src/customer/studio/stub/StubView.tsx");
+  const stub = makeStub();
+  stub.versions = [{ ...stub.versions[0], id: 42 }];
+  stub.currentVersionId = "42";
+  const written = publicStub(stub);
+  const read = publicStub(written);
+  const html = renderToStaticMarkup(createElement(StubView, { stub: read, still: true }));
+  assert.ok(html.includes(`src="${stub.versions[0].art.src}"`));
+  assert.equal(read.versions.length, 1);
+  assert.equal(typeof read.currentVersionId, "string");
+  assert.ok(read.currentVersionId.length > 0);
+  assert.equal(read.versions[0].id, read.currentVersionId);
+  assert.equal(stub.versions[0].id, 42);
+  assert.deepEqual(read, written);
+  assert.doesNotMatch(JSON.stringify(read), /secret/);
+});
+
+test("legacy fallback picks the first public image without coercing invalid IDs", () => {
+  const stub = makeStub();
+  stub.versions = [
+    null, { art: [] }, { art: {} },
+    { art: { kind: "image", src: "data:secret" } },
+    { ...stub.versions[1], id: { toString: null, note: "secret" } },
+    { ...stub.versions[2], id: "" },
+  ];
+  const projected = publicStub(stub);
+  assert.equal(projected.versions.length, 1);
+  assert.equal(currentVersion(projected).art.src, stub.versions[4].art.src);
+  assert.doesNotMatch(JSON.stringify(projected), /secret/);
+  assert.deepEqual(publicStub(projected), projected);
+});
+
+test("legacy procedural artwork with a missing ID keeps its seed", () => {
+  const stub = makeStub();
+  stub.versions = [{ art: { kind: "procedural", seed: 17 } }];
+  const projected = publicStub(stub);
+  assert.equal(currentVersion(projected).art.seed, 17);
   assert.deepEqual(publicStub(projected), projected);
 });

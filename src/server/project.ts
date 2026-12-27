@@ -71,12 +71,16 @@ function event(e: EventData): EventData {
 
 const ART_PROVENANCES: readonly Provenance[] = ["live", "sandbox", "simulated", "estimated", "pending", "customer"];
 
+function publicArtSource(a: DesignVersion["art"]) {
+  // Art is a stored file, a bundled image or a procedural seed. Never an inline data URL.
+  return typeof a.src === "string" && /^(\/api\/files\/|\/brand\/|https:\/\/)/.test(a.src) ? a.src : undefined;
+}
+
 function version(v: DesignVersion): DesignVersion {
   const a = v.art;
-  // Art is a stored file, a bundled image or a procedural seed. Never an inline data URL.
-  const src = typeof a.src === "string" && /^(\/api\/files\/|\/brand\/|https:\/\/)/.test(a.src) ? a.src : undefined;
+  const src = publicArtSource(a);
   return {
-    id: String(v.id).slice(0, 128),
+    id: v.id.slice(0, 128),
     ...(typeof v.parentId === "string" ? { parentId: v.parentId.slice(0, 128) } : {}),
     edition: EDITIONS.includes(v.edition) ? v.edition : "researched",
     art: {
@@ -126,11 +130,11 @@ function publicOwnAsset(a: OwnAssetRecord): OwnAssetRecord | null {
 export function publicStub(s: Stub): Stub {
   const p = s.personal;
   const requestedId = typeof s.currentVersionId === "string" ? s.currentVersionId : "";
-  const usableVersions = Array.isArray(s.versions)
-    ? s.versions.filter((v): v is DesignVersion =>
-        !!v && typeof v === "object" && !Array.isArray(v) && typeof v.id === "string" && v.id.length > 0
+  const withArt = Array.isArray(s.versions)
+    ? s.versions.filter((v) => !!v && typeof v === "object" && !Array.isArray(v)
         && !!v.art && typeof v.art === "object" && !Array.isArray(v.art))
     : [];
+  const usableVersions = withArt.filter((v) => typeof v.id === "string" && v.id.length > 0);
   const matching = usableVersions.find((v) => v.id === requestedId);
   // Preserve fallback if truncation would make a missing ID match a retained version.
   const selected = matching ?? (usableVersions.slice(0, 50).some((v) => v.id.slice(0, 128) === requestedId) ? usableVersions[0] : undefined);
@@ -140,7 +144,16 @@ export function publicStub(s: Stub): Stub {
   const retained = candidates.slice(0, 50);
   if (selected && !retained.includes(selected)) retained.splice(49, 1, selected);
   const baseVersions = retained.map(version);
-  const currentVersionId = projectedId;
+  let currentVersionId = projectedId;
+  // Some legacy histories have artwork but no usable IDs. Never stringify an untrusted ID.
+  if (!baseVersions.length) {
+    const legacy = withArt.find(({ art }) => art.kind === "image" && publicArtSource(art))
+      ?? withArt.find(({ art }) => art.kind === "procedural" && num(art.seed) !== undefined);
+    if (legacy) {
+      currentVersionId = "legacy";
+      baseVersions.push(version({ ...legacy, id: currentVersionId }));
+    }
+  }
   const stubStub = { versions: baseVersions, currentVersionId, personal: { stubSize: p?.stubSize } } as Pick<Stub, "versions" | "currentVersionId" | "personal">;
   const validTypo = p?.typography !== undefined ? validateTypographySettings(p.typography, stubStub) : null;
   const ownAssets = Array.isArray(s.ownAssets)
