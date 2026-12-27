@@ -83,36 +83,76 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
     const toolbar = stageRef.current?.querySelector<HTMLElement>('[role="toolbar"]');
     if (!area || !message || !toolbar) return;
 
+    const viewport = window.visualViewport;
     const placeNotice = () => {
-      const stub = area.querySelector<HTMLElement>("[data-stub-id]:focus");
-      if (!stub) {
-        message.style.translate = "";
-        return;
+      const board = area.getBoundingClientRect();
+      const controls = toolbar.getBoundingClientRect();
+      const stub = area.querySelector<HTMLElement>("[data-stub-id]:focus")?.getBoundingClientRect();
+      const ring = 6 * cam.scale(); // The 2px outline and 4px offset scale with the world.
+      const vx = viewport?.offsetLeft ?? 0;
+      const vy = viewport?.offsetTop ?? 0;
+      const vw = viewport?.width ?? window.innerWidth;
+      const vh = viewport?.height ?? window.innerHeight;
+      message.style.setProperty("--viewport-width", `${vw}px`);
+
+      // Offsets ignore our previous translation and retain the CSS safe-area and back button clearance.
+      const baseX = board.left + message.offsetLeft;
+      const baseY = board.top + message.offsetTop;
+      const width = message.offsetWidth;
+      const height = message.offsetHeight;
+      const left = Math.max(baseX, Math.min(vx, board.right - width));
+      const right = Math.min(board.right - message.offsetLeft, vx + vw) - width;
+      const top = Math.max(board.top + 18, vy);
+      const bottom = Math.min(baseY, vy + vh - height);
+
+      const firstRow = (x: number) => x + width <= controls.left - 10 ? top : Math.max(top, controls.bottom + 10);
+
+      // Prefer the usual bottom corner, then try above or alongside the focus ring.
+      for (const x of [left, right]) {
+        if (x < left) continue;
+        const start = firstRow(x);
+        if (start > bottom) continue;
+        for (const y of [bottom, start]) {
+          if (stub) {
+            const overlapsX = x < stub.right + ring && x + width > stub.left - ring;
+            const overlapsY = y < stub.bottom + ring && y + height > stub.top - ring;
+            if (overlapsX && overlapsY) continue;
+          }
+          message.style.translate = `${x - baseX}px ${y - baseY}px`;
+          return;
+        }
       }
-      // Compare the free space on either side of the transformed button. offsetTop
-      // keeps the original CSS position even when the notice has already moved.
-      const rect = stub.getBoundingClientRect();
-      const top = toolbar.getBoundingClientRect().bottom + 10;
-      const base = area.getBoundingClientRect().top + message.offsetTop;
-      const above = rect.top - top;
-      const below = base + message.offsetHeight - rect.bottom;
-      message.style.translate = above > below && top < base ? `0 ${top - base}px` : "";
+
+      // If neither side fits, keep as much of the focused stub visible as possible.
+      const start = firstRow(left);
+      const preferTop = stub && stub.top - start > bottom + height - stub.bottom;
+      const y = Math.min(baseY, preferTop ? start : Math.max(start, bottom));
+      message.style.translate = `${left - baseX}px ${y - baseY}px`;
     };
 
     placeNotice();
     area.addEventListener("focusin", placeNotice);
+    window.addEventListener("scroll", placeNotice);
+    window.addEventListener("resize", placeNotice);
+    viewport?.addEventListener("scroll", placeNotice);
+    viewport?.addEventListener("resize", placeNotice);
     // The camera pans and zooms by writing transforms outside React.
     const moves = new MutationObserver(placeNotice);
     moves.observe(area, { subtree: true, attributes: true, attributeFilter: ["style", "data-lost"] });
     const sizes = new ResizeObserver(placeNotice);
     sizes.observe(area);
     sizes.observe(message);
+    sizes.observe(toolbar);
     return () => {
       area.removeEventListener("focusin", placeNotice);
+      window.removeEventListener("scroll", placeNotice);
+      window.removeEventListener("resize", placeNotice);
+      viewport?.removeEventListener("scroll", placeNotice);
+      viewport?.removeEventListener("resize", placeNotice);
       moves.disconnect();
       sizes.disconnect();
     };
-  }, [notice]);
+  }, [cam, notice]);
 
   useEffect(() => {
     if (!apiRef) return;

@@ -97,7 +97,8 @@ function canvasHarness(native, board) {
     observe(el) { el.changed = this.callback; }
     disconnect() {}
   }
-  vm.runInNewContext(source, { ResizeObserver: Observer, MutationObserver: Observer, exports: exported, require: name => name.endsWith('.css') ? { default: {} } : modules[name], document, window: { setTimeout: () => 1, addEventListener() {}, removeEventListener() {} }, requestAnimationFrame: () => 1, cancelAnimationFrame() {}, clearTimeout() {} });
+  const window = Object.assign(new EventTarget(), { innerWidth: 800, innerHeight: 600, setTimeout: () => 1 });
+  vm.runInNewContext(source, { ResizeObserver: Observer, MutationObserver: Observer, exports: exported, require: name => name.endsWith('.css') ? { default: {} } : modules[name], document, window, requestAnimationFrame: () => 1, cancelAnimationFrame() {}, clearTimeout() {} });
   let messageRef;
   function render(notice) {
     do {
@@ -123,7 +124,7 @@ function canvasHarness(native, board) {
     return tree;
   }
   function nodes(node) { if (Array.isArray(node)) return node.flatMap(nodes); if (!node || typeof node !== 'object') return []; return [node, ...nodes(node.props?.children)]; }
-  return { render, stage, target: () => target, async enter() { const t = render(); t.props.onKeyDown({ key: 'F', target: { closest: () => null }, preventDefault() {} }); await Promise.resolve(); render(); }, exit() { const t = render(); nodes(t).find(n => n.props?.['aria-label'] === 'Exit fullscreen').props.onClick(); render(); }, unmount() { cells.forEach(c => c?.cleanup?.()); }, nodes };
+  return { render, stage, window, target: () => target, async enter() { const t = render(); t.props.onKeyDown({ key: 'F', target: { closest: () => null }, preventDefault() {} }); await Promise.resolve(); render(); }, exit() { const t = render(); nodes(t).find(n => n.props?.['aria-label'] === 'Exit fullscreen').props.onClick(); render(); }, unmount() { cells.forEach(c => c?.cleanup?.()); }, nodes };
 }
 
 for (const native of [true, false]) {
@@ -194,12 +195,12 @@ test('a failed move and subsequent Tab keep the focused stub clear of the notice
   let center = height - 40;
   const stub = { getBoundingClientRect: () => ({ left: 37, right: 83, top: center - 9.6, bottom: center + 9.6 }) };
   const area = {
-    getBoundingClientRect: () => ({ top: 0, bottom: height }),
+    getBoundingClientRect: () => ({ top: 0, bottom: height, left: 0, right: 800 }),
     querySelector: selector => selector === '[data-stub-id]:focus' ? stub : null,
     addEventListener(name, handler) { this[name] = handler; },
     removeEventListener(name) { delete this[name]; },
   };
-  const message = { style: {}, offsetTop: height - 18 - 42, offsetHeight: 42 };
+  const message = { style: { setProperty() {} }, offsetLeft: 18, offsetWidth: 480, offsetTop: height - 18 - 42, offsetHeight: 42 };
   const h = canvasHarness(false, { area, message });
   h.stage.querySelector = () => ({ getBoundingClientRect: () => ({ bottom: 68 }) });
   const checkClear = () => {
@@ -219,4 +220,66 @@ test('a failed move and subsequent Tab keep the focused stub clear of the notice
   checkClear();
   h.render();
   assert.equal(area.focusin, undefined);
+});
+
+test('a refused arrow move stays visible as the page and visual viewport move over the wall', () => {
+  const wall = harness();
+  wall.refuse();
+  wall.key('ArrowRight');
+  let y = 0, focused = true;
+  const stub = { getBoundingClientRect: () => ({ left: 300, right: 500, top: y + 100, bottom: y + 200 }) };
+  const area = {
+    getBoundingClientRect: () => ({ top: y, bottom: y + 440, left: 0, right: 800 }),
+    querySelector: () => focused ? stub : null,
+    addEventListener() {}, removeEventListener() {},
+  };
+  const message = { style: { setProperty() {} }, offsetLeft: 18, offsetWidth: 480, offsetTop: 362, offsetHeight: 60 };
+  const h = canvasHarness(false, { area, message });
+  h.stage.querySelector = () => ({ getBoundingClientRect: () => ({ bottom: y + 68, left: 510 }) });
+  h.window.innerHeight = 320;
+  const viewport = h.window.visualViewport = Object.assign(new EventTarget(), {
+    offsetTop: 0, offsetLeft: 0, width: 800, height: 320,
+  });
+  function check() {
+    const [dx, dy] = (message.style.translate || '0 0').split(' ').map(parseFloat);
+    const top = y + message.offsetTop + dy, left = message.offsetLeft + dx;
+    assert.ok(top >= viewport.offsetTop && top + 60 <= viewport.offsetTop + viewport.height, 'visible vertically');
+    assert.ok(left >= viewport.offsetLeft && left + 480 <= viewport.offsetLeft + viewport.width, 'visible horizontally');
+    assert.ok(top >= y + 78 || left + 480 <= 500, 'clear of toolbar');
+    assert.ok(!focused || top >= y + 206 || top + 60 <= y + 94, 'clear of focus ring');
+  }
+  h.render(wall.message());
+  check();
+  y = 105;
+  h.window.dispatchEvent(new Event('scroll'));
+  check();
+  y = -60;
+  viewport.width = 600;
+  viewport.height = 230;
+  viewport.dispatchEvent(new Event('resize'));
+  check();
+  viewport.offsetLeft = 160;
+  viewport.offsetTop = 80;
+  viewport.dispatchEvent(new Event('scroll'));
+  check();
+  viewport.offsetTop = 0;
+  viewport.height = 160;
+  viewport.width = 800;
+  viewport.offsetLeft = 0;
+  stub.getBoundingClientRect = () => ({ left: 30, right: 295, top: 10, bottom: 150 });
+  viewport.dispatchEvent(new Event('resize'));
+  assert.ok(message.offsetLeft + parseFloat(message.style.translate) >= 301, 'fits beside the ring');
+
+  h.render();
+  message.style.translate = '';
+  viewport.dispatchEvent(new Event('scroll'));
+  h.window.dispatchEvent(new Event('resize'));
+  assert.equal(message.style.translate, '', 'retry removed placement listeners');
+  focused = false;
+  delete h.window.visualViewport;
+  Object.assign(viewport, { offsetLeft: 0, offsetTop: 0, width: 800, height: 320 });
+  h.render(wall.message());
+  h.window.innerHeight = viewport.height = 240;
+  h.window.dispatchEvent(new Event('resize'));
+  check();
 });
