@@ -45,6 +45,22 @@ test("rejected lookup promises fall back and preserve unrelated local artwork", 
 });
 
 for (const order of [false, true]) {
+  test(`inherited MIME names do not conflict with valid artwork in order ${order}`, async () => {
+    for (const mediaType of ["constructor", "toString", "__proto__"]) {
+      forgetArtifactRefs();
+      fetches.length = 0;
+      const entries = [item("v1", ref), {
+        project_id: "project", design_version_id: "v1",
+        artifact: { content_hash: `sha256:${"a".repeat(64)}`, media_type: mediaType },
+      }];
+      if (order) entries.reverse();
+      const result = await resolveStubVersionArtifacts(stub(), {
+        creativeLookup: async () => ({ status: 200, items: entries }), fetchImpl,
+      });
+      assert.equal(result.v1.status, "resolved", mediaType);
+      assert.deepEqual(fetches, [ref]);
+    }
+  });
   test(`conflicting creative results are refused in order ${order}`, async () => {
     const s = stub();
     const conflicts = [item("v1", ref), item("v1", otherRef)];

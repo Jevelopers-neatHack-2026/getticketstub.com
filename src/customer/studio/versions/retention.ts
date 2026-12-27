@@ -69,7 +69,8 @@ export function creativeArtifactToFileRef(artifact: CreativeArtifactMetadata | n
   if (direct) return direct.url;
   if (typeof artifact.content_hash !== "string" || typeof artifact.media_type !== "string") return null;
   const hm = /^sha256:([a-f0-9]{64})$/.exec(artifact.content_hash);
-  const ext = EXT_BY_MIME[artifact.media_type.trim().toLowerCase()];
+  const mime = artifact.media_type.trim().toLowerCase();
+  const ext = Object.hasOwn(EXT_BY_MIME, mime) ? EXT_BY_MIME[mime] : undefined;
   if (!hm || !ext) return null;
   return `/api/files/${hm[1]}.${ext}`;
 }
