@@ -85,6 +85,8 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
     if (!area || !message || !stage || !toolbar) return;
 
     const viewport = window.visualViewport;
+    const cart = fs === "off" ? document.querySelector("[data-cart-button]") : null;
+    const demo = fs === "off" ? document.querySelector("[data-demo-pill]") : null;
     // Outside the frame the notice needs its own space in the page grid.
     // Keep the focused stub still, accounting for browser scroll anchoring.
     const reserveSpace = (above: number, below: number) => {
@@ -105,7 +107,7 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
       message.style.translate = "";
     };
 
-    const placeNotice = () => {
+    const positionNotice = (useViewport: boolean): void => {
       const board = area.getBoundingClientRect();
       const controls = toolbar.getBoundingClientRect();
       const stub = area.querySelector<HTMLElement>("[data-stub-id]:focus")?.getBoundingClientRect();
@@ -126,9 +128,9 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
       const inset = message.offsetLeft;
       let left = Math.max(board.left + inset, vx);
       let edge = Math.min(board.right - inset, vx + vw);
-      const narrow = edge - left < Math.min(160, vw);
-      const floating = narrow && typeof message.showPopover === "function";
-      if (narrow) {
+      const expand = useViewport || edge - left < Math.min(160, vw);
+      const floating = expand && typeof message.showPopover === "function";
+      if (expand) {
         left = vx;
         edge = vx + vw;
       }
@@ -147,15 +149,24 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
       const width = message.offsetWidth;
       const height = message.offsetHeight;
       const right = edge - width;
-      const top = Math.max(board.top + 18, vy);
-      const bottom = Math.min(boardLimit, vy + vh - height);
+      const lastRow = vy + vh - height;
 
-      const firstRow = (x: number) => x + width <= controls.left - 10 ? top : Math.max(top, controls.bottom + 10);
+      // The fixed corners sit above the desk, even where the notice leaves the frame.
+      // Only shorten a column when the visible control extends into it.
+      const cartBox = cart?.getBoundingClientRect();
+      const demoBox = demo?.getBoundingClientRect();
+      const columns = (right > left ? [left, right] : [left]).map((x) => {
+        const overlaps = (box: DOMRect) =>
+          box.bottom > vy && box.top < vy + vh && box.right > x && box.left < x + width;
+        const min = cartBox && overlaps(cartBox) ? cartBox.bottom + 6 : vy;
+        const max = demoBox && overlaps(demoBox) ? demoBox.top - 6 - height : lastRow;
+        const top = Math.max(board.top + 18, min);
+        const start = x + width <= controls.left - 10 ? top : Math.max(top, controls.bottom + 10);
+        return { x, min, max, start, bottom: Math.min(boardLimit, max) };
+      });
 
       // Prefer the usual bottom corner, then try above or alongside the focus ring.
-      for (const x of [left, right]) {
-        if (x < left || x > right) continue;
-        const start = firstRow(x);
+      for (const { x, start, bottom } of columns) {
         if (start > bottom) continue;
         for (const y of [bottom, start]) {
           if (stub) {
@@ -169,21 +180,32 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
         }
       }
 
-      const start = firstRow(left);
-      const preferTop = stub && stub.top - start > bottom + height - stub.bottom;
-      let y = Math.min(boardLimit, preferTop ? start : Math.max(start, bottom));
-
       // With only a sliver of the board visible, use viewport space just outside
       // the frame. The notice remains a stage child in both fullscreen modes.
       const above = board.top - 10 - height;
       const below = board.bottom + 10;
+      const outside = columns.find(({ min, max }) =>
+        (above >= min && above <= max) || (below >= min && below <= max)
+      );
+      // If the fixed corners leave too few lines beside the focus ring, try
+      // wrapping across the viewport before accepting an overlap.
+      const constrained = columns.some(({ min, max }) => min > vy || max < lastRow);
+      if (!outside && constrained && !expand && width < vw && typeof message.showPopover === "function") {
+        return positionNotice(true);
+      }
+      const { x, min, max, start, bottom } = outside ?? columns[0];
+      const preferTop = stub && stub.top - start > bottom + height - stub.bottom;
+      let y = Math.min(boardLimit, preferTop ? start : Math.max(start, bottom));
       if (above >= vy) y = above;
-      else if (below + height <= vy + vh) y = below;
-      else y = Math.max(vy, Math.min(y, vy + vh - height));
+      else if (below <= lastRow) y = below;
+      y = Math.max(min, Math.min(y, max));
+      // On very short screens even the gap between the controls can be too small.
+      y = Math.max(vy, Math.min(y, lastRow));
       reserveSpace(Math.max(0, board.top - y), Math.max(0, y + height - board.bottom));
-      message.style.translate = `${left - baseX}px ${y - baseY}px`;
+      message.style.translate = `${x - baseX}px ${y - baseY}px`;
     };
 
+    const placeNotice = () => positionNotice(false);
     placeNotice();
     area.addEventListener("focusin", placeNotice);
     window.addEventListener("scroll", placeNotice);
@@ -197,6 +219,8 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
     sizes.observe(area);
     sizes.observe(message);
     sizes.observe(toolbar);
+    if (cart) sizes.observe(cart);
+    if (demo) sizes.observe(demo);
     return () => {
       area.removeEventListener("focusin", placeNotice);
       window.removeEventListener("scroll", placeNotice);

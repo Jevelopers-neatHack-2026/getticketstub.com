@@ -80,6 +80,7 @@ function canvasHarness(native, board) {
   const root = { style: {}, setAttribute() {}, removeAttribute() {} };
   const stage = { style: {}, querySelector: () => null, requestFullscreen: () => { document.fullscreenElement = stage; return Promise.resolve(); } };
   const document = { fullscreenEnabled: native, fullscreenElement: null, documentElement: root, addEventListener: (n, f) => listeners.set(n, f), removeEventListener: n => listeners.delete(n), exitFullscreen: () => { document.fullscreenElement = null; listeners.get('fullscreenchange')?.(); return Promise.resolve(); } };
+  document.querySelector = selector => board?.navigation?.[selector] ?? null;
   const cam = { scale: () => 1, panning: { current: false }, touched: { current: false }, measure() {}, fitNow() {}, fit() {}, zoomBy() {} };
   const react = {
     useState(initial) { const i = index++; if (!(i in cells)) cells[i] = initial; return [cells[i], v => { cells[i] = v; dirty = true; }]; },
@@ -146,6 +147,15 @@ for (const native of [true, false]) {
     assert.equal(h.target(), null);
   });
 }
+
+test('CSS fullscreen hides the Demo pill that shares the wall’s page container', () => {
+  const css = postcss.parse(readFileSync(new URL('../src/customer/nav/DemoPill.module.css', import.meta.url), 'utf8'));
+  let visibility;
+  css.walkRules(':global(html[data-board-fs]) .pill', rule => {
+    rule.walkDecls('visibility', declaration => { visibility = declaration.value; });
+  });
+  assert.equal(visibility, 'hidden');
+});
 
 test('the single live region follows the fullscreen target and returns after exit', () => {
   const react = { useEffect() {}, useRef: value => ({ current: value }), useSyncExternalStore: (_subscribe, snapshot) => snapshot() };
@@ -284,7 +294,7 @@ test('a refused arrow move stays visible as the page and visual viewport move ov
   check();
 });
 
-function clippedWall(x, y, width, viewportWidth) {
+function clippedWall(x, y, width, viewportWidth, navigation) {
   const wall = harness();
   wall.refuse();
   wall.key('ArrowRight');
@@ -308,7 +318,7 @@ function clippedWall(x, y, width, viewportWidth) {
     get offsetHeight() { return this.offsetWidth < 250 ? 100 : 60; },
     get offsetTop() { return (this.open ? h.window.innerHeight : 440) - 18 - this.offsetHeight; },
   };
-  const h = canvasHarness(false, { area, message });
+  const h = canvasHarness(false, { area, message, navigation });
   h.window.scrollBy = options => { scroll += options.top; };
   h.stage.querySelector = () => ({ getBoundingClientRect: () => ({ left: x + width - 290, bottom: boardTop() + 60 }) });
   const viewport = h.window.visualViewport = Object.assign(new EventTarget(), {
@@ -323,11 +333,76 @@ function clippedWall(x, y, width, viewportWidth) {
   }
   return {
     bounds, viewport, stub, boardTop, message,
+    scrollTo(top) { y = top; h.window.dispatchEvent(new Event('scroll')); },
     controlsBottom: () => y - scroll - 20,
     hintTop: () => boardTop() + 440 + (parseFloat(h.stage.style.marginBottom) || 0) + 12,
     retry: () => h.render(null),
   };
 }
+
+function phoneWall() {
+  const cart = { left: 256, right: 328, top: 6, bottom: 50 };
+  const demo = { left: 68, right: 128, top: 281, bottom: 308 };
+  const navigation = {
+    '[data-cart-button]': { getBoundingClientRect: () => cart },
+    '[data-demo-pill]': { getBoundingClientRect: () => demo },
+  };
+  const wall = clippedWall(72, 0, 252, 340, navigation);
+  return { ...wall, cart, demo, pill: navigation['[data-demo-pill]'] };
+}
+
+test('scrolling a focused stub to the bottom keeps the save error below the fixed cart', () => {
+  const wall = phoneWall();
+  wall.stub.getBoundingClientRect = () => ({
+    left: 105, right: 285, top: wall.boardTop() + 330, bottom: wall.boardTop() + 415,
+  });
+  for (const top of [-120, -135, -105]) {
+    wall.scrollTo(top);
+    const rect = wall.bounds();
+    assert.ok(rect.right > wall.cart.left && rect.top >= wall.cart.bottom, 'clear of cart');
+    assert.ok(rect.bottom <= wall.stub.getBoundingClientRect().top - 6, 'clear of focus');
+  }
+});
+
+test('the save error clears the fixed Demo pill on preview as the page scrolls', () => {
+  const wall = phoneWall();
+  for (const top of [0, 25, -15]) {
+    wall.scrollTo(top);
+    const rect = wall.bounds();
+    assert.ok(rect.left < wall.demo.right && rect.bottom <= wall.demo.top, 'clear of Demo');
+    assert.ok(rect.top >= top + 70, 'clear of toolbar and focus');
+  }
+  wall.demo.right = 85;
+  wall.pill.changed();
+  assert.equal(wall.bounds().bottom, 320, 'no inset when the pill is beside the notice');
+});
+
+test('the notice can wrap to fewer lines when the focus ring and Demo leave too little height', () => {
+  const wall = phoneWall();
+  wall.stub.getBoundingClientRect = () => ({
+    left: 105, right: 285, top: wall.boardTop() + 85, bottom: wall.boardTop() + 170,
+  });
+  wall.scrollTo(25);
+  const rect = wall.bounds();
+  assert.ok(rect.top >= wall.stub.getBoundingClientRect().bottom + 6, 'clear of focus');
+  assert.ok(rect.bottom <= wall.demo.top, 'clear of Demo');
+  wall.scrollTo(-25);
+  assert.equal(wall.message.open, false, 'returns to the board once there is room');
+});
+
+test('placements outside either end of the board also clear the fixed corners', () => {
+  const wall = phoneWall();
+  wall.scrollTo(155);
+  const above = wall.bounds();
+  assert.ok(above.top >= wall.cart.bottom && above.bottom <= wall.boardTop());
+  assert.ok(wall.controlsBottom() <= above.top);
+
+  wall.stub.getBoundingClientRect = () => ({ left: 105, right: 285, top: 45, bottom: 135 });
+  wall.scrollTo(-265);
+  const below = wall.bounds();
+  assert.ok(below.top >= wall.boardTop() + 440 && below.bottom <= wall.demo.top);
+  assert.ok(below.bottom <= wall.hintTop());
+});
 
 for (const [control, height] of [['Public page switch', 48], ['event filters', 96]]) {
   test(`the notice reserves space after the ${control} with only 60px of board visible`, () => {
