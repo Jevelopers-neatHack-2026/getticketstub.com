@@ -9,7 +9,8 @@ import { flow } from "@/customer/flows/events";
 export type AccountState = { status: "loading" } | { status: "out" } | { status: "in"; account: Account };
 
 let state: AccountState = { status: "loading" };
-let inflight: Promise<void> | null = null;
+let inflight: Promise<boolean> | null = null;
+let generation = 0;
 let started = false;
 const listeners = new Set<() => void>();
 
@@ -18,9 +19,10 @@ function set(next: AccountState) {
   listeners.forEach((l) => l());
 }
 
-/** Ask the server who is signed in. A network failure keeps what we already knew (or settles on signed out). */
-export function refreshAccount(): Promise<void> {
+/** Return false if sign-out invalidated the read. Network failures keep what we already knew. */
+export function refreshAccount(): Promise<boolean> {
   if (inflight) return inflight;
+  const readGeneration = generation;
   const request = api
     .me()
     .then((account) => {
@@ -31,13 +33,15 @@ export function refreshAccount(): Promise<void> {
     })
     .finally(() => {
       if (inflight === request) inflight = null;
-    });
+    })
+    .then(() => generation === readGeneration);
   inflight = request;
   return request;
 }
 
 export async function signOut(): Promise<void> {
   // Invalidate reads both before and during sign-out, including when it fails offline.
+  generation++;
   inflight = null;
   try {
     await api.signOut();
@@ -46,6 +50,7 @@ export async function signOut(): Promise<void> {
     /* offline: the cookie stays, but this device forgets for now */
     flow("sign_out", { result: "offline" });
   }
+  generation++;
   inflight = null;
   set({ status: "out" });
 }

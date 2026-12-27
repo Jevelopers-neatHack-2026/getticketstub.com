@@ -40,6 +40,66 @@ function setup() {
 
 const account = { id: "a", email: "a@example.test" };
 
+function verifierFor(store) {
+  const mountCode = ts.transpileModule(readFileSync(new URL("../src/customer/studio/webmcp/WebMcpMount.tsx", import.meta.url), "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  let verify;
+  const exports = {};
+  vm.runInNewContext(mountCode, { exports, AbortController, require(name) {
+    if (name === "next/navigation") return { usePathname: () => "/" };
+    if (name === "react") return { useEffect: (fn) => fn() };
+    if (name === "@/customer/account/useAccount") return store;
+    if (name === "./config") return { isWebMcpConfig: () => true };
+    if (name === "./context") return { useWebMcpBridge: () => ({}) };
+    if (name === "./tools") return {
+      detectModelContext: () => ({}),
+      mountWebMcpTools: (_surface, context) => { verify = context.verifySession; },
+    };
+    throw new Error(`Unexpected import: ${name}`);
+  } });
+  exports.WebMcpMount({ config: { enabled: true } });
+  return verify;
+}
+
+test("session verification rejects a refresh invalidated by pending sign-out", async () => {
+  const { store, reads, exits } = setup();
+  const initial = store.refreshAccount();
+  reads[0].resolve(account);
+  await initial;
+  const verify = verifierFor(store);
+  // useAccount subscribes on mount, so settle its initial background read first.
+  reads[1].resolve(account);
+  await store.refreshAccount();
+  const checking = verify();
+  const exiting = store.signOut();
+  reads[2].resolve(null);
+  assert.equal(await checking, false);
+  assert.equal(store.getAccountState().account, account);
+  exits[0].resolve();
+  await exiting;
+});
+
+test("refresh reports invalidation to every coalesced reader, including failures", async () => {
+  for (const fails of [false, true]) {
+    const { store, reads, exits } = setup();
+    const old = store.refreshAccount();
+    const shared = store.refreshAccount();
+    const exiting = store.signOut();
+    if (fails) reads[0].reject(new Error("offline")); else reads[0].resolve(account);
+    assert.equal(await old, false);
+    assert.equal(await shared, false);
+    const during = store.refreshAccount();
+    exits[0].resolve();
+    await exiting;
+    reads[1].resolve(account);
+    assert.equal(await during, false);
+    const fresh = store.refreshAccount();
+    reads[2].resolve(account);
+    assert.equal(await fresh, true);
+  }
+});
+
 test("initial loading and concurrent reads coalesce, including failure", async () => {
   const { store, reads, snapshots } = setup();
   assert.equal(store.useAccount().status, "loading");
