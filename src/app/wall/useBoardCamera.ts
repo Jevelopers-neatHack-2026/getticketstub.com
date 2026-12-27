@@ -334,6 +334,7 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
     let hover = false;
     const drag = { id: -1, x: 0, y: 0, moved: 0 };
     const touchPts = new Map<number, { x: number; y: number }>();
+    const captures = new Set<number>();
     let pinch: { d: number; s: number; wx: number; wy: number } | null = null;
     const setMode = () => {
       if (space && hover) area.dataset.space = "true";
@@ -342,6 +343,32 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
     const stop = () => {
       panning.current = false;
       delete area.dataset.panning;
+    };
+    const capture = (id: number) => {
+      try {
+        area.setPointerCapture(id);
+        captures.add(id);
+      } catch {
+        /* the pointer is already gone */
+      }
+    };
+    const release = (id: number) => {
+      if (!captures.delete(id)) return;
+      try {
+        area.releasePointerCapture(id);
+      } catch {
+        /* already released */
+      }
+    };
+    const interrupt = () => {
+      touchPts.clear();
+      pinch = null;
+      drag.id = -1;
+      drag.moved = 0;
+      space = false;
+      setMode();
+      stop();
+      for (const id of captures) release(id);
     };
     const onDown = (e: PointerEvent) => {
       if (drag.id === -1 && !pinch) drag.moved = 0;
@@ -377,11 +404,7 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
       drag.moved = 0;
       panning.current = true;
       area.dataset.panning = "true";
-      try {
-        area.setPointerCapture(e.pointerId);
-      } catch {
-        /* the pointer is already gone */
-      }
+      capture(e.pointerId);
       anchor.current = null;
       tgt.current = { ...cam.current };
     };
@@ -414,6 +437,7 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
     };
     const onUp = (e: PointerEvent) => {
       touchPts.delete(e.pointerId);
+      release(e.pointerId);
       if (pinch && touchPts.size < 2) {
         pinch = null;
         drag.id = -1;
@@ -424,17 +448,19 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
           drag.id = id;
           drag.x = p.x;
           drag.y = p.y;
+          if (!captures.has(id)) capture(id);
         }
         return;
       }
       if (e.pointerId !== drag.id) return;
       drag.id = -1;
       stop();
-      try {
-        area.releasePointerCapture(e.pointerId);
-      } catch {
-        /* already released */
-      }
+    };
+    const onCancel = (e: PointerEvent) => {
+      if (e.pointerId === drag.id || touchPts.has(e.pointerId) || captures.has(e.pointerId)) interrupt();
+    };
+    const onLostCapture = (e: PointerEvent) => {
+      if (captures.has(e.pointerId)) interrupt();
     };
     // a drag that moved is not a click
     const onClickCap = (e: MouseEvent) => {
@@ -497,8 +523,8 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
       setMode();
     };
     const onBlur = () => {
-      space = false;
-      setMode();
+      interrupt();
+      hover = false;
     };
     const noNativeDrag = (e: Event) => e.preventDefault(); // no ghost image from a link or a picture
 
@@ -506,7 +532,8 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
     area.addEventListener("pointerdown", onDown, true);
     area.addEventListener("pointermove", onMove);
     area.addEventListener("pointerup", onUp);
-    area.addEventListener("pointercancel", onUp);
+    area.addEventListener("pointercancel", onCancel);
+    area.addEventListener("lostpointercapture", onLostCapture);
     area.addEventListener("click", onClickCap, true);
     area.addEventListener("auxclick", noMiddle);
     area.addEventListener("mousedown", noMiddle);
@@ -523,7 +550,8 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
       area.removeEventListener("pointerdown", onDown, true);
       area.removeEventListener("pointermove", onMove);
       area.removeEventListener("pointerup", onUp);
-      area.removeEventListener("pointercancel", onUp);
+      area.removeEventListener("pointercancel", onCancel);
+      area.removeEventListener("lostpointercapture", onLostCapture);
       area.removeEventListener("click", onClickCap, true);
       area.removeEventListener("auxclick", noMiddle);
       area.removeEventListener("mousedown", noMiddle);
@@ -535,8 +563,7 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
       window.removeEventListener("keydown", onSpaceDown);
       window.removeEventListener("keyup", onSpaceUp);
       window.removeEventListener("blur", onBlur);
-      delete area.dataset.space;
-      stop();
+      interrupt();
     };
   }, [areaRef, zoomAt, jump, glide, zoomBy, fit]);
 
