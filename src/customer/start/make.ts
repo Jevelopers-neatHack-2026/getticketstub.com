@@ -156,9 +156,11 @@ function summarizeBatchRows(rows: BatchRow[], lineCount: number, duplicateCount:
   let existingCount = 0;
   for (const row of rows) {
     if (row.status === "invalid") invalidCount++;
-    else if (row.status === "valid" || row.status === "queued" || row.status === "researching") {
-      if (!row.duplicateOfLine) validCount++;
-      if (row.existingOnWall) existingCount++;
+    else if (row.status === "valid") {
+      if (!row.duplicateOfLine) {
+        validCount++;
+        if (row.existingOnWall) existingCount++;
+      }
     }
   }
   return {
@@ -171,6 +173,11 @@ function summarizeBatchRows(rows: BatchRow[], lineCount: number, duplicateCount:
     overLimit: rows.length > BATCH_LINK_LIMIT,
     limit: BATCH_LINK_LIMIT,
   };
+}
+
+/** Recalculate all derived counts after changing row statuses. */
+export function withBatchRows(summary: BatchSummary, rows: BatchRow[]): BatchSummary {
+  return summarizeBatchRows(rows, summary.lineCount, summary.duplicateCount);
 }
 
 /**
@@ -273,21 +280,22 @@ export function updateBatchRowText(
     return summarizeBatchRows(updated, summary.lineCount, summary.duplicateCount);
   }
 
-  const seen = new Set<string>();
-  const collapsed: BatchRow[] = [];
-  let addedDupes = 0;
+  // Keep rows with outcomes or retry targets over pending edits, regardless of line order.
+  const preferred = new Map<string, BatchRow>();
+  const hasOutcome = (row: BatchRow) => row.status !== "valid" && row.status !== "invalid";
   for (const row of updated) {
-    if (row.status !== "invalid" && row.dedupeKey) {
-      if (seen.has(row.dedupeKey)) {
-        addedDupes++;
-        continue;
-      }
-      seen.add(row.dedupeKey);
-      collapsed.push({ ...row, duplicateOfLine: undefined });
-    } else {
-      collapsed.push({ ...row, duplicateOfLine: undefined });
-    }
+    if (row.status === "invalid" || !row.dedupeKey) continue;
+    const previous = preferred.get(row.dedupeKey);
+    if (!previous || (!hasOutcome(previous) && hasOutcome(row))) preferred.set(row.dedupeKey, row);
   }
+  let addedDupes = 0;
+  const collapsed = updated.flatMap((row) => {
+    if (row.status !== "invalid" && row.dedupeKey && preferred.get(row.dedupeKey) !== row) {
+      addedDupes++;
+      return [];
+    }
+    return [{ ...row, duplicateOfLine: undefined }];
+  });
   return summarizeBatchRows(collapsed, summary.lineCount, summary.duplicateCount + addedDupes);
 }
 
