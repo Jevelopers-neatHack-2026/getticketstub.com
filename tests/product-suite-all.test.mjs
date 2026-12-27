@@ -79,6 +79,12 @@ for (const [name, mutation, fault] of [
   ["a contradictory successful step", (s) => { s.receipt.steps[1].exitCode = 1; }, "required_step_not_passed"],
   ["invented counts", (s) => { s.receipt.counts.passed = 900; }, "step_counts_disagree_with_receipt"],
   ["missing required steps", (s) => { s.receipt.steps = []; }, "missing_required_steps"],
+  ["guard-only results", (s) => { s.receipt.steps.splice(1, 1); s.receipt.counts.passed = 2; }, "missing_passing_product_step"],
+  ["a product step with zero explicit passes", (s) => { s.receipt.steps[1].passed = 0; s.receipt.counts.passed = 2; }, "missing_passing_product_step"],
+  ...[0, 2].map((index) => ["a duplicate network guard at index " + index, (s) => { s.receipt.steps.push({ ...s.receipt.steps[index] }); s.receipt.counts.passed++; }, "duplicate_network_guard"]),
+  ["a missing step name", (s) => { delete s.receipt.steps[1].name; }, "invalid_step_name"],
+  ["a blank step name", (s) => { s.receipt.steps[1].name = " \t "; }, "invalid_step_name"],
+  ["a non-string step name", (s) => { s.receipt.steps[1].name = 42; }, "invalid_step_name"],
   ["an absent guard self-check", (s) => { s.receipt.steps[0].name = "unrelated positive"; }, "missing_fixture_mode_refuses_outbound_network"],
   ["missing network-attempt evidence", (s) => { delete s.receipt.blockedNetwork; }, "network_evidence_not_clear"],
   ["an actual outbound-attempt record", (s) => { s.receipt.blockedNetwork = ["synthetic forbidden attempt"]; }, "network_evidence_not_clear"],
@@ -92,9 +98,20 @@ for (const [name, mutation, fault] of [
     assert.ok(run.report.results[1].faults.includes(fault), JSON.stringify(run.report.results[1]));
     assert.equal(run.report.results[2].suite, "last");
     assert.deepEqual(run.report.results[2].faults, []);
+    assert.deepEqual(JSON.parse(readFileSync(join(run.evidenceDir, run.report.results[2].receipt.file))), fixtureReceipt("last"));
     assert.equal(run.calls.length, 3);
   });
 }
+
+test("all accepts an explicit positive child total in a named product step", async (t) => {
+  const run = await control(t, (s) => {
+    Object.assign(s.receipt.steps[1], { passed: 5, failed: 0, skipped: 0 });
+    s.receipt.counts.passed = 7;
+  });
+  assert.equal(run.report.exitCode, 0);
+  assert.deepEqual(run.report.results[1].faults, []);
+  assert.equal(run.report.results[1].counts.passed, 7);
+});
 
 test("all preserves failed and skipped totals rather than replacing them with an aggregate pass count", async (t) => {
   const run = await control(t, (s) => {

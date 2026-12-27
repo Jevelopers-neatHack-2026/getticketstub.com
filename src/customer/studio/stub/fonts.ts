@@ -2,6 +2,7 @@
 // Pure data & functions (no React, no storage, no DOM requirement except optional font check).
 // Commercial print PDF/press shaping parity remains gated on print-production#8; only SIL OFL 1.1 fonts self-hosted
 // via next/font/google appear in CURATED_FONTS.
+import { includedExtraFacts } from "../facts/inclusion";
 import {
   TYPOGRAPHY_FIELDS,
   currentVersion,
@@ -594,7 +595,7 @@ export function fieldTextFor(stub: Stub, field: TypographyField): string {
     case "meta":
       return [e.venue, e.city, e.dateISO, e.seat].filter(Boolean).join(" · ");
     case "facts":
-      return (e.facts ?? []).filter((f) => f.kept).map((f) => f.label).join(" · ");
+      return includedExtraFacts(stub).map((f) => f.label).join(" · ");
   }
 }
 
