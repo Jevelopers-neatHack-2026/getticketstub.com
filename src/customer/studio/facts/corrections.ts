@@ -319,7 +319,7 @@ export function applyCorrection(stub: Stub, input: CorrectionInput): Stub {
   const entry: Correction = {
     id: input.id ?? entryId(stub, now),
     factId: base.id,
-    ...(base.id === "date" ? { previousDateISO: stub.event.dateISO ?? null } : {}),
+    ...(base.id === "date" ? dateSnapshot(stub) : {}),
     clientEntityKey: base.clientEntityKey,
     kind: value === base.value && !isMissingValue(base) ? "confirm" : "correct",
     original: { value: base.value, label: base.label, source: base.source, provenance: base.provenance, confidence: base.confidence, kept: base.kept },
@@ -335,31 +335,46 @@ function calendarDate(value: string): string | null {
   return isIsoDate(value) ? value : null;
 }
 
+function dateSnapshot(stub: Stub) {
+  if (stub.event.dateISO != null) return { previousDateISO: stub.event.dateISO };
+  const cleared = dateStack(stub).findLast(({ answer }) => !isIsoDate(answer.corrected.value));
+  return { previousDateISO: null, previousDateClearedBy: cleared?.answer.id ?? null };
+}
+
 /** Date rows share one printed date. If an older answer is undone first, the
  * next answer inherits its snapshot so a later undo cannot revive it. */
-function dateBeforeAnswer(stub: Stub, active: Correction): string | null {
-  const stack: { answer: Correction; before: string | null; fromRow: boolean }[] = [];
+function dateStack(stub: Stub) {
+  const stack: { answer: Correction; before: string | null; clearedBy?: string | null; fromRow: boolean }[] = [];
   for (const c of eventEntries(stub)) {
     // A confirmation that changed no row fields and saved no snapshot can
     // be undone in review, but cannot establish or restore the printed date.
     if (unchangedLegacyAnswer(c)) continue;
     if (c.kind !== "undo") {
       const before = c.previousDateISO === undefined ? calendarDate(c.original.value) : c.previousDateISO;
-      stack.push({ answer: c, before, fromRow: c.previousDateISO === undefined });
+      stack.push({ answer: c, before, clearedBy: c.previousDateClearedBy, fromRow: c.previousDateISO === undefined });
     } else {
       const i = stack.findIndex(item => item.answer.id === c.undoes);
       if (i < 0) continue;
       const [removed] = stack.splice(i, 1);
-      const next = stack[i];
+      // An unrelated peer edit and undo can sit between linked answers in the audit.
+      const next = stack.slice(i).find(item => item.clearedBy === removed.answer.id) ?? stack[i];
       if (!next) continue;
       // Only a saved event snapshot can show that the next answer inherited
       // this edit. A legacy row can match the peer's date by coincidence.
       if (next.fromRow || next.before !== calendarDate(removed.answer.corrected.value)) continue;
-      if (removed.fromRow && next.before === null) continue;
+      // Missing dates compare equal even on unrelated branches. For older
+      // snapshots without a link, keep the conservative legacy fallback.
+      if (next.before === null && (next.clearedBy === undefined ? removed.fromRow : next.clearedBy !== removed.answer.id)) continue;
+      next.clearedBy = removed.clearedBy;
       next.before = removed.before;
       next.fromRow = removed.fromRow;
     }
   }
+  return stack;
+}
+
+function dateBeforeAnswer(stub: Stub, active: Correction): string | null {
+  const stack = dateStack(stub);
   const activeIndex = stack.findIndex(item => item.answer === active);
   if (activeIndex < 0) return stub.event.dateISO ?? null;
 

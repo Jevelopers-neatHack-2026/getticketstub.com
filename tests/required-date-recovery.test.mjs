@@ -128,6 +128,27 @@ test("undoing duplicate date rows out of order keeps the latest answer until bot
   assert.deepEqual(blockers(restored).map(questionKey), [a, b]);
 });
 
+test("a legacy free-text edit and its calendar replacement restore the same date in either undo order", () => {
+  const { s, keys: [a, b] } = offlineDates();
+  const original = "2026-03-14";
+  s.event.dateISO = original;
+  for (const row of s.event.facts) row.value = original;
+  const reload = stub => normalizeStubFacts(JSON.parse(JSON.stringify(stub)));
+  const legacy = applyCorrection(s, { factId: a, value: "Late spring" });
+  delete legacy.corrections[0].previousDateISO;
+  const answered = applyCorrection(reload(legacy), { factId: b, value: "2026-05-20" });
+  for (const saved of withVenueMerges(answered)) {
+    for (const [first, second] of [[b, a], [a, b]]) {
+      const remaining = reload(undoCorrection(reload(saved), first));
+      assert.equal(remaining.event.dateISO, first === a ? "2026-05-20" : undefined);
+      const restored = reload(undoCorrection(remaining, second));
+      assert.deepEqual(restored.event.facts.filter(f => f.id === "date").map(f => f.value), [original, original]);
+      assert.equal(restored.event.dateISO, original);
+      assert.deepEqual(blockers(restored), []);
+    }
+  }
+});
+
 test("stale date history cannot prevent undo from restoring a missing date", () => {
   const s = makeStub();
   delete s.event.dateISO;
@@ -299,23 +320,25 @@ test("undoing a losing legacy edit cannot pass its source date to the winning an
   }
 });
 
-for (const [original, legacy] of [
+for (const [original, legacy, peerValue = "2026-05-01", legacyPeer = true] of [
+  [undefined, false, "Late spring", false],
+  [undefined, false, "Late spring"],
   [undefined, false],
   [undefined, true],
   ["2026-02-01", false],
   ["2026-02-01", true],
   ["2026-05-01", true], // A matching row alone does not show the event inherited the peer edit.
 ]) {
-  test(`a saved peer undo preserves the winning ${legacy ? "row" : "snapshot"} date (${original ?? "missing"})`, () => {
+  test(`a saved peer undo preserves the winning ${legacy ? "row" : "snapshot"} date (${original ?? "missing"}, ${legacyPeer ? "legacy" : "current"} peer ${peerValue})`, () => {
     const { s, keys } = offlineDates();
     if (original) {
       s.event.dateISO = original;
       s.event.facts[0].value = original;
     }
     s.event.facts[1].value = "2026-03-01";
-    const peer = applyCorrection(s, { factId: keys[1], value: "2026-05-01", now: new Date(50) });
+    const peer = applyCorrection(legacyPeer ? s : { ...s, event: { ...s.event, dateISO: "2026-03-01" } }, { factId: keys[1], value: peerValue, now: new Date(50) });
     const [edit, undo] = undoCorrection(peer, keys[1], new Date(150)).corrections;
-    delete edit.previousDateISO;
+    if (legacyPeer) delete edit.previousDateISO;
     const winner = applyCorrection(s, { factId: keys[0], value: "2026-04-01", now: new Date(100) });
     const [answer] = winner.corrections;
     if (legacy) delete answer.previousDateISO;
