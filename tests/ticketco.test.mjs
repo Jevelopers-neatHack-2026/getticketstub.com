@@ -227,6 +227,8 @@ test("structured event identities must match the requested tenant and slug", asy
     <div class="js-google-map" data-location-name="Header venue"></div></body></html>`;
 
   for (const identity of [
+    { "@id": "#event", "https://schema.org/url": "https://beta.ticketco.events/no/en/e/other" },
+    { url: requested, "@id": "#event", "https://schema.org/url": requested, "http://schema.org/url": "/no/en/e/other" },
     { url: "https://beta.ticketco.events/no/en/e/shared_show" },
     { url: "https://alpha.ticketco.events/no/en/e/another_show" },
     { url: "/no/en/e/another_show" },
@@ -252,6 +254,7 @@ test("structured event identities must match the requested tenant and slug", asy
   for (const identity of [
     {},
     { url: requested },
+    { "http://schema.org/url": requested, "https://schema.org/url": { "@id": "#event" } },
     { url: "/no/en/e/shared_show?ref=example#event" },
     { url: "https://alpha.ticketco.events/no/nb/e/shared_show" },
     { "@id": "#event" },
@@ -273,9 +276,14 @@ test("relative identities are refused when their base is uncertain", async () =>
   const event = { "@type": "Event", name: "Structured show", startDate: "2026-12-25", "@id": "#event" };
   const htmlFor = (data, prefix = "") => `${prefix}<script type="application/ld+json">${JSON.stringify(data)}</script><meta property="og:title" content="Header"><h3><strong>25 Dec 2026</strong></h3>`;
   const cases = [
+    htmlFor({ ...event, "@context": { Event: { "@context": { "@base": "https://example.com/" } } } }),
+    htmlFor({ ...event, "@context": { url: { "@context": { "@base": "https://example.com/" } } }, url: { "@id": "#show" } }),
+    htmlFor({ ...event, url: [{ "@context": { "@base": "https://example.com/" }, "@id": "#show" }] }),
+    htmlFor({ "@context": { "@base": "https://example.com/" }, subEvent: [event] }),
     htmlFor({ ...event, "@context": { "@vocab": "https://schema.org/", "@base": "https://beta.ticketco.events/no/en/e/other_show" } }),
     htmlFor({ "@context": [{ "@base": "https://beta.ticketco.events/no/en/e/other_show" }], "@graph": [event] }),
     htmlFor({ ...event, "@context": "https://example.com/context" }),
+    htmlFor(event, '<base target="_blank"><BASE target="_self" HREF=https://example.com/>'),
     htmlFor(event, '<base href="https://beta.ticketco.events/no/en/e/other_show">'),
     htmlFor({ ...event, url: { "@id": "#event" }, "@context": { "@base": null } }),
   ];
@@ -325,3 +333,40 @@ test("redirects stay on the requested TicketCo event", async () => {
   assert.equal((await res.json()).title, "Structured show");
   assert.equal(calls.length, 2);
 });
+
+test("unrelated contexts and base tags without href leave relative identities intact", async () => {
+  const requested = "https://alpha.ticketco.events/no/en/e/show";
+  const event = { "@type": "Event", name: "Structured show", startDate: "2026-12-25", "@id": "#event" };
+  const site = { "@type": "WebSite", "@context": { "@base": "https://example.com/" } };
+  const script = (data) => `<script type="application/ld+json">${JSON.stringify(data)}</script>`;
+  for (const html of [
+    script(site) + script(event),
+    script({ "@graph": [site, event] }),
+    script({ ...event, organizer: site }),
+    script({ ...event, "@context": { organizer: { "@context": site["@context"] } } }),
+    script({ ...event, url: [{ ...site, "@id": requested }, "#show"] }),
+    '<base target="_blank">' + script(event),
+    '<base data-href="ignored" title="no href here">' + script(event),
+  ]) {
+    assert.equal(ticketcoEvent(html, parseTicketCoUrl(requested))?.kind, "ok", html);
+    setTransport(async () => new Response(html));
+    const res = await POST(request(requested));
+    assert.equal(res.status, 200, html);
+    assert.equal((await res.json()).title, "Structured show");
+  }
+});
+
+for (const [identity, status] of [["show", 422], ["./", 200]]) {
+  test(`TicketCo resolves ${identity} against the final trailing slash after redirect`, async () => {
+    const requested = "https://alpha.ticketco.events/no/en/e/show";
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@type": "Event", name: "Structured show", startDate: "2026-12-25", url: identity,
+    })}</script>`;
+    setTransport(async (url) => url.href === requested ? Response.redirect(requested + "/", 302) : new Response(html));
+    const res = await POST(request(requested));
+    assert.equal(res.status, status);
+    const body = await res.json();
+    if (status === 422) assert.equal(body.error.code, "unsupported_url");
+    else assert.equal(body.title, "Structured show");
+  });
+}

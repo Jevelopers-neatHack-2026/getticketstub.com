@@ -19,9 +19,9 @@ function hasSchemaType(node: Json, pattern: RegExp): boolean {
   return types.some((t) => typeof t === "string" && pattern.test(t.replace(/^https?:\/\/schema\.org\//, "")));
 }
 
-function collectNodes(value: unknown, out: Json[], itemListOut?: Json[]): void {
+function collectNodes(value: unknown, out: Json[], itemListOut?: Json[], parents?: WeakMap<Json, Json>, parent?: Json): void {
   if (Array.isArray(value)) {
-    value.forEach((item) => collectNodes(item, out, itemListOut));
+    value.forEach((item) => collectNodes(item, out, itemListOut, parents, parent));
     return;
   }
   if (!value || typeof value !== "object") return;
@@ -30,9 +30,10 @@ function collectNodes(value: unknown, out: Json[], itemListOut?: Json[]): void {
     collectItemListEvents(node.itemListElement, itemListOut);
     return;
   }
+  if (parent) parents?.set(node, parent);
   out.push(node);
-  if (node["@graph"]) collectNodes(node["@graph"], out, itemListOut);
-  if (node.subEvent) collectNodes(node.subEvent, out, itemListOut);
+  if (node["@graph"]) collectNodes(node["@graph"], out, itemListOut, parents, node);
+  if (node.subEvent) collectNodes(node.subEvent, out, itemListOut, parents, node);
 }
 
 function collectItemListEvents(value: unknown, out: Json[]): void {
@@ -51,19 +52,21 @@ function collectItemListEvents(value: unknown, out: Json[]): void {
   }
 }
 
+function attributeValue(attributes: string, name: string): string | undefined {
+  for (const attribute of attributes.matchAll(/([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
+    if (attribute[1].toLowerCase() === name) {
+      return attribute[2] ?? attribute[3] ?? attribute[4] ?? "";
+    }
+  }
+}
+
 function parseJsonLdBlocks(html: string): unknown[] {
   const blocks: unknown[] = [];
   // Comments cannot contribute live page evidence. Consume each attribute as a
   // whole so a string such as data-note="type=..." cannot masquerade as MIME.
   const activeHtml = html.replace(/<!--[\s\S]*?(?:-->|$)/g, "");
   for (const match of activeHtml.matchAll(/<script\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/script\s*>/gi)) {
-    let type: string | undefined;
-    for (const attribute of match[1].matchAll(/([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
-      if (attribute[1].toLowerCase() === "type") {
-        type = attribute[2] ?? attribute[3] ?? attribute[4] ?? "";
-        break;
-      }
-    }
+    const type = attributeValue(match[1], "type");
     if (type === undefined || decodeHtmlEntities(type).toLowerCase() !== "application/ld+json") continue;
     try {
       blocks.push(JSON.parse(match[2].trim()));
@@ -74,22 +77,25 @@ function parseJsonLdBlocks(html: string): unknown[] {
   return blocks;
 }
 
-/** Whether resolving relative JSON-LD identities against the page URL is unreliable. */
-export function hasUncertainJsonLdBase(html: string): boolean {
+export function hasHtmlBase(html: string): boolean {
   const markup = html.replace(/<!--[\s\S]*?(?:-->|$)/g, "").replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, "");
-  if (/<base(?:\s|\/?>)/i.test(markup)) return true;
-
-  function uncertain(value: unknown, inContext = false): boolean {
-    if (Array.isArray(value)) return value.some((item) => uncertain(item, inContext));
-    if (typeof value === "string") {
-      return inContext && !/^https?:\/\/schema\.org\/?$/i.test(value);
-    }
-    if (!value || typeof value !== "object") return false;
-    return Object.entries(value as Json).some(([key, item]) =>
-      (inContext && key === "@base") || uncertain(item, key === "@context" || (inContext && key === "@import")),
-    );
+  for (const match of markup.matchAll(/<base(?=\s|\/?>)((?:[^>"']|"[^"]*"|'[^']*')*)>/gi)) {
+    if (attributeValue(match[1], "href") !== undefined) return true;
   }
-  return parseJsonLdBlocks(html).some((block) => uncertain(block));
+  return false;
+}
+
+/** Unknown remote contexts can change the base used by relative identities. */
+export function hasUncertainContext(value: unknown, terms: string[] = []): boolean {
+  if (Array.isArray(value)) return value.some((item) => hasUncertainContext(item, terms));
+  if (typeof value === "string") return !/^https?:\/\/schema\.org\/?$/i.test(value);
+  if (!value || typeof value !== "object") return false;
+  const context = value as Json;
+  if (Object.hasOwn(context, "@base") || hasUncertainContext(context["@import"])) return true;
+  return terms.some((term) => {
+    const definition = context[term];
+    return definition && typeof definition === "object" && hasUncertainContext((definition as Json)["@context"]);
+  });
 }
 
 /** Entity-encoded MIME attributes occur on TICKETINO and are valid HTML. */
@@ -167,7 +173,7 @@ function nodeMatchesTargets(node: Json, pageUrl: string, targets: Set<string>): 
 }
 
 export type JsonLdAnalysis =
-  | { kind: "event"; node: Json }
+  | { kind: "event"; node: Json; contexts: unknown[] }
   | { kind: "multi_event" }
   | { kind: "none" };
 
@@ -179,7 +185,16 @@ export type JsonLdAnalysis =
 export function analyzeJsonLdEvents(html: string, pageUrl: string): JsonLdAnalysis {
   const standalone: Json[] = [];
   const itemListEvents: Json[] = [];
-  for (const block of parseJsonLdBlocks(html)) collectNodes(block, standalone, itemListEvents);
+  const parents = new WeakMap<Json, Json>();
+  for (const block of parseJsonLdBlocks(html)) collectNodes(block, standalone, itemListEvents, parents);
+
+  function selected(node: Json): JsonLdAnalysis {
+    const contexts: unknown[] = [];
+    for (let current: Json | undefined = node; current; current = parents.get(current)) {
+      if (Object.hasOwn(current, "@context")) contexts.push(current["@context"]);
+    }
+    return { kind: "event", node, contexts: contexts.reverse() };
+  }
 
   const distinct = new Map<string, Json>();
   for (const node of standalone) {
@@ -193,12 +208,12 @@ export function analyzeJsonLdEvents(html: string, pageUrl: string): JsonLdAnalys
     return itemListEvents.length > 0 ? { kind: "multi_event" } : { kind: "none" };
   }
   if (events.length === 1) {
-    return { kind: "event", node: events[0] };
+    return selected(events[0]);
   }
   const targets = extractPageIdentityUrls(html, pageUrl);
   const matches = events.filter((node) => nodeMatchesTargets(node, pageUrl, targets));
   if (matches.length === 1) {
-    return { kind: "event", node: matches[0] };
+    return selected(matches[0]);
   }
   return { kind: "multi_event" };
 }
