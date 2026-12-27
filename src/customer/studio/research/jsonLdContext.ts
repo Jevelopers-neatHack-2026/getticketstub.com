@@ -187,3 +187,19 @@ export function* urlValues({ value, context, mapId, type }: JsonLdValue & { type
     yield resolveIdentity(value, context, type);
   }
 }
+
+// Keep unresolved declarations visible so a matching alias cannot hide a bad value.
+export function* declaredIdentities(node: JsonLdNode): Generator<["@id" | "url", URL | undefined]> {
+  if (!node.valid) yield ["@id", undefined];
+  for (const property of node.properties) {
+    if (property.iri === "@id") {
+      yield ["@id", resolveIdentity(property.value, property.context)];
+    } else if (isUrlProperty(property)) {
+      for (const item of urlValues(property)) {
+        if (!item || item instanceof URL) yield ["url", item];
+        else if (!item.properties.some(({ iri }) => iri === "@id")) yield ["url", undefined];
+        else for (const [, url] of declaredIdentities(item)) yield ["url", url];
+      }
+    }
+  }
+}

@@ -280,3 +280,28 @@ test('TICKETINO retains the resolved ID when grouping a reference with an aliase
   assert.equal(read('/de/Event/other/42'), undefined);
   assert.equal(read('/de/Event/example/217466')?.dateISO, '2026-12-25');
 });
+
+test('TICKETINO checks every identity on a lone mainEntity event', async () => {
+  const url = 'https://www.ticketino.com/de/Event/example/217466';
+  const same = '/fr/Event/hiver/217466';
+  const other = '/de/Event/other/42';
+  const read = async (fields) => {
+    const page = {
+      '@context': 'https://schema.org', '@type': 'WebPage',
+      mainEntity: { '@type': 'Event', name: 'Winter', startDate: '2026-12-25', ...fields },
+    };
+    setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(page)}</script>`));
+    return POST(request(url));
+  };
+  for (const fields of [
+    { id: other }, { 'schema:url': other }, { '@id': same, id: other },
+    { url: same, 'schema:url': { id: other } },
+    { 'schema:url': [same, other] }, { 'schema:url': [same, null] },
+    { '@context': { '@base': 'https://example.com/' }, id: same },
+  ]) {
+    const response = await read(fields);
+    assert.equal(response.status, 422, JSON.stringify(fields));
+    assert.equal((await response.json()).error.code, 'unreadable_link');
+  }
+  assert.equal((await read({ id: same, url, 'schema:url': { id: same } })).status, 200);
+});

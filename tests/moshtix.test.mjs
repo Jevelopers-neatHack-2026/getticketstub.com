@@ -149,3 +149,13 @@ test("Moshtix home page is refused without fetching and saved home HTML never yi
   assert.equal(homeHtmlRes.status, 422);
   assert.equal((await homeHtmlRes.json()).error.code, "unreadable_link");
 });
+
+test("moshtix refuses a mainEntity with a conflicting aliased event URL", async () => {
+  const url = "https://www.moshtix.com.au/v2/event/winter/196961";
+  const page = {
+    "@context": "https://schema.org", "@type": "WebPage",
+    mainEntity: { "@type": "Event", name: "Winter", startDate: "2026-12-25", url, "schema:url": "/v2/event/other/199233" },
+  };
+  setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(page)}</script>`));
+  assert.equal((await POST(request(url))).status, 422);
+});

@@ -300,3 +300,13 @@ test("deduplicates Showpass /{slug}/ and /fr/{slug}/ links in bulk paste (#141, 
   assert.equal(pasted.validCount, 1);
   assert.equal(pasted.duplicateCount, 2);
 });
+
+test("showpass refuses a mainEntity with a conflicting aliased event URL", async () => {
+  const url = "https://www.showpass.com/winter/";
+  const page = {
+    "@context": "https://schema.org", "@type": "WebPage",
+    mainEntity: { "@type": "Event", name: "Winter", startDate: "2026-12-25", url, "schema:url": "/summer/" },
+  };
+  setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(page)}</script>`));
+  assert.equal((await POST(request(url))).status, 422);
+});

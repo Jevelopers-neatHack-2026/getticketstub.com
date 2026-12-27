@@ -104,7 +104,7 @@ function selectMatchingEventNode(nodes: Json[], link: MoshtixEventLink): Json | 
   for (const node of nodes) {
     let matched = false;
     let conflicting = false;
-    for (const raw of [node.url, node["@id"]]) {
+    for (const raw of [node.url, node["@id"]].flat()) {
       if (typeof raw !== "string" || !raw.trim()) continue;
       anyExplicitIdentity = true;
       const parsed = parseMoshtixUrl(raw.trim());

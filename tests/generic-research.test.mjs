@@ -241,3 +241,15 @@ test("Help/FAQ keeps generic wording and does not advertise regression platforms
     assert.ok(!faq.includes(name), `FAQ should not advertise ${name}`);
   }
 });
+
+test("a typed mainEntity reference preserves concert classification in either graph order", async () => {
+  const page = { "@type": "WebPage", mainEntity: { "@type": "Event", "@id": "#show" } };
+  const event = { "@type": "MusicEvent", "@id": "#show", name: "Winter", startDate: "2026-12-25" };
+  for (const graph of [[page, event], [event, page]]) {
+    const data = { "@context": "https://schema.org", "@graph": graph };
+    setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(data)}</script>`));
+    const response = await POST(request("https://example.com/events/winter"));
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).type, "concert");
+  }
+});

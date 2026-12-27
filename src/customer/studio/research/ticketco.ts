@@ -1,7 +1,7 @@
 import type { EventData, EventType, Fact } from "../types";
 import { guessDateRangeFromText, localCalendarDate } from "./dates";
 import { analyzeJsonLdEvents, decodeHtmlEntities } from "./jsonLd";
-import { isUrlProperty, jsonLdNodes, resolveIdentity, urlValues, type JsonLdValue, type JsonLdNode } from "./jsonLdContext";
+import { declaredIdentities, jsonLdNodes, resolveIdentity, type JsonLdValue, type JsonLdNode } from "./jsonLdContext";
 import { cleanEventName } from "./names";
 
 const ROOT_HOSTS = new Set(["ticketco.events", "www.ticketco.events"]);
@@ -103,22 +103,10 @@ function matchesTicketCoUrl(url: URL, link: TicketCoEventLink): boolean {
 }
 
 function matchesIdentities(description: JsonLdNode, link: TicketCoEventLink): boolean {
-  return description.valid && description.properties.every((property) => {
-    if (property.iri === "@id") {
-      const id = resolveIdentity(property.value, property.context);
-      return !!id && matchesTicketCoUrl(id, link);
-    }
-    if (!isUrlProperty(property)) return true;
-    for (const item of urlValues(property)) {
-      if (!item) return false;
-      if (item instanceof URL) {
-        if (!matchesTicketCoUrl(item, link)) return false;
-      } else if (!item.properties.some(({ iri }) => iri === "@id") || !matchesIdentities(item, link)) {
-        return false;
-      }
-    }
-    return true;
-  });
+  for (const [, identity] of declaredIdentities(description)) {
+    if (!identity || !matchesTicketCoUrl(identity, link)) return false;
+  }
+  return true;
 }
 
 function matchesEvent(blocks: unknown[], events: Set<Json>, link: TicketCoEventLink, base: string | undefined): boolean {

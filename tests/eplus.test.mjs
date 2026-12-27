@@ -176,3 +176,13 @@ test("eplus catalogue /sf/event is refused without fetching, saved catalogue HTM
   assert.equal(body.fallback.provider, "eplus");
   assert.equal(pageCalls.length, 1);
 });
+
+test("eplus refuses a mainEntity with a conflicting aliased event URL", async () => {
+  const url = "https://eplus.jp/sf/detail/0228060001";
+  const page = {
+    "@context": "https://schema.org", "@type": "WebPage",
+    mainEntity: { "@type": "Event", name: "Winter", startDate: "2026-12-25", url, "schema:url": "/sf/detail/4635300001" },
+  };
+  setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(page)}</script>`));
+  assert.equal((await POST(request(url))).status, 422);
+});

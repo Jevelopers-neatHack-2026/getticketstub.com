@@ -97,21 +97,17 @@ export function eplusEvent(html: string, link: EplusEventLink): EplusExtractResu
   const allNodes = findJsonLdEvents(html, link.url);
   if (allNodes.length === 0) return undefined;
 
-  const matchingCode = allNodes.filter((node) => {
-    const rawUrl = typeof node.url === "string" ? node.url.trim() : "";
-    if (!rawUrl) return true;
-    const parsed = parseEplusUrl(rawUrl);
-    return parsed?.kind === "event" && parsed.code === link.code;
-  });
-  if (matchingCode.length === 0) return undefined;
-
-  const perfFiltered = link.perf
-    ? matchingCode.filter((node) => {
-        const rawUrl = typeof node.url === "string" ? node.url.trim() : "";
-        const parsed = parseEplusUrl(rawUrl);
-        return parsed?.kind === "event" && parsed.perf?.startsWith(link.perf!);
-      })
-    : matchingCode;
+  const matchingCode: Json[] = [];
+  const perfFiltered: Json[] = [];
+  for (const node of allNodes) {
+    const urls = node.url === undefined ? [] : [node.url].flat();
+    const links = urls.map((url) => typeof url === "string" ? parseEplusUrl(url) : undefined);
+    if (!links.every((item) => item?.kind === "event" && item.code === link.code)) continue;
+    matchingCode.push(node);
+    if (link.perf && links.some((item) => item?.kind === "event" && item.perf?.startsWith(link.perf!))) {
+      perfFiltered.push(node);
+    }
+  }
   const nodes = perfFiltered.length > 0 ? perfFiltered : matchingCode;
 
   const datedPerformances: { node: Json; dateISO: string; label: string }[] = [];
