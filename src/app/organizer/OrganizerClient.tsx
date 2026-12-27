@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { FinishSwatches, Field, PaperButton, PunchTabs, Rule, MarkLegend, SandboxStrip, SourceMark, Stamp, Stamped, Tag, Tags, TearLink, type MarkKind } from "@/customer/desk/Desk";
 import d from "@/customer/desk/Desk.module.css";
 import { StubView } from "@/customer/studio/stub/StubView";
@@ -87,6 +87,7 @@ type Guest = { name: string; seat?: string; extra?: string };
 const DRAFT_KEY = "ticketstub.organizer.draft.v1";
 const DRAFT_MAX_AGE = 30 * 60_000;
 interface Draft {
+  autoPublish?: boolean;
   at: number;
   design: OrganizerDesign;
   list: GuestList | null;
@@ -194,10 +195,10 @@ export default function OrganizerClient() {
   const [finish, setFinish] = useState<Finish>("foil");
   const [sizePick, setSizePick] = useState<PrintSize | null>(null);
   const { status: acct, account, savingOff } = useAccount();
-  const { publication, progress: publishProgress, invalidateClaims, publishGuests, publishLocal } = useClaimPublication();
+  const { publication, progress: publishProgress, invalidateClaims: resetClaims, publishGuests, publishLocal } = useClaimPublication();
   const orderProgress = useProgress();
   const [heldOrder, setHeldOrder] = useState<Placed | null>(null);
-  const [resumed, setResumed] = useState(false);
+  const [autoPublish, setAutoPublish] = useState(false);
   const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>("shared");
   const [sharedAddress, setSharedAddress] = useState<ShippingAddress>(() => ({ ...SANDBOX_SHARED_ADDRESS }));
   const [participants, setParticipants] = useState<RosterParticipant[]>([]);
@@ -205,6 +206,43 @@ export default function OrganizerClient() {
   const [recoveringShipment, setRecoveringShipment] = useState<string | null>(null);
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
   const [stickerFormat, setStickerFormat] = useState<StickerFormat>("die-cut");
+
+  const draftFields = useMemo(
+    () => ({ design, list, fileName, map, material, finish, sizePick, publish, participants, bulkMap }),
+    [design, list, fileName, map, material, finish, sizePick, publish, participants, bulkMap],
+  );
+  const pending = useRef<{ raw: string; at: number } | null>(null);
+
+  function saveDraft(draft: Draft) {
+    pending.current = null;
+    try {
+      // A failed replacement (e.g. storage full) must not leave the old roster authorized.
+      localStorage.removeItem(DRAFT_KEY);
+      const raw = JSON.stringify(draft);
+      localStorage.setItem(DRAFT_KEY, raw);
+      pending.current = { raw, at: draft.at };
+    } catch (e) {
+      storageFailure("prefs", "write", e);
+    }
+  }
+
+  // Only revise this tab's outstanding request. A return in another tab may already
+  // have consumed or replaced it. Edits never extend the original expiry.
+  useLayoutEffect(() => {
+    const previous = pending.current;
+    if (!previous) return;
+    pending.current = null;
+    try {
+      if (localStorage.getItem(DRAFT_KEY) !== previous.raw) return;
+      if (Date.now() - previous.at >= DRAFT_MAX_AGE) {
+        localStorage.removeItem(DRAFT_KEY);
+        return;
+      }
+      saveDraft({ ...draftFields, at: previous.at, autoPublish: false });
+    } catch (e) {
+      storageFailure("prefs", "read", e);
+    }
+  }, [draftFields]);
 
   // Back from the emailed link: put the design, the guest list and the choices back as they were.
   const opened = useRef(false);
@@ -225,8 +263,8 @@ export default function OrganizerClient() {
     setFinish(d.finish);
     setSizePick(d.sizePick);
     setPublish(d.publish);
-    setStep(3);
-    setResumed(true);
+    setStep(d.participants?.every((row) => !row.included) ? 2 : 3);
+    setAutoPublish(d.autoPublish === true);
     /* eslint-enable react-hooks/set-state-in-effect */
   }, []);
 
@@ -255,6 +293,12 @@ export default function OrganizerClient() {
     [inspect, guestStubs, design, sampleGuest, material, finish],
   );
   const previewCaption = inspect >= 0 ? `${guests[inspect].name}, guest ${inspect + 1} of ${n}` : guests.length ? `Shown with ${sampleGuest.name}, your first guest.` : `Shown with a sample guest, ${sampleGuest.name}.`;
+
+  function invalidateClaims() {
+    // The account may still be loading when the restored roster is edited.
+    setAutoPublish(false);
+    resetClaims();
+  }
 
   function invalidateOrder() {
     runTracker.current.invalidate();
@@ -476,13 +520,8 @@ export default function OrganizerClient() {
   async function publishClaims() {
     if (!canPublishGuests) return;
     if (acct !== "in") {
-      try {
-        const draft: Draft = { at: Date.now(), design, list, fileName, map, material, finish, sizePick, publish, participants, bulkMap };
-        localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
-      } catch (e) {
-        /* storage full: the sign-in still works, the design just starts over */
-        storageFailure("prefs", "write", e);
-      }
+      setAutoPublish(false);
+      saveDraft({ ...draftFields, at: Date.now(), autoPublish: true });
       openSignIn({
         reason: "claim",
         returnTo: "/organizer",
@@ -511,15 +550,14 @@ export default function OrganizerClient() {
     haptic([18, 40, 28]);
   }
 
-  // Back from sign-in with the draft restored: publish without asking twice.
-  const [autoDone, setAutoDone] = useState(false);
+  // Only an unchanged, explicitly authorized draft can publish on return.
   useEffect(() => {
-    if (!resumed || autoDone || acct !== "in" || publish !== "claim" || n === 0) return;
+    if (!autoPublish || acct !== "in" || publish !== "claim" || n === 0) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setAutoDone(true);
+    setAutoPublish(false);
     void publishClaims();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resumed, autoDone, acct, publish, n]);
+  }, [autoPublish, acct, publish, n]);
 
   const stepNav = (
     <nav aria-label="Steps" className={s.steps}>
@@ -918,7 +956,10 @@ export default function OrganizerClient() {
                   { value: "claim" as const, label: "Claim link", sub: "Free" },
                 ]}
                 value={publish}
-                onChange={setPublish}
+                onChange={(mode) => {
+                  setAutoPublish(false);
+                  setPublish(mode);
+                }}
               />
 
               {publish === "print" ? (
