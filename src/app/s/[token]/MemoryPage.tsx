@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useDialogFocus } from "@/customer/a11y/focus";
 import { api } from "@/customer/account/api";
 import { messageForError } from "@/customer/feedback-messages/messages";
@@ -9,7 +9,7 @@ import { MarkLegend, PaperButton, Rule, SourceMark, Stamp, Stamped, Tool, Tools 
 import { FlipIcon } from "@/customer/desk/icons";
 import { StubView } from "@/customer/studio/stub/StubView";
 import { play, haptic } from "@/customer/studio/feedback";
-import { decodeStub, getStub, upsertStub } from "@/customer/studio/store";
+import { decodeStub, getStub, readStoredStub, upsertStub } from "@/customer/studio/store";
 import { formatMoney, type Stub } from "@/customer/studio/types";
 import { FINISHES, materialPrice } from "@/customer/pages/commerce";
 import { PageShell, FriendlyError, OnDesk, PaperLink, StampLink, TearAnchor, ui } from "@/customer/pages/ui";
@@ -20,6 +20,7 @@ import { DownloadStub } from "@/customer/studio/download/DownloadStub";
 import { renderStoryPng, downloadBlob, photoToDataUrl } from "@/customer/pages/storyImage";
 import { useMounted } from "@/customer/pages/useMounted";
 import { EventContent, Facts } from "./EventContent";
+import { createPhotoActions } from "./memory-photos";
 import s from "./memory.module.css";
 
 /** What printing costs: the stock plus the finish add-on, the same sum checkout shows. */
@@ -69,7 +70,6 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
   const [ownedState, setOwnedState] = useState<{ id: string; stub?: Stub } | null>(null);
   if (decoded && ownedState?.id !== decoded.id) setOwnedState({ id: decoded.id, stub: getStub(decoded.id) });
   const owned = ownedState?.stub;
-  const setOwned = (next: Stub) => setOwnedState({ id: next.id, stub: next });
   const [flipped, setFlipped] = useState(false);
   const [torn, setTorn] = useState(false);
   const giftRef = useRef<HTMLDivElement>(null);
@@ -83,6 +83,26 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
   const [busy, setBusy] = useState(false);
   const [confirmStop, setConfirmStop] = useState(false);
   const [stopped, setStopped] = useState(false);
+
+  const photoScope = useRef<ReturnType<typeof createPhotoActions<File>> | null>(null);
+  const photoId = decoded && owned?.id === decoded.id && remote?.token === token && remote.stub ? owned.id : undefined;
+  useLayoutEffect(() => {
+    if (!photoId) return;
+    let active = true;
+    photoScope.current = createPhotoActions<File>({
+      id: photoId,
+      isActive: () => active,
+      read: () => { const result = readStoredStub(photoId); return result.status === "present" ? result.stub : undefined; },
+      write: upsertStub,
+      display: (next) => setOwnedState({ id: next.id, stub: next }),
+      say: (text, ok = false) => { setStatus({ text, ok }); setStampKey((k) => k + 1); },
+      addedEvent: (result, photo_count) => flow("photo_add", { via: "memory_page", result, photo_count }),
+      removedEvent: (storage, photo_count) => flow("memory_photo_remove", { storage, photo_count }),
+      added: () => play("drop"),
+      decode: photoToDataUrl,
+    });
+    return () => { active = false; photoScope.current = null; };
+  }, [token, photoId]);
 
   // The landing, once the link is read (server snapshot, encoded stub, or nothing): once per link, never its contents.
   const landed = useRef<string | null>(null);
@@ -167,26 +187,6 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
     const slug = e.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "stub";
     downloadBlob(blob, `ticketstub-${slug}-story.png`);
     say("Story saved", true);
-  }
-
-  async function addPhotos(files: FileList | null) {
-    if (!files || !owned) return;
-    say("Adding photos…");
-    const urls = (await Promise.all(Array.from(files).slice(0, 6).map((f) => photoToDataUrl(f)))).filter((u): u is string => !!u);
-    const next = { ...owned, photos: [...owned.photos, ...urls].slice(-12) };
-    upsertStub(next);
-    flow("photo_add", { via: "memory_page", result: urls.length ? "success" : "error", photo_count: next.photos.length });
-    setOwned(next);
-    play("drop");
-    if (urls.length) say(`${urls.length} ${urls.length === 1 ? "photo" : "photos"} added`, true);
-    else say("We couldn't read those photos. Try a JPG or PNG.");
-  }
-
-  function removePhoto(i: number) {
-    if (!owned) return;
-    const next = { ...owned, photos: owned.photos.filter((_, j) => j !== i) };
-    flow("memory_photo_remove", { photo_count: next.photos.length, storage: upsertStub(next) ? "ok" : "failed" });
-    setOwned(next);
   }
 
   function tearOpen() {
@@ -337,7 +337,7 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
                           <img src={p} alt={`Photo ${i + 1} from ${e.title}`} />
                         </div>
                         {isOwner ? (
-                          <button type="button" className={d.tearLink} onClick={() => removePhoto(i)} aria-label={`Remove photo ${i + 1}`}>
+                          <button type="button" className={d.tearLink} onClick={() => photoScope.current?.remove(i, p)} aria-label={`Remove photo ${i + 1}`}>
                             Remove
                           </button>
                         ) : null}
@@ -352,7 +352,7 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
                     </p>
                     <label className={`${d.paper} ${s.filePick}`}>
                       {noPhotos ? "Add photos" : "Add more photos"}
-                      <input type="file" accept="image/*" multiple onChange={(ev) => addPhotos(ev.currentTarget.files)} />
+                      <input type="file" accept="image/*" multiple onChange={(ev) => { const files = Array.from(ev.currentTarget.files ?? []); ev.currentTarget.value = ""; void photoScope.current?.add(files); }} />
                     </label>
                     {noPhotos ? <p className={ui.status}>Photos stay on this device. They aren&apos;t in the share link.</p> : null}
                   </div>

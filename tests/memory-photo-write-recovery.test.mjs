@@ -1,0 +1,74 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createPhotoActions } from '../src/app/s/[token]/memory-photos.ts';
+
+function fixture() {
+  let wall = { id: 'a', photos: ['old'], title: 'original' }, displayed = structuredClone(wall), active = true, reject = false;
+  const messages = [], events = [], writes = [];
+  const actions = createPhotoActions({
+    id: 'a', isActive: () => active,
+    read: () => wall && structuredClone(wall),
+    write: next => { writes.push(next); if (reject) return false; wall = structuredClone(next); return true; },
+    display: next => { displayed = next; },
+    say: (text, ok) => messages.push({ text, ok: !!ok }),
+    addedEvent: (result, count) => events.push({ result, count }),
+    removedEvent: (storage, count) => events.push({ storage, count }),
+    added: () => {},
+    decode: file => file(),
+  });
+  return { actions, messages, events, writes, get wall() { return wall; }, set wall(v) { wall = v; }, get displayed() { return displayed; }, set active(v) { active = v; }, set reject(v) { reject = v; } };
+}
+const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
+
+test('refused additions and removals preserve saved display and allow retry', async () => {
+  const f = fixture(); f.reject = true;
+  await f.actions.add([async () => 'new']);
+  assert.deepEqual(f.displayed.photos, ['old']); assert.deepEqual(f.wall.photos, ['old']);
+  assert.match(f.messages.at(-1).text, /try again/i); assert.equal(f.messages.some(m => m.ok), false);
+  f.actions.remove(0); assert.deepEqual(f.displayed.photos, ['old']); assert.deepEqual(f.wall.photos, ['old']);
+  assert.match(f.messages.at(-1).text, /try again/i); assert.equal(f.messages.some(m => m.ok), false);
+  f.reject = false; await f.actions.add([async () => 'new']);
+  assert.deepEqual(f.wall.photos, ['old', 'new']); assert.equal(f.messages.at(-1).ok, true);
+  f.actions.remove(0); assert.deepEqual(f.wall.photos, ['new']); assert.equal(f.messages.at(-1).ok, true);
+});
+
+test('mixed reads save readable files, report unreadable files, and respect limits', async () => {
+  const f = fixture(); f.wall.photos = Array.from({length: 11}, (_, i) => `p${i}`);
+  let calls = 0;
+  await f.actions.add([() => { calls++; return 'a'; }, () => { calls++; return null; }, () => { calls++; throw Error('unreadable'); }, ...Array.from({length: 5}, (_, i) => () => { calls++; return `n${i}`; })]);
+  assert.equal(calls, 6); assert.equal(f.wall.photos.length, 12);
+  assert.match(f.messages.at(-1).text, /couldn.t read/i); assert.equal(f.messages.at(-1).ok, true);
+  const writes = f.writes.length; await f.actions.add([async () => null]);
+  assert.equal(f.writes.length, writes); assert.equal(f.messages.at(-1).ok, false);
+});
+
+test('navigation and removal cancel pending reads, while newer wall edits survive', async () => {
+  const f = fixture(); let d = deferred(); let pending = f.actions.add([() => d.promise]);
+  f.active = false; d.resolve('late'); await pending;
+  assert.equal(f.writes.length, 0); assert.deepEqual(f.displayed.photos, ['old']);
+  f.active = true; d = deferred(); pending = f.actions.add([() => d.promise]);
+  f.actions.remove(0); d.resolve('late'); await pending;
+  assert.deepEqual(f.wall.photos, []); assert.equal(f.writes.length, 1);
+  d = deferred(); pending = f.actions.add([() => d.promise]);
+  f.wall = { ...f.wall, title: 'newer', photos: ['peer'] }; d.resolve('new'); await pending;
+  assert.equal(f.wall.title, 'newer'); assert.deepEqual(f.wall.photos, ['peer', 'new']);
+});
+
+test('missing or unreadable wall is never recreated by a delayed read', async () => {
+  const f = fixture(), d = deferred(); const pending = f.actions.add([() => d.promise]);
+  f.wall = undefined; d.resolve('new'); await pending;
+  assert.equal(f.writes.length, 0); assert.equal(f.messages.at(-1).ok, false);
+});
+
+test('the file picker clears its value before starting the read so the same file can be chosen again', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const page = await readFile(new URL('../src/app/s/[token]/MemoryPage.tsx', import.meta.url), 'utf8');
+  assert.match(page, /const files = Array\.from\(ev\.currentTarget\.files \?\? \[\]\); ev\.currentTarget\.value = ""; void photoScope\.current\?\.add\(files\)/);
+});
+
+test('out-of-order additions use the most recent saved wall', async () => {
+  const f = fixture(), first = deferred(), second = deferred();
+  const a = f.actions.add([() => first.promise]), b = f.actions.add([() => second.promise]);
+  second.resolve('second'); await b; first.resolve('first'); await a;
+  assert.deepEqual(f.wall.photos, ['old', 'second', 'first']);
+});
