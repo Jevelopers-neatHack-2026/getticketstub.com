@@ -407,6 +407,7 @@ ${text.slice(0, 6000)}`;
     if (!Array.isArray(items) || items.some((i) => !i || typeof i !== "object" || typeof i.label !== "string" || typeof i.value !== "string" || (i.evidence !== undefined && typeof i.evidence !== "string"))) throw new ProviderError("invalid_provider_response");
     return uniqueFacts(items
       .filter((i) => i.label && i.value)
+      .filter(({ confidence }) => typeof confidence !== "number" || (confidence >= 0 && confidence <= 1))
       .slice(0, 4)
       .map((i) => {
         // Quote presence alone cannot support the value or the role printed on the stub.
