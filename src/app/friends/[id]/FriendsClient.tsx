@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Field, PaperButton, PunchTabs, Rule, SandboxStrip, Stamp, Tag, Tags } from "@/customer/desk/Desk";
 import { StubView } from "@/customer/studio/stub/StubView";
 import { play, haptic } from "@/customer/studio/feedback";
-import { encodeStub, getStub, upsertStub } from "@/customer/studio/store";
+import { encodeStub, readStoredStub, readWallSyncSnapshot, upsertStub } from "@/customer/studio/store";
 import { formatMoney, type Stub } from "@/customer/studio/types";
 import { PageShell, CopyField, EmptyArt, EmptyState, OnDesk, StampLink, ui } from "@/customer/pages/ui";
 import { SANDBOX_LABEL, cartItemFromStub, quote, defaultSize, loadCart } from "@/customer/pages/commerce";
@@ -25,14 +25,24 @@ export default function FriendsClient({ id }: { id: string }) {
   const [name, setName] = useState("");
   const [mode, setMode] = useState<Mode>("claim");
   const [error, setError] = useState("");
+  const [unavailable, setUnavailable] = useState(false);
 
   if (mounted && stub === undefined) {
-    const st = getStub(id) ?? null;
+    const read = readStoredStub(id);
+    const st = read.status === "present" ? read.stub : null;
     setStub(st);
+    if (read.status === "unknown") setUnavailable(true);
     if (st && st.personal.friends.length > 0 && st.personal.friends.every((f) => f.claimed)) setMode("make");
   }
 
   if (!mounted || stub === undefined) return <PageShell back={{ href: `/studio/${id}`, label: "Back to your stub" }}>{null}</PageShell>;
+  if (unavailable) return (
+    <PageShell back={{ href: "/account", label: "Account" }}>
+      <p role="alert">The saved set cannot be confirmed. Your change may have been saved. Check browser storage, then reload this page to review the set before sharing or adding it to the cart. If the wall needs recovery, visit your account.</p>
+      {name ? <Field id="friend-name" label="Name you entered" value={name} readOnly /> : null}
+      <StampLink href="/account">Review wall recovery</StampLink>
+    </PageShell>
+  );
   if (stub === null) {
     return (
       <PageShell back={{ href: "/wall", label: "Wall" }}>
@@ -49,10 +59,16 @@ export default function FriendsClient({ id }: { id: string }) {
     if (!stub) return false;
     const renumbered = nextFriends.map((f, i) => ({ ...f, seat: `Seat ${i + 2}`, claimed: m === "make" }));
     const next: Stub = { ...stub, setId: stub.setId ?? stub.id, personal: { ...stub.personal, friends: renumbered } };
+    const before = readWallSyncSnapshot();
     const stored = upsertStub(next);
     // counts only: never the names
     flow("friends_update", { action, friend_count: renumbered.length, mode: m, storage: stored ? "ok" : "failed" });
     if (!stored) {
+      const after = readWallSyncSnapshot();
+      if (before.status !== "known" || after.status !== "known" || JSON.stringify(before.raw) !== JSON.stringify(after.raw)) {
+        setUnavailable(true);
+        return false;
+      }
       setError("Could not save this change on this device. Please check your browser storage and try again.");
       return false;
     }

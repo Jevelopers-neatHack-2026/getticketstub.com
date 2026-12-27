@@ -3,13 +3,17 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
+import "./analytics-hooks.mjs";
+
+const realStore = await import("../src/customer/studio/store.ts");
+const { newStub, PALE_HOURS } = await import("../src/customer/studio/fixtures.ts");
 
 const source = readFileSync(new URL("../src/app/friends/[id]/FriendsClient.tsx", import.meta.url), "utf8");
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
 const jsx = (type, props) => ({ type, props });
 const nodes = (node) => Array.isArray(node) ? node.flatMap(nodes) : !node || typeof node !== "object" ? [] : [node, ...nodes(node.props?.children)];
 
-function setup() {
+function setup(store) {
   const cells = []; let index = 0; let dirty = false;
   let stored = { id: "stub", event: { title: "Show" }, personal: { friends: [] }, material: "print", finish: "matte" };
   let allow = true; let cartAllowed = true; let cart = []; const flights = []; const feedback = []; const events = [];
@@ -21,7 +25,7 @@ function setup() {
     "@/customer/studio/stub/StubView": primitives,
     "@/customer/pages/ui": primitives,
     "@/customer/studio/feedback": { play: (...a) => feedback.push(a), haptic: (...a) => feedback.push(a) },
-    "@/customer/studio/store": { getStub: () => stored, upsertStub: (s) => { if (allow) stored = structuredClone(s); return allow; }, encodeStub: (s) => JSON.stringify(s) },
+    "@/customer/studio/store": store ?? { readStoredStub: () => ({ status: "present", stub: stored }), readWallSyncSnapshot: () => ({ status: "known", raw: { wall: JSON.stringify(stored), deleted: null, meta: null } }), upsertStub: (s) => { if (allow) stored = structuredClone(s); return allow; }, encodeStub: (s) => JSON.stringify(s) },
     "@/customer/studio/types": { formatMoney: (n) => `$${n}` },
     "@/customer/pages/commerce": { SANDBOX_LABEL: "Sandbox", defaultSize: () => "classic", quote: () => ({ itemMinor: 10, finishMinor: 2 }), cartItemFromStub: (s) => ({ stubId: s.id, seats: s.personal.friends }), loadCart: () => cart },
     "@/customer/cart/cartStore": { addToCartAndFly: (item, stub, el) => { if (cartAllowed) cart = [item]; if (el) flights.push(stub); return cartAllowed; }, flyToCart: (...a) => flights.push(a) },
@@ -62,6 +66,51 @@ test("refused edits preserve saved seats, mode, link and price; retries commit a
   h.setAllow(true); h.mode("claim"); assert.ok(h.saved().personal.friends.every((f) => !f.claimed)); assert.ok(h.one("CopyField"));
   assert.ok(h.events.every((e) => e.event === "friends_update" && Object.keys(e).sort().join(",") === "action,event,friend_count,mode,storage"));
   assert.ok(!JSON.stringify(h.events).includes("Alice")); assert.ok(h.events.some((e) => e.storage === "failed"));
+});
+
+test("real store partial edit is reported as uncertain and the page hides stale actions", () => {
+  const bytes = new Map();
+  let failMeta = false; let failRollback = false; let wallWrites = 0;
+  globalThis.window = new EventTarget();
+  globalThis.localStorage = {
+    getItem: (key) => bytes.get(key) ?? null,
+    setItem(key, value) {
+      if (key === realStore.WALL_META_KEY && failMeta || key === realStore.WALL_STORAGE_KEY && failRollback && wallWrites > 0) throw new Error("storage refused");
+      bytes.set(key, String(value));
+      if (key === realStore.WALL_STORAGE_KEY) wallWrites++;
+    },
+    removeItem(key) {
+      if (key === realStore.WALL_STORAGE_KEY && failRollback && wallWrites > 0) throw new Error("storage refused");
+      bytes.delete(key);
+    },
+  };
+  const initial = newStub(structuredClone(PALE_HOURS), "stub");
+  initial.personal.friends = [{ name: "Alice", seat: "Seat 2", claimed: false }];
+  assert.equal(realStore.upsertStub(initial), true);
+  wallWrites = 0;
+  const h = setup(realStore);
+  h.type("Bob");
+  failMeta = failRollback = true;
+  h.add();
+  assert.equal(JSON.parse(bytes.get(realStore.WALL_STORAGE_KEY))[0].personal.friends.length, 2);
+  assert.equal(realStore.readStoredStub("stub").stub.personal.friends.length, 2);
+  assert.equal(h.one("Field").props.value, "Bob");
+  assert.match(h.render().find((n) => n.props?.role === "alert").props.children, /cannot be confirmed/i);
+  assert.equal(h.one("CopyField"), undefined);
+  assert.equal(h.one("Stamp"), undefined);
+  assert.equal(h.one("form"), undefined);
+  failMeta = failRollback = false;
+  const reload = setup(realStore);
+  assert.equal(reload.render().filter((n) => n.type === "Tag").length, 3);
+  assert.ok(reload.one("CopyField"));
+  reload.type("Cara"); reload.add();
+  assert.deepEqual(realStore.readStoredStub("stub").stub.personal.friends.map((f) => f.name), ["Alice", "Bob", "Cara"]);
+});
+
+test("unreadable storage is not reported as a missing stub", () => {
+  const h = setup({ readStoredStub: () => ({ status: "unknown" }) });
+  assert.match(h.render().find((n) => n.props?.role === "alert").props.children, /cannot be confirmed/i);
+  assert.equal(h.one("EmptyState"), undefined);
 });
 
 test("refused cart write announces failure without flight; retry stores current set and flies", () => {
