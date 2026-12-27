@@ -120,6 +120,8 @@ export function receiptMail(order: Order, wallUrl: string, imageUrl: string): Ma
     label: `${l.title} · ${cap(l.material)} · ${cap(l.finish)} · ${SIZE[l.size] ?? l.size}`,
     price: formatMoney(l.totalMinor, currency),
   }));
+  // Bulk lines contain production only; ordinary order lines may already include shipping.
+  const shipping = order.bulk?.shippingMinor ?? 0;
   // A confirmed payment prints what the provider actually charged, tax included.
   const charged = order.payment?.status === "paid" ? order.payment.chargedMinor : undefined;
   const tax = charged !== undefined && charged > order.totalMinor ? charged - order.totalMinor : 0;
@@ -132,14 +134,16 @@ export function receiptMail(order: Order, wallUrl: string, imageUrl: string): Ma
     .map((l) => `<tr><td style="padding:6px 0;font-family:${SANS};font-size:14px;line-height:20px;color:${INK};border-bottom:1px solid ${COPPER}">${esc(l.label)}</td><td align="right" style="padding:6px 0 6px 12px;font-family:${SANS};font-size:14px;color:${INK};white-space:nowrap;border-bottom:1px solid ${COPPER}">${esc(l.price)}</td></tr>`)
     .join("");
   const taxRow = tax ? `<tr><td style="padding:6px 0;font-family:${SANS};font-size:14px;line-height:20px;color:${INK};border-bottom:1px solid ${COPPER}">Tax</td><td align="right" style="padding:6px 0 6px 12px;font-family:${SANS};font-size:14px;color:${INK};white-space:nowrap;border-bottom:1px solid ${COPPER}">${esc(formatMoney(tax, currency))}</td></tr>` : "";
+  const shippingRow = shipping ? `<tr><td style="padding:6px 0;font-family:${SANS};font-size:14px;line-height:20px;color:${INK};border-bottom:1px solid ${COPPER}">Shipping</td><td align="right" style="padding:6px 0 6px 12px;font-family:${SANS};font-size:14px;color:${INK};white-space:nowrap;border-bottom:1px solid ${COPPER}">${esc(formatMoney(shipping, currency))}</td></tr>` : "";
   const middle =
-    `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:4px 0 6px 0">${rows}${taxRow}` +
+    `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:4px 0 6px 0">${rows}${shippingRow}${taxRow}` +
     `<tr><td style="padding:10px 0 0 0;font-family:${SANS};font-size:15px;font-weight:700;color:${INK}">Total</td><td align="right" style="padding:10px 0 0 12px;font-family:${SANS};font-size:15px;font-weight:700;color:${INK}">${esc(total)}</td></tr></table>`;
   return {
     subject: "Your TicketStub receipt",
     text:
       `${copy[0]}\n\n` +
       lines.map((l) => `${l.label}: ${l.price}`).join("\n") +
+      (shipping ? `\nShipping: ${formatMoney(shipping, currency)}` : "") +
       (tax ? `\nTax: ${formatMoney(tax, currency)}` : "") +
       `\n\nTotal: ${total}\n${sandbox}\nOrder ${order.id}\n\nOpen your wall: ${wallUrl}\n\nTicketStub\n${legalText(wallUrl)}`,
     html: paper({ preheader: `${copy[0]} ${total}.`, lines: copy, imageUrl, imageAlt: "Your stub", button: { label: "Open your wall", url: wallUrl }, middle, small: `Order ${order.id}` }),
