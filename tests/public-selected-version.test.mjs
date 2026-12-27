@@ -1,0 +1,78 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { test } from "node:test";
+import "./analytics-hooks.mjs";
+
+registerHooks({
+  resolve(spec, ctx, next) {
+    if (spec === "server-only") return { url: "data:text/javascript,export{}", shortCircuit: true };
+    return next(spec, ctx);
+  },
+});
+
+const { publicStub } = await import("../src/server/project.ts");
+const { currentVersion } = await import("../src/customer/studio/types.ts");
+
+function makeStub(selected = 0) {
+  const versions = Array.from({ length: 75 }, (_, i) => ({
+    id: `version-${i}`, edition: "classic", createdAt: "2026-01-01",
+    art: { kind: "image", src: `https://example.com/${i}.png`, seed: i, provenance: "simulated", privatePrompt: "secret art context" },
+    privateContext: "secret version context",
+  }));
+  return {
+    id: "stub", createdAt: "2026-01-01", event: { type: "generic", title: "Event", facts: [] },
+    versions, currentVersionId: versions[selected].id,
+    personal: { titleFont: 0, titleColor: "#000000", friends: ["secret guest"], note: "secret note" },
+    material: "paper", finish: "matte", torn: false, wallAngle: 0, photos: ["secret photo"],
+  };
+}
+
+for (const selected of [0, 49, 50, 74]) {
+  test(`retains selection ${selected} in a capped public history`, () => {
+    const stub = makeStub(selected);
+    const before = structuredClone(stub);
+    const projected = publicStub(stub);
+    const expected = selected < 50 ? stub.versions.slice(0, 50) : [...stub.versions.slice(0, 49), stub.versions[selected]];
+    assert.deepEqual(projected.versions.map((v) => v.id), expected.map((v) => v.id));
+    assert.equal(currentVersion(projected).art.src, stub.versions[selected].art.src);
+    assert.equal(projected.currentVersionId, currentVersion(projected).id);
+    assert.deepEqual(publicStub(projected), projected);
+    assert.deepEqual(stub, before);
+    assert.doesNotMatch(JSON.stringify(projected), /secret/);
+  });
+}
+
+test("filters malformed versions before the cap and selection", () => {
+  const stub = makeStub(74);
+  stub.versions.splice(2, 0, null, {}, { id: "bad", art: null }, "bad");
+  const projected = publicStub(stub);
+  assert.equal(projected.versions.length, 50);
+  assert.deepEqual(projected.versions.map((v) => v.id), [...Array.from({ length: 49 }, (_, i) => `version-${i}`), "version-74"]);
+  assert.equal(currentVersion(projected).art.seed, 74);
+});
+
+test("uses the projected selected ID even when truncation collides", () => {
+  const stub = makeStub(74);
+  const prefix = "x".repeat(128);
+  stub.versions[0].id = `${prefix}-other`;
+  stub.versions[74].id = `${prefix}-selected`;
+  stub.currentVersionId = stub.versions[74].id;
+  const projected = publicStub(stub);
+  assert.equal(projected.currentVersionId, prefix);
+  assert.equal(currentVersion(projected).art.seed, 74);
+  assert.equal(projected.versions.length, 50);
+  assert.deepEqual(publicStub(projected), projected);
+});
+
+test("keeps legacy empty history and missing selection fallback", () => {
+  const empty = makeStub();
+  empty.versions = [];
+  empty.currentVersionId = "legacy";
+  assert.deepEqual(publicStub(empty).versions, []);
+  assert.equal(publicStub(empty).currentVersionId, "legacy");
+  const missing = makeStub();
+  missing.currentVersionId = "missing";
+  const projected = publicStub(missing);
+  assert.equal(projected.currentVersionId, "missing");
+  assert.equal(currentVersion(projected).art.seed, 0);
+});
