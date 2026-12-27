@@ -1,0 +1,82 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import "./analytics-hooks.mjs";
+
+const { applyCorrection, undoCorrection, openQuestions, requiredBlockers, questionKey } = await import("../src/customer/studio/facts/corrections.ts");
+const { uniqueFacts, factKey } = await import("../src/customer/studio/facts/identity.ts");
+const { newStub, PALE_HOURS } = await import("../src/customer/studio/fixtures.ts");
+const makeStub = () => newStub(structuredClone(PALE_HOURS), "date-recovery");
+const dates = (s) => openQuestions(s).filter(q => q.factId === "date");
+const blockers = (s) => requiredBlockers(s).filter(q => q.factId === "date");
+
+test("free-text corrections remain reviewable and require a calendar date through repeated corrections and undo", () => {
+  const initial = makeStub();
+  const row = initial.event.facts.find(f => f.id === "date");
+  const key = factKey(row);
+  const first = applyCorrection(initial, { factId: key, value: "Late spring", id: "first" });
+  assert.equal(first.event.dateISO, undefined);
+  assert.equal(first.event.facts.find(f => factKey(f) === key).value, "Late spring");
+  assert.deepEqual(dates(first).map(questionKey), [key]);
+  assert.deepEqual(blockers(first).map(questionKey), [key]);
+  assert.equal(dates(first)[0].required, true);
+  assert.equal(dates(first)[0].input, "date");
+  assert.ok(dates(first)[0].alternatives.includes("Late spring"));
+  const second = applyCorrection(first, { factId: key, value: "Early summer", id: "second" });
+  assert.deepEqual(blockers(second).map(questionKey), [key]);
+  assert.deepEqual(second.corrections.map(c => c.corrected.value), ["Late spring", "Early summer"]);
+  const before = structuredClone(second);
+  assert.equal(applyCorrection(second, { factId: key, value: "2026-02-30" }), second);
+  assert.deepEqual(second, before);
+  const valid = applyCorrection(second, { factId: key, value: "2024-02-29", id: "third" });
+  assert.equal(valid.event.dateISO, "2024-02-29");
+  assert.deepEqual(blockers(valid), []);
+  assert.deepEqual(dates(valid), []);
+  const back = undoCorrection(valid, key);
+  assert.equal(back.event.facts.find(f => factKey(f) === key).value, "Early summer");
+  assert.deepEqual(blockers(back).map(questionKey), [key]);
+  assert.deepEqual(back.corrections.slice(0, 3), valid.corrections);
+  const backAgain = undoCorrection(back, key);
+  assert.equal(backAgain.event.facts.find(f => factKey(f) === key).value, "Late spring");
+  assert.deepEqual(blockers(backAgain).map(questionKey), [key]);
+  const restored = undoCorrection(backAgain, key);
+  assert.equal(restored.event.dateISO, initial.event.dateISO);
+  assert.deepEqual(blockers(restored), []);
+});
+
+test("legacy missing and malformed projections ask once per existing row or once for a missing row", () => {
+  for (const projection of [undefined, "", "2026-02-30", "2026-1-01", "Late spring"]) {
+    for (const withRow of [false, true]) {
+      const s = makeStub();
+      s.event.dateISO = projection;
+      s.event.facts = withRow ? uniqueFacts([{ id: "date", value: "2026-03-14", label: "14 Mar", source: "page", confidence: 1, provenance: "live" }]) : [];
+      const expected = withRow ? factKey(s.event.facts[0]) : "date";
+      assert.deepEqual(dates(s).map(questionKey), [expected], `${projection} row=${withRow}`);
+      assert.deepEqual(blockers(s).map(questionKey), [expected]);
+      const repaired = applyCorrection(s, { factId: expected, value: "2026-05-20" });
+      assert.deepEqual(blockers(repaired), []);
+    }
+  }
+});
+
+test("duplicate source rows retain distinct question identities without duplicate prompts", () => {
+  const s = makeStub();
+  s.event.dateISO = undefined;
+  s.event.facts = uniqueFacts([
+    { id: "date", value: "pending", label: "Date", source: "one", confidence: 0.2, provenance: "pending" },
+    { id: "date", value: "Late spring", label: "Date", source: "two", confidence: 1, provenance: "live" },
+  ]);
+  const keys = s.event.facts.map(factKey);
+  assert.equal(new Set(keys).size, 2);
+  assert.deepEqual(dates(s).map(questionKey), keys);
+  assert.deepEqual(blockers(s).map(questionKey), keys);
+  const corrected = applyCorrection(s, { factId: keys[1], value: "Late May" });
+  assert.deepEqual(dates(corrected).map(questionKey), keys);
+  assert.deepEqual(blockers(corrected).map(questionKey), keys);
+});
+
+test("a valid PALE_HOURS projection keeps its optional alternatives question nonblocking", () => {
+  const s = makeStub();
+  assert.equal(dates(s).length, 1);
+  assert.ok(dates(s)[0].alternatives.length > 1);
+  assert.deepEqual(blockers(s), []);
+});
