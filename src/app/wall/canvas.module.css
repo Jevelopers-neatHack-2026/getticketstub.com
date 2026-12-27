@@ -75,6 +75,15 @@
   font: var(--type-ui);
   pointer-events: none;
 }
+.notice[popover] {
+  position: fixed;
+  top: auto;
+  right: auto;
+  margin: 0;
+  border: 0;
+  max-width: min(30rem, var(--viewport-width));
+  overflow-wrap: anywhere;
+}
 .area[data-lost="true"] ~ .notice {
   /* Clear the 44px back button, its 5px focus ring, and a 5px gap. */
   bottom: calc(max(26px, env(safe-area-inset-bottom)) + 54px);

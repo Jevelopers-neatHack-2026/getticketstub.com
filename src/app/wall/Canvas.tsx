@@ -98,6 +98,13 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
       if (shift) window.scrollBy({ top: shift, behavior: "instant" });
     };
 
+    const returnToStage = () => {
+      if (message.popover !== "manual") return;
+      message.hidePopover();
+      message.popover = null;
+      message.style.translate = "";
+    };
+
     const placeNotice = () => {
       const board = area.getBoundingClientRect();
       const controls = toolbar.getBoundingClientRect();
@@ -109,20 +116,39 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
       const vh = viewport?.height ?? window.innerHeight;
 
       // Dropping the margin as the board leaves view would scroll it back in.
-      if (board.top >= vy + vh || board.bottom <= vy) return;
+      if (board.top >= vy + vh || board.bottom <= vy || board.left >= vx + vw || board.right <= vx) {
+        returnToStage();
+        return;
+      }
 
-      // Offsets ignore our previous translation and retain the CSS safe-area and back button clearance.
-      const baseX = board.left + message.offsetLeft;
-      const left = Math.max(baseX, vx);
-      const edge = Math.min(board.right - message.offsetLeft, vx + vw);
+      // A thin strip cannot fit the padding and a line of text. Use the top
+      // layer to escape the page clip and sidebar without moving focus.
+      const inset = message.offsetLeft;
+      let left = Math.max(board.left + inset, vx);
+      let edge = Math.min(board.right - inset, vx + vw);
+      const narrow = edge - left < Math.min(160, vw);
+      const floating = narrow && typeof message.showPopover === "function";
+      if (narrow) {
+        left = vx;
+        edge = vx + vw;
+      }
+      if (!floating) returnToStage();
+      else if (message.popover !== "manual") {
+        message.popover = "manual";
+        message.showPopover();
+      }
+
       // Set the available width before reading the bottom offset and wrapped height.
       message.style.setProperty("--viewport-width", `${Math.max(0, Math.floor(edge - left))}px`);
-      const baseY = board.top + message.offsetTop;
+      // Fixed popovers measure their bottom inset from the layout viewport.
+      const baseX = floating ? inset : board.left + inset;
+      const baseY = floating ? message.offsetTop : board.top + message.offsetTop;
+      const boardLimit = floating ? board.bottom - (window.innerHeight - baseY) : baseY;
       const width = message.offsetWidth;
       const height = message.offsetHeight;
       const right = edge - width;
       const top = Math.max(board.top + 18, vy);
-      const bottom = Math.min(baseY, vy + vh - height);
+      const bottom = Math.min(boardLimit, vy + vh - height);
 
       const firstRow = (x: number) => x + width <= controls.left - 10 ? top : Math.max(top, controls.bottom + 10);
 
@@ -145,7 +171,7 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
 
       const start = firstRow(left);
       const preferTop = stub && stub.top - start > bottom + height - stub.bottom;
-      let y = Math.min(baseY, preferTop ? start : Math.max(start, bottom));
+      let y = Math.min(boardLimit, preferTop ? start : Math.max(start, bottom));
 
       // With only a sliver of the board visible, use viewport space just outside
       // the frame. The notice remains a stage child in both fullscreen modes.
@@ -179,6 +205,7 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
       viewport?.removeEventListener("resize", placeNotice);
       moves.disconnect();
       sizes.disconnect();
+      returnToStage();
       reserveSpace(0, 0);
     };
   }, [cam, notice, fs]);

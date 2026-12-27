@@ -299,10 +299,14 @@ function clippedWall(x, y, width, viewportWidth) {
   let cap = 480;
   const message = {
     style: { setProperty(name, value) { if (name === '--viewport-width') cap = parseFloat(value); } },
+    popover: null,
+    open: false,
+    showPopover() { assert.equal(this.popover, 'manual'); this.open = true; },
+    hidePopover() { this.open = false; },
     offsetLeft: 18,
-    get offsetWidth() { return Math.min(480, cap); },
+    get offsetWidth() { return Math.max(28, Math.min(480, cap)); },
     get offsetHeight() { return this.offsetWidth < 250 ? 100 : 60; },
-    get offsetTop() { return 440 - 18 - this.offsetHeight; },
+    get offsetTop() { return (this.open ? h.window.innerHeight : 440) - 18 - this.offsetHeight; },
   };
   const h = canvasHarness(false, { area, message });
   h.window.scrollBy = options => { scroll += options.top; };
@@ -313,11 +317,12 @@ function clippedWall(x, y, width, viewportWidth) {
   h.render(wall.message());
   function bounds() {
     const [dx, dy] = message.style.translate.split(' ').map(parseFloat);
-    const left = x + message.offsetLeft + dx, top = boardTop() + message.offsetTop + dy;
+    const left = (message.open ? 0 : x) + message.offsetLeft + dx;
+    const top = (message.open ? 0 : boardTop()) + message.offsetTop + dy;
     return { left, top, right: left + message.offsetWidth, bottom: top + message.offsetHeight };
   }
   return {
-    bounds, viewport, stub, boardTop,
+    bounds, viewport, stub, boardTop, message,
     controlsBottom: () => y - scroll - 20,
     hintTop: () => boardTop() + 440 + (parseFloat(h.stage.style.marginBottom) || 0) + 12,
     retry: () => h.render(null),
@@ -376,4 +381,23 @@ test('the notice clears the frame when only the bottom 60px of the wall remains 
   assert.ok(notice.bottom <= hintTop(), 'notice clears the drag hint');
   retry();
   assert.equal(hintTop(), 452);
+});
+
+test('a 20px strip of either board edge puts the save error above the sidebar until the pan reverses', () => {
+  const { bounds, viewport, message } = clippedWall(276, 0, 800, 160);
+  for (const offset of [136, 1056]) {
+    viewport.offsetLeft = offset;
+    viewport.dispatchEvent(new Event('scroll'));
+    const rect = bounds();
+    assert.equal(rect.left, offset);
+    assert.equal(rect.right, offset + viewport.width);
+    assert.ok(rect.top >= 0 && rect.bottom <= viewport.height);
+    assert.ok(message.open, 'top layer escapes page clipping and sidebar stacking');
+
+    viewport.offsetLeft = 400;
+    viewport.dispatchEvent(new Event('scroll'));
+    assert.equal(message.open, false);
+    assert.equal(message.popover, null);
+    assert.equal(bounds().left, 400);
+  }
 });
