@@ -1,0 +1,118 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+import ts from "typescript";
+
+const code = ts.transpileModule(readFileSync(new URL("../src/customer/account/useAccount.ts", import.meta.url), "utf8"), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText;
+
+function deferred() {
+  let resolve, reject;
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+
+function setup() {
+  const reads = [], exits = [], events = [], snapshots = [];
+  const api = {
+    me() { const d = deferred(); reads.push(d); return d.promise; },
+    signOut() { const d = deferred(); exits.push(d); return d.promise; },
+  };
+  const exports = {};
+  vm.runInNewContext(code, { exports, require(name) {
+    if (name === "react") return {
+      useCallback: (fn) => fn,
+      useSyncExternalStore(subscribe, snapshot, server) {
+        assert.equal(server().status, "loading");
+        subscribe(() => snapshots.push(snapshot().status));
+        return snapshot();
+      },
+    };
+    if (name === "./api") return { api };
+    if (name === "./saving") return { useSavingOff: () => false };
+    if (name === "@/customer/flows/events") return { flow: (name, data) => events.push([name, data.result]) };
+    throw new Error(`Unexpected import: ${name}`);
+  } });
+  return { store: exports, reads, exits, events, snapshots };
+}
+
+const account = { id: "a", email: "a@example.test" };
+
+test("initial loading and concurrent reads coalesce, including failure", async () => {
+  const { store, reads, snapshots } = setup();
+  assert.equal(store.useAccount().status, "loading");
+  const first = store.refreshAccount();
+  assert.equal(first, store.refreshAccount());
+  assert.equal(reads.length, 1);
+  reads[0].reject(new Error("offline"));
+  await first;
+  assert.equal(store.getAccountState().status, "out");
+  assert.deepEqual(snapshots, ["out"]);
+});
+
+for (const offline of [false, true]) {
+  for (const settleBeforeExit of [false, true]) {
+    test(`obsolete replies cannot restore account ${settleBeforeExit ? "during" : "after"} ${offline ? "offline" : "successful"} sign-out`, async () => {
+      const { store, reads, exits, events, snapshots } = setup();
+      store.useAccount();
+      const old = store.refreshAccount();
+      const exiting = store.signOut();
+      if (settleBeforeExit) { reads[0].resolve(account); await old; assert.equal(store.getAccountState().status, "loading"); }
+      if (offline) exits[0].reject(new Error("offline")); else exits[0].resolve();
+      await exiting;
+      if (!settleBeforeExit) { reads[0].resolve(account); await old; }
+      assert.equal(store.getAccountState().status, "out");
+      assert.deepEqual(snapshots, ["out"]);
+      assert.deepEqual(events, [["sign_out", offline ? "offline" : "done"]]);
+      const fresh = store.refreshAccount();
+      assert.equal(reads.length, 2);
+      reads[1].resolve(account);
+      await fresh;
+      assert.equal(store.getAccountState().account, account);
+    });
+  }
+}
+
+test("stale failure cannot clear a newer refresh or alter its loading state", async () => {
+  const { store, reads, exits } = setup();
+  store.useAccount();
+  const old = store.refreshAccount();
+  const exiting = store.signOut();
+  const during = store.refreshAccount();
+  assert.equal(reads.length, 2);
+  reads[0].reject(new Error("old failure"));
+  await old;
+  assert.equal(store.getAccountState().status, "loading");
+  assert.equal(store.refreshAccount(), during);
+  exits[0].resolve();
+  await exiting;
+  const fresh = store.refreshAccount();
+  assert.equal(reads.length, 3);
+  reads[1].resolve(account);
+  await during;
+  assert.equal(store.getAccountState().status, "out");
+  assert.equal(store.refreshAccount(), fresh);
+  reads[2].resolve(account);
+  await fresh;
+  assert.equal(store.getAccountState().status, "in");
+});
+
+test("a stale failure after sign-out cannot detach the next refresh", async () => {
+  const { store, reads, exits } = setup();
+  store.useAccount();
+  const old = store.refreshAccount();
+  const exiting = store.signOut();
+  exits[0].resolve();
+  await exiting;
+  const fresh = store.refreshAccount();
+  reads[0].reject(new Error("stale"));
+  await old;
+  assert.equal(store.getAccountState().status, "out");
+  assert.equal(store.refreshAccount(), fresh);
+  assert.equal(reads.length, 2);
+  reads[1].resolve(account);
+  await fresh;
+  assert.equal(store.getAccountState().account, account);
+});

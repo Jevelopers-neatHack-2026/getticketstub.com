@@ -20,19 +20,25 @@ function set(next: AccountState) {
 
 /** Ask the server who is signed in. A network failure keeps what we already knew (or settles on signed out). */
 export function refreshAccount(): Promise<void> {
-  inflight ??= api
+  if (inflight) return inflight;
+  const request = api
     .me()
-    .then((account) => set(account ? { status: "in", account } : { status: "out" }))
+    .then((account) => {
+      if (inflight === request) set(account ? { status: "in", account } : { status: "out" });
+    })
     .catch(() => {
-      if (state.status === "loading") set({ status: "out" });
+      if (inflight === request && state.status === "loading") set({ status: "out" });
     })
     .finally(() => {
-      inflight = null;
+      if (inflight === request) inflight = null;
     });
-  return inflight;
+  inflight = request;
+  return request;
 }
 
 export async function signOut(): Promise<void> {
+  // Invalidate reads both before and during sign-out, including when it fails offline.
+  inflight = null;
   try {
     await api.signOut();
     flow("sign_out", { result: "done" });
@@ -40,6 +46,7 @@ export async function signOut(): Promise<void> {
     /* offline: the cookie stays, but this device forgets for now */
     flow("sign_out", { result: "offline" });
   }
+  inflight = null;
   set({ status: "out" });
 }
 
