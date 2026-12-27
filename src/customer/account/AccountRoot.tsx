@@ -6,7 +6,7 @@ import { Stamped, TearLink } from "@/customer/desk/Desk";
 import { haptic } from "@/customer/studio/feedback";
 import { messageFor } from "@/customer/feedback-messages/messages";
 import { SignInSheet } from "./SignInSheet";
-import { closeSignIn, markPayResumed, openSignIn, useSignInRequest } from "./signin";
+import { closeSignIn, markPayResumed, openSignIn, payReturnTo, useSignInRequest } from "./signin";
 import { startSync, syncNow, WALL_SYNC_RESULT, type SyncResult } from "./sync";
 import { getAccountState, refreshAccount, useAccount } from "./useAccount";
 import { isSavingOff, SAVING_OFF_LINE } from "./saving";
@@ -17,7 +17,7 @@ import { WallRecovery } from "./WallRecovery";
 /** The emailed link's return is reported once per page load, even when a remount (Strict Mode) runs the effect again. */
 let returnReported = false;
 
-type Slip = { id: number; kind: "saved"; text: string } | { id: number; kind: "expired" } | { id: number; kind: "offline" } | { id: number; kind: "unconfirmed" } | { id: number; kind: "savingOff" } | { id: number; kind: "local"; text: string };
+type Slip = { id: number; kind: "saved"; text: string } | { id: number; kind: "expired" } | { id: number; kind: "offline" } | { id: number; kind: "unconfirmed"; returnTo?: string } | { id: number; kind: "savingOff" } | { id: number; kind: "local"; text: string };
 
 const localFailure = (r: SyncResult): boolean => !!(r.localReadFailed || r.localPersistenceFailed);
 const localMessage = (r: SyncResult): string => r.remoteAcknowledged
@@ -50,6 +50,7 @@ export function AccountRoot() {
     q.delete("signin");
     const rest = q.toString();
     window.history.replaceState(null, "", `${window.location.pathname}${rest ? `?${rest}` : ""}${window.location.hash}`);
+    const payReturn = q.get("resume") === "pay" ? payReturnTo() : undefined;
     let live = true;
     if (came === "expired") {
       if (!returnReported) flow("sign_in_return", { result: "expired" });
@@ -67,15 +68,15 @@ export function AccountRoot() {
       if (!returnReported) flow("sign_in_return", { result: confirmed ? "signed_in" : "not_signed_in" });
       returnReported = true;
       if (!live) return;
-      if (!confirmed || current.status !== "in") {
-        setSlip({ id: Date.now(), kind: "unconfirmed" });
-        return;
-      }
-      const accountId = current.account.id;
       if (isSavingOff()) {
         setSlip({ id: Date.now(), kind: "savingOff" });
         return;
       }
+      if (!confirmed || current.status !== "in") {
+        setSlip({ id: Date.now(), kind: "unconfirmed", returnTo: payReturn });
+        return;
+      }
+      const accountId = current.account.id;
       const r = await syncNow();
       const latest = getAccountState();
       if (!live || latest.status !== "in" || latest.account.id !== accountId) return;
@@ -163,7 +164,7 @@ export function AccountRoot() {
           ) : slip.kind === "unconfirmed" ? (
             <>
               <p className={s.toastText} data-announce>We couldn&apos;t confirm your sign-in. Please try signing in again.</p>
-              <TearLink type="button" onClick={() => { setSlip(null); openSignIn({ reason: "save" }); }}>Sign in</TearLink>
+              <TearLink type="button" onClick={() => { setSlip(null); openSignIn(slip.returnTo ? { reason: "checkout", returnTo: slip.returnTo } : { reason: "save" }); }}>Sign in</TearLink>
               <TearLink type="button" onClick={() => setSlip(null)}>Dismiss</TearLink>
             </>
           ) : slip.kind === "offline" ? (

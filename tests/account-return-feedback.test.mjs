@@ -9,7 +9,7 @@ const code = ts.transpileModule(readFileSync(new URL("../src/customer/account/Ac
 }).outputText;
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
-function fixture(query = "?signedIn=1") {
+function fixture(query = "?signedIn=1", pathname = "/wall") {
   const cells = [], effects = [], events = [], opens = [], listeners = new Map();
   let index = 0, state = { status: "loading" }, savingOff = false, syncCalls = 0;
   const refresh = deferred(), sync = deferred(), exports = {};
@@ -19,14 +19,15 @@ function fixture(query = "?signedIn=1") {
     useRef(value) { const i = index++; return cells[i] ??= { current: value }; },
     useEffect(fn, deps) { const i = index++, old = cells[i]; if (!old || deps.some((v, j) => v !== old.deps[j])) effects.push(() => { old?.cleanup?.(); cells[i] = { deps, cleanup: fn() }; }); },
   };
-  const window = { location: { search: query, pathname: "/wall", hash: "#x" }, history: { replaceState() {} }, addEventListener(k, fn) { listeners.set(k, fn); }, removeEventListener(k) { listeners.delete(k); } };
+  const location = new URL(`https://example.test${pathname}${query}#x`);
+  const window = { location, history: { replaceState(_state, _title, url) { location.href = new URL(url, location.href).href; } }, addEventListener(k, fn) { listeners.set(k, fn); }, removeEventListener(k) { listeners.delete(k); } };
   const modules = {
     react, "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "fragment" },
     "@/customer/desk/Desk": { Stamped: "stamp", TearLink: "button" },
     "@/customer/studio/feedback": { haptic() {} },
     "@/customer/feedback-messages/messages": { messageFor: () => ({ message: "Link expired.", action: { label: "Send a fresh link" } }) },
     "./SignInSheet": { SignInSheet: "sheet" }, "./WallRecovery": { WallRecovery: "recovery" },
-    "./signin": { useSignInRequest: () => null, closeSignIn() {}, markPayResumed() {}, openSignIn: arg => opens.push(arg) },
+    "./signin": { useSignInRequest: () => null, closeSignIn() {}, markPayResumed() {}, payReturnTo: () => { const u = new URL(location.href); u.searchParams.set("resume", "pay"); return `${u.pathname}${u.search}`; }, openSignIn: arg => opens.push(arg) },
     "./sync": { syncNow: () => { syncCalls++; return sync.promise; }, startSync: () => () => {}, WALL_SYNC_RESULT: "sync" },
     "./useAccount": { useAccount: () => ({ status: state.status }), getAccountState: () => state, refreshAccount: () => refresh.promise },
     "./saving": { isSavingOff: () => savingOff, SAVING_OFF_LINE: "Saving is off on this preview. Your stubs stay on this device." },
@@ -45,6 +46,21 @@ test("unconfirmed return offers a fresh sign-in and never starts return sync", a
   assert.equal(f.syncCalls, 0); assert.match(f.text(), /sign in/i); assert.doesNotMatch(f.text(), /Saved|You're signed in/);
   f.buttons()[0].props.onClick(); assert.equal(f.opens[0].reason, "save");
   assert.deepEqual(f.events.map(e => [...e]), [["sign_in_return", "not_signed_in"]]);
+});
+
+
+test("signed-out return with saving disabled shows local-only feedback", async () => {
+  const f = fixture(); f.render(); f.setState({ status: "out" }); f.setOff(true); f.refresh.resolve(); await flush();
+  assert.match(f.text(), /Saving is off/); assert.doesNotMatch(f.text(), /sign in again/i);
+  assert.equal(f.buttons().length, 0); assert.equal(f.syncCalls, 0);
+});
+
+test("unconfirmed checkout retry preserves the pay destination without sign-in hints", async () => {
+  const f = fixture("?resume=pay&signedIn=1&item=123", "/checkout"); f.render(); f.setState({ status: "out" }); f.refresh.resolve(); await flush();
+  f.buttons()[0].props.onClick();
+  assert.equal(f.opens[0].reason, "checkout");
+  assert.equal(f.opens[0].returnTo, "/checkout?resume=pay&item=123");
+  assert.equal(f.syncCalls, 0);
 });
 
 test("failed refresh without a confirmed account recovers safely", async () => {
