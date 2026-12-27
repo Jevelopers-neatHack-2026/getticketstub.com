@@ -1,6 +1,6 @@
 import "server-only";
 import { validateTypographySettings } from "@/customer/studio/stub/fonts";
-import type { DesignVersion, EventData, Fact, OwnAssetRecord, Stub } from "@/customer/studio/types";
+import { EDITIONS, type DesignVersion, type EventData, type Fact, type OwnAssetRecord, type Provenance, type Stub } from "@/customer/studio/types";
 
 // Public projections. A share link or a public wall is readable by anyone holding the URL, so what they
 // see is rebuilt from a whitelist of fields on the way in and again on the way out (old rows were stored
@@ -69,6 +69,8 @@ function event(e: EventData): EventData {
   return out;
 }
 
+const ART_PROVENANCES: readonly Provenance[] = ["live", "sandbox", "simulated", "estimated", "pending", "customer"];
+
 function version(v: DesignVersion): DesignVersion {
   const a = v.art;
   // Art is a stored file, a bundled image or a procedural seed. Never an inline data URL.
@@ -76,13 +78,13 @@ function version(v: DesignVersion): DesignVersion {
   return {
     id: String(v.id).slice(0, 128),
     ...(typeof v.parentId === "string" ? { parentId: v.parentId.slice(0, 128) } : {}),
-    edition: v.edition,
+    edition: EDITIONS.includes(v.edition) ? v.edition : "researched",
     art: {
-      kind: src ? a.kind : "procedural",
+      kind: src && a.kind === "image" ? "image" : "procedural",
       ...(src ? { src } : {}),
       seed: num(a.seed) ?? 0,
       ...(str(a.vibe, 120) ? { vibe: str(a.vibe, 120) } : {}),
-      provenance: a.provenance,
+      provenance: ART_PROVENANCES.includes(a.provenance) ? a.provenance : "simulated",
       ...(str(a.assetId, 128) ? { assetId: str(a.assetId, 128) } : {}),
       ...(num(a.assetVersion) !== undefined ? { assetVersion: num(a.assetVersion) } : {}),
       ...(a.unavailable === true ? { unavailable: true } : {}),
@@ -125,7 +127,9 @@ export function publicStub(s: Stub): Stub {
   const p = s.personal;
   const requestedId = typeof s.currentVersionId === "string" ? s.currentVersionId : "";
   const usableVersions = Array.isArray(s.versions)
-    ? s.versions.filter((v): v is DesignVersion => !!v && typeof v === "object" && typeof v.id === "string" && v.id.length > 0 && !!v.art && typeof v.art === "object")
+    ? s.versions.filter((v): v is DesignVersion =>
+        !!v && typeof v === "object" && !Array.isArray(v) && typeof v.id === "string" && v.id.length > 0
+        && !!v.art && typeof v.art === "object" && !Array.isArray(v.art))
     : [];
   const matching = usableVersions.find((v) => v.id === requestedId);
   // Preserve fallback if truncation would make a missing ID match a retained version.

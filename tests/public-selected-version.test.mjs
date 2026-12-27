@@ -12,6 +12,7 @@ registerHooks({
 
 const { publicStub } = await import("../src/server/project.ts");
 const { currentVersion } = await import("../src/customer/studio/types.ts");
+const { EDITION_META } = await import("../src/customer/studio/stub/editions.ts");
 
 function makeStub(selected = 0) {
   const versions = Array.from({ length: 75 }, (_, i) => ({
@@ -118,5 +119,57 @@ test("a malformed date on the selected 51st version leaves its artwork usable", 
   const projected = publicStub(stub);
   assert.equal(currentVersion(projected).art.seed, 50);
   assert.equal(currentVersion(projected).createdAt, "");
+  assert.deepEqual(publicStub(projected), projected);
+});
+
+test("the selected 51st version keeps its artwork with a supported edition", () => {
+  const stub = makeStub(50);
+  stub.versions[50].edition = "retired";
+  const projected = publicStub(stub);
+  const selected = currentVersion(projected);
+  assert.equal(selected.art.src, stub.versions[50].art.src);
+  assert.equal(selected.edition, "researched");
+  assert.ok(EDITION_META[selected.edition].orientation);
+  assert.equal(projected.versions[0].edition, "classic");
+  assert.deepEqual(publicStub(projected), projected);
+});
+
+test("private or unsupported art metadata on the selected 51st version stays out of shares", () => {
+  for (const invalid of [{ note: "secret" }, ["secret"], "secret"]) {
+    const stub = makeStub(50);
+    Object.assign(stub.versions[50].art, { kind: invalid, provenance: invalid });
+    const projected = publicStub(stub);
+    assert.doesNotMatch(JSON.stringify(projected), /secret/);
+    const { art } = currentVersion(projected);
+    assert.equal(art.seed, 50);
+    assert.equal(art.kind, "procedural");
+    assert.equal(art.provenance, "simulated");
+    assert.deepEqual(publicStub(projected), projected);
+  }
+});
+
+test("public history preserves supported image provenance", () => {
+  const stub = makeStub();
+  const values = ["live", "sandbox", "simulated", "estimated", "pending", "customer"];
+  values.forEach((value, i) => { stub.versions[i].art.provenance = value; });
+  const projected = publicStub(stub);
+  assert.deepEqual(projected.versions.slice(0, values.length).map((v) => v.art.provenance), values);
+  assert.equal(currentVersion(projected).art.kind, "image");
+});
+
+test("array art before the cap leaves space for the 50th usable version", () => {
+  const stub = makeStub();
+  stub.versions[1].art = [];
+  const projected = publicStub(stub);
+  assert.equal(projected.versions.length, 50);
+  assert.equal(projected.versions.at(-1).art.seed, 50);
+});
+
+test("selected array art beyond the cap falls back to the first usable artwork", () => {
+  const stub = makeStub(50);
+  stub.versions[50].art = [];
+  const projected = publicStub(stub);
+  assert.equal(currentVersion(projected).art.src, stub.versions[0].art.src);
+  assert.deepEqual(projected.versions.map((v) => v.id), stub.versions.slice(0, 50).map((v) => v.id));
   assert.deepEqual(publicStub(projected), projected);
 });
