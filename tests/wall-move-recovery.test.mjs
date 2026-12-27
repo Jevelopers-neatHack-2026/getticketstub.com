@@ -125,8 +125,56 @@ function canvasHarness(native, board) {
     return tree;
   }
   function nodes(node) { if (Array.isArray(node)) return node.flatMap(nodes); if (!node || typeof node !== 'object') return []; return [node, ...nodes(node.props?.children)]; }
-  return { render, stage, window, target: () => target, async enter() { const t = render(); t.props.onKeyDown({ key: 'F', target: { closest: () => null }, preventDefault() {} }); await Promise.resolve(); render(); }, exit() { const t = render(); nodes(t).find(n => n.props?.['aria-label'] === 'Exit fullscreen').props.onClick(); render(); }, unmount() { cells.forEach(c => c?.cleanup?.()); }, nodes };
+  return { render, stage, window, cam, target: () => target, async enter() { const t = render(); t.props.onKeyDown({ key: 'F', target: { closest: () => null }, preventDefault() {} }); await Promise.resolve(); render(); }, exit() { const t = render(); nodes(t).find(n => n.props?.['aria-label'] === 'Exit fullscreen').props.onClick(); render(); }, unmount() { cells.forEach(c => c?.cleanup?.()); }, nodes };
 }
+
+function shortWall(narrowHeight, stubY, toolbarBottom = 68) {
+  let scroll = 0, cap = 340;
+  const header = {};
+  const parent = { children: [header] };
+  const areaTop = () => (parseFloat(h.stage.style.marginTop) || 0) - scroll;
+  const stub = { getBoundingClientRect: () => ({ left: 140, right: 200, top: areaTop() + stubY, bottom: areaTop() + stubY + 20 }) };
+  const area = { getBoundingClientRect: () => ({ left: 0, right: 340, top: areaTop(), bottom: areaTop() + 440 }), querySelector: () => stub, addEventListener() {}, removeEventListener() {} };
+  const message = { style: { setProperty(_, value) { cap = parseFloat(value); } }, offsetLeft: 18, get offsetWidth() { return Math.min(340, cap); }, get offsetHeight() { return cap < 200 ? narrowHeight : 63; }, get offsetTop() { return 440 - 18 - this.offsetHeight; } };
+  const h = canvasHarness(false, { area, message });
+  parent.children.push(h.stage);
+  h.stage.parentElement = parent;
+  h.stage.querySelector = () => ({ getBoundingClientRect: () => ({ left: 230, bottom: areaTop() + toolbarBottom }) });
+  h.cam.scale = () => 0.2;
+  h.window.innerWidth = 340; h.window.innerHeight = 160;
+  h.window.scrollBy = ({ top }) => { scroll = Math.max(0, scroll + top); };
+  h.render('Could not save. Try again.');
+  const bounds = () => { const [dx, dy] = message.style.translate.split(' ').map(parseFloat); return { left: 18 + dx, right: 18 + dx + message.offsetWidth, top: areaTop() + message.offsetTop + dy, bottom: areaTop() + message.offsetTop + dy + message.offsetHeight }; };
+  return { h, header, stub, bounds, areaTop };
+}
+
+test('short viewport wraps beside the focused stub at the actual camera scale', () => {
+  const wall = shortWall(80, 105);
+  const box = wall.bounds(), focus = wall.stub.getBoundingClientRect();
+  assert.ok(box.top >= 0 && box.bottom <= 160);
+  assert.ok(box.right <= focus.left - 1.2 || box.left >= focus.right + 1.2);
+});
+
+test('short viewport reserves space and scrolls notice and focus together when columns cannot fit', () => {
+  const wall = shortWall(180, 65, 125);
+  const box = wall.bounds(), focus = wall.stub.getBoundingClientRect();
+  assert.ok(box.top >= 0 && box.bottom <= 160);
+  assert.ok(focus.top >= 1.2 && focus.bottom <= 158.8);
+  assert.ok(box.bottom <= focus.top - 1.2);
+  assert.ok(parseFloat(wall.h.stage.style.marginTop) > 0);
+});
+
+test('a header growing above the board repositions a visible error without scrolling', () => {
+  const wall = clippedWall(0, 0, 340, 340);
+  const header = {}, parent = { children: [header] };
+  parent.children.push(wall.stage);
+  wall.stage.parentElement = parent;
+  wall.retry();
+  wall.show();
+  wall.shift(52);
+  header.changed?.();
+  assert.ok(wall.bounds().bottom <= wall.viewport.height);
+});
 
 for (const native of [true, false]) {
   test(`fullscreen ${native ? 'native' : 'fallback'} keeps the notice and live region in the stage through retry`, async () => {
@@ -332,7 +380,9 @@ function clippedWall(x, y, width, viewportWidth, navigation) {
     return { left, top, right: left + message.offsetWidth, bottom: top + message.offsetHeight };
   }
   return {
-    bounds, viewport, stub, boardTop, message,
+    bounds, viewport, stub, boardTop, message, stage: h.stage,
+    show: () => h.render(wall.message()),
+    shift: amount => { y += amount; },
     scrollTo(top) { y = top; h.window.dispatchEvent(new Event('scroll')); },
     controlsBottom: () => y - scroll - 20,
     hintTop: () => boardTop() + 440 + (parseFloat(h.stage.style.marginBottom) || 0) + 12,

@@ -180,18 +180,71 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
         }
       }
 
-      // With only a sliver of the board visible, use viewport space just outside
-      // the frame. The notice remains a stage child in both fullscreen modes.
+      // A short viewport may have room beside the ring even when neither row
+      // fits across it. Measure each column again after the text wraps.
       const above = board.top - 10 - height;
       const below = board.bottom + 10;
       const outside = columns.find(({ min, max }) =>
         (above >= min && above <= max) || (below >= min && below <= max)
       );
+      if (stub && !outside) {
+        for (const [columnLeft, columnRight] of [[left, Math.min(edge, stub.left - ring)], [Math.max(left, stub.right + ring), edge]]) {
+          const available = Math.floor(columnRight - columnLeft);
+          if (available < 60) continue;
+          message.style.setProperty("--viewport-width", `${available}px`);
+          const w = message.offsetWidth;
+          const h = message.offsetHeight;
+          const x = columnLeft;
+          const overlaps = (box: DOMRect) => box.bottom > vy && box.top < vy + vh && box.right > x && box.left < x + w;
+          const min = cartBox && overlaps(cartBox) ? cartBox.bottom + 6 : vy;
+          const max = demoBox && overlaps(demoBox) ? demoBox.top - 6 - h : vy + vh - h;
+          const start = Math.max(board.top + 18, min, x + w <= controls.left - 10 ? vy : controls.bottom + 10);
+          const bottom = Math.min(floating ? board.bottom - (window.innerHeight - message.offsetTop) : board.top + message.offsetTop, max);
+          if (w <= available && start <= bottom) {
+            const newBaseY = floating ? message.offsetTop : board.top + message.offsetTop;
+            reserveSpace(0, 0);
+            message.style.translate = `${x - baseX}px ${bottom - newBaseY}px`;
+            return;
+          }
+        }
+        message.style.setProperty("--viewport-width", `${Math.max(0, Math.floor(edge - left))}px`);
+      }
+
+      // With only a sliver of the board visible, use viewport space just outside
+      // the frame. The notice remains a stage child in both fullscreen modes.
       // If the fixed corners leave too few lines beside the focus ring, try
       // wrapping across the viewport before accepting an overlap.
       const constrained = columns.some(({ min, max }) => min > vy || max < lastRow);
       if (!outside && constrained && !expand && width < vw && typeof message.showPopover === "function") {
         return positionNotice(true);
+      }
+      // If the focused stub and an outside notice fit together, make room in
+      // the page and scroll them into the viewport as a single group.
+      if (!outside && stub && fs === "off") {
+        const aboveFocus = stub.bottom + ring - (board.top - 10 - height);
+        const belowFocus = board.bottom + 10 + height - (stub.top - ring);
+        const useAbove = aboveFocus <= belowFocus;
+        const span = useAbove ? aboveFocus : belowFocus;
+        const target = useAbove ? above : below;
+        const lowerScroll = Math.max(target - columns[0].max, stub.bottom + ring - (vy + vh));
+        const upperScroll = Math.min(target - columns[0].min, stub.top - ring - vy);
+        if (span <= vh && lowerScroll <= upperScroll) {
+          reserveSpace(useAbove ? height + 10 : 0, useAbove ? 0 : height + 10);
+          const movedBoard = area.getBoundingClientRect();
+          const movedStub = area.querySelector<HTMLElement>("[data-stub-id]:focus")?.getBoundingClientRect();
+          if (movedStub) {
+            const target = useAbove ? movedBoard.top - 10 - height : movedBoard.bottom + 10;
+            const lower = Math.max(target - columns[0].max, movedStub.bottom + ring - (vy + vh));
+            const upper = Math.min(target - columns[0].min, movedStub.top - ring - vy);
+            const scroll = Math.max(lower, Math.min(0, upper));
+            if (scroll) window.scrollBy({ top: scroll, behavior: "instant" });
+            const updatedBoard = area.getBoundingClientRect();
+            const newBaseY = floating ? message.offsetTop : updatedBoard.top + message.offsetTop;
+            const noticeY = useAbove ? updatedBoard.top - 10 - height : updatedBoard.bottom + 10;
+            message.style.translate = `${columns[0].x - baseX}px ${noticeY - newBaseY}px`;
+            return;
+          }
+        }
       }
       const { x, min, max, start, bottom } = outside ?? columns[0];
       const preferTop = stub && stub.top - start > bottom + height - stub.bottom;
@@ -219,6 +272,13 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
     sizes.observe(area);
     sizes.observe(message);
     sizes.observe(toolbar);
+    // Siblings above the stage can shift it without changing its own size.
+    for (let node: HTMLElement | null = stage; node?.parentElement; node = node.parentElement) {
+      for (const sibling of Array.from(node.parentElement.children)) {
+        if (sibling === node) break;
+        sizes.observe(sibling);
+      }
+    }
     if (cart) sizes.observe(cart);
     if (demo) sizes.observe(demo);
     return () => {
