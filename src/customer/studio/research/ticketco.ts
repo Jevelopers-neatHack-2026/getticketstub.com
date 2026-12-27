@@ -98,6 +98,11 @@ function describe(node: Json, active: JsonLdContext, graph: string | Json): Desc
   return { ...description, graph, ids };
 }
 
+function matchesTicketCoUrl(url: URL, link: TicketCoEventLink): boolean {
+  const identity = parseTicketCoUrl(url);
+  return identity?.kind === "event" && identity.canonicalId === link.canonicalId;
+}
+
 function matchesIdentities(description: Description, link: TicketCoEventLink): boolean {
   function matches(value: unknown, context: JsonLdContext): boolean {
     if (Array.isArray(value)) return value.length > 0 && value.every((item) => matches(item, context));
@@ -106,8 +111,7 @@ function matchesIdentities(description: Description, link: TicketCoEventLink): b
       return reference.ids.length > 0 && matchesIdentities(reference, link);
     }
     const url = resolveIdentity(value, context);
-    const identity = url && parseTicketCoUrl(url);
-    return identity?.kind === "event" && identity.canonicalId === link.canonicalId;
+    return !!url && matchesTicketCoUrl(url, link);
   }
   return description.valid && description.properties.every((property) => {
     if (property.iri !== "@id" && !isUrlProperty(property)) return true;
@@ -115,7 +119,7 @@ function matchesIdentities(description: Description, link: TicketCoEventLink): b
   });
 }
 
-function matchesEvent(blocks: unknown[], event: Json, link: TicketCoEventLink, base: string | undefined): boolean {
+function matchesEvent(blocks: unknown[], events: Set<Json>, link: TicketCoEventLink, base: string | undefined): boolean {
   const descriptions: Description[] = [];
   function visit(value: unknown, context: JsonLdContext, graph: string | Json, topLevel = false) {
     if (Array.isArray(value)) {
@@ -124,7 +128,7 @@ function matchesEvent(blocks: unknown[], event: Json, link: TicketCoEventLink, b
     }
     if (!value || typeof value !== "object") return;
     const current = describe(value as Json, context, graph);
-    if (current.node === event || current.ids.length) descriptions.push(current);
+    if (events.has(current.node) || current.ids.length) descriptions.push(current);
     for (const property of current.properties) {
       if (property.iri === "@value") continue;
       let childGraph = graph;
@@ -136,13 +140,15 @@ function matchesEvent(blocks: unknown[], event: Json, link: TicketCoEventLink, b
     }
   }
   visit(blocks, { terms: new Map(), base }, "", true);
-  const selected = descriptions.find(({ node }) => node === event);
-  if (!selected || !matchesIdentities(selected, link)) return false;
-  // Compare complete node IRIs, including fragments, to keep organizers and
-  // other entities on the same event page independent.
+  // Duplicates have the same resolved IDs, but may include additional invalid
+  // identity values. Validate each description and its graph's other statements.
+  const selected = descriptions.filter(({ node }) => events.has(node));
+  if (!selected.length || !selected.every((entry) => matchesIdentities(entry, link))) return false;
+  const graphs = new Set(selected.map(({ graph }) => graph));
+  const ids = new Set(selected[0].ids);
   for (const other of descriptions) {
-    if (other === selected || other.graph !== selected.graph) continue;
-    if (other.ids.some((id) => selected.ids.includes(id)) && !matchesIdentities(other, link)) return false;
+    if (events.has(other.node) || !graphs.has(other.graph)) continue;
+    if (other.ids.some((id) => ids.has(id)) && !matchesIdentities(other, link)) return false;
   }
   return true;
 }
@@ -191,7 +197,7 @@ export type TicketCoExtractResult =
  * 4. If no dated structured block exists (e.g., slug/title date mismatch with no year), return manual fallback without inventing a date.
  */
 export function ticketcoEvent(html: string, link: TicketCoEventLink, documentUrl = link.url): TicketCoExtractResult {
-  const analysis = analyzeJsonLdEvents(html, documentUrl);
+  const analysis = analyzeJsonLdEvents(html, documentUrl, (url) => matchesTicketCoUrl(url, link));
   if (analysis.kind === "multi_event") {
     return { kind: "not_event", message: TICKETCO_MULTI_EVENT_MESSAGE };
   }
@@ -209,7 +215,7 @@ export function ticketcoEvent(html: string, link: TicketCoEventLink, documentUrl
 
   if (analysis.kind === "event") {
     const node = analysis.node;
-    if (!matchesEvent(analysis.blocks, node, link, analysis.baseUrl)) {
+    if (!matchesEvent(analysis.blocks, analysis.descriptions, link, analysis.baseUrl)) {
       return { kind: "not_event", message: TICKETCO_NOT_EVENT_MESSAGE };
     }
     const rawName = str(node.name);

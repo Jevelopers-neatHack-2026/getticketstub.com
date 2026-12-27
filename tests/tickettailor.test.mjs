@@ -135,6 +135,19 @@ test("maps live Ticket Tailor fixture without 'Select tickets –', resolves @gr
   assert.deepEqual(pageCalls, ["https://www.tickettailor.com/events/minetymusicfestival/2297455"]);
 });
 
+test("Ticket Tailor keeps a named organizer alongside a mainEntity reference in either graph order", () => {
+  const link = parseTicketTailorUrl("https://www.tickettailor.com/events/minetymusicfestival/2297455");
+  const organizer = { "@type": "Organization", "@id": "#org", name: "Festival Club" };
+  const event = { "@type": "Event", name: "Winter show", startDate: "2026-12-25", organizer: { "@id": "#org" } };
+  const page = { "@type": "WebPage", mainEntity: { "@id": "#org" } };
+  for (const graph of [[event, organizer, page], [event, page, organizer]]) {
+    const html = `<script type="application/ld+json">${JSON.stringify({ "@graph": graph })}</script>`;
+    const result = ticketTailorEvent(html, link);
+    assert.equal(result?.kind, "ok");
+    assert.equal(result.event.facts.find((fact) => fact.id === "organizer")?.label, "Hosted by Festival Club");
+  }
+});
+
 test("refuses Ticket Tailor organiser pages pre-fetch and on direct organiser HTML without yielding 'Buy tickets'", async () => {
   const res = await POST(request("https://www.tickettailor.com/events/minetymusicfestival"));
   assert.equal(res.status, 422);

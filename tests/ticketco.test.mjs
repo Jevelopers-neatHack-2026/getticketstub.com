@@ -408,6 +408,56 @@ async function checkShow(data, status, {
   else assert.equal(body.error.code, "unsupported_url");
 }
 
+test("shared event URLs cannot hide distinct IDs or conflicting dates in either order", async () => {
+  const first = { ...show, "@id": "#a", url: [showUrl], startDate: "2026-12-26" };
+  for (const second of [
+    { ...show, "@id": "#b", url: [showUrl] },
+    { ...first, "@id": "#b" },
+    { ...first, startDate: show.startDate },
+    { ...first, endDate: "2026-12-28" },
+  ]) {
+    await checkShow([first, second], 422);
+    await checkShow([second, first], 422);
+  }
+  const anonymous = { "@type": "Event", name: show.name, startDate: show.startDate, url: showUrl };
+  await checkShow([anonymous, { ...anonymous, startDate: first.startDate }], 422);
+  await checkShow([anonymous, { ...anonymous, url: [showUrl, "/no/en/e/other"] }], 422);
+  await checkShow([anonymous, { ...anonymous, url: [showUrl, null] }], 422);
+  await checkShow([first, first], 200, { date: first.startDate });
+});
+
+test("WebPage type scopes stop at child events unless propagation is enabled", async () => {
+  const page = (scope, mainEntity) => ({
+    "@context": ["https://schema.org", { WebPage: { "@context": scope } }],
+    "@type": "WebPage", mainEntity,
+  });
+  const override = { id: "https://example.org/id" };
+  const event = { "@type": "Event", name: show.name, startDate: show.startDate, id: "/no/en/e/other" };
+  await checkShow(page(override, event), 422, { fallback: "" });
+  await checkShow(page({ ...override, "@propagate": false }, event), 422);
+  await checkShow(page({ ...override, "@propagate": true }, event), 200);
+  await checkShow(page({ ...override, mainEntity: { "@context": override } }, event), 200);
+  const scoped = { mainEntity: { "@context": { ...override, "@propagate": false } } };
+  await checkShow(page(scoped, event), 200);
+  await checkShow(page(scoped, { "@type": "ItemPage", mainEntity: event }), 422);
+  await checkShow(page({ ...override, Event: "https://example.org/other" }, event), 422);
+  const related = { ...event, startDate: "2026-12-23" };
+  await checkShow(page(override, [related, { ...event, id: "#show" }]), 200, { fallback: "" });
+  await checkShow([show, page(override, { id: "#show", url: "/no/en/e/other" })], 422);
+});
+
+test("TicketCo selects a unique translated event by tenant and slug and checks every identity", async () => {
+  const translated = { "@type": "Event", name: show.name, startDate: show.startDate, url: "/no/nb/e/show" };
+  const related = { ...translated, startDate: "2026-12-23", url: "/no/en/e/other" };
+  const page = { "@type": "WebPage", mainEntity: related };
+  await checkShow({ "@graph": [translated, page] }, 200, { fallback: "" });
+  await checkShow([related, { ...translated, url: [{ "@id": "/no/nb/e/show" }] }], 200);
+  await checkShow([translated, { ...related, url: "https://beta.ticketco.events/no/en/e/show" }], 200);
+  await checkShow([translated, { ...related, url: showUrl }], 422);
+  await checkShow([page, { ...translated, "@id": related.url }], 422);
+  await checkShow([page, { ...translated, url: [translated.url, related.url] }], 422);
+});
+
 test("standard schema.org contexts define schema unless locally overridden", async () => {
   for (const schema of ["https://schema.org", "http://schema.org/"]) {
     const event = { ...show, "schema:url": "/no/en/e/other" };

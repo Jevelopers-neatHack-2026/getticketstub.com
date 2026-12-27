@@ -1,6 +1,6 @@
 type Json = Record<string, unknown>;
 type Term = { iri?: string; scope?: unknown; prefix: boolean };
-export type JsonLdContext = { terms: Map<string, Term>; base: string | undefined; vocab?: string };
+export type JsonLdContext = { terms: Map<string, Term>; base: string | undefined; vocab?: string; child?: JsonLdContext };
 
 function expandTerm(key: string, { terms, vocab = "" }: JsonLdContext): string {
   const colon = key.indexOf(":");
@@ -11,8 +11,18 @@ function expandTerm(key: string, { terms, vocab = "" }: JsonLdContext): string {
 }
 
 // Interpret local terms and the standard schema.org vocabulary offline. Never fetch a remote context to resolve a base.
-function applyContext(active: JsonLdContext, value: unknown): JsonLdContext {
-  if (Array.isArray(value)) return value.reduce<JsonLdContext>(applyContext, active);
+function applyContext(active: JsonLdContext, value: unknown, propagate = true): JsonLdContext {
+  if (value === undefined) return active;
+  if (Array.isArray(value)) return value.reduce<JsonLdContext>((ctx, item) => applyContext(ctx, item, propagate), active);
+  const explicit = value && typeof value === "object" ? (value as Json)["@propagate"] : undefined;
+  const scoped = defineTerms(active, value);
+  const inherit = typeof explicit === "boolean" ? explicit : propagate;
+  if (!inherit) return { ...scoped, child: active.child ?? active };
+  // A propagating definition also updates the context restored for descendants.
+  return active.child ? { ...scoped, child: defineTerms(active.child, value) } : scoped;
+}
+
+function defineTerms(active: JsonLdContext, value: unknown): JsonLdContext {
   if (value === null) return { terms: new Map(), base: active.base };
   if (typeof value === "string") {
     if (!/^https?:\/\/schema\.org\/?$/i.test(value)) return { ...active, base: undefined };
@@ -86,22 +96,35 @@ export function readJsonLdNode(node: Json, active: JsonLdContext): JsonLdNode {
       for (const type of Array.isArray(value) ? value : [value]) {
         if (typeof type !== "string") continue;
         types.push(expandTerm(type, local));
-        context = applyContext(context, local.terms.get(type)?.scope);
+        context = applyContext(context, local.terms.get(type)?.scope, false);
       }
     }
     for (const [key, value] of Object.entries(group)) {
       if (key === "@context") continue;
       const iri = expandTerm(key, context);
-      const scoped = applyContext(context, context.terms.get(key)?.scope);
+      const scope = context.terms.get(key)?.scope;
       if (iri === "@nest") {
+        const scoped = applyContext(context, scope);
         for (const nested of Array.isArray(value) ? value : [value]) {
           if (!nested || typeof nested !== "object" || Array.isArray(nested)) valid = false;
           else addGroup(nested as Json, scoped);
         }
         continue;
       }
+      let scoped = context;
+      if (scope !== undefined) {
+        // A property scope starts on the value itself, after leaving any parent type scope.
+        const child = applyContext(context.child ?? context, scope);
+        scoped = context.child || child.child ? { ...applyContext(context, scope), child } : child;
+      }
       properties.push({ key, iri, value, context: scoped });
     }
+  }
+  // Type scopes apply to this node's values, references and @nest groups.
+  // Only a new node object reverts to the context before the type scope.
+  if (active.child) {
+    const keys = Object.keys(node).map((key) => expandTerm(key, active));
+    if (!keys.includes("@value") && !(keys.length === 1 && keys[0] === "@id")) active = active.child;
   }
   addGroup(node, active);
   return { node, types, properties, valid };
