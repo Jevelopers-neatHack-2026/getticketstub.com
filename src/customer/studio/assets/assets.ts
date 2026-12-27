@@ -451,7 +451,7 @@ export function validateOwnAssetsForOutput(stub: Stub): {
     }
     if (
       (ref.kind === "placement" && (ref.assetVersion !== rec.version || ref.assetHash !== rec.assetHash)) ||
-      (ref.kind === "artwork" && ref.assetVersion !== undefined && ref.assetVersion !== rec.version)
+      (ref.kind === "artwork" && ref.assetVersion !== rec.version)
     ) {
       blocked.push({
         assetId: rec.id,

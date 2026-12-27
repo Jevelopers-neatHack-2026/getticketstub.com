@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+import ts from "typescript";
 import { loadServerModule } from "./lib/load-server.mjs";
 
 const { applyOwnAsset, replaceOwnAsset, validateOwnAssetsForOutput, validateBatchOwnAssets } =
@@ -46,7 +49,7 @@ test("placement hash and version are checked independently of matching artwork",
   oldArt.versions.at(-1).art.assetVersion = 2;
   assert.equal(validateOwnAssetsForOutput(oldArt).ok, false);
   delete oldArt.versions.at(-1).art.assetVersion;
-  assert.equal(validateOwnAssetsForOutput(oldArt).ok, true);
+  assert.equal(validateOwnAssetsForOutput(oldArt).blocked[0].code, "asset_stale");
 });
 
 test("matching references emit one resolution warning and existing blockers take precedence", () => {
@@ -80,4 +83,41 @@ test("batch attributes stale references and warnings to the correct guests", () 
   assert.equal(res.ok, false);
   assert.deepEqual(res.blocked.map(({ rowIndex, guestName, assetId }) => [rowIndex, guestName, assetId]), [[1, "Ada", "logo"]]);
   assert.deepEqual(res.warnings.map(({ rowIndex, guestName }) => [rowIndex, guestName]), [[2, "Bea"]]);
+});
+
+
+test("unversioned historical artwork stays blocked after replacement with or without a current placement", () => {
+  const first = artwork();
+  const updated = replace(first);
+  const selected = { ...updated, currentVersionId: first.currentVersionId };
+  selected.versions = structuredClone(selected.versions);
+  delete selected.versions.find((v) => v.id === first.currentVersionId).art.assetVersion;
+  for (const overlay of [undefined, updated.personal.assetOverlay]) {
+    const result = validateOwnAssetsForOutput({ ...selected, personal: { ...selected.personal, assetOverlay: overlay } });
+    assert.equal(result.ok, false);
+    assert.equal(result.blocked[0].code, "asset_stale");
+  }
+});
+
+test("PNG export passes stale asset feedback to the shared download message", async () => {
+  const source = readFileSync(new URL("../src/customer/studio/download/exportStub.tsx", import.meta.url), "utf8");
+  const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const exports = {};
+  const modules = {
+    "react/jsx-runtime": {}, "react-dom": {}, "react-dom/client": {}, "modern-screenshot": {},
+    "../types": {}, "../stub/StubView": {}, "../stub/editions": {}, "../stub/sizes": {}, "./artSource": {},
+    "../assets/assets": { validateOwnAssetsForOutput },
+    "../facts/fitProof": { checkFactFit: async () => [], checkTypographyFit: async () => ({ approvalBlocked: false }) },
+  };
+  vm.runInNewContext(compiled, { exports, require: (name) => { assert.ok(name in modules, name); return modules[name]; } });
+  const messages = await import("../src/customer/feedback-messages/messages.ts");
+  const current = artwork();
+  const stale = { ...current, personal: { ...current.personal, assetOverlay: { ...current.personal.assetOverlay, assetHash: "wrong" } } };
+  for (const side of ["front", "back"]) {
+    await assert.rejects(exports.renderStubPng(stale, side), (error) => {
+      assert.equal(messages.codeOf(error), "asset_stale");
+      assert.match(messages.messageForError(error).message, /reselect.*artwork.*replace.*placement/i);
+      return true;
+    });
+  }
 });
