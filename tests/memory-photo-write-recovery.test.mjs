@@ -72,3 +72,26 @@ test('out-of-order additions use the most recent saved wall', async () => {
   second.resolve('second'); await b; first.resolve('first'); await a;
   assert.deepEqual(f.wall.photos, ['old', 'second', 'first']);
 });
+
+test('a saved row without photos during decoding supports additions and error counts', async () => {
+  const f = fixture(), d = deferred();
+  const pending = f.actions.add([() => d.promise]);
+  f.wall = { id: 'a', title: 'newer' };
+  d.resolve('new'); await pending;
+  assert.deepEqual(f.wall.photos, ['new']);
+  assert.equal(f.wall.title, 'newer');
+  assert.deepEqual(f.events.at(-1), { result: 'success', count: 1 });
+  assert.equal(f.messages.at(-1).ok, true);
+
+  f.wall = { id: 'a', title: 'newer' }; f.reject = true;
+  await f.actions.add([async () => 'new']);
+  assert.deepEqual(f.events.at(-1), { result: 'error', count: 0 });
+  assert.match(f.messages.at(-1).text, /try again/i);
+  await f.actions.add([async () => null]);
+  assert.deepEqual(f.events.at(-1), { result: 'error', count: 0 });
+  assert.match(f.messages.at(-1).text, /couldn't read/i);
+  const writes = f.writes.length;
+  f.actions.remove(0, 'old');
+  assert.equal(f.writes.length, writes);
+  assert.match(f.messages.at(-1).text, /photos changed/i);
+});

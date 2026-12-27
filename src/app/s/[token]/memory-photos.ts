@@ -28,15 +28,16 @@ export function createPhotoActions<F>(host: PhotoHost<F>) {
     if (!host.isActive() || started !== revision) return;
     const urls = results.filter((url): url is string => !!url);
     if (!urls.length) {
-      host.addedEvent("error", host.read()?.photos.length ?? 0);
+      host.addedEvent("error", host.read()?.photos?.length ?? 0);
       host.say("We couldn't read those photos. Try a JPG or PNG.");
       return;
     }
     const current = host.read();
     if (!current || current.id !== host.id) { host.say(failure); return; }
-    const next = { ...current, photos: [...current.photos, ...urls].slice(-12) };
+    const photos = current.photos ?? [];
+    const next = { ...current, photos: [...photos, ...urls].slice(-12) };
     const saved = host.write(next);
-    host.addedEvent(saved ? "success" : "error", saved ? next.photos.length : current.photos.length);
+    host.addedEvent(saved ? "success" : "error", saved ? next.photos.length : photos.length);
     if (!saved) { host.say(failure); return; }
     host.display(next);
     host.added();
@@ -48,13 +49,14 @@ export function createPhotoActions<F>(host: PhotoHost<F>) {
     if (!host.isActive()) return;
     revision++;
     const current = host.read();
-    if (!current || current.id !== host.id || index < 0 || index >= current.photos.length || (expected !== undefined && current.photos[index] !== expected)) {
+    const photos = current?.photos ?? [];
+    if (!current || current.id !== host.id || index < 0 || index >= photos.length || (expected !== undefined && photos[index] !== expected)) {
       host.say("The photos changed. Reopen this memory and try again.");
       return;
     }
-    const next = { ...current, photos: current.photos.filter((_, i) => i !== index) };
+    const next = { ...current, photos: photos.filter((_, i) => i !== index) };
     const saved = host.write(next);
-    host.removedEvent(saved ? "ok" : "failed", saved ? next.photos.length : current.photos.length);
+    host.removedEvent(saved ? "ok" : "failed", saved ? next.photos.length : photos.length);
     if (!saved) { host.say(failure); return; }
     host.display(next);
     host.say("Photo removed", true);
