@@ -1,6 +1,6 @@
 import type { EventData, EventType, Fact } from "../types";
 import { guessDateRangeFromText, localCalendarDate } from "./dates";
-import { analyzeJsonLdEvents, decodeHtmlEntities, hasChangedHtmlBase } from "./jsonLd";
+import { analyzeJsonLdEvents, decodeHtmlEntities, htmlBaseUrl } from "./jsonLd";
 import { cleanEventName } from "./names";
 
 const ROOT_HOSTS = new Set(["ticketco.events", "www.ticketco.events"]);
@@ -84,7 +84,7 @@ type Json = Record<string, unknown>;
 const str = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? decodeHtmlEntities(v) : undefined);
 
 type Term = { iri?: string; scope?: unknown; prefix: boolean };
-type IdentityContext = { terms: Map<string, Term>; uncertainBase: boolean };
+type IdentityContext = { terms: Map<string, Term>; base: string | undefined };
 
 function expandTerm(key: string, terms: Map<string, Term>): string {
   const colon = key.indexOf(":");
@@ -98,8 +98,11 @@ function expandTerm(key: string, terms: Map<string, Term>): string {
 function applyContext(active: IdentityContext, value: unknown): IdentityContext {
   if (Array.isArray(value)) return value.reduce<IdentityContext>(applyContext, active);
   if (value === null) return { ...active, terms: new Map() };
-  if (typeof value === "string" && !/^https?:\/\/schema\.org\/?$/i.test(value)) {
-    return { ...active, uncertainBase: true };
+  if (typeof value === "string") {
+    if (!/^https?:\/\/schema\.org\/?$/i.test(value)) return { ...active, base: undefined };
+    const terms = new Map(active.terms);
+    terms.set("schema", { iri: "https://schema.org/", prefix: true });
+    return { ...active, terms };
   }
   if (!value || typeof value !== "object") return active;
   const context = value as Json;
@@ -119,8 +122,8 @@ function applyContext(active: IdentityContext, value: unknown): IdentityContext 
     terms.set(key, { iri, scope: definition?.["@context"], prefix: definition?.["@prefix"] !== false });
   }
   pending.forEach(define);
-  const uncertainBase = active.uncertainBase || Object.hasOwn(context, "@base") || Object.hasOwn(context, "@import");
-  return { terms, uncertainBase };
+  const base = Object.hasOwn(context, "@base") || Object.hasOwn(context, "@import") ? undefined : active.base;
+  return { terms, base };
 }
 
 function nodeContext(active: IdentityContext, node: Json): IdentityContext {
@@ -132,30 +135,96 @@ function nodeContext(active: IdentityContext, node: Json): IdentityContext {
   return context;
 }
 
-function matchesIdentities(node: Json, link: TicketCoEventLink, documentUrl: string, active: IdentityContext, requireId = false): boolean {
-  const context = nodeContext(active, node);
-  let hasId = false;
-  for (const [key, value] of Object.entries(node)) {
-    const iri = expandTerm(key, context.terms);
-    if (iri === "@id") hasId = true;
-    else if (key !== "url" && iri !== "url" && !/^https?:\/\/schema\.org\/url$/.test(iri)) continue;
-    const scoped = applyContext(context, context.terms.get(key)?.scope);
-    if (!matchesIdentity(value, link, documentUrl, scoped)) return false;
+type Property = { key: string; iri: string; value: unknown; context: IdentityContext };
+type Description = { node: Json; graph: string | Json; properties: Property[]; ids: string[]; valid: boolean };
+
+function resolveIdentity(value: unknown, context: IdentityContext): URL | undefined {
+  if (typeof value !== "string" || !value.trim()) return undefined;
+  try {
+    const raw = value.trim();
+    return new URL(raw.includes(":") ? expandTerm(raw, context.terms) : raw, context.base);
+  } catch {
+    return undefined;
   }
-  return !requireId || hasId;
 }
 
-function matchesIdentity(raw: unknown, link: TicketCoEventLink, documentUrl: string, context: IdentityContext): boolean {
-  if (Array.isArray(raw)) return raw.length > 0 && raw.every((value) => matchesIdentity(value, link, documentUrl, context));
-  if (raw && typeof raw === "object") return matchesIdentities(raw as Json, link, documentUrl, context, true);
-  if (typeof raw !== "string" || !raw.trim()) return false;
-  try {
-    if (context.uncertainBase && !/^[a-z][a-z0-9+.-]*:/i.test(raw.trim())) return false;
-    const identity = parseTicketCoUrl(new URL(raw.trim(), documentUrl));
-    return identity?.kind === "event" && identity.canonicalId === link.canonicalId;
-  } catch {
-    return false;
+// @nest groups properties of this node, even when the grouping term has its own scope.
+function describe(node: Json, active: IdentityContext, graph: string | Json): Description {
+  const properties: Property[] = [];
+  const ids: string[] = [];
+  let valid = true;
+  function addGroup(group: Json, inherited: IdentityContext) {
+    const context = nodeContext(inherited, group);
+    for (const [key, value] of Object.entries(group)) {
+      if (key === "@context") continue;
+      const iri = expandTerm(key, context.terms);
+      const scoped = applyContext(context, context.terms.get(key)?.scope);
+      if (iri === "@nest") {
+        for (const nested of Array.isArray(value) ? value : [value]) {
+          if (!nested || typeof nested !== "object" || Array.isArray(nested)) valid = false;
+          else addGroup(nested as Json, scoped);
+        }
+        continue;
+      }
+      if (iri === "@id") {
+        const id = resolveIdentity(value, scoped);
+        if (id) ids.push(id.href);
+        else valid = false;
+      }
+      properties.push({ key, iri, value, context: scoped });
+    }
   }
+  addGroup(node, active);
+  return { node, graph, properties, ids, valid };
+}
+
+function matchesIdentities(description: Description, link: TicketCoEventLink): boolean {
+  function matches(value: unknown, context: IdentityContext): boolean {
+    if (Array.isArray(value)) return value.length > 0 && value.every((item) => matches(item, context));
+    if (value && typeof value === "object") {
+      const reference = describe(value as Json, context, description.graph);
+      return reference.ids.length > 0 && matchesIdentities(reference, link);
+    }
+    const url = resolveIdentity(value, context);
+    const identity = url && parseTicketCoUrl(url);
+    return identity?.kind === "event" && identity.canonicalId === link.canonicalId;
+  }
+  return description.valid && description.properties.every(({ key, iri, value, context }) => {
+    if (key !== "url" && iri !== "@id" && iri !== "url" && !/^https?:\/\/schema\.org\/url$/.test(iri)) return true;
+    return matches(value, context);
+  });
+}
+
+function matchesEvent(blocks: unknown[], event: Json, link: TicketCoEventLink, base: string | undefined): boolean {
+  const descriptions: Description[] = [];
+  function visit(value: unknown, context: IdentityContext, graph: string | Json, topLevel = false) {
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item, context, graph, topLevel);
+      return;
+    }
+    if (!value || typeof value !== "object") return;
+    const current = describe(value as Json, context, graph);
+    if (current.node === event || current.ids.length) descriptions.push(current);
+    for (const property of current.properties) {
+      if (property.iri === "@value") continue;
+      let childGraph = graph;
+      // Only a top-level @graph wrapper without other properties is transparent.
+      if (property.iri === "@graph" && (!topLevel || current.properties.length > 1)) {
+        childGraph = current.ids[0] ?? current.node;
+      }
+      visit(property.value, property.context, childGraph);
+    }
+  }
+  visit(blocks, { terms: new Map(), base }, "", true);
+  const selected = descriptions.find(({ node }) => node === event);
+  if (!selected || !matchesIdentities(selected, link)) return false;
+  // Compare complete node IRIs, including fragments, to keep organizers and
+  // other entities on the same event page independent.
+  for (const other of descriptions) {
+    if (other === selected || other.graph !== selected.graph) continue;
+    if (other.ids.some((id) => selected.ids.includes(id)) && !matchesIdentities(other, link)) return false;
+  }
+  return true;
 }
 
 const shortDate = (date: string) =>
@@ -220,12 +289,7 @@ export function ticketcoEvent(html: string, link: TicketCoEventLink, documentUrl
 
   if (analysis.kind === "event") {
     const node = analysis.node;
-    let context: IdentityContext = { terms: new Map(), uncertainBase: hasChangedHtmlBase(html, documentUrl) };
-    for (const { parent, property } of analysis.ancestors) {
-      context = nodeContext(context, parent);
-      context = applyContext(context, context.terms.get(property)?.scope);
-    }
-    if (!matchesIdentities(node, link, documentUrl, context)) {
+    if (!matchesEvent(analysis.blocks, node, link, htmlBaseUrl(html, documentUrl))) {
       return { kind: "not_event", message: TICKETCO_NOT_EVENT_MESSAGE };
     }
     const rawName = str(node.name);

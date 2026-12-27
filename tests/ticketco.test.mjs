@@ -384,3 +384,62 @@ for (const [identity, status, withBase] of [["show", 422], ["./", 200], ["#event
     else assert.equal(body.title, "Structured show");
   });
 }
+
+const showUrl = "https://alpha.ticketco.events/no/en/e/show";
+const show = { "@type": "Event", name: "Winter show", startDate: "2026-12-25", "@id": "#show" };
+
+async function checkShow(data, status, prefix = "") {
+  const html = `${prefix}<script type="application/ld+json">${JSON.stringify(data)}</script>
+    <title>Header</title><h3><strong>24 Dec 2026</strong></h3>`;
+  const result = ticketcoEvent(html, parseTicketCoUrl(showUrl));
+  assert.equal(result?.kind, status === 200 ? "ok" : "not_event", html);
+  setTransport(async () => new Response(html));
+  const response = await POST(request(showUrl));
+  assert.equal(response.status, status, html);
+  const body = await response.json();
+  if (status === 200) assert.equal(body.dateISO, show.startDate);
+  else assert.equal(body.error.code, "unsupported_url");
+}
+
+test("standard schema.org contexts define schema unless locally overridden", async () => {
+  for (const schema of ["https://schema.org", "http://schema.org/"]) {
+    const event = { ...show, "schema:url": "/no/en/e/other" };
+    await checkShow({ ...event, "@context": schema }, 422);
+    await checkShow({ ...event, "@context": [schema, { schema: "https://example.org/" }] }, 200);
+  }
+});
+
+test("nested event properties include every group and scoped nest alias", async () => {
+  const other = { url: "https://beta.ticketco.events/no/en/e/show" };
+  const same = { url: "/no/nb/e/show" };
+  await checkShow({ ...show, "@nest": other }, 422);
+  const grouped = { ...show, "@context": { details: { "@id": "@nest", "@context": { page: "url" } } } };
+  await checkShow({ ...grouped, details: [same, { "@nest": { page: other.url } }] }, 422);
+  await checkShow({ ...grouped, details: [same, { page: same.url }] }, 200);
+  await checkShow({ ...show, "@nest": "unsupported" }, 422);
+});
+
+test("only descriptions of the same resolved node in the same graph constrain the event", async () => {
+  const conflict = { "@id": "#show", url: "/no/en/e/other" };
+  await checkShow({ "@graph": [show, conflict] }, 422);
+  const alias = { "@context": ["https://schema.org", { ref: "@id", page: "schema:url" }],
+    ref: showUrl + "#show", page: conflict.url };
+  await checkShow({ "@graph": [alias, show] }, 422);
+  await checkShow([show, { mainEntity: alias }], 422);
+  await checkShow([show, { ...conflict, "@context": { event: showUrl + "#" }, "@id": "event:show" }], 422);
+  await checkShow([show, { subject: { "@graph": [conflict] } }], 200);
+  await checkShow([{ "@id": "#g", "@graph": [show] }, { "@id": "#g", "@graph": [conflict] }], 422);
+  await checkShow({ "@graph": [show, { ...conflict, "@id": "#other" }] }, 200);
+  await checkShow([show, { "@id": "#separate", "@graph": [conflict] }], 200);
+  await checkShow({ "@graph": [show, { ...alias, page: "/no/nb/e/show" }] }, 200);
+});
+
+test("the first HTML base resolves translated event links before tenant comparison", async () => {
+  const event = { "@type": "Event", name: show.name, startDate: show.startDate, url: "/no/nb/e/show" };
+  const root = "<base href='/'>";
+  const beta = "<base href='https://beta.ticketco.events/'>";
+  await checkShow(event, 200, root + beta);
+  await checkShow(event, 422, beta + root);
+  await checkShow({ ...event, url: "show" }, 200, "<base href='/no/nb/e/'>");
+  await checkShow(event, 422, "<base href='https://['>");
+});

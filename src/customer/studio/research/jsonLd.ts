@@ -19,11 +19,9 @@ function hasSchemaType(node: Json, pattern: RegExp): boolean {
   return types.some((t) => typeof t === "string" && pattern.test(t.replace(/^https?:\/\/schema\.org\//, "")));
 }
 
-type ParentEdge = { parent: Json; property: string };
-
-function collectNodes(value: unknown, out: Json[], itemListOut?: Json[], parents?: WeakMap<Json, ParentEdge>, edge?: ParentEdge): void {
+function collectNodes(value: unknown, out: Json[], itemListOut?: Json[]): void {
   if (Array.isArray(value)) {
-    value.forEach((item) => collectNodes(item, out, itemListOut, parents, edge));
+    value.forEach((item) => collectNodes(item, out, itemListOut));
     return;
   }
   if (!value || typeof value !== "object") return;
@@ -32,11 +30,9 @@ function collectNodes(value: unknown, out: Json[], itemListOut?: Json[], parents
     collectItemListEvents(node.itemListElement, itemListOut);
     return;
   }
-  if (edge) parents?.set(node, edge);
   out.push(node);
-  for (const property of ["@graph", "subEvent"]) {
-    if (node[property]) collectNodes(node[property], out, itemListOut, parents, { parent: node, property });
-  }
+  if (node["@graph"]) collectNodes(node["@graph"], out, itemListOut);
+  if (node.subEvent) collectNodes(node.subEvent, out, itemListOut);
 }
 
 function collectItemListEvents(value: unknown, out: Json[]): void {
@@ -80,18 +76,19 @@ function parseJsonLdBlocks(html: string): unknown[] {
   return blocks;
 }
 
-export function hasChangedHtmlBase(html: string, documentUrl: string): boolean {
+export function htmlBaseUrl(html: string, documentUrl: string): string | undefined {
   const markup = html.replace(/<!--[\s\S]*?(?:-->|$)/g, "").replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, "");
   for (const match of markup.matchAll(/<base(?=\s|\/?>)((?:[^>"']|"[^"]*"|'[^']*')*)>/gi)) {
     const href = attributeValue(match[1], "href");
     if (href === undefined) continue;
     try {
-      return new URL(decodeHtmlEntities(href), documentUrl).href !== new URL(documentUrl).href;
+      const url = new URL(decodeHtmlEntities(href), documentUrl);
+      return /^https?:$/.test(url.protocol) ? url.href : undefined;
     } catch {
-      return true;
+      return undefined;
     }
   }
-  return false;
+  return documentUrl;
 }
 
 /** Entity-encoded MIME attributes occur on TICKETINO and are valid HTML. */
@@ -169,7 +166,7 @@ function nodeMatchesTargets(node: Json, pageUrl: string, targets: Set<string>): 
 }
 
 export type JsonLdAnalysis =
-  | { kind: "event"; node: Json; ancestors: ParentEdge[] }
+  | { kind: "event"; node: Json; blocks: unknown[] }
   | { kind: "multi_event" }
   | { kind: "none" };
 
@@ -181,16 +178,8 @@ export type JsonLdAnalysis =
 export function analyzeJsonLdEvents(html: string, pageUrl: string): JsonLdAnalysis {
   const standalone: Json[] = [];
   const itemListEvents: Json[] = [];
-  const parents = new WeakMap<Json, ParentEdge>();
-  for (const block of parseJsonLdBlocks(html)) collectNodes(block, standalone, itemListEvents, parents);
-
-  function selected(node: Json): JsonLdAnalysis {
-    const ancestors: ParentEdge[] = [];
-    for (let edge = parents.get(node); edge; edge = parents.get(edge.parent)) {
-      ancestors.push(edge);
-    }
-    return { kind: "event", node, ancestors: ancestors.reverse() };
-  }
+  const blocks = parseJsonLdBlocks(html);
+  for (const block of blocks) collectNodes(block, standalone, itemListEvents);
 
   const distinct = new Map<string, Json>();
   for (const node of standalone) {
@@ -204,12 +193,12 @@ export function analyzeJsonLdEvents(html: string, pageUrl: string): JsonLdAnalys
     return itemListEvents.length > 0 ? { kind: "multi_event" } : { kind: "none" };
   }
   if (events.length === 1) {
-    return selected(events[0]);
+    return { kind: "event", blocks, node: events[0] };
   }
   const targets = extractPageIdentityUrls(html, pageUrl);
   const matches = events.filter((node) => nodeMatchesTargets(node, pageUrl, targets));
   if (matches.length === 1) {
-    return selected(matches[0]);
+    return { kind: "event", blocks, node: matches[0] };
   }
   return { kind: "multi_event" };
 }
