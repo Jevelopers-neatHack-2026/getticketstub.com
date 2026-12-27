@@ -55,6 +55,7 @@ const { isRestrictedEvent, readManualFallback, restrictedMessageFor } = await im
 const { parseTicketmasterUrl, isTicketWebHost, isTicketWebNonEvent } = await import("../src/customer/studio/research/ticketmaster.ts");
 const { memoryCollector, setOpsSink } = await import("../src/server/observability/sink.ts");
 const { EVENT_SPEC } = await import("../src/server/events.ts");
+const { getStorage } = await import("../src/server/index.ts");
 const { OPS_SPEC } = await import("../src/server/observability/schema.ts");
 
 const uniEvent = JSON.parse(readFileSync(new URL("../scripts/fixtures/universe-discovery-event.json", import.meta.url), "utf8"));
@@ -158,9 +159,19 @@ test("malformed encoded event slugs are refused before fixture or upstream looku
   ]) {
     for (const slug of ["rosewood%C3", "rosewood%ZZ", "rosewood%"]) {
       const url = `${base}${slug}${base.includes("universe") ? "-tickets-ABCD1" : ""}`;
-      const response = await POST(request(url));
+      const req = request(url);
+      const requestId = `malformed_${ipSeq}`;
+      req.headers.set("x-request-id", requestId);
+      const response = await POST(req);
       assert.equal(response.status, 422, url);
       assert.equal((await response.json()).error.code, "unreadable_link", url);
+      const events = (await getStorage().listEvents({ limit: 20 })).filter((event) => event.requestId === requestId);
+      const validated = events.filter((event) => event.type === "intake_validated");
+      const rejected = events.filter((event) => event.type === "intake_rejected");
+      assert.equal(validated.length, 1, url);
+      assert.equal(validated[0].fields.valid, true, url);
+      assert.equal(rejected.length, 1, url);
+      assert.equal(rejected[0].fields.code, "unreadable_link", url);
     }
   }
   assert.deepEqual(pageCalls, []);

@@ -679,7 +679,7 @@ export const POST = route(observeRoute("research", async (req: Request) => {
   const adapter = matched?.kind === "event" ? matched.adapter : undefined;
   if (adapter) url = new URL(adapter.url);
   const tmLink = url && live ? parseTicketmasterUrlResult(url) : undefined;
-  if (tmLink === MALFORMED_EVENT_SLUG) return intakeRefusal(req, 422, "unreadable_link", READ_ERROR, "link", startedAt);
+  if (tmLink === MALFORMED_EVENT_SLUG) return intakeRefusal(req, 422, "unreadable_link", READ_ERROR);
   const tmSource: SourceName | undefined = tmLink ? (tmLink.platform === "universe" || tmLink.platform === "frontgate" ? tmLink.platform : "ticketmaster") : undefined;
   let tmMeta: TicketmasterMeta | undefined;
   if (tmLink && tmSource) {
