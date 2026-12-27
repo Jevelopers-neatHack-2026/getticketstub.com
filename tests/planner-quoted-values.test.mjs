@@ -68,3 +68,53 @@ test("a quoted date in a new title is not an answer to a pending date", () => {
   const pending = { field: "date", question: "Which date?" };
   assert.deepEqual(planDemo({ schema: "ticketstub.agent-action/1", state, pending, message: 'set title to "2024-10-12"' }).actions, [{ type: "set_text", field: "title", value: "2024-10-12" }]);
 });
+
+test("field descriptions before the connector preserve quoted punctuation and mask commands", () => {
+  for (const field of ["title", "subtitle", "venue"]) {
+    const type = field === "venue" ? "set_fact" : "set_text";
+    assert.deepEqual(plan(`change the ${field} of the stub to “Foil!”`).actions, [{ type, field, value: "Foil!" }]);
+  }
+});
+
+test("pending dates use only unquoted candidates in either clause order", () => {
+  const pending = { field: "date", question: "Which date?" };
+  for (const message of [
+    '2024-10-12 and set title to "2024-10-13"',
+    'set title to "2024-10-13" and 2024-10-12',
+    'set title to "2024-10-13" and set date to 2024-10-12',
+  ]) {
+    assert.deepEqual(planDemo({ state, pending, message }).actions, [
+      { type: "set_fact", field: "date", value: "2024-10-12" },
+      { type: "set_text", field: "title", value: "2024-10-13" },
+    ], message);
+  }
+});
+
+test("removing a pending date leaves identical words in a preceding quoted value intact", () => {
+  const pending = { field: "date", question: "Which date?" };
+  const message = 'set title to "Next month the 12th!" and set date to Next month the 12th';
+  assert.deepEqual(planDemo({ state, pending, message }).actions, [
+    { type: "set_fact", field: "date", value: "2024-11-12" },
+    { type: "set_text", field: "title", value: "Next month the 12th!" },
+  ]);
+});
+
+test("keep and hide match facts within their own clause after quoted assignments and answers", () => {
+  for (const [verb, field, kept] of [["keep", "keep", false], ["hide", "unkeep", true]]) {
+    const facts = ["Encore", "Opener"].map((label) => ({ id: label.toLowerCase(), label, kept, provenance: "verified" }));
+    for (const pending of [undefined, { field: "title", question: "What title?" }]) {
+      const message = `${pending ? "" : "set title to "}"Encore", then ${verb} Opener`;
+      assert.deepEqual(planDemo({ state: { ...state, facts }, pending, message }).actions, [
+        { type: "set_text", field: "title", value: "Encore" },
+        { type: "set_fact", field, value: "opener" },
+      ]);
+    }
+  }
+});
+
+test("unquoted values ask before other recognized instructions", () => {
+  for (const suffix of ["and flip the stub to the back", ", then please hide Opener", "; try letterpress", "and see the reverse"]) {
+    const actions = plan(`set title to Encore ${suffix}`).actions;
+    assert.deepEqual(actions.map(({ type, field }) => [type, field]), [["ask_user", "title"]], suffix);
+  }
+});
