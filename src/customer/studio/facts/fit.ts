@@ -182,14 +182,19 @@ export function measureContentClipping(root: HTMLElement): ContentClip[] {
     const field = el.dataset.clipGuard as ContentClip["field"] | undefined;
     if (!field || !el.getClientRects().length || isHiddenInAncestors(el, root)) continue;
     const style = getComputedStyle(el);
-    if (style.display === "inline") continue;
-    const boxClipped = el.scrollHeight > el.clientHeight + 2 || el.scrollWidth > el.clientWidth + 2;
-    const rect = el.getBoundingClientRect();
+    const boxClipped = style.display !== "inline" && (el.scrollHeight > el.clientHeight + 2 || el.scrollWidth > el.clientWidth + 2);
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const fragments = Array.from(range.getClientRects());
+    const rects = style.display === "inline" && fragments.length ? fragments : [el.getBoundingClientRect(), ...fragments];
     let areaOverflow = false;
     for (let parent: HTMLElement | null = el.parentElement; parent; parent = parent.parentElement) {
-      if (parent === root || parent.hasAttribute("data-safe-area")) {
+      const parentStyle = getComputedStyle(parent);
+      const clipX = parent === root || parent.hasAttribute("data-safe-area") || /hidden|clip|scroll|auto/.test(parentStyle.overflowX);
+      const clipY = parent === root || parent.hasAttribute("data-safe-area") || /hidden|clip|scroll|auto/.test(parentStyle.overflowY);
+      if (clipX || clipY) {
         const bound = parent.getBoundingClientRect();
-        if (rect.top < bound.top - 1 || rect.bottom > bound.bottom + 1 || rect.left < bound.left - 1 || rect.right > bound.right + 1) {
+        if (rects.some((rect) => (clipX && (rect.left < bound.left - 1 || rect.right > bound.right + 1)) || (clipY && (rect.top < bound.top - 1 || rect.bottom > bound.bottom + 1)))) {
           areaOverflow = true;
           break;
         }
