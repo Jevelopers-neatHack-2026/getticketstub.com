@@ -129,6 +129,25 @@ export type LumaExtractResult =
 
 /** Extract EventData from Luma HTML, distinguishing calendars/ItemLists, private/locked events, and missing JSON-LD title fallback. */
 export function lumaEvent(html: string, link: LumaEventLink): LumaExtractResult {
+  // Page identity and access signals outweigh incidental or promoted Event markup.
+  const ogUrl = extractMetaTag(html, "og:url");
+  if (ogUrl) {
+    const parsedOg = parseLumaUrl(ogUrl);
+    if (parsedOg?.kind === "not_event" || parsedOg?.kind === "private") {
+      return { kind: "not_event", message: parsedOg.message };
+    }
+  }
+
+  const ogTitle = extractMetaTag(html, "og:title");
+  const pageTitle = extractTitleTag(html);
+  const titles = [ogTitle, pageTitle].filter((title): title is string => !!title).map(decodeHtmlEntities);
+  if (titles.some((title) => /^(?:private event|invite only|approval required|not found)\b/i.test(title))) {
+    return undefined;
+  }
+  if (titles.some((title) => /\bupcoming events\b|\bevents calendar\b/i.test(title))) {
+    return { kind: "not_event", message: LUMA_NOT_EVENT_MESSAGE };
+  }
+
   const analysis = analyzeJsonLdEvents(html, link.url);
   if (analysis.kind === "multi_event") {
     return { kind: "not_event", message: LUMA_MULTI_EVENT_MESSAGE };
@@ -143,21 +162,9 @@ export function lumaEvent(html: string, link: LumaEventLink): LumaExtractResult 
     if (mapped) return { kind: "ok", event: mapped };
   }
 
-  // No usable Event JSON-LD: check if the page reveals itself as a calendar, profile, or locked private invite.
-  const ogUrl = extractMetaTag(html, "og:url");
-  if (ogUrl) {
-    const parsedOg = parseLumaUrl(ogUrl);
-    if (parsedOg?.kind === "not_event") return { kind: "not_event", message: parsedOg.message };
-    if (parsedOg?.kind === "private") return { kind: "not_event", message: parsedOg.message };
-  }
-
-  const title = extractMetaTag(html, "og:title") ?? extractTitleTag(html) ?? "";
-  const lowerTitle = decodeHtmlEntities(title).toLowerCase();
-  if (!title.trim() || /^(?:luma|private event|invite only|approval required|not found)\b/i.test(lowerTitle)) {
+  const title = ogTitle ?? pageTitle ?? "";
+  if (!title.trim() || /^luma\b/i.test(decodeHtmlEntities(title))) {
     return undefined;
-  }
-  if (/\bupcoming events\b|\bevents calendar\b/i.test(lowerTitle)) {
-    return { kind: "not_event", message: LUMA_NOT_EVENT_MESSAGE };
   }
 
   return { kind: "fallback_title" };
