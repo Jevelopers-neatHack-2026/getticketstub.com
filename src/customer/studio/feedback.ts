@@ -64,6 +64,22 @@ function setMutedState(m: boolean) {
   listeners.forEach((l) => l());
 }
 
+// Other tabs receive storage events; the tab making a local change does not.
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener("storage", (event) => {
+    try {
+      if (event.storageArea !== window.localStorage || (event.key !== MUTE_KEY && event.key !== null)) return;
+    } catch {
+      return; // storage unavailable
+    }
+    const next = event.key === MUTE_KEY && event.newValue === "1";
+    if (next === muted) return;
+    muted = next;
+    if (muted) stopPrint();
+    listeners.forEach((l) => l());
+  });
+}
+
 export function isMuted(): boolean {
   return muted;
 }

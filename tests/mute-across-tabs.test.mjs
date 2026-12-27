@@ -1,0 +1,130 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { registerHooks } from "node:module";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
+
+// Capture the external-store subscription as a mounted control would.
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "react") return { url: "data:text/javascript,export const useCallback = f => f; export const useSyncExternalStore = (subscribe, snapshot) => { globalThis.mountStore(subscribe, snapshot); return snapshot(); };", shortCircuit: true };
+    return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (url.startsWith("file:") && new URL(url).pathname.endsWith(".ts")) return {
+      format: "module", shortCircuit: true,
+      source: ts.transpileModule(readFileSync(fileURLToPath(url), "utf8"), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText,
+    };
+    return nextLoad(url, context);
+  },
+});
+
+const param = () => ({ value: 0, setValueAtTime() {}, linearRampToValueAtTime() {}, exponentialRampToValueAtTime() {}, cancelScheduledValues() {} });
+const node = (extra = {}) => ({ connect: (n) => n, disconnect() {}, ...extra });
+let sources = [];
+let resumes = [];
+class FakeAudioContext {
+  state = "suspended";
+  currentTime = 0;
+  sampleRate = 100;
+  destination = node();
+  constructor() { FakeAudioContext.last = this; }
+  resume() { return new Promise((resolve) => resumes.push(() => { this.state = "running"; resolve(); })); }
+  createGain() { return node({ gain: param() }); }
+  createDynamicsCompressor() { return node({ threshold: param(), knee: param(), ratio: param(), attack: param(), release: param() }); }
+  createConvolver() { return node(); }
+  createBiquadFilter() { return node({ frequency: param(), Q: param() }); }
+  createBuffer(channels, len) { const data = Array.from({ length: channels }, () => new Float32Array(len)); return { getChannelData: (c) => data[c] }; }
+  createOscillator() { return this.source({ frequency: param() }); }
+  createBufferSource() { return this.source({ loop: false }); }
+  source(extra) {
+    const s = node({ started: false, stopped: false, start() { s.started = true; }, stop() { s.stopped = true; }, ...extra });
+    sources.push(s);
+    return s;
+  }
+}
+const values = new Map();
+let writes = 0;
+const storage = { getItem: (key) => values.get(key) ?? null, setItem(key, value) { writes++; values.set(key, value); } };
+const handlers = new Map();
+globalThis.window = { AudioContext: FakeAudioContext, localStorage: storage, addEventListener(type, cb) { handlers.set(type, cb); }, setInterval, clearInterval, setTimeout, clearTimeout };
+let notifications = [];
+let unsubscribe;
+globalThis.mountStore = (subscribe, snapshot) => { unsubscribe = subscribe(() => notifications.push(snapshot())); };
+const feedback = await import("../src/customer/studio/feedback.ts");
+const event = (key, newValue, storageArea = storage) => handlers.get("storage")?.({ key, newValue, storageArea });
+const resume = async () => { const pending = resumes.splice(0); pending.forEach((resolve) => resolve()); await new Promise((resolve) => setImmediate(resolve)); };
+const loops = () => sources.filter((s) => s.loop && s.started && !s.stopped).length;
+
+test("storage changes update mounted controls without writing back", () => {
+  const [initial, setMuted] = feedback.useMuted();
+  assert.equal(initial, false);
+  setMuted(true);
+  assert.equal(writes, 1);
+  assert.deepEqual(notifications, [true]);
+  event("other", "0");
+  event("ticketstub.muted", "0", {});
+  assert.equal(feedback.isMuted(), true);
+  assert.deepEqual(notifications, [true]);
+  event("ticketstub.muted", "0");
+  event("ticketstub.muted", "0"); // unchanged state does not notify
+  event("ticketstub.muted", "1");
+  event("ticketstub.muted", null);
+  event("ticketstub.muted", "1");
+  event(null, null);
+  assert.equal(feedback.isMuted(), false);
+  assert.deepEqual(notifications, [true, false, true, false, true, false]);
+  assert.equal(writes, 1);
+  unsubscribe();
+  event("ticketstub.muted", "1");
+  assert.equal(notifications.length, 6);
+  event("ticketstub.muted", "0");
+});
+
+test("external mute stops an active loop and unmute needs a new play", async () => {
+  feedback.play("print");
+  await resume();
+  assert.equal(loops(), 1);
+  event("other", "1");
+  event("ticketstub.muted", "1", {});
+  assert.equal(loops(), 1);
+  event("ticketstub.muted", "1");
+  assert.equal(loops(), 0);
+  event("ticketstub.muted", "0");
+  assert.equal(loops(), 0);
+  feedback.play("print");
+  assert.equal(loops(), 1);
+  feedback.stopPrint();
+});
+
+test("external mute invalidates a print waiting for resume even after unmute", async () => {
+  sources = [];
+  FakeAudioContext.last.state = "suspended";
+  feedback.play("print");
+  assert.equal(resumes.length, 1);
+  event("ticketstub.muted", "1");
+  event("ticketstub.muted", "0");
+  await resume();
+  assert.equal(sources.filter((s) => s.started).length, 0);
+  feedback.play("print");
+  assert.equal(loops(), 1);
+  feedback.stopPrint();
+});
+
+test("storage failures keep the default and local controls working", async () => {
+  const original = window.localStorage;
+  Object.defineProperty(window, "localStorage", { configurable: true, get() { throw new Error("blocked"); } });
+  try {
+    const blocked = await import("../src/customer/studio/feedback.ts?blocked");
+    assert.equal(blocked.isMuted(), false);
+    event("ticketstub.muted", "1");
+    assert.equal(blocked.isMuted(), false);
+    const [, setMuted] = blocked.useMuted();
+    setMuted(true);
+    assert.equal(blocked.isMuted(), true);
+    unsubscribe();
+  } finally {
+    Object.defineProperty(window, "localStorage", { configurable: true, writable: true, value: original });
+  }
+});
