@@ -132,9 +132,15 @@ export function publicStub(s: Stub): Stub {
   const requestedId = typeof s.currentVersionId === "string" ? s.currentVersionId : "";
   const withArt = Array.isArray(s.versions)
     ? s.versions.filter((v) => !!v && typeof v === "object" && !Array.isArray(v)
-        && !!v.art && typeof v.art === "object" && !Array.isArray(v.art))
+        && !!v.art && typeof v.art === "object" && !Array.isArray(v.art)
+        && ((v.art.kind === "image" && !!publicArtSource(v.art)) || num(v.art.seed) !== undefined))
     : [];
-  const usableVersions = withArt.filter((v) => typeof v.id === "string" && v.id.length > 0);
+  const usableVersions = withArt.flatMap((v) => {
+    const id: unknown = v.id;
+    if (typeof id === "string" && id.length > 0) return [v];
+    if (typeof id === "number" && Number.isFinite(id)) return [{ ...v, id: String(id) }];
+    return [];
+  });
   const matching = usableVersions.find((v) => v.id === requestedId);
   // Preserve fallback if truncation would make a missing ID match a retained version.
   const selected = matching ?? (usableVersions.slice(0, 50).some((v) => v.id.slice(0, 128) === requestedId) ? usableVersions[0] : undefined);
@@ -145,10 +151,10 @@ export function publicStub(s: Stub): Stub {
   if (selected && !retained.includes(selected)) retained.splice(49, 1, selected);
   const baseVersions = retained.map(version);
   let currentVersionId = projectedId;
-  // Some legacy histories have artwork but no usable IDs. Never stringify an untrusted ID.
+  // Some legacy histories have artwork but no usable IDs. Never stringify an untrusted object.
   if (!baseVersions.length) {
     const legacy = withArt.find(({ art }) => art.kind === "image" && publicArtSource(art))
-      ?? withArt.find(({ art }) => art.kind === "procedural" && num(art.seed) !== undefined);
+      ?? withArt.find(({ art }) => num(art.seed) !== undefined);
     if (legacy) {
       currentVersionId = "legacy";
       baseVersions.push(version({ ...legacy, id: currentVersionId }));

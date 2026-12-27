@@ -217,3 +217,52 @@ test("legacy procedural artwork with a missing ID keeps its seed", () => {
   assert.equal(currentVersion(projected).art.seed, 17);
   assert.deepEqual(publicStub(projected), projected);
 });
+
+test("empty artwork cannot consume a history slot or displace a selected image", () => {
+  const early = makeStub();
+  early.versions.splice(1, 0, { id: "bad", art: {} });
+  const first = publicStub(early);
+  assert.deepEqual(first.versions.map((v) => v.id), early.versions.filter((v) => v.id !== "bad").slice(0, 50).map((v) => v.id));
+  assert.deepEqual(publicStub(first), first);
+
+  const late = makeStub();
+  late.versions[50] = { id: "bad", art: {} };
+  late.currentVersionId = "bad";
+  const projected = publicStub(late);
+  assert.deepEqual(projected.versions.map((v) => v.id), late.versions.slice(0, 50).map((v) => v.id));
+  assert.equal(currentVersion(projected).art.src, late.versions[0].art.src);
+  assert.deepEqual(publicStub(projected), projected);
+});
+
+test("numeric and mixed legacy histories retain the selected numeric image", () => {
+  for (const firstId of [41, "41"]) {
+    const stub = makeStub();
+    stub.versions = [{ ...stub.versions[0], id: firstId }, { ...stub.versions[1], id: 42 }];
+    stub.currentVersionId = "42";
+    const written = publicStub(stub);
+    const read = publicStub(written);
+    assert.deepEqual(read.versions.map((v) => v.id), ["41", "42"]);
+    assert.equal(currentVersion(read).art.src, stub.versions[1].art.src);
+    assert.deepEqual(read, written);
+  }
+});
+
+test("source-less legacy image with a seed remains renderable", async () => {
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { StubView } = await import("../src/customer/studio/stub/StubView.tsx");
+  const stub = makeStub();
+  stub.versions = [{ id: 42, edition: "classic", art: { kind: "image", seed: 17 } }];
+  stub.currentVersionId = "42";
+  const written = publicStub(stub);
+  const read = publicStub(written);
+  assert.equal(currentVersion(read).art.kind, "procedural");
+  assert.equal(currentVersion(read).art.seed, 17);
+  assert.ok(renderToStaticMarkup(createElement(StubView, { stub: read, still: true })).length > 0);
+  assert.deepEqual(read, written);
+  stub.versions[0].id = { toString: null };
+  const fallback = publicStub(stub);
+  assert.equal(currentVersion(fallback).art.seed, 17);
+  assert.ok(renderToStaticMarkup(createElement(StubView, { stub: fallback, still: true })).length > 0);
+  assert.deepEqual(publicStub(fallback), fallback);
+});
