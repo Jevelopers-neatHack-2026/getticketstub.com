@@ -1,0 +1,55 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { projectRoster, previewIndex } from '../src/customer/pages/roster-preview.ts';
+
+const rows = [
+  { rowId: 'row_1', name: 'Alex', seat: 'A1', extra: 'one', quantity: 2, included: true },
+  { rowId: 'row_2', name: 'Alex', seat: 'A2', quantity: 3, included: true },
+];
+
+test('projects included rows in order with stable identities and edited fields', () => {
+  const both = projectRoster(rows, 'set');
+  assert.deepEqual(both.map(g => [g.id, g.name, g.seat, g.quantity]), [['set-row_1', 'Alex', 'A1', 2], ['set-row_2', 'Alex', 'A2', 3]]);
+  const edited = [{ ...rows[0], included: false }, { ...rows[1], name: 'Sam', seat: 'B4', quantity: 4 }];
+  assert.deepEqual(projectRoster(edited, 'set').map(g => [g.id, g.name, g.seat, g.quantity]), [['set-row_2', 'Sam', 'B4', 4]]);
+  assert.equal(projectRoster([{ ...edited[0], included: true }, edited[1]], 'set')[1].id, both[1].id);
+  assert.deepEqual(projectRoster(edited.map(r => ({ ...r, included: false })), 'set'), []);
+});
+
+test('preview follows row identity and clamps when the selected last row is removed', () => {
+  const both = projectRoster(rows, 'set');
+  assert.equal(previewIndex(both, 'row_2', 1), 1);
+  assert.equal(previewIndex(both.slice(1), 'row_2', 1), 0);
+  assert.equal(previewIndex(both.slice(0, 1), 'row_2', 1), 0);
+  assert.equal(previewIndex([], 'row_2', 1), -1);
+});
+
+test('the quoted ticket quantity prices the run while identities stay per participant', async () => {
+  const { registerHooks } = await import('node:module');
+  const { existsSync } = await import('node:fs');
+  const { fileURLToPath, pathToFileURL } = await import('node:url');
+  registerHooks({ resolve(specifier, context, nextResolve) {
+    if (specifier.startsWith('@/')) {
+      const file = fileURLToPath(new URL(`../src/${specifier.slice(2)}.ts`, import.meta.url));
+      if (existsSync(file)) return { url: pathToFileURL(file).href, shortCircuit: true };
+    }
+    if (specifier.startsWith('.') && context.parentURL) {
+      const url = new URL(`${specifier}.ts`, context.parentURL);
+      if (existsSync(fileURLToPath(url))) return { url: url.href, shortCircuit: true };
+    }
+    return nextResolve(specifier, context);
+  } });
+  const { buildBulkOrderQuote, SANDBOX_SHARED_ADDRESS } = await import('../src/customer/pages/bulk-orders.ts');
+  const { quote } = await import('../src/customer/pages/commerce.ts');
+  const participants = rows.map(row => ({ ...row, address: SANDBOX_SHARED_ADDRESS }));
+  const bulk = buildBulkOrderQuote({ participants, deliveryMode: 'shared', sharedAddress: SANDBOX_SHARED_ADDRESS, material: 'print', finish: 'foil' });
+  assert.equal(bulk.valid, true);
+  assert.equal(bulk.includedCount, 2);
+  assert.equal(bulk.totalTickets, 5);
+  assert.deepEqual(bulk.shipments[0].participantRowIds, rows.map(r => r.rowId));
+  const run = quote('print', 'foil', 'classic', bulk.totalTickets);
+  const single = quote('print', 'foil', 'classic', 1);
+  assert.equal(run.itemMinor, 5 * single.itemMinor);
+  assert.equal(run.finishMinor, 5 * single.finishMinor);
+  assert.notEqual(run.quoteId, single.quoteId);
+});

@@ -51,6 +51,7 @@ import {
   evaluateTicketStickerAvailability,
   type StickerFormat,
 } from "@/customer/pages/ticket-stickers";
+import { projectRoster, previewIndex } from "@/customer/pages/roster-preview";
 import { useMounted } from "@/customer/pages/useMounted";
 import { LockSwitch, Padlock } from "./LockSwitch";
 import { PrintRun } from "./PrintRun";
@@ -91,6 +92,8 @@ interface Draft {
   finish: Finish;
   sizePick: PrintSize | null;
   publish: "print" | "claim";
+  participants?: RosterParticipant[];
+  bulkMap?: BulkColumnMap | null;
 }
 function takeDraft(): Draft | null {
   try {
@@ -173,6 +176,7 @@ export default function OrganizerClient() {
   const [fileName, setFileName] = useState("");
   const [map, setMap] = useState<ColumnMap>({ name: 0, seat: -1, extra: -1 });
   const [page, setPage] = useState(0);
+  const [selectedRowId, setSelectedRowId] = useState<string | null>(null);
   const [shown, setShown] = useState(PAGE);
   const [publish, setPublish] = useState<"print" | "claim">("print");
   const [ordered, setOrdered] = useState<string | null>(null);
@@ -210,6 +214,9 @@ export default function OrganizerClient() {
     setList(d.list);
     setFileName(d.fileName);
     setMap(d.map);
+    const restoredMap = d.bulkMap ?? (d.list ? { ...autoMatchBulkColumns(d.list.headers), ...d.map } : null);
+    setBulkMap(restoredMap);
+    setParticipants(d.participants ?? (d.list && restoredMap ? extractRosterParticipants(d.list.rows, restoredMap) : []));
     setMaterial(d.material);
     setFinish(d.finish);
     setSizePick(d.sizePick);
@@ -219,21 +226,16 @@ export default function OrganizerClient() {
     /* eslint-enable react-hooks/set-state-in-effect */
   }, []);
 
-  const guests = useMemo<Guest[]>(
-    () =>
-      (list?.rows ?? [])
-        .map((r) => ({ name: r[map.name] ?? "", seat: map.seat >= 0 ? r[map.seat] : undefined, extra: map.extra >= 0 ? r[map.extra] : undefined }))
-        .filter((g) => g.name),
-    [list, map],
-  );
+  const guests = useMemo(() => projectRoster(participants, design.setId), [participants, design.setId]);
   const n = guests.length;
+  const canPublishGuests = n > 0 && guests.every((g) => g.name.trim().length > 0);
   const seatLabel = (g: Guest) => (g.seat ? `Seat ${g.seat}` : undefined);
 
   // One stub per guest: the contact sheet, the preview and the print run all draw from these.
   // Each one carries the guest's name (printed "Admit · name" on the front) and the material and finish being priced.
   const issue = (st: Stub, name: string): Stub => ({ ...withGuestName(st, name), material, finish });
   const guestStubs = useMemo(
-    () => guests.map((g, i) => issue(designStub(design, { id: `${design.setId}-${i}`, seat: seatLabel(g) }), g.name)),
+    () => guests.map((g) => issue(designStub(design, { id: g.id, seat: seatLabel(g) }), g.name)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [guests, design, material, finish],
   );
@@ -241,7 +243,7 @@ export default function OrganizerClient() {
   const batchAssetCheck = useMemo(() => validateBatchOwnAssets(guestStubs), [guestStubs]);
 
   const sampleGuest = guests[0] ?? SAMPLE_GUEST;
-  const inspect = step === 2 && guestStubs.length ? Math.min(page, guestStubs.length - 1) : -1;
+  const inspect = step === 2 ? previewIndex(guests, selectedRowId, page) : -1;
   const preview = useMemo(
     () => (inspect >= 0 ? guestStubs[inspect] : issue(designStub(design, { id: "org-preview", seat: seatLabel(sampleGuest) }), sampleGuest.name)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -260,7 +262,13 @@ export default function OrganizerClient() {
     if (list && bulkMap) {
       const nextBulk: BulkColumnMap = { ...bulkMap, ...next };
       setBulkMap(nextBulk);
-      setParticipants(extractRosterParticipants(list.rows, nextBulk));
+      const remapped = extractRosterParticipants(list.rows, nextBulk);
+      setParticipants((prev) => prev.map((p, i) => ({
+        ...p,
+        ...(next.name !== map.name ? { name: remapped[i].name } : {}),
+        ...(next.seat !== map.seat ? { seat: remapped[i].seat } : {}),
+        ...(next.extra !== map.extra ? { extra: remapped[i].extra } : {}),
+      })));
       setOrdered(null);
     }
   }
@@ -293,6 +301,7 @@ export default function OrganizerClient() {
     setBulkMap(autoBulk);
     setParticipants(extractRosterParticipants(parsed.rows, autoBulk));
     setPage(0);
+    setSelectedRowId(null);
     setShown(PAGE);
     setOrdered(null);
     setHeldOrder(null);
@@ -321,25 +330,25 @@ export default function OrganizerClient() {
     play("select", { direction: i > step ? "forward" : "back" });
   }
 
-  const canNext = step === 0 || (step === 1 && n > 0) || step === 2;
+  const canNext = step === 0 || (step === 1 && participants.length > 0) || (step === 2 && n > 0);
   const claimPath = `/organizer/claim?d=${encodeDesign(design)}`;
   const physical = material !== "digital";
   const sizes = sizesFor(material);
   const size: PrintSize = sizePick && sizes.includes(sizePick) ? sizePick : defaultSize(preview, material);
   const each = quote(material, finish, size);
-  const run = quote(material, finish, size, n);
   const bulkQuote = useMemo(
     () => buildBulkOrderQuote({ participants, deliveryMode, sharedAddress, material, finish }),
     [participants, deliveryMode, sharedAddress, material, finish],
   );
-  const effectiveQty = bulkQuote.totalTickets > 0 ? bulkQuote.totalTickets : n;
+  const effectiveQty = bulkQuote.totalTickets;
+  const run = quote(material, finish, size, effectiveQty);
   const total = participants.length > 0 ? bulkQuote.totalMinor : run.totalMinor;
   const gate = gateFor(material, finish, size);
   const mark = statusMark(run.variantStatus);
   const materialLabel = MATERIALS.find((m) => m.id === material)?.label ?? material;
   const finishLabel = FINISHES.find((f) => f.id === finish)?.label ?? finish;
   const verb = physical ? "Print" : "Send";
-  const canPlaceBulk = gate.ok && !orderProgress.busy && (participants.length === 0 || bulkQuote.valid);
+  const canPlaceBulk = gate.ok && !orderProgress.busy && n > 0 && bulkQuote.valid;
   const stickerAvailability = useMemo(
     () => evaluateTicketStickerAvailability({ format: stickerFormat }),
     [stickerFormat],
@@ -429,7 +438,7 @@ export default function OrganizerClient() {
           }
         : undefined;
       void orderProgress.run(() => placeOrder({
-        stubIds: guests.map((_, i) => `${design.setId}-${i}`),
+        stubIds: guests.map((g) => g.id),
         lines: [{ title: `${design.title} · ${effectiveQty} guest stubs`, material, finish, size, totalMinor: bulkPayload ? orderProduction : orderTotal, variantStatus: run.variantStatus }],
         capabilityVersion: run.capabilityVersion,
         totalMinor: orderTotal,
@@ -448,9 +457,10 @@ export default function OrganizerClient() {
 
   /** Publishing keeps the guest links on the server, so it needs an account. Signed out, the sheet opens first. */
   async function publishClaims() {
+    if (!canPublishGuests) return;
     if (acct !== "in") {
       try {
-        const draft: Draft = { at: Date.now(), design, list, fileName, map, material, finish, sizePick, publish };
+        const draft: Draft = { at: Date.now(), design, list, fileName, map, material, finish, sizePick, publish, participants, bulkMap };
         localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
       } catch (e) {
         /* storage full: the sign-in still works, the design just starts over */
@@ -501,7 +511,7 @@ export default function OrganizerClient() {
     <nav aria-label="Steps" className={s.steps}>
       <ol>
         {STEPS.map((label, i) => {
-          const locked = i > 1 && n === 0;
+          const locked = (i === 2 && participants.length === 0) || (i === 3 && n === 0);
           return (
             <li key={label} data-state={i < step ? "done" : i === step ? "now" : "next"}>
               <button type="button" className={s.stepBtn} aria-current={step === i ? "step" : undefined} disabled={locked} onClick={() => i !== step && go(i)}>
@@ -715,7 +725,7 @@ export default function OrganizerClient() {
             </div>
           ) : null}
 
-          {step === 2 && n > 0 ? (
+          {step === 2 && participants.length > 0 ? (
             <div className={s.body}>
               <p className={ui.muted}>Every guest&apos;s stub, laid out. Tap one to look closer before you publish.</p>
               {!batchTypography.ok ? (
@@ -766,6 +776,7 @@ export default function OrganizerClient() {
                           // which position on the sheet, never whose stub
                           if (i !== inspect) flow("organizer_contact_select", { action: "inspect", rank: i + 1, shown_count: Math.min(shown, n), row_count: n });
                           setPage(i);
+                          setSelectedRowId(guests[i].rowId);
                           play("select", { emphasis: "subtle" });
                         }}>
                         <StubView stub={st} size="sm" />
@@ -805,6 +816,13 @@ export default function OrganizerClient() {
                               value={p.name}
                               onChange={(e) => updateParticipant(p.rowId, { name: e.target.value })}
                               placeholder="Guest name"
+                            />
+                            <input
+                              aria-label={`Seat for ${p.rowId}`}
+                              className={s.inlineInput}
+                              value={p.seat ?? ""}
+                              onChange={(e) => updateParticipant(p.rowId, { seat: e.target.value })}
+                              placeholder="Seat"
                             />
                             <label className={s.qtyWrap}>
                               <span className={ui.status}>Qty</span>
@@ -881,7 +899,7 @@ export default function OrganizerClient() {
               <PunchTabs
                 label="How to publish"
                 options={[
-                  { value: "print" as const, label: `${verb} all ${n}`, sub: `${formatMoney(each.itemMinor + each.finishMinor)} each` },
+                  { value: "print" as const, label: `${verb} all ${effectiveQty}`, sub: `${formatMoney(each.itemMinor + each.finishMinor)} each` },
                   { value: "claim" as const, label: "Claim link", sub: "Free" },
                 ]}
                 value={publish}
@@ -1190,7 +1208,7 @@ export default function OrganizerClient() {
                     </div>
                   ) : (
                     <>
-                      <Stamp block disabled={publishProgress.busy || n === 0 || savingOff} onClick={() => void publishClaims()}>
+                      <Stamp block disabled={publishProgress.busy || !canPublishGuests || savingOff} onClick={() => void publishClaims()}>
                         {publishProgress.busy ? "Publishing" : savingOff ? "Saving is off on this preview" : acct === "in" ? `Publish ${n} guest ${n === 1 ? "link" : "links"}` : "Sign in to publish"}
                       </Stamp>
                       <ProgressNote
@@ -1233,12 +1251,12 @@ export default function OrganizerClient() {
         </section>
 
         <aside className={s.previewCol} aria-label="Stub preview">
-          {mounted ? (
+          {mounted && (!list || n > 0) ? (
             <OnDesk>
               <StubView stub={preview} size="lg" tilt />
             </OnDesk>
           ) : null}
-          <p className={s.caption}>{previewCaption}</p>
+          <p className={s.caption}>{list && n === 0 ? "No participants included. Include a row to preview its stub." : previewCaption}</p>
           <ul className={s.lockList}>
             <li>
               <Padlock locked={design.locks.logo} />
