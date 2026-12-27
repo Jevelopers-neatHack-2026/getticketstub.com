@@ -116,8 +116,10 @@ function legacyPosition(entry: Correction): string | undefined {
  * the two branches only disagree about which date answer was applied. */
 function firstForkPosition(stub: History): number {
   const seen = new Set<string>();
+  const auditOnlyDates = new Set(stub.auditOnlyDateIds ?? []);
   let first = Infinity;
   for (const entry of entries(stub)) {
+    if (entry.factId === "date" && auditOnlyDates.has(entry.id)) continue;
     const position = legacyPosition(entry);
     if (!position) continue;
     if (seen.has(position)) first = Math.min(first, Number(position));

@@ -292,6 +292,31 @@ test("sequential legacy answers on different rows can confirm the same date", ()
   }
 });
 
+test("a classified losing peer date does not hide a sequential legacy confirmation", () => {
+  const { s, keys } = offlineDates();
+  const value = "2026-04-01";
+  Object.assign(s.event.facts[1], { value, label: "1 Apr", kept: true });
+  const first = applyCorrection(s, { factId: keys[0], value, now: new Date(100) });
+  const winner = applyCorrection(first, { factId: keys[1], value, now: new Date(200) });
+  for (const entry of winner.corrections) delete entry.previousDateISO;
+  const peer = applyCorrection(s, { factId: keys[0], value: "2026-05-01", now: new Date(150) });
+  const reload = stub => normalizeStubFacts(JSON.parse(JSON.stringify(stub)));
+  for (const merged of [
+    mergePeerStub({ ...winner, updatedAt: 300 }, { ...peer, updatedAt: 200 }),
+    keepCrossTabSelection(winner, { stubId: s.id, remoteStub: peer }),
+  ]) {
+    const saved = reload(merged);
+    assert.ok(saved.auditOnlyDateIds.includes(peer.corrections[0].id));
+    assert.equal(activeCorrection(saved, keys[1])?.id, winner.corrections[1].id);
+    for (const [firstKey, secondKey] of [[keys[0], keys[1]], [keys[1], keys[0]]]) {
+      const back = reload(undoCorrection(saved, firstKey));
+      assert.equal(back.event.dateISO, value);
+      assert.deepEqual(blockers(back), []);
+      assert.deepEqual(blockers(undoCorrection(back, secondKey)).map(questionKey), keys);
+    }
+  }
+});
+
 test("a losing legacy confirmation matching the printed date cannot keep it after undo", () => {
   const value = "2026-04-01";
   for (const [confidence, kept] of [[0.3, false], [0.3, true], [1, false], [1, true]]) {
