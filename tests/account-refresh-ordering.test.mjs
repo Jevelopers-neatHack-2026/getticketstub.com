@@ -90,12 +90,12 @@ test("refresh reports invalidation to every coalesced reader, including failures
     assert.equal(await old, false);
     assert.equal(await shared, false);
     const during = store.refreshAccount();
+    assert.equal(await during, false);
+    assert.equal(reads.length, 1);
     exits[0].resolve();
     await exiting;
-    reads[1].resolve(account);
-    assert.equal(await during, false);
     const fresh = store.refreshAccount();
-    reads[2].resolve(account);
+    reads[1].resolve(account);
     assert.equal(await fresh, true);
   }
 });
@@ -135,28 +135,53 @@ for (const offline of [false, true]) {
   }
 }
 
-test("stale failure cannot clear a newer refresh or alter its loading state", async () => {
-  const { store, reads, exits } = setup();
-  store.useAccount();
-  const old = store.refreshAccount();
-  const exiting = store.signOut();
-  const during = store.refreshAccount();
-  assert.equal(reads.length, 2);
-  reads[0].reject(new Error("old failure"));
-  await old;
-  assert.equal(store.getAccountState().status, "loading");
-  assert.equal(store.refreshAccount(), during);
-  exits[0].resolve();
-  await exiting;
-  const fresh = store.refreshAccount();
-  assert.equal(reads.length, 3);
-  reads[1].resolve(account);
-  await during;
-  assert.equal(store.getAccountState().status, "out");
-  assert.equal(store.refreshAccount(), fresh);
-  reads[2].resolve(account);
-  await fresh;
-  assert.equal(store.getAccountState().status, "in");
+test("pending sign-out rejects verification and reads before it finishes", async () => {
+  for (const initialStatus of ["loading", "out", "in"]) {
+    const { store, reads, exits } = setup();
+    if (initialStatus !== "loading") {
+      const initial = store.refreshAccount();
+      reads[0].resolve(initialStatus === "in" ? account : null);
+      await initial;
+    }
+    let verify;
+    if (initialStatus === "in") {
+      verify = verifierFor(store);
+      reads.at(-1).resolve(account);
+      await store.refreshAccount();
+    }
+    const count = reads.length;
+    const exiting = store.signOut();
+    const during = store.refreshAccount();
+    if (reads.length > count) reads.at(-1).resolve(account);
+    assert.equal(await during, false);
+    if (verify) assert.equal(await verify(), false);
+    assert.equal(reads.length, count);
+    assert.equal(store.getAccountState().status, initialStatus);
+    exits[0].resolve();
+    await exiting;
+    assert.equal(store.getAccountState().status, "out");
+  }
+});
+
+test("reads stay blocked until all overlapping sign-outs finish", async () => {
+  for (const firstOffline of [false, true]) {
+    const { store, reads, exits } = setup();
+    const first = store.signOut();
+    const second = store.signOut();
+    if (firstOffline) exits[0].reject(new Error("offline")); else exits[0].resolve();
+    await first;
+    const during = store.refreshAccount();
+    if (reads.length) reads[0].resolve(account);
+    assert.equal(await during, false);
+    assert.equal(reads.length, 0);
+    assert.equal(store.getAccountState().status, "out");
+    exits[1].resolve();
+    await second;
+    const fresh = store.refreshAccount();
+    reads[0].resolve(account);
+    assert.equal(await fresh, true);
+    assert.equal(store.getAccountState().account, account);
+  }
 });
 
 test("a stale failure after sign-out cannot detach the next refresh", async () => {

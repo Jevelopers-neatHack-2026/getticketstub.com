@@ -11,6 +11,7 @@ export type AccountState = { status: "loading" } | { status: "out" } | { status:
 let state: AccountState = { status: "loading" };
 let inflight: Promise<boolean> | null = null;
 let generation = 0;
+let pendingSignOuts = 0;
 let started = false;
 const listeners = new Set<() => void>();
 
@@ -19,8 +20,9 @@ function set(next: AccountState) {
   listeners.forEach((l) => l());
 }
 
-/** Return false if sign-out invalidated the read. Network failures keep what we already knew. */
+/** Return false if sign-out blocks or invalidates the read. Network failures keep what we already knew. */
 export function refreshAccount(): Promise<boolean> {
+  if (pendingSignOuts > 0) return Promise.resolve(false);
   if (inflight) return inflight;
   const readGeneration = generation;
   const request = api
@@ -40,7 +42,8 @@ export function refreshAccount(): Promise<boolean> {
 }
 
 export async function signOut(): Promise<void> {
-  // Invalidate reads both before and during sign-out, including when it fails offline.
+  // Block reads until every sign-out finishes, including when one fails offline.
+  pendingSignOuts++;
   generation++;
   inflight = null;
   try {
@@ -49,10 +52,15 @@ export async function signOut(): Promise<void> {
   } catch {
     /* offline: the cookie stays, but this device forgets for now */
     flow("sign_out", { result: "offline" });
+  } finally {
+    generation++;
+    inflight = null;
+    try {
+      set({ status: "out" });
+    } finally {
+      pendingSignOuts--;
+    }
   }
-  generation++;
-  inflight = null;
-  set({ status: "out" });
 }
 
 function subscribe(cb: () => void) {
