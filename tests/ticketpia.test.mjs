@@ -340,3 +340,19 @@ test("finds a named venue after locations with no active name", async () => {
   assert.equal(event.venue, "Central Hall");
   assert.equal(event.facts.find((f) => f.id === "venue")?.value, "Central Hall");
 });
+
+test("reads venue and city facts from lowercase card classes without location microdata", async () => {
+  const html = `<title>Case Show</title><ul><li itemscope itemtype="https://schema.org/Event">
+    <time itemprop="startDate" datetime="2027-01-30"></time>
+    <span class="ticketsalescard-2024__place">Central Hall</span>
+    <span class="ticketsalescard-2024__region">Tokyo</span>
+  </li></ul>`;
+  setTransport(async () => new Response(html));
+  const res = await POST(request("https://t.pia.jp/pia/event/event.do?eventBundleCd=b9999999"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.venue, "Central Hall");
+  assert.equal(event.city, "Tokyo");
+  assert.equal(event.facts.find((f) => f.id === "venue")?.value, "Central Hall");
+  assert.equal(event.facts.find((f) => f.id === "city")?.value, "Tokyo");
+});

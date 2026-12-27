@@ -115,13 +115,13 @@ function extractBundle(html: string) {
     }
     if (!dateISO) continue;
     const nameNode = nodes.find((node) => node.tagName === "meta" && hasProp(node, "name") && attr(node, "content"));
-    const place = nodes.find((node) => (attr(node, "class") ?? "").includes("ticketSalesCard-2024__place"));
+    const place = nodes.find((node) => /ticketSalesCard-2024__place/i.test(attr(node, "class") ?? ""));
     let locationName: Element | undefined;
     for (const location of nodes.filter((node) => hasProp(node, "location"))) {
       locationName = descendants(location, true).find((node) => hasProp(node, "name") && textContent(node));
       if (locationName) break;
     }
-    const region = nodes.find((node) => (attr(node, "class") ?? "").includes("ticketSalesCard-2024__region"));
+    const region = nodes.find((node) => /ticketSalesCard-2024__region/i.test(attr(node, "class") ?? ""));
     const name = nameNode && attr(nameNode, "content")?.replace(/\s+/g, " ").trim();
     items.push({
       name: name || undefined,
