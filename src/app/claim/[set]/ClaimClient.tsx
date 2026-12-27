@@ -13,6 +13,7 @@ import { LeavesMark, PageShell, FriendlyError, OnDesk, QrPlaceholder, ui } from 
 import { formatDate, isStub } from "@/customer/pages/share";
 import { useMounted } from "@/customer/pages/useMounted";
 import { flow } from "@/customer/flows/events";
+import { attemptClaim } from "./claim-draft";
 import s from "./claim.module.css";
 
 export default function ClaimClient({ set, from }: { set: string; from?: string }) {
@@ -29,6 +30,7 @@ export default function ClaimClient({ set, from }: { set: string; from?: string 
   const [name, setName] = useState("");
   const [error, setError] = useState("");
   const [claiming, setClaiming] = useState(false);
+  const claimLock = useRef(false);
   const here = mounted ? window.location.href : "";
 
   // Seat: only what the sender's list actually says. With no list there is no seat to print.
@@ -68,27 +70,10 @@ export default function ClaimClient({ set, from }: { set: string; from?: string 
   }
 
   function claim() {
-    const n = name.trim();
-    if (!n) {
-      flow("claim_invalid", { flow: "set", reason: "name_missing" });
-      setError("Add your name so it prints on your stub.");
-      return;
-    }
-    setClaiming(true);
-    const st = newStub(event!);
-    if (source) {
-      st.versions = source.versions;
-      st.currentVersionId = source.currentVersionId;
-      st.personal = { ...source.personal, note: undefined };
-    }
-    const others = friends.filter((_, i) => i !== openIdx).map((f) => ({ ...f }));
-    st.personal = { ...st.personal, friends: [{ name: n, seat: seatLabel, claimed: true }, ...others] };
-    st.setId = set;
-    st.torn = true;
-    // a local claim: the stub is on this device's wall (signed in, the sync takes it to the account)
-    flow("claim_complete", { flow: "set", result: "claimed", storage: upsertStub(st) ? "ok" : "failed" });
-    haptic([20]);
-    router.push(`/s/${encodeStub(st)}`);
+    attemptClaim(
+      { name, set, event: event!, source, lock: claimLock },
+      { save: upsertStub, encode: encodeStub, navigate: (url) => router.push(url), feedback: haptic, flow, setBusy: setClaiming, setError },
+    );
   }
 
   const setTitle = set === "neathack" ? "neatHack 2026 · judges" : `${event.title} · matching set`;
@@ -133,8 +118,9 @@ export default function ClaimClient({ set, from }: { set: string; from?: string 
                 setError("");
               }}
               aria-invalid={!!error}
-              hint={error || undefined}
+              aria-describedby={error ? "claim-error" : undefined}
             />
+            <div role="alert">{error ? <p id="claim-error" className={s.signed}>{error}</p> : null}</div>
 
             <div className={s.signIn}>
               {acct === "loading" || savingOff ? null : account ? (
@@ -142,7 +128,7 @@ export default function ClaimClient({ set, from }: { set: string; from?: string 
                   <p className="desk-label">Your wall</p>
                   <p className={s.signed} data-announce>
                     <span>
-                      Signed in as {account.email}. This stub is saved to your wall.
+                      Signed in as {account.email}. Your stub will be saved to your wall.
                     </span>
                   </p>
                 </>
