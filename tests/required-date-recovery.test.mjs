@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import "./analytics-hooks.mjs";
 
-const { applyCorrection, undoCorrection, openQuestions, requiredBlockers, questionKey } = await import("../src/customer/studio/facts/corrections.ts");
-const { uniqueFacts, factKey } = await import("../src/customer/studio/facts/identity.ts");
+const { activeCorrection, applyCorrection, undoCorrection, openQuestions, requiredBlockers, questionKey } = await import("../src/customer/studio/facts/corrections.ts");
+const { normalizeStubFacts, uniqueFacts, factKey } = await import("../src/customer/studio/facts/identity.ts");
 const { newStub, PALE_HOURS } = await import("../src/customer/studio/fixtures.ts");
 const makeStub = () => newStub(structuredClone(PALE_HOURS), "date-recovery");
 const dates = (s) => openQuestions(s).filter(q => q.factId === "date");
@@ -207,5 +207,46 @@ test("a peer clock rollback cannot revive an undone venue when the winner has no
     assert.deepEqual(merged.corrections, peer.corrections);
     assert.deepEqual(merged.dateCorrectionIds, []);
     assert.equal(undoCorrection(merged, date), merged);
+  }
+});
+
+function legacyDateAfterMerge() {
+  const s = makeStub();
+  delete s.event.dateISO;
+  s.event.facts = uniqueFacts([
+    { id: "date", value: "pending", label: "Date", source: "page", confidence: 0, provenance: "pending" },
+  ]);
+  const key = factKey(s.event.facts[0]);
+  const peer = applyCorrection(s, { factId: key, value: "2026-05-10", id: "peer", now: new Date(200) });
+  const merged = mergePeerStub({ ...s, updatedAt: 300 }, { ...peer, updatedAt: 200 });
+  assert.deepEqual(merged.dateCorrectionIds, []);
+  // The old editor updates the event and audit only, retaining unknown stub fields.
+  const { event, corrections } = applyCorrection(merged, { factId: key, value: "2026-05-20", id: "legacy", now: new Date(100) });
+  delete corrections.at(-1).previousDateISO;
+  const saved = { ...merged, event, corrections };
+  return { key, saved: normalizeStubFacts(JSON.parse(JSON.stringify(saved))) };
+}
+
+test("an older tab's date clears a merged pending row on reload and Undo leaves peer history inactive", () => {
+  const { key, saved } = legacyDateAfterMerge();
+  assert.deepEqual(blockers(saved), []);
+  assert.equal(activeCorrection(saved, key)?.id, "legacy");
+  const back = undoCorrection(saved, key);
+  assert.equal(back.event.dateISO, undefined);
+  assert.deepEqual(blockers(back).map(questionKey), [key]);
+  assert.equal(activeCorrection(back, key), undefined);
+  assert.deepEqual(back.corrections.slice(0, 2), saved.corrections);
+});
+
+test("legacy answers survive a new edit and a second merge despite clock rollback", () => {
+  const { key, saved } = legacyDateAfterMerge();
+  const next = applyCorrection(saved, { factId: key, value: "2026-05-30", id: "next", now: new Date(50) });
+  const remoteStub = applyCorrection(saved, { factId: key, value: "2026-06-01", id: "remote" });
+  for (const local of [saved, next]) {
+    const merged = keepCrossTabSelection(local, { stubId: saved.id, remoteStub });
+    assert.equal(activeCorrection(merged, key)?.id, local === saved ? "legacy" : "next");
+    const answered = local === saved ? merged : undoCorrection(merged, key);
+    assert.equal(activeCorrection(answered, key)?.id, "legacy");
+    assert.equal(activeCorrection(undoCorrection(answered, key), key), undefined);
   }
 });

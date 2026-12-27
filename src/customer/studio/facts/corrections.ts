@@ -5,7 +5,7 @@ import { factKey, resolveFact, uniqueFacts } from "./identity";
 import type { Correction, Fact, ReviewAsset, Stub } from "../types";
 
 /** Anything that carries a correction history. Facts on the printing receipt have none yet. */
-export type History = Pick<Stub, "corrections" | "dateCorrectionIds"> & Partial<Pick<Stub, "event">>;
+export type History = Pick<Stub, "corrections" | "dateCorrectionIds" | "auditOnlyDateIds"> & Partial<Pick<Stub, "event">>;
 
 export type FactGroup = "source" | "corrected" | "unsure" | "missing";
 
@@ -55,8 +55,23 @@ export function mergeCorrectionHistory(winner: Stub, peer: Stub): Stub {
     ? [...own, ...extra].sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0)
     : extra;
   if (!corrections.some(c => c.factId === "date")) return { ...winner, corrections };
-  const dateCorrectionIds = winner.dateCorrectionIds ?? own.filter(c => c.factId === "date").map(c => c.id);
-  return { ...winner, corrections, dateCorrectionIds };
+  const dateCorrectionIds = dateReplayIds(winner);
+  const replay = new Set(dateCorrectionIds);
+  const auditOnlyDateIds = corrections.filter(c => c.factId === "date" && !replay.has(c.id)).map(c => c.id);
+  return { ...winner, corrections, dateCorrectionIds, auditOnlyDateIds };
+}
+
+/** Older editors append to the audit without updating either list. Replay
+ * those additions in append order before a new edit or merge can reorder them. */
+function dateReplayIds(stub: History): string[] {
+  const saved = stub.dateCorrectionIds;
+  const audit = stub.corrections ?? [];
+  if (!Array.isArray(saved)) return audit.filter(c => c.factId === "date").map(c => c.id);
+  // Without the peer list we cannot distinguish older peer entries from later edits.
+  if (!Array.isArray(stub.auditOnlyDateIds)) return saved;
+  const known = new Set([...saved, ...stub.auditOnlyDateIds]);
+  const appended = audit.filter(c => c.factId === "date" && !known.has(c.id));
+  return [...saved, ...appended.map(c => c.id)];
 }
 
 /** Peer-only entries remain visible in entries(), but cannot decide or undo a date. */
@@ -64,13 +79,13 @@ function eventEntries(stub: History, factId?: string): Correction[] {
   const history = entries(stub, factId);
   if (!Array.isArray(stub.dateCorrectionIds) || (factId && history[0]?.factId !== "date")) return history;
   const byId = new Map(history.map(c => [c.id, c]));
-  return stub.dateCorrectionIds.flatMap(id => byId.get(id) ?? []);
+  return dateReplayIds(stub).flatMap(id => byId.get(id) ?? []);
 }
 
 function appendEntry(stub: Stub, entry: Correction): Stub {
   const corrections = [...(stub.corrections ?? []), entry];
   if (entry.factId === "date" && Array.isArray(stub.dateCorrectionIds)) {
-    return { ...stub, corrections, dateCorrectionIds: [...stub.dateCorrectionIds, entry.id] };
+    return { ...stub, corrections, dateCorrectionIds: [...dateReplayIds(stub), entry.id] };
   }
   return { ...stub, corrections };
 }

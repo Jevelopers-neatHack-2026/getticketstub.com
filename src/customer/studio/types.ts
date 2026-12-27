@@ -254,6 +254,8 @@ export interface Stub {
   corrections?: Correction[];
   /** Date entries in event edit order after a merge. Omitted when the audit trail itself is authoritative. */
   dateCorrectionIds?: string[];
+  /** Date audit entries excluded from the winning event when its replay order was saved. */
+  auditOnlyDateIds?: string[];
   /** Epoch ms of the last change. Set on every upsert; the newer one wins when a device and an account merge. */
   updatedAt?: number;
 }
