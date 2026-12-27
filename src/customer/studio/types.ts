@@ -44,6 +44,8 @@ export interface Correction {
   kind: "correct" | "confirm" | "undo";
   /** Event date before a date answer. Null means missing, omitted means legacy history. */
   previousDateISO?: string | null;
+  /** The active answer that supplied the saved calendar date, if known. */
+  previousDateAnswerId?: string | null;
   /** Answer that cleared the previous date, or null if it was already missing without an answer. */
   previousDateClearedBy?: string | null;
   /** The fact as it was before this entry. */

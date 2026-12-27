@@ -283,10 +283,12 @@ test("sequential legacy answers on different rows can confirm the same date", ()
   for (const entry of second.corrections) delete entry.previousDateISO;
   for (const stub of withVenueMerges(normalizeStubFacts(JSON.parse(JSON.stringify(second))))) {
     assert.equal(activeCorrection(stub, keys[1])?.kind, "confirm");
-    const back = undoCorrection(stub, keys[1]);
-    assert.equal(back.corrections.at(-1).undoes, second.corrections[1].id);
-    assert.equal(back.event.dateISO, value);
-    assert.deepEqual(blockers(undoCorrection(back, keys[0])).map(questionKey), keys);
+    for (const [firstKey, secondKey] of [[keys[1], keys[0]], [keys[0], keys[1]]]) {
+      const back = normalizeStubFacts(JSON.parse(JSON.stringify(undoCorrection(stub, firstKey))));
+      assert.equal(back.event.dateISO, value);
+      assert.deepEqual(blockers(back), []);
+      assert.deepEqual(blockers(undoCorrection(back, secondKey)).map(questionKey), keys);
+    }
   }
 });
 
@@ -327,6 +329,8 @@ for (const [original, legacy, peerValue = "2026-05-01", legacyPeer = true] of [
   [undefined, true],
   ["2026-02-01", false],
   ["2026-02-01", true],
+  ["2026-05-01", false],
+  ["2026-05-01", false, "2026-05-01", false],
   ["2026-05-01", true], // A matching row alone does not show the event inherited the peer edit.
 ]) {
   test(`a saved peer undo preserves the winning ${legacy ? "row" : "snapshot"} date (${original ?? "missing"}, ${legacyPeer ? "legacy" : "current"} peer ${peerValue})`, () => {
@@ -342,15 +346,32 @@ for (const [original, legacy, peerValue = "2026-05-01", legacyPeer = true] of [
     const winner = applyCorrection(s, { factId: keys[0], value: "2026-04-01", now: new Date(100) });
     const [answer] = winner.corrections;
     if (legacy) delete answer.previousDateISO;
-    const saved = { ...winner, corrections: [edit, answer, undo] };
-    for (const stub of withVenueMerges(saved)) {
-      const restored = undoCorrection(stub, keys[0]);
-      assert.equal(restored.event.facts[0].value, s.event.facts[0].value);
-      assert.equal(restored.event.dateISO, original);
-      assert.deepEqual(blockers(restored).map(questionKey), original ? [] : keys);
+    for (const olderSnapshot of [false, true]) {
+      const winningAnswer = { ...answer };
+      if (olderSnapshot) delete winningAnswer.previousDateAnswerId;
+      const saved = { ...winner, corrections: [edit, winningAnswer, undo] };
+      for (const stub of withVenueMerges(saved)) {
+        const restored = undoCorrection(stub, keys[0]);
+        assert.equal(restored.event.facts[0].value, s.event.facts[0].value);
+        assert.equal(restored.event.dateISO, original);
+        assert.deepEqual(blockers(restored).map(questionKey), original ? [] : keys);
+      }
     }
   });
 }
+
+test("linked calendar answers with custom IDs pass the original snapshot on out-of-order undo", () => {
+  const { s, keys } = offlineDates();
+  const first = applyCorrection(s, { factId: keys[0], value: "2026-04-01", id: "first" });
+  const second = applyCorrection(first, { factId: keys[1], value: "2026-05-01", id: "second" });
+  for (const stub of withVenueMerges(second)) {
+    const oneLeft = undoCorrection(stub, keys[0]);
+    assert.equal(oneLeft.event.dateISO, "2026-05-01");
+    const restored = undoCorrection(normalizeStubFacts(JSON.parse(JSON.stringify(oneLeft))), keys[1]);
+    assert.equal(restored.event.dateISO, undefined);
+    assert.deepEqual(blockers(restored).map(questionKey), keys);
+  }
+});
 
 test("a real answer matching an earlier losing edit inherits the winning snapshot", () => {
   const value = "2026-05-01";

@@ -336,7 +336,10 @@ function calendarDate(value: string): string | null {
 }
 
 function dateSnapshot(stub: Stub) {
-  if (stub.event.dateISO != null) return { previousDateISO: stub.event.dateISO };
+  if (stub.event.dateISO != null) {
+    const prior = dateStack(stub).at(-1)?.answer;
+    return { previousDateISO: stub.event.dateISO, previousDateAnswerId: prior?.corrected.value === stub.event.dateISO ? prior.id : null };
+  }
   const cleared = dateStack(stub).findLast(({ answer }) => !isIsoDate(answer.corrected.value));
   return { previousDateISO: null, previousDateClearedBy: cleared?.answer.id ?? null };
 }
@@ -345,10 +348,18 @@ function dateSnapshot(stub: Stub) {
  * next answer inherits its snapshot so a later undo cannot revive it. */
 function dateStack(stub: Stub) {
   const stack: { answer: Correction; before: string | null; clearedBy?: string | null; fromRow: boolean }[] = [];
-  for (const c of eventEntries(stub)) {
-    // A confirmation that changed no row fields and saved no snapshot can
-    // be undone in review, but cannot establish or restore the printed date.
-    if (unchangedLegacyAnswer(c)) continue;
+  const history = eventEntries(stub);
+  for (const c of history) {
+    // An unchanged legacy row only supports the date when its position shows
+    // that it followed another answer, and no competing peer is ambiguous.
+    if (unchangedLegacyAnswer(c)) {
+      const position = legacyPosition(c);
+      const competing = history.filter(other => other.kind !== "undo" && other !== c && other.corrected.value === c.corrected.value && !unchangedLegacyAnswer(other));
+      if (!position || ambiguousConfirmation(c, competing) || !competing.some(other => {
+        const previous = legacyPosition(other);
+        return previous !== undefined && Number(previous) < Number(position);
+      })) continue;
+    }
     if (c.kind !== "undo") {
       const before = c.previousDateISO === undefined ? calendarDate(c.original.value) : c.previousDateISO;
       stack.push({ answer: c, before, clearedBy: c.previousDateClearedBy, fromRow: c.previousDateISO === undefined });
@@ -357,11 +368,17 @@ function dateStack(stub: Stub) {
       if (i < 0) continue;
       const [removed] = stack.splice(i, 1);
       // An unrelated peer edit and undo can sit between linked answers in the audit.
-      const next = stack.slice(i).find(item => item.clearedBy === removed.answer.id) ?? stack[i];
+      const next = stack.slice(i).find(item => item.clearedBy === removed.answer.id || item.answer.previousDateAnswerId === removed.answer.id) ?? stack[i];
       if (!next) continue;
-      // Only a saved event snapshot can show that the next answer inherited
-      // this edit. A legacy row can match the peer's date by coincidence.
-      if (next.fromRow || next.before !== calendarDate(removed.answer.corrected.value)) continue;
+      // A matching date alone does not establish inheritance: older entries
+      // need sequential positions, and new snapshots record the prior answer.
+      const previousPosition = legacyPosition(removed.answer);
+      const nextPosition = legacyPosition(next.answer);
+      const sequential = previousPosition !== undefined && nextPosition !== undefined && Number(previousPosition) < Number(nextPosition);
+      const linked = next.answer.previousDateAnswerId === removed.answer.id ||
+        (next.answer.previousDateAnswerId === undefined && sequential);
+      if (next.before !== calendarDate(removed.answer.corrected.value)) continue;
+      if (next.fromRow ? !(unchangedLegacyAnswer(next.answer) && sequential) : next.before !== null && !linked) continue;
       // Missing dates compare equal even on unrelated branches. For older
       // snapshots without a link, keep the conservative legacy fallback.
       if (next.before === null && (next.clearedBy === undefined ? removed.fromRow : next.clearedBy !== removed.answer.id)) continue;
