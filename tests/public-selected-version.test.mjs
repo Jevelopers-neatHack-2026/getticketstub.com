@@ -331,3 +331,40 @@ test("a released-only share shows unavailable artwork", async () => {
   assert.match(await renderShare(read), /Art unavailable/);
   assert.deepEqual(read, written);
 });
+
+for (const art of [
+  { kind: "procedural", seed: 0, provenance: "live" },
+  { kind: "procedural", seed: 0, provenance: "simulated", vibe: "photo" },
+]) {
+  test(`legacy released ${art.vibe ?? art.provenance} art cannot displace an image and is marked in a fallback`, async () => {
+    const stub = makeStub(50);
+    stub.versions.length = 51;
+    stub.versions[50].art = art;
+    const before = structuredClone(stub);
+    const written = publicStub(stub);
+    const read = publicStub(written);
+    assert.deepEqual(read.versions.map((v) => v.id), stub.versions.slice(0, 50).map((v) => v.id));
+    assert.match(await renderShare(read), /src="https:\/\/example.com\/0.png"/);
+    assert.deepEqual(read, written);
+    assert.deepEqual(stub, before);
+
+    stub.versions = [stub.versions[50]];
+    const only = publicStub(stub);
+    const reread = publicStub(only);
+    assert.equal(currentVersion(reread).art.unavailable, true);
+    assert.match(await renderShare(reread), /Art unavailable/);
+    assert.deepEqual(reread, only);
+  });
+}
+
+test("a malformed-only or genuinely empty history renders after two projections", async () => {
+  for (const versions of [[{ id: "v", edition: "classic", art: [] }], []]) {
+    const stub = makeStub();
+    stub.versions = versions;
+    const written = publicStub(stub);
+    const read = publicStub(written);
+    assert.deepEqual(read.versions, []);
+    assert.deepEqual(read, written);
+    assert.match(await renderShare(read), /Art unavailable/);
+  }
+});

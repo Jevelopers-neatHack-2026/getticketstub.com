@@ -1,5 +1,6 @@
 import "server-only";
 import { validateTypographySettings } from "@/customer/studio/stub/fonts";
+import { artUnavailable } from "@/customer/studio/versions/retention";
 import { EDITIONS, type DesignVersion, type EventData, type Fact, type OwnAssetRecord, type Provenance, type Stub } from "@/customer/studio/types";
 
 // Public projections. A share link or a public wall is readable by anyone holding the URL, so what they
@@ -138,7 +139,7 @@ export function publicStub(s: Stub): Stub {
     ? s.versions.filter((v) => !!v && typeof v === "object" && !Array.isArray(v)
         && !!v.art && typeof v.art === "object" && !Array.isArray(v.art))
     : [];
-  const available = records.filter((v) => v.art.unavailable !== true);
+  const available = records.filter((v) => !artUnavailable(v.art));
   const withArt = available.filter(({ art }) =>
     (art.kind === "image" && publicArtSource(art)) || num(art.seed) !== undefined);
   const usableVersions = withArt.filter((v) => versionId(v.id) !== "");
@@ -160,6 +161,7 @@ export function publicStub(s: Stub): Stub {
       ?? withArt[0] ?? available[0] ?? records[0];
     if (legacy) {
       const fallback = version(legacy);
+      if (artUnavailable(legacy.art)) fallback.art.unavailable = true;
       currentVersionId = fallback.id;
       baseVersions.push(fallback);
     }
