@@ -54,7 +54,7 @@ function useWatchMarked(region: React.RefObject<HTMLElement | null>) {
     let timer: ReturnType<typeof setTimeout> | null = null;
     const eligible = (el: Element) =>
       document.body.contains(el) && el.getAttribute("data-announce") !== null &&
-      !el.closest("[aria-hidden='true'], [data-live-region], [inert]");
+      !el.closest("[aria-hidden='true'], [data-live-region], [inert], [hidden]");
     const queue = (el: Element | null, words?: string) => {
       if (!el || !eligible(el)) return;
       const log = el.getAttribute("data-announce") === "added";

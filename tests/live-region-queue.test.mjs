@@ -18,6 +18,7 @@ function setup() {
       if (selector === "[data-announce]") return "data-announce" in this.attrs;
       return (selector.includes("[aria-hidden='true']") && this.attrs["aria-hidden"] === "true") ||
         (selector.includes("[inert]") && "inert" in this.attrs) ||
+        (selector.includes("[hidden]") && "hidden" in this.attrs) ||
         (selector.includes("[data-live-region]") && "data-live-region" in this.attrs);
     }
     closest(selector) { return this.matches(selector) ? this : this.parentElement?.closest(selector) ?? null; }
@@ -77,6 +78,21 @@ test("drops queued messages whose parent becomes hidden or inert", () => {
     const parent = h.add(h.body, {}, "");
     h.add(parent, { "data-announce": "" }, "unavailable");
     Object.assign(parent.attrs, attrs);
+    h.tick(180);
+    assert.equal(h.text(), "");
+  }
+});
+
+test("does not announce messages hidden on themselves or an ancestor", () => {
+  for (const target of ["parent", "message"]) {
+    const h = setup();
+    const parent = h.add(h.body, {}, "");
+    const message = h.add(parent, { "data-announce": "" }, "queued error");
+    (target === "parent" ? parent : message).attrs.hidden = "";
+    message.textContent = "updated while hidden";
+    h.tick(180);
+    assert.equal(h.text(), "");
+    h.add(parent, { "data-announce": "", hidden: "" }, "added while hidden");
     h.tick(180);
     assert.equal(h.text(), "");
   }
