@@ -32,7 +32,7 @@ registerHooks({
 });
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-globalThis.window = { event: undefined, document: { activeElement: null }, HTMLIFrameElement: class {} };
+globalThis.window = { location: new URL("https://studio.example.test/wall"), event: undefined, document: { activeElement: null }, HTMLIFrameElement: class {} };
 let captures = [];
 const components = new Map();
 globalThis.capture = (name) => {
@@ -96,6 +96,31 @@ test("malformed responses remain recoverable", async () => {
   await change(async () => { next.resolve({ ok: true }); await next.promise; });
   assert.equal(last("PaperSheet").title, "Check your email");
 });
+
+for (const [reason, devLink] of [
+  ["missing token", "/signin/confirm"],
+  ["empty first token", "/signin/confirm?token=&token=test"],
+  ["blank token", "/signin/confirm?token=%20"],
+  ["oversized token", "/signin/confirm?token=" + "a".repeat(201)],
+  ["wrong page", "/wall?token=test"],
+  ["different origin", "https://other.example.test/signin/confirm?token=test"],
+  ["invalid URL", "https://["],
+]) {
+  test(`sandbox link with ${reason} allows retry`, async () => {
+    const d = await start();
+    await change(async () => { d.resolve({ ok: true, sandbox: true, devLink }); await d.promise; });
+    assert.equal(all("a").length, 0);
+    assert.equal(last("Field").value, "person@example.test");
+    const retry = button("Try again");
+    assert.ok(retry);
+
+    const valid = window.location.origin + "/signin/confirm?token=" + "%61".repeat(200);
+    globalThis.link = async () => ({ ok: true, sandbox: true, devLink: valid });
+    await change(() => retry.onClick());
+    assert.equal(last("PaperSheet").title, "Open your link");
+    assert.equal(last("a").href, valid);
+  });
+}
 
 test("a delayed response cannot update a replacement with identical routing", async () => {
   const d = await start({ reason: "save", returnTo: "/wall" });

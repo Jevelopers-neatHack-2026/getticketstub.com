@@ -47,6 +47,19 @@ function Body({ request }: { request: SignInRequest }) {
   return <Form request={request} />;
 }
 
+function isConfirmationLink(value: unknown): boolean {
+  if (typeof value !== "string" || !value.trim()) return false;
+  try {
+    const url = new URL(value, window.location.href);
+    if (url.origin !== window.location.origin || url.pathname !== "/signin/confirm") return false;
+    // ConfirmPage reads the first token, and lookupLink limits its decoded length.
+    const token = url.searchParams.get("token");
+    return !!token?.trim() && token.length <= 200;
+  } catch {
+    return false;
+  }
+}
+
 function Form({ request }: { request: SignInRequest }) {
   const copy = { ...COPY[request.reason], ...(request.lede ? { lede: request.lede } : {}) };
   const [email, setEmail] = useState(request.email ?? "");
@@ -81,7 +94,7 @@ function Form({ request }: { request: SignInRequest }) {
       api.link(to, request.reason, request.returnTo).then(
         (r) => {
           if (!r || r.ok !== true || (r.sandbox !== undefined && r.sandbox !== true) ||
-              (r.devLink !== undefined && (typeof r.devLink !== "string" || !r.devLink.trim())) ||
+              (r.devLink !== undefined && !isConfirmationLink(r.devLink)) ||
               (r.sandbox === true && !r.devLink)) {
             throw { code: "unavailable" };
           }
