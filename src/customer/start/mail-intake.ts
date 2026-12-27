@@ -5,7 +5,7 @@ import type { Edition, EventData, Fact, Material, Stub } from "@/customer/studio
 import { newStub } from "@/customer/studio/fixtures";
 import { upsertStub } from "@/customer/studio/store";
 import { normalizeIntakeUrlKey, parseIntakeUrlClient } from "./intake-url-parse";
-import { BATCH_LINK_LIMIT, existingStub, existingStubForUrl } from "./make";
+import { BATCH_LINK_LIMIT, existingStubForUrl } from "./make";
 
 export type MailRange = "30d" | "90d" | "1y" | "all";
 export type MailSourceType = "link" | "pdf" | "image" | "text";
@@ -118,20 +118,22 @@ function summarize(rows: MailCandidate[], duplicateCount: number): MailReviewBat
 
 function findWallMatch(c: RawMailCandidate, wall: Stub[]): Stub | undefined {
   if (c.unsupported) return undefined;
-  if (c.eventUrl) {
-    const byUrl = existingStubForUrl(c.eventUrl, wall);
-    if (byUrl) return byUrl;
-  }
   const candidateEvent = candidateToEventData(c);
-  if (candidateEvent.title && candidateEvent.dateISO && candidateEvent.venue) {
-    const normTitle = norm(candidateEvent.title);
-    const normVenue = norm(candidateEvent.venue);
-    const byNight = wall.find(
-      (s) => norm(s.event.title) === normTitle && s.event.dateISO === candidateEvent.dateISO && norm(s.event.venue) === normVenue,
-    );
-    if (byNight) return byNight;
+  const matches = wall.filter((stub) => {
+    const byUrl = c.eventUrl && existingStubForUrl(c.eventUrl, [stub]);
+    const byNight = candidateEvent.title && candidateEvent.dateISO && candidateEvent.venue &&
+      norm(stub.event.title) === norm(candidateEvent.title) &&
+      stub.event.dateISO === candidateEvent.dateISO && norm(stub.event.venue) === norm(candidateEvent.venue);
+    return byUrl || byNight;
+  });
+  const seat = norm(c.seat);
+  if (seat) {
+    const exact = matches.find((stub) => norm(stub.event.seat) === seat);
+    if (exact) return exact;
   }
-  return existingStub(candidateEvent);
+  // A seatless match is safe only when there is one possible event match.
+  if (matches.length === 1 && (!seat || !norm(matches[0].event.seat))) return matches[0];
+  return undefined;
 }
 
 /**
@@ -225,6 +227,9 @@ export function updateMailCandidate(
       uncertaintyReason,
       status: nextStatus,
       selected: valid ? true : false,
+      ...((norm(title) !== norm(row.title) || dateISO !== row.dateISO || norm(venue) !== norm(row.venue) || norm(seat) !== norm(row.seat))
+        ? { existingStubId: undefined, existingStubTitle: undefined }
+        : {}),
     };
     return { ...updated, dedupeKey: candidateDedupeKey(updated) };
   });
