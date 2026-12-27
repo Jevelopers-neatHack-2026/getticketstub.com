@@ -111,12 +111,22 @@ test("PNG export passes stale asset feedback to the shared download message", as
   };
   vm.runInNewContext(compiled, { exports, require: (name) => { assert.ok(name in modules, name); return modules[name]; } });
   const messages = await import("../src/customer/feedback-messages/messages.ts");
+  const progressSource = readFileSync(new URL("../src/customer/feedback-messages/progress.tsx", import.meta.url), "utf8");
+  const progressCode = ts.transpileModule(progressSource, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText;
+  const progress = {};
+  const jsx = (type, props) => ({ type, props });
+  const progressModules = { "react/jsx-runtime": { jsx, jsxs: jsx }, react: {}, "@/customer/a11y/announce": { useAnnounce() {} }, "@/customer/desk/Desk": {}, "./messages": messages, "./feedback.module.css": { default: {} } };
+  vm.runInNewContext(progressCode, { exports: progress, require: (name) => progressModules[name] });
   const current = artwork();
   const stale = { ...current, personal: { ...current.personal, assetOverlay: { ...current.personal.assetOverlay, assetHash: "wrong" } } };
   for (const side of ["front", "back"]) {
     await assert.rejects(exports.renderStubPng(stale, side), (error) => {
       assert.equal(messages.codeOf(error), "asset_stale");
       assert.match(messages.messageForError(error).message, /reselect.*artwork.*replace.*placement/i);
+      assert.deepEqual(messages.messageForError(error).action, { label: "Open your wall", href: "/wall" });
+      const note = progress.FeedbackNote({ code: messages.codeOf(error) });
+      assert.equal(note.props.children[2].type, "a");
+      assert.equal(note.props.children[2].props.href, "/wall");
       return true;
     });
   }
