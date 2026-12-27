@@ -37,11 +37,21 @@ for (const mode of ["participant", "shared"]) {
     htmlRow(mail.html, "Total", "$26");
     privateDataAbsent(mail);
   });
+
+  test(`${mode} bulk receipt separates shipping from a shipping-inclusive line`, () => {
+    const mail = render({ ...base, lines: [{ ...line, totalMinor: 2600 }], bulk: bulk(mode) });
+    assert.match(mail.text, /Batch tickets[^\n]*: \$20\nShipping: \$6\n\nTotal: \$26\n/);
+    htmlRow(mail.html, "Batch tickets · Card · Matte · Classic stub", "$20");
+    htmlRow(mail.html, "Shipping", "$6");
+    htmlRow(mail.html, "Total", "$26");
+  });
 }
 
 test("zero shipping bulk receipt and legacy single-line receipt do not add shipping", () => {
   const zero = render({ ...base, totalMinor: 2000, bulk: bulk("shared", 0) });
   const legacy = render({ ...base, method: "card", lines: [{ ...line, totalMinor: 2600 }] });
+  assert.match(legacy.text, /Batch tickets[^\n]*: \$26/);
+  htmlRow(legacy.html, "Batch tickets · Card · Matte · Classic stub", "$26");
   for (const [mail, total] of [[zero, "$20"], [legacy, "$26"]]) {
     assert.doesNotMatch(mail.text, /Shipping:/);
     assert.doesNotMatch(mail.html, />Shipping<\/td>/);

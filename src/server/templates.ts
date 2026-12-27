@@ -118,9 +118,9 @@ export function receiptMail(order: Order, wallUrl: string, imageUrl: string): Ma
   const currency = order.currency ?? "USD";
   const lines = order.lines.map((l) => ({
     label: `${l.title} · ${cap(l.material)} · ${cap(l.finish)} · ${SIZE[l.size] ?? l.size}`,
-    price: formatMoney(l.totalMinor, currency),
+    price: formatMoney(order.bulk?.productionMinor ?? l.totalMinor, currency),
   }));
-  // Bulk lines contain production only; ordinary order lines may already include shipping.
+  // Bulk production and shipping are reconciled separately; ordinary lines may include shipping.
   const shipping = order.bulk?.shippingMinor ?? 0;
   // A confirmed payment prints what the provider actually charged, tax included.
   const charged = order.payment?.status === "paid" ? order.payment.chargedMinor : undefined;
