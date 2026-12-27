@@ -250,3 +250,60 @@ test("uses the complete decoded microdata name without a page title", async () =
   assert.equal(res.status, 200);
   assert.equal((await res.json()).title, "New Year's Concert");
 });
+
+test("uses the first valid startDate after missing and invalid datetime attributes", async () => {
+  const html = `<ul><li itemscope itemtype="https://schema.org/Event">
+    <meta itemprop="name" content="Active show">
+    <time itemprop="startDate">2027-01-30</time>
+    <time itemprop="startDate" datetime="invalid"></time>
+    <time itemprop="startDate" datetime="2027-01-30"></time>
+    <time itemprop="startDate" datetime="2027-02-01"></time>
+  </li></ul>`;
+  setTransport(async () => new Response(html));
+  const res = await POST(request("https://t.pia.jp/pia/event/event.do?eventBundleCd=b9999999"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.title, "Active show");
+  assert.equal(event.dateISO, "2027-01-30");
+});
+
+test("reads venue text and its fact from a strong inside the location", async () => {
+  const html = `<title>Active show</title><ul><li itemscope itemtype="https://schema.org/Event">
+    <time itemprop="startDate" datetime="2027-01-30"></time>
+    <div itemprop="location" itemscope>
+      <template><span itemprop="name">Inactive Venue</span></template>
+      <span><strong itemprop="name">Active Venue</strong></span>
+    </div>
+  </li></ul>`;
+  setTransport(async () => new Response(html));
+  const res = await POST(request("https://t.pia.jp/pia/event/event.do?eventBundleCd=b9999999"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.venue, "Active Venue");
+  assert.equal(event.facts.find((f) => f.id === "venue")?.value, "Active Venue");
+});
+
+test("offers manual entry without a title when only a template names the show", async () => {
+  const card = syntheticCard("2025-02-01", "Inactive Venue", '<meta itemprop="name" content="Inactive show">');
+  for (const metadata of ["", '<title>Inactive title</title><meta property="og:title" content="Inactive preview">']) {
+    setTransport(async () => new Response(`<template>${metadata}${card}</template>`));
+    const res = await POST(request("https://t.pia.jp/pia/event/event.do?eventBundleCd=b9999999"));
+    assert.equal(res.status, 422);
+    const body = await res.json();
+    assert.equal(body.error.code, "access_restricted");
+    assert.equal(body.fallback.provider, "ticketpia");
+    assert.equal(body.fallback.title, "");
+    assert.ok(readManualFallback(body.fallback));
+    assert.doesNotMatch(JSON.stringify(body), /Inactive|2025-02-01/);
+  }
+});
+
+test("uses the active Open Graph title after inactive metadata", async () => {
+  const html = `<template><meta property="og:title" content="Inactive show"></template>
+    <title>Page title</title><meta property="og:title" content="New Year's Concert">
+    <ul>${activeCards}</ul>`;
+  setTransport(async () => new Response(html));
+  const res = await POST(request("https://t.pia.jp/pia/event/event.do?eventBundleCd=b9999999"));
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).title, "New Year's Concert");
+});
