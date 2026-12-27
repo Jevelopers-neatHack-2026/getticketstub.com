@@ -9,6 +9,7 @@ import { SignInSheet } from "./SignInSheet";
 import { closeSignIn, markPayResumed, openSignIn, useSignInRequest } from "./signin";
 import { startSync, syncNow, WALL_SYNC_RESULT, type SyncResult } from "./sync";
 import { getAccountState, refreshAccount, useAccount } from "./useAccount";
+import { isSavingOff, SAVING_OFF_LINE } from "./saving";
 import { flow } from "@/customer/flows/events";
 import s from "./account.module.css";
 import { WallRecovery } from "./WallRecovery";
@@ -16,7 +17,7 @@ import { WallRecovery } from "./WallRecovery";
 /** The emailed link's return is reported once per page load, even when a remount (Strict Mode) runs the effect again. */
 let returnReported = false;
 
-type Slip = { id: number; kind: "saved"; text: string } | { id: number; kind: "expired" } | { id: number; kind: "offline" } | { id: number; kind: "local"; text: string };
+type Slip = { id: number; kind: "saved"; text: string } | { id: number; kind: "expired" } | { id: number; kind: "offline" } | { id: number; kind: "unconfirmed" } | { id: number; kind: "savingOff" } | { id: number; kind: "local"; text: string };
 
 const localFailure = (r: SyncResult): boolean => !!(r.localReadFailed || r.localPersistenceFailed);
 const localMessage = (r: SyncResult): string => r.remoteAcknowledged
@@ -49,21 +50,39 @@ export function AccountRoot() {
     q.delete("signin");
     const rest = q.toString();
     window.history.replaceState(null, "", `${window.location.pathname}${rest ? `?${rest}` : ""}${window.location.hash}`);
+    let live = true;
     if (came === "expired") {
       if (!returnReported) flow("sign_in_return", { result: "expired" });
       returnReported = true;
       // after hydration, so the server's markup and the first client render agree
-      void Promise.resolve().then(() => setSlip({ id: Date.now(), kind: "expired" }));
-      return;
+      void Promise.resolve().then(() => { if (live) setSlip({ id: Date.now(), kind: "expired" }); });
+      return () => { live = false; };
     }
-    let live = true;
     void (async () => {
-      await refreshAccount();
+      let refreshed = true;
+      try { await refreshAccount(); } catch { refreshed = false; }
       // signed in only when the server's /api/auth/me says so, not because the address carries ?signedIn=1
-      if (!returnReported) flow("sign_in_return", { result: getAccountState().status === "in" ? "signed_in" : "not_signed_in" });
+      const current = getAccountState();
+      const confirmed = refreshed && current.status === "in";
+      if (!returnReported) flow("sign_in_return", { result: confirmed ? "signed_in" : "not_signed_in" });
       returnReported = true;
-      const r = await syncNow();
       if (!live) return;
+      if (!confirmed || current.status !== "in") {
+        setSlip({ id: Date.now(), kind: "unconfirmed" });
+        return;
+      }
+      const accountId = current.account.id;
+      if (isSavingOff()) {
+        setSlip({ id: Date.now(), kind: "savingOff" });
+        return;
+      }
+      const r = await syncNow();
+      const latest = getAccountState();
+      if (!live || latest.status !== "in" || latest.account.id !== accountId) return;
+      if (isSavingOff()) {
+        setSlip({ id: Date.now(), kind: "savingOff" });
+        return;
+      }
       haptic([14]);
       setSlip(localFailure(r) ? { id: Date.now(), kind: "local", text: localMessage(r) } : r.ok ? { id: Date.now(), kind: "saved", text: r.count > 0 ? `Saved. ${stubs(r.count)} on your wall.` : "Saved. Your wall is ready." } : { id: Date.now(), kind: "offline" });
     })();
@@ -112,9 +131,9 @@ export function AccountRoot() {
     }
   }, [waiting, status]);
 
-  // A slip stays a few seconds, then lifts away. The expired one waits to be answered.
+  // Recovery and local persistence slips wait to be answered; the others lift away.
   useEffect(() => {
-    if (!slip || (slip.kind === "expired" || slip.kind === "local")) return;
+    if (!slip || (slip.kind === "expired" || slip.kind === "unconfirmed" || slip.kind === "local")) return;
     const a = setTimeout(() => setLeavingId(slip.id), 4600);
     const b = setTimeout(() => setSlip(null), 4920);
     return () => {
@@ -138,6 +157,14 @@ export function AccountRoot() {
             <>
               <p className={s.toastText} role="status" data-announce>{slip.text}</p>
               <TearLink type="button" onClick={() => void syncNow()}>Retry saving on this device</TearLink>
+            </>
+          ) : slip.kind === "savingOff" ? (
+            <p className={s.toastText} data-announce>{SAVING_OFF_LINE}</p>
+          ) : slip.kind === "unconfirmed" ? (
+            <>
+              <p className={s.toastText} data-announce>We couldn&apos;t confirm your sign-in. Please try signing in again.</p>
+              <TearLink type="button" onClick={() => { setSlip(null); openSignIn({ reason: "save" }); }}>Sign in</TearLink>
+              <TearLink type="button" onClick={() => setSlip(null)}>Dismiss</TearLink>
             </>
           ) : slip.kind === "offline" ? (
             <p className={s.toastText} data-announce>You&apos;re signed in. We&apos;ll save your wall as soon as we can reach the server.</p>
