@@ -283,3 +283,61 @@ test('a refused arrow move stays visible as the page and visual viewport move ov
   h.window.dispatchEvent(new Event('resize'));
   check();
 });
+
+function clippedWall(x, y, width, viewportWidth) {
+  const wall = harness();
+  wall.refuse();
+  wall.key('ArrowRight');
+  const stub = { getBoundingClientRect: () => ({ left: x + 25, right: x + 85, top: y + 18, bottom: y + 48 }) };
+  const area = {
+    getBoundingClientRect: () => ({ left: x, right: x + width, top: y, bottom: y + 440 }),
+    querySelector: () => stub,
+    addEventListener() {}, removeEventListener() {},
+  };
+  let cap = 480;
+  const message = {
+    style: { setProperty(name, value) { if (name === '--viewport-width') cap = parseFloat(value); } },
+    offsetLeft: 18,
+    get offsetWidth() { return Math.min(480, cap); },
+    get offsetHeight() { return this.offsetWidth < 250 ? 100 : 60; },
+    get offsetTop() { return 440 - 18 - this.offsetHeight; },
+  };
+  const h = canvasHarness(false, { area, message });
+  h.stage.querySelector = () => ({ getBoundingClientRect: () => ({ left: x + width - 290, bottom: y + 60 }) });
+  const viewport = h.window.visualViewport = Object.assign(new EventTarget(), {
+    offsetTop: 0, offsetLeft: 0, width: viewportWidth, height: 320,
+  });
+  h.render(wall.message());
+  function bounds() {
+    const [dx, dy] = message.style.translate.split(' ').map(parseFloat);
+    const left = x + message.offsetLeft + dx, top = y + message.offsetTop + dy;
+    return { left, top, right: left + message.offsetWidth, bottom: top + message.offsetHeight };
+  }
+  return { bounds, viewport, stub };
+}
+
+test('a refused move with only the top 60px of the wall visible leaves the notice and focus in view', () => {
+  const { bounds, viewport, stub } = clippedWall(0, 260, 560, 560);
+  const notice = bounds();
+  assert.ok(notice.top >= 0 && notice.bottom <= viewport.height);
+  assert.ok(notice.bottom <= 260 || notice.top >= 330, 'clear of toolbar');
+  const focus = stub.getBoundingClientRect();
+  assert.ok(focus.top >= 6 && focus.bottom + 6 <= viewport.height);
+  assert.ok(notice.bottom <= focus.top - 6 || notice.top >= focus.bottom + 6);
+});
+
+test('a zoomed viewport limits the notice to the inset wall before measuring wrapped height', () => {
+  const { bounds, viewport } = clippedWall(100, 0, 800, 320);
+  assert.deepEqual(bounds(), { left: 118, right: 320, top: 220, bottom: 320 });
+  viewport.offsetLeft = 680;
+  viewport.dispatchEvent(new Event('scroll'));
+  assert.deepEqual(bounds(), { left: 680, right: 882, top: 220, bottom: 320 });
+});
+
+test('the notice clears the frame when only the bottom 60px of the wall remains visible', () => {
+  const { bounds, viewport } = clippedWall(0, 0, 560, 560);
+  viewport.offsetTop = 380;
+  viewport.dispatchEvent(new Event('scroll'));
+  const notice = bounds();
+  assert.ok(notice.top >= 440 && notice.bottom <= viewport.offsetTop + viewport.height);
+});

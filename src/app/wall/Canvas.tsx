@@ -93,15 +93,17 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
       const vy = viewport?.offsetTop ?? 0;
       const vw = viewport?.width ?? window.innerWidth;
       const vh = viewport?.height ?? window.innerHeight;
-      message.style.setProperty("--viewport-width", `${vw}px`);
 
       // Offsets ignore our previous translation and retain the CSS safe-area and back button clearance.
       const baseX = board.left + message.offsetLeft;
+      const left = Math.max(baseX, vx);
+      const edge = Math.min(board.right - message.offsetLeft, vx + vw);
+      // Set the available width before reading the bottom offset and wrapped height.
+      message.style.setProperty("--viewport-width", `${Math.max(0, Math.floor(edge - left))}px`);
       const baseY = board.top + message.offsetTop;
       const width = message.offsetWidth;
       const height = message.offsetHeight;
-      const left = Math.max(baseX, Math.min(vx, board.right - width));
-      const right = Math.min(board.right - message.offsetLeft, vx + vw) - width;
+      const right = edge - width;
       const top = Math.max(board.top + 18, vy);
       const bottom = Math.min(baseY, vy + vh - height);
 
@@ -109,7 +111,7 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
 
       // Prefer the usual bottom corner, then try above or alongside the focus ring.
       for (const x of [left, right]) {
-        if (x < left) continue;
+        if (x < left || x > right) continue;
         const start = firstRow(x);
         if (start > bottom) continue;
         for (const y of [bottom, start]) {
@@ -123,10 +125,19 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
         }
       }
 
-      // If neither side fits, keep as much of the focused stub visible as possible.
       const start = firstRow(left);
       const preferTop = stub && stub.top - start > bottom + height - stub.bottom;
-      const y = Math.min(baseY, preferTop ? start : Math.max(start, bottom));
+      let y = Math.min(baseY, preferTop ? start : Math.max(start, bottom));
+
+      // With only a sliver of the board visible, use viewport space just outside
+      // the frame. The notice remains a stage child in both fullscreen modes.
+      if (board.top < vy + vh && board.bottom > vy) {
+        const above = board.top - 10 - height;
+        const below = board.bottom + 10;
+        if (above >= vy) y = above;
+        else if (below + height <= vy + vh) y = below;
+        else y = Math.max(vy, Math.min(y, vy + vh - height));
+      }
       message.style.translate = `${left - baseX}px ${y - baseY}px`;
     };
 
