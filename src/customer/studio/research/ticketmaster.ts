@@ -168,8 +168,16 @@ function slugKeyword(slug: string): string | undefined {
   return kw.length >= 3 ? kw : undefined;
 }
 
-/** Recognise a Ticketmaster-family event link (Ticketmaster/Live Nation, Universe, FrontGate). Returns undefined for anything else. */
+/** Distinguishes a recognized event path with a malformed slug from an unrecognized URL. */
+export const MALFORMED_EVENT_SLUG = Symbol("malformed event slug");
+
+/** Recognise a Ticketmaster-family event link. Returns undefined for unsupported or malformed links. */
 export function parseTicketmasterUrl(input: URL | string): TicketmasterUrl | undefined {
+  const result = parseTicketmasterUrlResult(input);
+  return result === MALFORMED_EVENT_SLUG ? undefined : result;
+}
+
+export function parseTicketmasterUrlResult(input: URL | string): TicketmasterUrl | undefined | typeof MALFORMED_EVENT_SLUG {
   let u: URL;
   try {
     u = typeof input === "string" ? new URL(/^https?:\/\//i.test(input) ? input : `https://${input}`) : input;
@@ -188,7 +196,7 @@ export function parseTicketmasterUrl(input: URL | string): TicketmasterUrl | und
     try {
       rawSlug = decodeURIComponent(m[1] ?? "");
     } catch {
-      return undefined;
+      return MALFORMED_EVENT_SLUG;
     }
     const code = m[2];
     const id = code && looksLikeId(code) ? code : undefined;
@@ -218,7 +226,7 @@ export function parseTicketmasterUrl(input: URL | string): TicketmasterUrl | und
     try {
       pathSlug = pathSlugMatch?.[1] ? decodeURIComponent(pathSlugMatch[1]) : undefined;
     } catch {
-      return undefined;
+      return MALFORMED_EVENT_SLUG;
     }
     const subdomainSlug = !isApex ? host.split(".")[0] : undefined;
     const slugSource = pathSlug ?? subdomainSlug ?? "";

@@ -5,7 +5,7 @@ import { generateText, ProviderError, providerFailure } from "@/server/ai/provid
 import { HARBOUR_GAME, NEATHACK, PALE_HOURS } from "@/customer/studio/fixtures";
 import type { EventData, EventType, Fact } from "@/customer/studio/types";
 import { uniqueFacts } from "@/customer/studio/facts/identity";
-import { isFrontGateHost, isFrontGateServiceHost, isFrontGateShortHost, isTicketWebHost, isTicketWebNonEvent, isUniverseHost, lookupTicketmaster, parseTicketmasterUrl, stripTrackingParams, type TicketmasterUrl, type TmLookupMiss, type TmLookupOk } from "@/customer/studio/research/ticketmaster";
+import { isFrontGateHost, isFrontGateServiceHost, isFrontGateShortHost, isTicketWebHost, isTicketWebNonEvent, isUniverseHost, lookupTicketmaster, MALFORMED_EVENT_SLUG, parseTicketmasterUrlResult, stripTrackingParams, type TicketmasterUrl, type TmLookupMiss, type TmLookupOk } from "@/customer/studio/research/ticketmaster";
 import { buildEventIntelligencePackage } from "@/customer/studio/research/ticketmasterPackage";
 import { BlockedDestinationError, fetchPublic, INTAKE_LIMITS, PageTooLargeError, parseIntakeUrl, readCapped, UNSUPPORTED_FIELDS, type IntakeRejection } from "@/server/intake-url";
 import { annotate, fetchFailure, observeRoute, providerObserver, recordParse, sourceTimer, type SourceName, type SourceOutcome } from "@/server/observability/measure";
@@ -678,7 +678,8 @@ export const POST = route(observeRoute("research", async (req: Request) => {
   if (matched?.kind === "not_event") return intakeRefusal(req, 422, "unsupported_url", matched.message);
   const adapter = matched?.kind === "event" ? matched.adapter : undefined;
   if (adapter) url = new URL(adapter.url);
-  const tmLink = url && live ? parseTicketmasterUrl(url) : undefined;
+  const tmLink = url && live ? parseTicketmasterUrlResult(url) : undefined;
+  if (tmLink === MALFORMED_EVENT_SLUG) return intakeRefusal(req, 422, "unreadable_link", READ_ERROR, "link", startedAt);
   const tmSource: SourceName | undefined = tmLink ? (tmLink.platform === "universe" || tmLink.platform === "frontgate" ? tmLink.platform : "ticketmaster") : undefined;
   let tmMeta: TicketmasterMeta | undefined;
   if (tmLink && tmSource) {

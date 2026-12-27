@@ -142,6 +142,31 @@ test("recognizes Universe, FrontGate storefronts/events, and TicketWeb hosts whi
   }
 });
 
+test("malformed encoded event slugs are refused before fixture or upstream lookup", async () => {
+  const pageCalls = [];
+  const fetchCalls = [];
+  setTransport(async (url) => { pageCalls.push(url.href); throw new Error("Unexpected page request"); });
+  globalThis.fetch = async (url) => { fetchCalls.push(String(url)); throw new Error("Unexpected upstream request"); };
+  process.env.TICKETMASTER_API_KEY = "test-tm-key";
+  for (const base of [
+    "https://universe.com/events/",
+    "https://www.universe.com/events/",
+    "https://frontgatetickets.com/events/",
+    "https://www.frontgatetickets.com/events/",
+    "https://festival.frontgatetickets.com/event/",
+    "https://festival.frontgatetickets.com/events/",
+  ]) {
+    for (const slug of ["rosewood%C3", "rosewood%ZZ", "rosewood%"]) {
+      const url = `${base}${slug}${base.includes("universe") ? "-tickets-ABCD1" : ""}`;
+      const response = await POST(request(url));
+      assert.equal(response.status, 422, url);
+      assert.equal((await response.json()).error.code, "unreadable_link", url);
+    }
+  }
+  assert.deepEqual(pageCalls, []);
+  assert.deepEqual(fetchCalls, []);
+});
+
 test("Universe Discovery lookup maps EventData, Universe attribution, and package source_refs; JS-shell fallback never emits marketing title", async () => {
   process.env.TICKETMASTER_API_KEY = "test-tm-key";
   const seenUrls = [];
