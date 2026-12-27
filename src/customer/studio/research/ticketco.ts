@@ -102,6 +102,7 @@ function applyContext(active: IdentityContext, value: unknown): IdentityContext 
     if (!/^https?:\/\/schema\.org\/?$/i.test(value)) return { ...active, base: undefined };
     const terms = new Map(active.terms);
     terms.set("schema", { iri: "https://schema.org/", prefix: true });
+    terms.set("id", { iri: "@id", prefix: false });
     return { ...active, terms };
   }
   if (!value || typeof value !== "object") return active;
@@ -122,7 +123,15 @@ function applyContext(active: IdentityContext, value: unknown): IdentityContext 
     terms.set(key, { iri, scope: definition?.["@context"], prefix: definition?.["@prefix"] !== false });
   }
   pending.forEach(define);
-  const base = Object.hasOwn(context, "@base") || Object.hasOwn(context, "@import") ? undefined : active.base;
+  let base = Object.hasOwn(context, "@import") ? undefined : active.base;
+  if (Object.hasOwn(context, "@base")) {
+    const raw = context["@base"];
+    try {
+      base = typeof raw === "string" ? new URL(raw, base).href : undefined;
+    } catch {
+      base = undefined;
+    }
+  }
   return { terms, base };
 }
 

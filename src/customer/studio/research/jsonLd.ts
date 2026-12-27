@@ -1,3 +1,5 @@
+import { parse, type DefaultTreeAdapterMap } from "parse5";
+
 /** Decode HTML text and attribute references, never JSON-LD script contents. */
 export function decodeHtmlEntities(value: string): string {
   return value.replace(/&(?:amp|quot|apos|lt|gt|nbsp);|&#(?:x[0-9a-f]+|[0-9]+);/gi, (entity) => {
@@ -13,6 +15,7 @@ type Json = Record<string, unknown>;
 const EVENT_TYPES =
   /(^|:)(Event|MusicEvent|SportsEvent|TheaterEvent|ComedyEvent|DanceEvent|Festival|ExhibitionEvent|SocialEvent|EducationEvent|BusinessEvent|FoodEvent|LiteraryEvent|ScreeningEvent|SaleEvent|ChildrensEvent|VisualArtsEvent|Hackathon|PublicationEvent)$/;
 const ITEM_LIST_TYPE = /(^|:)ItemList$/;
+const WEB_PAGE_TYPE = /(^|:)(WebPage|AboutPage|CheckoutPage|CollectionPage|ContactPage|FAQPage|ItemPage|ProfilePage|QAPage|SearchResultsPage)$/;
 
 function hasSchemaType(node: Json, pattern: RegExp): boolean {
   const types = Array.isArray(node["@type"]) ? node["@type"] : [node["@type"]];
@@ -33,6 +36,7 @@ function collectNodes(value: unknown, out: Json[], itemListOut?: Json[]): void {
   out.push(node);
   if (node["@graph"]) collectNodes(node["@graph"], out, itemListOut);
   if (node.subEvent) collectNodes(node.subEvent, out, itemListOut);
+  if (hasSchemaType(node, WEB_PAGE_TYPE) && node.mainEntity) collectNodes(node.mainEntity, out, itemListOut);
 }
 
 function collectItemListEvents(value: unknown, out: Json[]): void {
@@ -77,12 +81,24 @@ function parseJsonLdBlocks(html: string): unknown[] {
 }
 
 export function htmlBaseUrl(html: string, documentUrl: string): string | undefined {
-  const markup = html.replace(/<!--[\s\S]*?(?:-->|$)/g, "").replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, "");
-  for (const match of markup.matchAll(/<base(?=\s|\/?>)((?:[^>"']|"[^"]*"|'[^']*')*)>/gi)) {
-    const href = attributeValue(match[1], "href");
-    if (href === undefined) continue;
+  // parse5 keeps template contents in a separate fragment, outside childNodes.
+  // Walking the active tree also excludes markup-looking text and attributes.
+  function firstBase(node: DefaultTreeAdapterMap["node"]): string | undefined {
+    if ("tagName" in node && node.tagName === "base" && node.namespaceURI === "http://www.w3.org/1999/xhtml") {
+      const href = node.attrs.find((attr) => attr.name === "href");
+      if (href) return href.value;
+    }
+    if ("childNodes" in node) {
+      for (const child of node.childNodes) {
+        const href = firstBase(child);
+        if (href !== undefined) return href;
+      }
+    }
+  }
+  const href = firstBase(parse(html));
+  if (href !== undefined) {
     try {
-      const url = new URL(decodeHtmlEntities(href), documentUrl);
+      const url = new URL(href, documentUrl);
       return /^https?:$/.test(url.protocol) ? url.href : undefined;
     } catch {
       return undefined;

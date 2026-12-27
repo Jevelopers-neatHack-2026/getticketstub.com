@@ -443,3 +443,34 @@ test("the first HTML base resolves translated event links before tenant comparis
   await checkShow({ ...event, url: "show" }, 200, "<base href='/no/nb/e/'>");
   await checkShow(event, 422, "<base href='https://['>");
 });
+
+test("WebPage mainEntity events cannot bypass identity checks via the dated header", async () => {
+  await checkShow({ "@type": "WebPage", mainEntity: { ...show, url: "/no/en/e/other" } }, 422);
+  await checkShow({ "@type": "WebPage", mainEntity: [{ ...show, url: "/no/en/e/show" }] }, 200);
+});
+
+test("JSON-LD bases resolve in context order for events and same-node descriptions", async () => {
+  await checkShow({ ...show, "@context": { "@base": showUrl } }, 200);
+  await checkShow({ ...show, "@context": [{ "@base": "/no/en/e/" }, { "@base": "show" }] }, 200);
+  await checkShow({ "@graph": [show, { "@context": { "@base": showUrl }, "@id": "#show", url: "/no/en/e/other" }] }, 422);
+  await checkShow({ ...show, "@context": [{ "@base": null }, { "@base": "relative" }] }, 422);
+});
+
+test("schema.org id alias is validated and can be overridden", async () => {
+  await checkShow({ ...show, "@context": "https://schema.org", url: showUrl, id: "https://beta.ticketco.events/no/en/e/other" }, 422);
+  await checkShow({ ...show, "@context": "https://schema.org", url: showUrl, id: showUrl + "#show" }, 200);
+  await checkShow({ ...show, "@context": ["https://schema.org", { id: "https://example.org/id" }], url: showUrl, id: "https://beta.ticketco.events/no/en/e/other" }, 200);
+});
+
+test("only active HTML base elements determine the event identity", async () => {
+  const event = { "@type": "Event", name: show.name, startDate: show.startDate, url: "/no/en/e/show" };
+  const foreign = "<base href='https://beta.ticketco.events/'>";
+  for (const inert of [
+    "<template><base href='/'></template>",
+    "<script>const value = \"<base href='/'>\";</script>",
+    "<div data-note=\"<base href='/'>\"></div>",
+    "<textarea><base href='/'></textarea>",
+    "<!-- <base href='/'> -->",
+  ]) await checkShow(event, 422, inert + foreign);
+  await checkShow(event, 200, "<template><base href='https://beta.ticketco.events/'></template><base href='/'>");
+});
