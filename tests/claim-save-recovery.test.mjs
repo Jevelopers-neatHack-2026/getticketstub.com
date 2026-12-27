@@ -31,7 +31,7 @@ test("failed wall write keeps the claim retryable; success preserves seat and de
   assert.equal(f.claim("  Ada  "), "storage_failed");
   assert.equal(f.routes.length, 0); assert.equal(f.vibrations.length, 0);
   assert.deepEqual(f.busy, [true, false]); assert.equal(f.lock.current, false);
-  assert.match(f.errors.at(-1), /sav/i);
+  assert.match(f.errors.at(-1).message, /sav/i);
   assert.equal(f.events.some((e) => e.name === "claim_complete"), false);
   f.block(false);
   assert.equal(f.claim("  Ada  "), "claimed");
@@ -49,7 +49,19 @@ test("failed wall write keeps the claim retryable; success preserves seat and de
 test("blank names do not write or navigate", () => {
   const f = fixture(); assert.equal(f.claim("  "), "invalid");
   assert.equal(f.bytes.size, 0); assert.equal(f.routes.length, 0); assert.equal(f.vibrations.length, 0);
-  assert.match(f.errors.at(-1), /name/i); assert.equal(f.lock.current, false);
+  assert.match(f.errors.at(-1).message, /name/i); assert.equal(f.lock.current, false);
+});
+
+test("only a missing name marks the field invalid, including across retries", () => {
+  const f = fixture();
+  f.block(true);
+  assert.equal(f.claim("   "), "invalid");
+  assert.equal(f.errors.at(-1).nameInvalid, true);
+  assert.equal(f.claim("Ada"), "storage_failed");
+  assert.equal(f.errors.at(-1).nameInvalid, false);
+  f.block(false);
+  assert.equal(f.claim("Ada"), "claimed");
+  assert.equal(f.errors.at(-1), null);
 });
 
 test("no open seat keeps the existing no-seat claim behavior", () => {
@@ -81,7 +93,7 @@ test("each failed submission is announced once, including an identical retry", (
   f.block(true);
   assert.equal(f.claim("Ada"), "storage_failed");
   assert.equal(f.claim("Ada"), "storage_failed");
-  assert.deepEqual(f.announcements, [f.errors.at(-1), f.errors.at(-1)]);
+  assert.deepEqual(f.announcements, [f.errors.at(-1).message, f.errors.at(-1).message]);
   assert.equal(f.routes.length, 0);
   f.block(false);
   assert.equal(f.claim("Ada"), "claimed");
@@ -93,13 +105,14 @@ test("invalid submissions are announced on every attempt", () => {
   const f = fixture();
   assert.equal(f.claim(" "), "invalid");
   assert.equal(f.claim(" "), "invalid");
-  assert.deepEqual(f.announcements, [f.errors.at(-1), f.errors.at(-1)]);
+  assert.deepEqual(f.announcements, [f.errors.at(-1).message, f.errors.at(-1).message]);
 });
 
 test("claim errors stay linked to the input without creating another live region", () => {
   const client = readFileSync(new URL("../src/app/claim/[set]/ClaimClient.tsx", import.meta.url), "utf8");
+  assert.match(client, /aria-invalid=\{error\?\.nameInvalid \?\? false\}/);
   assert.match(client, /aria-describedby=\{error \? "claim-error" : undefined\}/);
-  assert.match(client, /<p id="claim-error"/);
+  assert.match(client, /<p id="claim-error"[^>]*>\{error\.message\}/);
   assert.doesNotMatch(client, /role="(?:alert|status)"|aria-live|data-announce[^>]*claim-error/);
   assert.match(client, /import \{ announce \} from "@\/customer\/a11y\/announce"/);
   assert.match(client, /setBusy: setClaiming, setError, announce/);

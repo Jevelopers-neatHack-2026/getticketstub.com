@@ -14,7 +14,7 @@ import { formatDate, isStub } from "@/customer/pages/share";
 import { useMounted } from "@/customer/pages/useMounted";
 import { flow } from "@/customer/flows/events";
 import { announce } from "@/customer/a11y/announce";
-import { attemptClaim } from "./claim-draft";
+import { attemptClaim, type ClaimError } from "./claim-draft";
 import s from "./claim.module.css";
 
 export default function ClaimClient({ set, from }: { set: string; from?: string }) {
@@ -29,7 +29,7 @@ export default function ClaimClient({ set, from }: { set: string; from?: string 
 
   const { status: acct, account, savingOff } = useAccount();
   const [name, setName] = useState("");
-  const [error, setError] = useState("");
+  const [error, setError] = useState<ClaimError | null>(null);
   const [claiming, setClaiming] = useState(false);
   const claimLock = useRef(false);
   const here = mounted ? window.location.href : "";
@@ -116,12 +116,12 @@ export default function ClaimClient({ set, from }: { set: string; from?: string 
               placeholder="Your name"
               onChange={(e) => {
                 setName(e.target.value);
-                setError("");
+                setError(null);
               }}
-              aria-invalid={!!error}
+              aria-invalid={error?.nameInvalid ?? false}
               aria-describedby={error ? "claim-error" : undefined}
             />
-            {error ? <p id="claim-error" className={s.signed}>{error}</p> : null}
+            {error ? <p id="claim-error" className={s.signed}>{error.message}</p> : null}
 
             <div className={s.signIn}>
               {acct === "loading" || savingOff ? null : account ? (

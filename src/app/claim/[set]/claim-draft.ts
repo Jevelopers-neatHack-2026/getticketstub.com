@@ -1,6 +1,8 @@
 import { newStub } from "@/customer/studio/fixtures";
 import type { Stub } from "@/customer/studio/types";
 
+export type ClaimError = { message: string; nameInvalid: boolean };
+
 type ClaimPorts = {
   save: (stub: Stub) => boolean;
   encode: (stub: Stub) => string;
@@ -8,7 +10,7 @@ type ClaimPorts = {
   feedback: (pattern: number[]) => void;
   flow: (event: "claim_invalid" | "claim_complete", params: { flow: "set"; reason?: "name_missing"; result?: "claimed"; storage?: "ok" }) => void;
   setBusy: (busy: boolean) => void;
-  setError: (error: string) => void;
+  setError: (error: ClaimError | null) => void;
   announce: (message: string) => void;
 };
 
@@ -26,13 +28,13 @@ export function attemptClaim({ name, set, event, source, lock }: ClaimInput, por
   if (!trimmed) {
     ports.flow("claim_invalid", { flow: "set", reason: "name_missing" });
     const message = "Add your name so it prints on your stub.";
-    ports.setError(message);
+    ports.setError({ message, nameInvalid: true });
     ports.announce(message);
     return "invalid";
   }
   lock.current = true;
   ports.setBusy(true);
-  ports.setError("");
+  ports.setError(null);
   const friends = source?.personal.friends ?? [];
   const openIdx = friends.findIndex((friend) => !friend.claimed);
   const seat = openIdx >= 0 ? (friends[openIdx].seat ?? `Seat ${openIdx + 2}`) : undefined;
@@ -50,7 +52,7 @@ export function attemptClaim({ name, set, event, source, lock }: ClaimInput, por
     lock.current = false;
     ports.setBusy(false);
     const message = "We couldn't save your stub to this device. Check your browser storage and try again.";
-    ports.setError(message);
+    ports.setError({ message, nameInvalid: false });
     ports.announce(message);
     return "storage_failed";
   }
