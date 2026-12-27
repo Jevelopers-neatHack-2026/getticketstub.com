@@ -89,24 +89,30 @@ for (const [label, line, expectedStatus] of [["preview print", preview, "preview
   }
 }
 
-function assertPersisted(lines, result) {
+function assertPersisted(lines) {
+  const expectedLines = lines.map((line) => ({
+    ...line,
+    variantStatus: capabilities.variantFor(line.material, line.size, line.finish).status,
+  }));
+  const result = commerce.addOrderStored(draft(lines));
   assert.equal(result.stored, true);
   assert.equal(storage.writes, 1);
   assert.equal(result.order.mode, "sandbox");
   assert.equal(result.order.capabilityVersion, capabilities.CAPABILITY_VERSION);
-  assert.deepEqual(result.order.lines.map((line) => line.variantStatus), lines.map((line) => capabilities.variantFor(line.material, line.size, line.finish).status));
-  assert.deepEqual(commerce.loadOrders(), [result.order, legacy]);
+  const reloaded = commerce.loadOrders();
+  assert.deepEqual(reloaded[0].lines, expectedLines);
+  assert.deepEqual(reloaded, [result.order, legacy]);
 }
 
 test("live digital pair persists with current per-line statuses and retains the legacy receipt", () => {
   const lines = [digital, foil];
-  assertPersisted(lines, commerce.addOrderStored(draft(lines)));
+  assertPersisted(lines);
 });
 
 test("demo mixed order persists a preview with current per-line statuses and retains the legacy receipt", () => {
   process.env.TICKETSTUB_RUNTIME_MODE = "demo";
   const lines = [digital, preview];
-  assertPersisted(lines, commerce.addOrderStored(draft(lines)));
+  assertPersisted(lines);
 });
 
 test("a refused storage write reports stored false and leaves the legacy receipt intact", () => {
