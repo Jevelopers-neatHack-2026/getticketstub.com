@@ -162,3 +162,54 @@ test("quoted pending notes keep literal instructions and accept separate command
   assert.deepEqual(planDemo({ state, pending, message: `"${"a".repeat(120)}"` }).actions, [{ type: "set_text", field: "note", value: "a".repeat(120) }]);
   assert.deepEqual(planDemo({ state, pending, message: `"${"a".repeat(121)}"` }).actions.map(({ type, field }) => [type, field]), [["ask_user", "note"]]);
 });
+
+test("stray double quotes outside later assignments make the boundary ambiguous", () => {
+  for (const message of [
+    'set title to "Encore" and remix the art"',
+    'set venue to “Hall” and remix the art”',
+    'set title to "Encore" and remix the art" and set venue to "Hall"',
+    'set title to "Encore" and set venue to ‘Hall’ and remix the art"',
+  ]) {
+    const field = message.startsWith("set venue") ? "venue" : "title";
+    assert.deepEqual(plan(message).actions.map(({ type, field }) => [type, field]), [["ask_user", field]], message);
+  }
+  assert.deepEqual(plan('set title to "Encore" and set venue to ‘Hall 12"’ and remix the art').actions, [
+    { type: "set_fact", field: "venue", value: 'Hall 12"' },
+    { type: "set_text", field: "title", value: "Encore" },
+    { type: "remix_art" },
+  ]);
+});
+
+test("frame it needs a clear field boundary", () => {
+  assert.deepEqual(plan('set title to "Encore" and frame it').actions, [
+    { type: "set_text", field: "title", value: "Encore" },
+    { type: "set_material", material: "framed" },
+  ]);
+  assert.deepEqual(plan("set title to Encore and frame it").actions.map(({ type, field }) => [type, field]), [["ask_user", "title"]]);
+});
+
+test("mixed assignments to one field ask before interpreting the conflicting text", () => {
+  for (const field of ["title", "subtitle", "venue"]) {
+    for (const [first, second] of [['"Encore"', "Neon"], ["Neon", '"Encore"']]) {
+      const message = `set ${field} to ${first} and set ${field} to ${second}`;
+      assert.deepEqual(plan(message).actions.map(({ type, field }) => [type, field]), [["ask_user", field]], message);
+    }
+  }
+  const pending = { field: "note", question: "What note?" };
+  const message = '"Encore" and set note to Neon';
+  assert.deepEqual(planDemo({ state, pending, message }).actions.map(({ type, field }) => [type, field]), [["ask_user", "note"]]);
+});
+
+test("only the final request per fact counts toward the action limit", () => {
+  for (const [verb, field, kept] of [["keep", "keep", false], ["hide", "unkeep", true]]) {
+    const facts = [{ id: "support", label: "Opener", kept, provenance: "verified" }];
+    const run = (message) => planDemo({ state: { ...state, facts }, message }).actions;
+    assert.deepEqual(run(`set title to "Encore" and set venue to "Hall" and ${verb} Opener and ${verb} support and flip the stub to the back`), [
+      { type: "set_fact", field: "venue", value: "Hall" },
+      { type: "set_text", field: "title", value: "Encore" },
+      { type: "set_fact", field, value: "support" },
+      { type: "show_back" },
+    ]);
+    assert.deepEqual(run(`${verb} Opener and ${kept ? "keep" : "hide"} support and show the back`), [{ type: "show_back" }]);
+  }
+});

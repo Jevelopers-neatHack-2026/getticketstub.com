@@ -104,7 +104,7 @@ const stubMonth = (state: StateSummary) => (state.dateISO ? Number(state.dateISO
 
 const tidy = (s: string) => s.trim().replace(/^["'“”‘’]+|["'“”‘’.!?]+$/g, "").trim();
 
-const VERB = String.raw`(?:fix|set|change|correct|update|switch|make|remix|regenerate|redo|show|see|flip|view|turn|keep|include|add|print|unkeep|drop|remove|hide|use|try|go|simulate|force)\b`;
+const VERB = String.raw`(?:fix|set|change|correct|update|switch|make|remix|regenerate|redo|show|see|flip|view|turn|keep|include|add|print|unkeep|drop|remove|hide|use|try|go|frame\s+it|simulate|force)\b`;
 const LEAD = String.raw`(?:(?:hi|hey|hello|ok(?:ay)?|so|well|actually|oh|u+m+|uh+|sorry|also|and|then|but|please|pls|kindly|(?:can|could|would|will) you(?: please)?|i'd like you to|i want you to|i (?:want|need|would like) to|i'd like to|let's|lets)\b[\s,.:;!-]*)*`;
 const SEPARATOR = String.raw`(?:[,;.!?]\s*|\s+(?:and|then|also)\s+)`;
 const COMMAND = String.raw`${LEAD}(?:${VERB}|the\s+(?:title|subtitle|venue|date)\s+(?:is|was|should\s+be)\b)`;
@@ -123,10 +123,14 @@ type QuotedField = "title" | "subtitle" | "venue" | "note";
 function quotedValues(raw: string, pendingDate?: StateSummary, includeNote = false): { commands: string; values: Partial<Record<QuotedField, string>>; ambiguous?: QuotedField } {
   const values: Partial<Record<QuotedField, string>> = {};
   const chars = raw.split("");
+  const assigned = new Set<QuotedField>();
+  const boundaries: { field: QuotedField; closing: string; end: number }[] = [];
   const start = new RegExp(`${fieldIntro(includeNote ? "(title|subtitle|venue|note)" : "(title|subtitle|venue)")}(["'“‘]?)`, "gi");
   let match: RegExpExecArray | null;
   while ((match = start.exec(raw))) {
     const field = match[1].toLowerCase() as QuotedField;
+    if (assigned.has(field)) return { commands: "", values, ambiguous: field };
+    assigned.add(field);
     const opening = match[2];
     if (!opening) continue;
     const closing = opening === "“" ? "”" : opening === "‘" ? "’" : opening;
@@ -137,19 +141,9 @@ function quotedValues(raw: string, pendingDate?: StateSummary, includeNote = fal
       end++;
     }
     const suffix = raw.slice(end + 1);
-    // A later closing mark before the next quoted assignment competes with this boundary.
-    // Apostrophes within words are not closing marks.
-    if (closing === "'" || closing === "’") {
-      const nextAssignment = new RegExp(`${fieldIntro("(?:title|subtitle|venue|note)")}(["'“‘])`, "i").exec(suffix);
-      const limit = nextAssignment ? nextAssignment.index + nextAssignment[0].length - 1 : suffix.length;
-      for (let i = 0; i < limit; i++) {
-        if (suffix[i] === closing && !(/[\p{L}\p{N}]/u.test(suffix[i - 1] ?? "") && /[\p{L}\p{N}]/u.test(suffix[i + 1] ?? ""))) {
-          return { commands: "", values, ambiguous: field };
-        }
-      }
-    }
+    if (end === raw.length) return { commands: "", values, ambiguous: field };
+    boundaries.push({ field, closing, end });
     // A pending date can also be a separate bare answer after the quoted edit.
-    if (end === raw.length || field in values) return { commands: "", values, ambiguous: field };
     if (!/^\s*[.!?]*\s*$/.test(suffix) && !quotedSuffix.test(suffix)) {
       const date = pendingDate && locateFirst(suffix, stateYear(pendingDate), stubMonth(pendingDate));
       if (!date || !/^\s*(?:[,;]\s*(?:(?:and|then|also)\s+)?|(?:and|then|also)\s+)(?:the\s+)?$/i.test(suffix.slice(0, date.span.start))) {
@@ -160,7 +154,15 @@ function quotedValues(raw: string, pendingDate?: StateSummary, includeNote = fal
     for (let i = begin - 1; i <= end; i++) chars[i] = " ";
     start.lastIndex = end + 1;
   }
-  return { commands: chars.join(""), values };
+  const commands = chars.join("");
+  // Check from the nearest boundary back, after masking all complete assignments.
+  for (const { field, closing, end } of boundaries.reverse()) {
+    const suffix = commands.slice(end + 1);
+    const single = closing === "'" || closing === "’";
+    const remaining = single ? suffix.replace(/(?<=[\p{L}\p{N}])['’](?=[\p{L}\p{N}])/gu, "") : suffix.replace(/"[^"]*"|“[^“”]*”/g, "");
+    if (single ? remaining.includes(closing) : /["“”]/.test(remaining)) return { commands: "", values, ambiguous: field };
+  }
+  return { commands, values };
 }
 
 const EDITION_WORDS: Record<string, Edition> = { letterpress: "letterpress", risograph: "risograph", riso: "risograph", minimal: "minimal", classic: "classic", researched: "researched" };
@@ -223,13 +225,18 @@ function planCommands(quoted: ReturnType<typeof quotedValues>, state: StateSumma
     if (v && v.length <= (field === "title" ? LIMITS.title : field === "note" ? LIMITS.note : LIMITS.subtitle) && !/[<>]/.test(v)) actions.push({ type: "set_text", field, value: v });
   }
   // keep / unkeep a fact by its label
+  const factRequests = new Map<string, "keep" | "unkeep">();
   for (const clause of t.split(nextCommand)) {
     const keepWord = /\b(keep|include|add|print)\b/.test(clause) ? "keep" : /\b(unkeep|drop|remove|hide)\b/.test(clause) ? "unkeep" : undefined;
     if (keepWord && !/\b(date|venue|title|subtitle)\b/.test(clause)) {
       const fact = state.facts.find((f) => f.provenance !== "pending" && clause.includes(f.label.toLowerCase().split(/[:(]/)[0].trim()) && f.label.length > 2) ?? state.facts.find((f) => f.provenance !== "pending" && f.id.length > 2 && clause.includes(f.id.toLowerCase()));
-      if (fact && fact.kept !== (keepWord === "keep")) actions.push({ type: "set_fact", field: keepWord, value: fact.id });
+      if (fact) {
+        if (fact.kept === (keepWord === "keep")) factRequests.delete(fact.id);
+        else factRequests.set(fact.id, keepWord);
+      }
     }
   }
+  for (const [value, field] of factRequests) actions.push({ type: "set_fact", field, value });
   // style, material, finish
   const styleCue = /\b(style|edition|look|switch|use|change|make it|go|try)\b/.test(t);
   const edWord = Object.keys(EDITION_WORDS).find((w) => new RegExp(`\\b${w}\\b`).test(t));
@@ -238,7 +245,7 @@ function planCommands(quoted: ReturnType<typeof quotedValues>, state: StateSumma
     if ((EDITIONS as readonly string[]).includes(edition) && edition !== state.edition) actions.push({ type: "set_style", edition });
   }
   const materialWord = /\b(?:as a|material\b[^.?!]*?)\s*\b(card|print)\b|\b(card|print)\s+(?:stock|material)\b/.exec(t);
-  const material: Material | undefined = /\bframed\b|\bframe it\b/.test(t) ? "framed" : /\bdigital\b/.test(t) ? "digital" : ((materialWord?.[1] ?? materialWord?.[2]) as Material | undefined);
+  const material: Material | undefined = /\bframed\b|\bframe\s+it\b/.test(t) ? "framed" : /\bdigital\b/.test(t) ? "digital" : ((materialWord?.[1] ?? materialWord?.[2]) as Material | undefined);
   if (material && material !== state.material) actions.push({ type: "set_material", material });
   const finish = /\bmatte\b/.test(t) ? "matte" : /\bfoil\b/.test(t) ? "foil" : /\bholo(graphic)?\b/.test(t) ? "holo" : undefined;
   if (finish && finish !== state.finish) actions.push({ type: "set_finish", finish });
