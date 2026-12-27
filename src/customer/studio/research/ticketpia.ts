@@ -1,3 +1,4 @@
+import { parse, serialize, type DefaultTreeAdapterTypes } from "parse5";
 import type { EventData, EventType, Fact } from "../types";
 import { localCalendarDate } from "./dates";
 import { decodeHtmlEntities } from "./jsonLd";
@@ -73,37 +74,27 @@ interface PiaMicrodataPerf {
   city?: string;
 }
 
-// Keep raw-text elements and template contents out of the microdata scan.
-// Consume quoted attributes as a unit so a `>` in an attribute cannot expose markup.
+// Parse with HTML tokenization before removing inactive subtrees. In particular,
+// scripts can contain escaped end tags and SVG elements have different rules.
 function activeMarkup(html: string): string {
-  const tags = /<!--[\s\S]*?(?:-->|$)|<\/?[a-z][a-z0-9:-]*(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
-  const rawText = /^(?:script|style|textarea|title|xmp|iframe|noembed|noframes)$/i;
-  let cursor = 0;
-  let templateDepth = 0;
-  let active = "";
-  for (let tag = tags.exec(html); tag; tag = tags.exec(html)) {
-    if (templateDepth === 0) active += html.slice(cursor, tag.index);
-    cursor = tags.lastIndex;
-    if (tag[0].startsWith("<!--")) continue;
-    const parts = /^<(\/?)\s*([a-z][a-z0-9:-]*)/i.exec(tag[0]);
-    if (!parts) continue;
-    const closing = parts[1] === "/";
-    const name = parts[2].toLowerCase();
-    if (name === "template") {
-      if (closing) templateDepth = Math.max(0, templateDepth - 1);
-      else templateDepth++;
-    } else if (!closing && rawText.test(name)) {
-      const end = new RegExp(`</${name}\\s*>`, "gi");
-      end.lastIndex = cursor;
-      const match = end.exec(html);
-      cursor = match ? end.lastIndex : html.length;
-      tags.lastIndex = cursor;
-    } else if (templateDepth === 0) {
-      active += tag[0];
-    }
+  const document = parse(html);
+  const inactiveHtml = new Set([
+    "template", "script", "style", "textarea", "title", "xmp", "iframe",
+    "noembed", "noframes", "noscript", "plaintext",
+  ]);
+  function filter(node: DefaultTreeAdapterTypes.ParentNode): void {
+    node.childNodes = node.childNodes.filter((child) => {
+      if (child.nodeName === "#comment") return false;
+      if ("tagName" in child) {
+        if ((child.namespaceURI === "http://www.w3.org/1999/xhtml" && inactiveHtml.has(child.tagName))
+          || child.tagName === "script" || child.tagName === "style") return false;
+        filter(child);
+      }
+      return true;
+    });
   }
-  if (templateDepth === 0) active += html.slice(cursor);
-  return active;
+  filter(document);
+  return serialize(document);
 }
 
 function extractEventLiBlocks(html: string): string[] {

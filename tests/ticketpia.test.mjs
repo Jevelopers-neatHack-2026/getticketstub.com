@@ -200,3 +200,24 @@ test("inactive-only markup retains the manual details outcome", async () => {
   assert.ok(readManualFallback(body.fallback));
   assert.doesNotMatch(JSON.stringify(body), /Inactive Venue|2025-02-01/);
 });
+
+test("keeps active performances after a self-closing SVG title", async () => {
+  const html = `<title>Active show</title><svg><title/></svg><ul>${activeCards}</ul>`;
+  setTransport(async () => new Response(html));
+  const res = await POST(request("https://t.pia.jp/pia/event/event.do?eventBundleCd=b9999999"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.venue, "Active Venue");
+  assert.deepEqual(event.facts.find((f) => f.id === "date")?.alternatives, ["2027-01-24", "2027-01-30"]);
+});
+
+test("ignores cards in double-escaped script text", async () => {
+  const html = `<title>Manual show</title><script><!-- <script></script> ${inactiveCard} --></script>`;
+  setTransport(async () => new Response(html));
+  const res = await POST(request("https://t.pia.jp/pia/event/event.do?eventBundleCd=b9999999"));
+  assert.equal(res.status, 422);
+  const body = await res.json();
+  assert.equal(body.error.code, "access_restricted");
+  assert.ok(readManualFallback(body.fallback));
+  assert.doesNotMatch(JSON.stringify(body), /Inactive Venue|2025-02-01/);
+});
