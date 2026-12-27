@@ -208,3 +208,4 @@
 }
 .recovery p { margin: 0 0 12px; }
 .recovery label { display: block; margin-bottom: 12px; }
+.recoveryActions { display: flex; flex-wrap: wrap; gap: 16px; }

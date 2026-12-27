@@ -109,3 +109,24 @@ test("divergence removes restore, resets confirmation and failure, and unmount c
   assert.doesNotMatch(text(h), /could not restore safely/i);
   h.unmount(); assert.equal(h.timer, undefined); assert.equal(h.listeners, 0);
 });
+
+test("dismiss clears the overlay while storage stays unreadable and inspection continues", () => {
+  for (const next of [recoverable("first"), { status: "diverged" }]) {
+    const h = mount({ status: "unknown" });
+    button(h, "Dismiss").props.onClick();
+    assert.deepEqual(h.nodes(), []);
+    h.tick(); h.event("focus"); h.event("storage");
+    assert.deepEqual(h.nodes(), []);
+    h.set(next); h.tick();
+    assert.equal(button(h, "Dismiss"), undefined);
+    if (next.status === "recoverable") {
+      assert.equal(button(h, "Restore previous saved wall").props.disabled, true);
+    } else {
+      assert.match(text(h), /differs/i);
+    }
+    h.set({ status: "unknown" }); h.event("storage");
+    assert.ok(button(h, "Check again"));
+    assert.equal(h.writes, 0);
+    h.unmount();
+  }
+});
