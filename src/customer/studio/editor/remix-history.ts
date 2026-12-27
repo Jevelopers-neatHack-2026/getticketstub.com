@@ -13,7 +13,11 @@ export function earlierArtChoices(stub: Stub): { version: DesignVersion; label: 
     else if (version.edition === current.edition && earlier[index].edition !== current.edition) earlier[index] = version;
   }
 
-  const bases = earlier.map((v) => v.art.vibe === "photo" ? "Your photo" : v.art.vibe ? v.art.vibe : v.parentId ? "Remix" : "First art");
+  const bases = earlier.map((v) => {
+    // Compare names as they appear in the chip, where HTML whitespace collapses.
+    const name = v.art.vibe === "photo" ? "Your photo" : v.art.vibe;
+    return name?.trim().replace(/[ \t\n\f\r]+/g, " ") || (v.parentId ? "Remix" : "First art");
+  });
   // Reserve every literal base before assigning suffixes, including names appearing later in history.
   const reserved = new Set(bases);
   const used = new Set<string>();

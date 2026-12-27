@@ -26,6 +26,23 @@ test("reserves literal names while allocating unique suffixes across all choices
   assert.ok(labels.includes("Neon 4"));
 });
 
+test("reserves names as displayed when HTML whitespace collapses", () => {
+  const choices = history.earlierArtChoices(stub([
+    make("literal", "dusk  2"), make("duplicate", "dusk"), make("first", "dusk"), make("current", "current"),
+  ]));
+  assert.deepEqual(choices.map(({ version, label }) => [version.id, label]), [
+    ["first", "dusk"], ["duplicate", "dusk 3"], ["literal", "dusk 2"],
+  ]);
+});
+
+test("trims and collapses whitespace before checking used names and fallback labels", () => {
+  const choices = history.earlierArtChoices(stub([
+    make("blank", "  "), make("fallback"), make("duplicate", " blue\t\r\n hour "), make("first", "blue hour"),
+    make("current", "current"),
+  ]));
+  assert.deepEqual(choices.map((choice) => choice.label), ["blue hour", "blue hour 2", "Remix", "Remix 2"]);
+});
+
 test("equal timestamps keep history order, exclude current art and prefer current edition", () => {
   const current = make("current", "current", "classic", "same-current");
   const sameCurrent = make("same-current-other", "current", "other", "same-current");
