@@ -26,6 +26,16 @@ test("reserves literal names while allocating unique suffixes across all choices
   assert.ok(labels.includes("Neon 4"));
 });
 
+test("treats composed and decomposed accents alike in literal and numbered names", () => {
+  const choices = history.earlierArtChoices(stub([
+    make("another", "Cafe\u0301"), make("literal", "Cafe\u0301 2"), make("duplicate", "Café"),
+    make("first", "Café"), make("current", "current"),
+  ]));
+  assert.deepEqual(choices.map(({ version, label }) => [version.id, label]), [
+    ["first", "Café"], ["duplicate", "Café 3"], ["literal", "Café 2"], ["another", "Café 4"],
+  ]);
+});
+
 test("reserves names as displayed when HTML whitespace collapses", () => {
   const choices = history.earlierArtChoices(stub([
     make("literal", "dusk  2"), make("duplicate", "dusk"), make("first", "dusk"), make("current", "current"),
