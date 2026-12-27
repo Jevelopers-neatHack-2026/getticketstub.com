@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import ts from 'typescript';
+import postcss from 'postcss';
 
 function harness() {
   let index = 0, dirty = false, tree, nextTimer = 0, writable = true;
@@ -133,4 +134,28 @@ test('the single live region follows the fullscreen target and returns after exi
   assert.equal(portal.child.props.children.props.children, 'Could not save. Try again.');
   exported.setLiveRegionTarget(null);
   assert.equal(exported.LiveRegion().props.role, 'status');
+});
+
+
+test('lost board keeps the notice above the back button and its focus ring', () => {
+  const h = canvasHarness(false);
+  const stage = h.render('Could not save. Try again.');
+  const siblings = stage.props.children;
+  const area = siblings.findIndex(n => n?.props?.['data-lost'] === 'false');
+  const back = siblings.findIndex(n => n?.props?.children === 'Back to your stubs');
+  const notice = siblings.findIndex(n => n?.props?.children === 'Could not save. Try again.');
+  assert.ok(area >= 0 && back > area && notice > area, 'area, button and notice must be siblings');
+
+  const css = postcss.parse(readFileSync(new URL('../src/app/wall/canvas.module.css', import.meta.url), 'utf8'));
+  const declarations = selector => {
+    const values = {};
+    css.walkRules(selector, rule => rule.walkDecls(d => { values[d.prop] = d.value; }));
+    return values;
+  };
+  assert.equal(declarations('.back').bottom, 'max(26px, env(safe-area-inset-bottom))');
+  assert.equal(declarations('.back')['min-height'], '44px');
+  assert.equal(declarations('.back:focus-visible').outline, '2px solid var(--desk-ink)');
+  assert.equal(declarations('.back:focus-visible')['outline-offset'], '3px');
+  assert.equal(declarations('.area[data-lost="true"] ~ .notice').bottom,
+    'calc(max(26px, env(safe-area-inset-bottom)) + 54px)');
 });

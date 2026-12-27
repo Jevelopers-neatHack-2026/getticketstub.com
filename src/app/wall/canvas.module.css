@@ -75,6 +75,10 @@
   font: var(--type-ui);
   pointer-events: none;
 }
+.area[data-lost="true"] ~ .notice {
+  /* Clear the 44px back button, its 5px focus ring, and a 5px gap. */
+  bottom: calc(max(26px, env(safe-area-inset-bottom)) + 54px);
+}
 
 /* ---------- controls: a paper strip in the corner ---------- */
 .controls {
