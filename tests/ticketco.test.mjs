@@ -267,6 +267,35 @@ test("structured event identities must match the requested tenant and slug", asy
   }
 });
 
+test("relative identities are refused when their base is uncertain", async () => {
+  const requested = "https://alpha.ticketco.events/no/en/e/shared_show";
+  const link = parseTicketCoUrl(requested);
+  const event = { "@type": "Event", name: "Structured show", startDate: "2026-12-25", "@id": "#event" };
+  const htmlFor = (data, prefix = "") => `${prefix}<script type="application/ld+json">${JSON.stringify(data)}</script><meta property="og:title" content="Header"><h3><strong>25 Dec 2026</strong></h3>`;
+  const cases = [
+    htmlFor({ ...event, "@context": { "@vocab": "https://schema.org/", "@base": "https://beta.ticketco.events/no/en/e/other_show" } }),
+    htmlFor({ "@context": [{ "@base": "https://beta.ticketco.events/no/en/e/other_show" }], "@graph": [event] }),
+    htmlFor({ ...event, "@context": "https://example.com/context" }),
+    htmlFor(event, '<base href="https://beta.ticketco.events/no/en/e/other_show">'),
+    htmlFor({ ...event, url: { "@id": "#event" }, "@context": { "@base": null } }),
+  ];
+  for (const html of cases) {
+    assert.equal(ticketcoEvent(html, link)?.kind, "not_event");
+    setTransport(async () => new Response(html));
+    const res = await POST(request(requested));
+    assert.equal(res.status, 422);
+    assert.equal((await res.json()).error.code, "unsupported_url");
+  }
+  const ordinary = htmlFor({ ...event, "@context": "https://schema.org" });
+  assert.equal(ticketcoEvent(ordinary, link)?.kind, "ok");
+  setTransport(async () => new Response(ordinary));
+  const res = await POST(request(requested));
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).title, "Structured show");
+  const absolute = htmlFor({ ...event, "@id": requested, "@context": { "@base": "https://beta.ticketco.events/" } });
+  assert.equal(ticketcoEvent(absolute, link)?.kind, "ok");
+});
+
 test("redirects stay on the requested TicketCo event", async () => {
   const requested = "https://alpha.ticketco.events/no/en/e/shared_show";
   const html = `<script type="application/ld+json">${JSON.stringify({

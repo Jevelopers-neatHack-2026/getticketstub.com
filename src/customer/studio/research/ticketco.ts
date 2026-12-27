@@ -1,6 +1,6 @@
 import type { EventData, EventType, Fact } from "../types";
 import { guessDateRangeFromText, localCalendarDate } from "./dates";
-import { analyzeJsonLdEvents, decodeHtmlEntities } from "./jsonLd";
+import { analyzeJsonLdEvents, decodeHtmlEntities, hasUncertainJsonLdBase } from "./jsonLd";
 import { cleanEventName } from "./names";
 
 const ROOT_HOSTS = new Set(["ticketco.events", "www.ticketco.events"]);
@@ -82,11 +82,12 @@ export function parseTicketCoUrl(input: string | URL): TicketCoUrlMatch | undefi
 
 type Json = Record<string, unknown>;
 const str = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? decodeHtmlEntities(v) : undefined);
-function matchesIdentity(raw: unknown, link: TicketCoEventLink): boolean {
-  if (Array.isArray(raw)) return raw.length > 0 && raw.every((value) => matchesIdentity(value, link));
-  if (raw && typeof raw === "object") return matchesIdentity((raw as Json)["@id"], link);
+function matchesIdentity(raw: unknown, link: TicketCoEventLink, uncertainBase: boolean): boolean {
+  if (Array.isArray(raw)) return raw.length > 0 && raw.every((value) => matchesIdentity(value, link, uncertainBase));
+  if (raw && typeof raw === "object") return matchesIdentity((raw as Json)["@id"], link, uncertainBase);
   if (typeof raw !== "string" || !raw.trim()) return false;
   try {
+    if (uncertainBase && !/^[a-z][a-z0-9+.-]*:/i.test(raw.trim())) return false;
     const identity = parseTicketCoUrl(new URL(raw.trim(), link.url));
     return identity?.kind === "event" && identity.canonicalId === link.canonicalId;
   } catch {
@@ -155,8 +156,9 @@ export function ticketcoEvent(html: string, link: TicketCoEventLink): TicketCoEx
 
   if (analysis.kind === "event") {
     const node = analysis.node;
+    const uncertainBase = hasUncertainJsonLdBase(html);
     for (const key of ["url", "@id"]) {
-      if (Object.hasOwn(node, key) && !matchesIdentity(node[key], link)) {
+      if (Object.hasOwn(node, key) && !matchesIdentity(node[key], link, uncertainBase)) {
         return { kind: "not_event", message: TICKETCO_NOT_EVENT_MESSAGE };
       }
     }

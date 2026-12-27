@@ -74,6 +74,24 @@ function parseJsonLdBlocks(html: string): unknown[] {
   return blocks;
 }
 
+/** Whether resolving relative JSON-LD identities against the page URL is unreliable. */
+export function hasUncertainJsonLdBase(html: string): boolean {
+  const markup = html.replace(/<!--[\s\S]*?(?:-->|$)/g, "").replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, "");
+  if (/<base(?:\s|\/?>)/i.test(markup)) return true;
+
+  function uncertain(value: unknown, inContext = false): boolean {
+    if (Array.isArray(value)) return value.some((item) => uncertain(item, inContext));
+    if (typeof value === "string") {
+      return inContext && !/^https?:\/\/schema\.org\/?$/i.test(value);
+    }
+    if (!value || typeof value !== "object") return false;
+    return Object.entries(value as Json).some(([key, item]) =>
+      (inContext && key === "@base") || uncertain(item, key === "@context" || (inContext && key === "@import")),
+    );
+  }
+  return parseJsonLdBlocks(html).some((block) => uncertain(block));
+}
+
 /** Entity-encoded MIME attributes occur on TICKETINO and are valid HTML. */
 export function findJsonLdEvents(html: string): Json[] {
   const nodes: Json[] = [];
