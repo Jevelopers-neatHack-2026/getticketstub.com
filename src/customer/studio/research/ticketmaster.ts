@@ -184,7 +184,12 @@ export function parseTicketmasterUrl(input: URL | string): TicketmasterUrl | und
     if (!m) return undefined;
     const clean = stripTrackingParams(u);
     if (clean.hostname.toLowerCase() === "universe.com") clean.hostname = "www.universe.com";
-    const rawSlug = decodeURIComponent(m[1] ?? "");
+    let rawSlug: string;
+    try {
+      rawSlug = decodeURIComponent(m[1] ?? "");
+    } catch {
+      return undefined;
+    }
     const code = m[2];
     const id = code && looksLikeId(code) ? code : undefined;
     const keyword = slugKeyword(rawSlug) ?? (rawSlug.trim().length >= 3 ? rawSlug.trim() : undefined);
@@ -209,7 +214,12 @@ export function parseTicketmasterUrl(input: URL | string): TicketmasterUrl | und
     if (isApex && !/^\/events\/[^/]+\/?$/i.test(u.pathname)) return undefined;
     if (!isApex && /^\/(?:cart|checkout|login|account|support)(?:\/|$)/i.test(u.pathname)) return undefined;
     const pathSlugMatch = u.pathname.match(/^\/events?\/([^/]+?)\/?$/i);
-    const pathSlug = pathSlugMatch?.[1] ? decodeURIComponent(pathSlugMatch[1]) : undefined;
+    let pathSlug: string | undefined;
+    try {
+      pathSlug = pathSlugMatch?.[1] ? decodeURIComponent(pathSlugMatch[1]) : undefined;
+    } catch {
+      return undefined;
+    }
     const subdomainSlug = !isApex ? host.split(".")[0] : undefined;
     const slugSource = pathSlug ?? subdomainSlug ?? "";
     const keyword = slugKeyword(slugSource) ?? (slugSource.length >= 3 ? slugSource.replace(/[-_]+/g, " ") : undefined);
