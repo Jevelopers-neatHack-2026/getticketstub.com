@@ -35,6 +35,15 @@ test("reserves names as displayed when HTML whitespace collapses", () => {
   ]);
 });
 
+test("reserves nonbreaking spaces like ordinary spaces in literal names", () => {
+  const choices = history.earlierArtChoices(stub([
+    make("literal", "dusk\u00a02"), make("duplicate", "dusk"), make("first", "dusk"), make("current", "current"),
+  ]));
+  assert.deepEqual(choices.map(({ version, label }) => [version.id, label]), [
+    ["first", "dusk"], ["duplicate", "dusk 3"], ["literal", "dusk 2"],
+  ]);
+});
+
 test("trims and collapses whitespace before checking used names and fallback labels", () => {
   const choices = history.earlierArtChoices(stub([
     make("blank", "  "), make("fallback"), make("duplicate", " blue\t\r\n hour "), make("first", "blue hour"),

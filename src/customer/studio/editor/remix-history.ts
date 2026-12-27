@@ -14,9 +14,9 @@ export function earlierArtChoices(stub: Stub): { version: DesignVersion; label: 
   }
 
   const bases = earlier.map((v) => {
-    // Compare names as they appear in the chip, where HTML whitespace collapses.
+    // Normalize HTML whitespace and nonbreaking spaces that look like ordinary spaces.
     const name = v.art.vibe === "photo" ? "Your photo" : v.art.vibe;
-    return name?.trim().replace(/[ \t\n\f\r]+/g, " ") || (v.parentId ? "Remix" : "First art");
+    return name?.trim().replace(/[ \t\n\f\r\u00a0]+/g, " ") || (v.parentId ? "Remix" : "First art");
   });
   // Reserve every literal base before assigning suffixes, including names appearing later in history.
   const reserved = new Set(bases);
