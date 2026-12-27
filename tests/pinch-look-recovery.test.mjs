@@ -1,0 +1,92 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+import ts from 'typescript';
+
+const code = ts.transpileModule(readFileSync(new URL('../src/customer/studio/editor/usePinchLook.ts', import.meta.url), 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText;
+
+function harness(reduced = false) {
+  const target = () => {
+    const listeners = new Map();
+    return {
+      addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, new Set()); listeners.get(type).add(fn); },
+      removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
+      dispatch(type, event = {}) { for (const fn of listeners.get(type) ?? []) fn(event); },
+    };
+  };
+  const deck = { style: { transition: '', transform: '', transformOrigin: '' }, getBoundingClientRect: () => ({ left: 0, top: 0 }) };
+  const area = { ...target(), querySelector: () => deck };
+  let now = 1000, nextTimer = 1, starts = 0;
+  const timers = new Map();
+  const window = { ...target(), matchMedia: () => ({ matches: reduced }),
+    setTimeout(fn) { const id = nextTimer++; timers.set(id, fn); return id; },
+    clearTimeout(id) { timers.delete(id); } };
+  const effects = [], refs = [];
+  let refIndex = 0;
+  const react = { useRef(value) { return refs[refIndex++] ?? (refs[refIndex - 1] = { current: value }); }, useEffect(fn) { effects.push(fn); } };
+  const exports = {};
+  vm.runInNewContext(code, { exports, require: () => react, window, performance: { now: () => now } });
+  let cleanup;
+  const areaRef = { current: area };
+  function render(enabled) {
+    cleanup?.(); effects.length = 0; refIndex = 0;
+    const result = exports.usePinchLook({ enabled, areaRef, onStart: () => starts++ });
+    const cleanups = effects.map(fn => fn()).filter(Boolean);
+    cleanup = () => cleanups.forEach(fn => fn());
+    return result.active;
+  }
+  let active = render(true);
+  function pointer(type, id, x = 0, y = 0, destination = area) { destination.dispatch(type, { pointerType: 'touch', pointerId: id, clientX: x, clientY: y }); }
+  function pinch() { pointer('pointerdown', 1, 0); pointer('pointerdown', 2, 100); pointer('pointermove', 2, 200); }
+  function click(detail) { const e = { detail, prevented: false, stopped: false, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } }; area.dispatch('click', e); return e; }
+  return { area, deck, window, pointer, pinch, click, render, get active() { return active.current; }, get starts() { return starts; },
+    disable() { active = render(false); }, unmount() { cleanup(); }, tick() { now += 1000; for (const fn of [...timers.values()]) fn(); timers.clear(); }, get timers() { return timers.size; } };
+}
+function restored(h) { assert.equal(h.active, false); assert.equal(h.deck.style.transform, ''); assert.equal(h.deck.style.transformOrigin, ''); assert.equal(h.deck.style.transition, ''); assert.equal(h.timers, 0); }
+
+test('disable and teardown restore immediately during a pinch or a spring', () => {
+  for (const returning of [false, true]) for (const teardown of [false, true]) {
+    const h = harness(); h.pinch(); assert.match(h.deck.style.transform, /scale\(2\)/);
+    if (returning) { h.pointer('pointerup', 1); assert.match(h.deck.style.transition, /560ms/); }
+    if (teardown) h.unmount(); else h.disable();
+    restored(h); h.tick(); restored(h);
+  }
+});
+
+test('blur and pointer cancellation restore and allow a fresh gesture', () => {
+  for (const interrupt of ['blur', 'pointercancel', 'lostpointercapture']) {
+    const h = harness(); h.pinch();
+    if (interrupt === 'blur') h.window.dispatch('blur'); else h.pointer(interrupt, 1);
+    restored(h);
+    h.pointer('pointerup', 2); h.pinch(); assert.equal(h.active, true); assert.equal(h.starts, 2);
+  }
+  for (const interruption of ['blur', 'pointercancel']) {
+    const h = harness(); h.pinch(); h.pointer('pointerup', 1, 0, 0, h.window);
+    if (interruption === 'blur') h.window.dispatch('blur'); else h.pointer('pointercancel', 2);
+    restored(h);
+  }
+});
+
+test('third contact never substitutes for a member of the pinch pair', () => {
+  const h = harness(); h.pinch(); h.pointer('pointerdown', 3, 300); h.pointer('pointermove', 3, 500);
+  assert.match(h.deck.style.transform, /scale\(2\)/);
+  h.pointer('pointerup', 1); assert.equal(h.active, false); assert.match(h.deck.style.transition, /560ms/);
+  h.pointer('pointermove', 3, 800); assert.equal(h.deck.style.transform, '');
+  h.tick(); restored(h); h.pointer('pointerup', 2); h.pointer('pointerup', 3); h.pinch(); assert.equal(h.active, true);
+});
+
+test('normal return and click suppression preserve keyboard activation', () => {
+  const h = harness(); h.pinch();
+  assert.equal(h.click(1).prevented, true); assert.equal(h.click(0).prevented, false);
+  h.pointer('pointerup', 1); assert.equal(h.active, false); assert.match(h.deck.style.transition, /560ms/);
+  assert.equal(h.click(1).stopped, true); assert.equal(h.click(0).prevented, false);
+  h.tick(); restored(h); assert.equal(h.click(1).prevented, false);
+});
+
+test('reduced motion returns immediately without a timer', () => {
+  const h = harness(true); h.pinch(); h.pointer('pointerup', 1); restored(h);
+  assert.equal(h.click(1).prevented, true); assert.equal(h.click(0).prevented, false);
+});

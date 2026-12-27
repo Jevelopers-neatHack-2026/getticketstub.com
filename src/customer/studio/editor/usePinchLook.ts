@@ -27,12 +27,14 @@ export function usePinchLook({ enabled, areaRef, onStart }: Opts): { active: Ref
     const area = areaRef.current;
     if (!area) return;
     const touches = new Map<number, { x: number; y: number }>();
-    let pinch: { d: number; cx: number; cy: number; el: HTMLElement } | null = null;
+    let pinch: { d: number; cx: number; cy: number; el: HTMLElement; ids: [number, number] } | null = null;
+    let returning: HTMLElement | null = null;
     let settling = 0;
     let lastEnd = 0;
     const reduced = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const span = () => {
-      const [a, b] = [...touches.values()];
+    const span = (ids: [number, number]) => {
+      const a = touches.get(ids[0])!;
+      const b = touches.get(ids[1])!;
       return { d: Math.hypot(a.x - b.x, a.y - b.y), cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 };
     };
 
@@ -40,11 +42,12 @@ export function usePinchLook({ enabled, areaRef, onStart }: Opts): { active: Ref
       if (pinch || settling || touches.size !== 2) return;
       const el = area.querySelector<HTMLElement>("[data-deck]");
       if (!el) return;
-      const p = span();
+      const ids = [...touches.keys()] as [number, number];
+      const p = span(ids);
       if (p.d < MIN_SPAN) return;
       startRef.current();
       const r = el.getBoundingClientRect();
-      pinch = { d: p.d, cx: p.cx, cy: p.cy, el };
+      pinch = { d: p.d, cx: p.cx, cy: p.cy, el, ids };
       active.current = true;
       el.style.transition = "none";
       el.style.transformOrigin = `${p.cx - r.left}px ${p.cy - r.top}px`;
@@ -63,13 +66,32 @@ export function usePinchLook({ enabled, areaRef, onStart }: Opts): { active: Ref
         return;
       }
       // spring back to fit
+      returning = el;
       el.style.transition = `transform ${SPRING_MS}ms var(--desk-spring)`;
       el.style.transform = "";
       settling = window.setTimeout(() => {
         settling = 0;
+        returning = null;
         el.style.transition = "";
         el.style.transformOrigin = "";
       }, SPRING_MS + 40);
+    };
+
+    const interrupt = () => {
+      const el = pinch?.el ?? returning;
+      if (pinch) lastEnd = performance.now();
+      pinch = null;
+      active.current = false;
+      touches.clear();
+      window.clearTimeout(settling);
+      settling = 0;
+      returning = null;
+      if (el) {
+        el.style.transition = "none";
+        el.style.transform = "";
+        el.style.transformOrigin = "";
+        el.style.transition = "";
+      }
     };
 
     const onDown = (e: PointerEvent) => {
@@ -81,19 +103,23 @@ export function usePinchLook({ enabled, areaRef, onStart }: Opts): { active: Ref
       if (e.pointerType !== "touch" || !touches.has(e.pointerId)) return;
       touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (!pinch) return;
-      if (touches.size < 2) return;
-      const p = span();
+      const p = span(pinch.ids);
       const s = Math.min(MAX_LOOK, Math.max(1, p.d / pinch.d));
       pinch.el.style.transform = `translate(${p.cx - pinch.cx}px, ${p.cy - pinch.cy}px) scale(${s})`;
     };
     const onUp = (e: PointerEvent) => {
       if (e.pointerType !== "touch") return;
       touches.delete(e.pointerId);
-      if (touches.size < 2) end();
+      if (pinch?.ids.includes(e.pointerId)) end();
+    };
+    const onCancel = (e: PointerEvent) => {
+      if (e.pointerType !== "touch" || !touches.has(e.pointerId)) return;
+      if (pinch?.ids.includes(e.pointerId) || returning) interrupt();
+      else touches.delete(e.pointerId);
     };
     // the lifting fingers must not count as a tap on a field
     const onClick = (e: MouseEvent) => {
-      if (pinch || (lastEnd && performance.now() - lastEnd < 400)) {
+      if (e.detail !== 0 && (pinch || (lastEnd && performance.now() - lastEnd < 400))) {
         e.stopPropagation();
         e.preventDefault();
       }
@@ -106,18 +132,25 @@ export function usePinchLook({ enabled, areaRef, onStart }: Opts): { active: Ref
     area.addEventListener("pointerdown", onDown, true);
     area.addEventListener("pointermove", onMove);
     area.addEventListener("pointerup", onUp);
-    area.addEventListener("pointercancel", onUp);
+    area.addEventListener("pointercancel", onCancel);
+    area.addEventListener("lostpointercapture", onCancel);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("blur", interrupt);
     area.addEventListener("click", onClick, true);
     area.addEventListener("touchmove", onTouchMove, { passive: false });
     return () => {
       area.removeEventListener("pointerdown", onDown, true);
       area.removeEventListener("pointermove", onMove);
       area.removeEventListener("pointerup", onUp);
-      area.removeEventListener("pointercancel", onUp);
+      area.removeEventListener("pointercancel", onCancel);
+      area.removeEventListener("lostpointercapture", onCancel);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("blur", interrupt);
       area.removeEventListener("click", onClick, true);
       area.removeEventListener("touchmove", onTouchMove);
-      end();
-      window.clearTimeout(settling);
+      interrupt();
     };
   }, [enabled, areaRef]);
 
