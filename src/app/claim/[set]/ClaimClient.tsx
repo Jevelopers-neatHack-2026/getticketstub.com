@@ -13,6 +13,7 @@ import { LeavesMark, PageShell, FriendlyError, OnDesk, QrPlaceholder, ui } from 
 import { formatDate, isStub } from "@/customer/pages/share";
 import { useMounted } from "@/customer/pages/useMounted";
 import { flow } from "@/customer/flows/events";
+import { announce } from "@/customer/a11y/announce";
 import { attemptClaim } from "./claim-draft";
 import s from "./claim.module.css";
 
@@ -72,7 +73,7 @@ export default function ClaimClient({ set, from }: { set: string; from?: string 
   function claim() {
     attemptClaim(
       { name, set, event: event!, source, lock: claimLock },
-      { save: upsertStub, encode: encodeStub, navigate: (url) => router.push(url), feedback: haptic, flow, setBusy: setClaiming, setError },
+      { save: upsertStub, encode: encodeStub, navigate: (url) => router.push(url), feedback: haptic, flow, setBusy: setClaiming, setError, announce },
     );
   }
 
@@ -120,7 +121,7 @@ export default function ClaimClient({ set, from }: { set: string; from?: string 
               aria-invalid={!!error}
               aria-describedby={error ? "claim-error" : undefined}
             />
-            <div role="alert">{error ? <p id="claim-error" className={s.signed}>{error}</p> : null}</div>
+            {error ? <p id="claim-error" className={s.signed}>{error}</p> : null}
 
             <div className={s.signIn}>
               {acct === "loading" || savingOff ? null : account ? (

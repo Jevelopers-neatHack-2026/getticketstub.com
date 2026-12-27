@@ -9,6 +9,7 @@ type ClaimPorts = {
   flow: (event: "claim_invalid" | "claim_complete", params: { flow: "set"; reason?: "name_missing"; result?: "claimed"; storage?: "ok" }) => void;
   setBusy: (busy: boolean) => void;
   setError: (error: string) => void;
+  announce: (message: string) => void;
 };
 
 type ClaimInput = {
@@ -24,7 +25,9 @@ export function attemptClaim({ name, set, event, source, lock }: ClaimInput, por
   const trimmed = name.trim();
   if (!trimmed) {
     ports.flow("claim_invalid", { flow: "set", reason: "name_missing" });
-    ports.setError("Add your name so it prints on your stub.");
+    const message = "Add your name so it prints on your stub.";
+    ports.setError(message);
+    ports.announce(message);
     return "invalid";
   }
   lock.current = true;
@@ -46,7 +49,9 @@ export function attemptClaim({ name, set, event, source, lock }: ClaimInput, por
   if (!ports.save(stub)) {
     lock.current = false;
     ports.setBusy(false);
-    ports.setError("We couldn't save your stub to this device. Check your browser storage and try again.");
+    const message = "We couldn't save your stub to this device. Check your browser storage and try again.";
+    ports.setError(message);
+    ports.announce(message);
     return "storage_failed";
   }
   ports.flow("claim_complete", { flow: "set", result: "claimed", storage: "ok" });
