@@ -55,47 +55,35 @@ function collectItemListEvents(value: unknown, out: Json[]): void {
   }
 }
 
-function attributeValue(attributes: string, name: string): string | undefined {
-  for (const attribute of attributes.matchAll(/([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
-    if (attribute[1].toLowerCase() === name) {
-      return attribute[2] ?? attribute[3] ?? attribute[4] ?? "";
-    }
-  }
-}
-
-function parseJsonLdBlocks(html: string): unknown[] {
+function parseJsonLdPage(html: string) {
   const blocks: unknown[] = [];
-  // Comments cannot contribute live page evidence. Consume each attribute as a
-  // whole so a string such as data-note="type=..." cannot masquerade as MIME.
-  const activeHtml = html.replace(/<!--[\s\S]*?(?:-->|$)/g, "");
-  for (const match of activeHtml.matchAll(/<script\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/script\s*>/gi)) {
-    const type = attributeValue(match[1], "type");
-    if (type === undefined || decodeHtmlEntities(type).toLowerCase() !== "application/ld+json") continue;
+  let baseHref: string | undefined;
+  // Walk childNodes in document order. parse5 keeps template contents in a separate fragment.
+  const pending: DefaultTreeAdapterMap["node"][] = [parse(html)];
+  while (pending.length) {
+    const node = pending.pop()!;
+    if ("childNodes" in node) {
+      for (let i = node.childNodes.length - 1; i >= 0; i--) pending.push(node.childNodes[i]);
+    }
+    if (!("tagName" in node) || node.namespaceURI !== "http://www.w3.org/1999/xhtml") continue;
+    if (node.tagName === "base" && baseHref === undefined) {
+      baseHref = node.attrs.find((attr) => attr.name === "href")?.value;
+    }
+    if (node.tagName !== "script") continue;
+    // parse5 decodes character references in attributes but preserves raw script text.
+    const type = node.attrs.find((attr) => attr.name === "type")?.value;
+    if (type?.trim().toLowerCase() !== "application/ld+json") continue;
+    const source = node.childNodes.map((child) => "value" in child ? child.value : "").join("");
     try {
-      blocks.push(JSON.parse(match[2].trim()));
+      blocks.push(JSON.parse(source.trim()));
     } catch {
       /* skip malformed blocks */
     }
   }
-  return blocks;
+  return { blocks, baseHref };
 }
 
-export function htmlBaseUrl(html: string, documentUrl: string): string | undefined {
-  // parse5 keeps template contents in a separate fragment, outside childNodes.
-  // Walking the active tree also excludes markup-looking text and attributes.
-  function firstBase(node: DefaultTreeAdapterMap["node"]): string | undefined {
-    if ("tagName" in node && node.tagName === "base" && node.namespaceURI === "http://www.w3.org/1999/xhtml") {
-      const href = node.attrs.find((attr) => attr.name === "href");
-      if (href) return href.value;
-    }
-    if ("childNodes" in node) {
-      for (const child of node.childNodes) {
-        const href = firstBase(child);
-        if (href !== undefined) return href;
-      }
-    }
-  }
-  const href = firstBase(parse(html));
+function htmlBaseUrl(href: string | undefined, documentUrl: string): string | undefined {
   if (href !== undefined) {
     try {
       const url = new URL(href, documentUrl);
@@ -110,14 +98,14 @@ export function htmlBaseUrl(html: string, documentUrl: string): string | undefin
 /** Entity-encoded MIME attributes occur on TICKETINO and are valid HTML. */
 export function findJsonLdEvents(html: string): Json[] {
   const nodes: Json[] = [];
-  for (const block of parseJsonLdBlocks(html)) collectNodes(block, nodes);
+  for (const block of parseJsonLdPage(html).blocks) collectNodes(block, nodes);
   return nodes.filter((node) => hasSchemaType(node, EVENT_TYPES));
 }
 
 /** Index all JSON-LD nodes carrying `@id` so cross-referenced `@graph` entities (e.g. Organizer) can be resolved. */
 export function findJsonLdById(html: string): Map<string, Json> {
   const nodes: Json[] = [];
-  for (const block of parseJsonLdBlocks(html)) collectNodes(block, nodes);
+  for (const block of parseJsonLdPage(html).blocks) collectNodes(block, nodes);
   const byId = new Map<string, Json>();
   for (const node of nodes) {
     if (typeof node["@id"] === "string" && node["@id"].trim()) {
@@ -182,7 +170,7 @@ function nodeMatchesTargets(node: Json, pageUrl: string, targets: Set<string>): 
 }
 
 export type JsonLdAnalysis =
-  | { kind: "event"; node: Json; blocks: unknown[] }
+  | { kind: "event"; node: Json; blocks: unknown[]; baseUrl: string | undefined }
   | { kind: "multi_event" }
   | { kind: "none" };
 
@@ -194,7 +182,8 @@ export type JsonLdAnalysis =
 export function analyzeJsonLdEvents(html: string, pageUrl: string): JsonLdAnalysis {
   const standalone: Json[] = [];
   const itemListEvents: Json[] = [];
-  const blocks = parseJsonLdBlocks(html);
+  const { blocks, baseHref } = parseJsonLdPage(html);
+  const baseUrl = htmlBaseUrl(baseHref, pageUrl);
   for (const block of blocks) collectNodes(block, standalone, itemListEvents);
 
   const distinct = new Map<string, Json>();
@@ -209,12 +198,12 @@ export function analyzeJsonLdEvents(html: string, pageUrl: string): JsonLdAnalys
     return itemListEvents.length > 0 ? { kind: "multi_event" } : { kind: "none" };
   }
   if (events.length === 1) {
-    return { kind: "event", blocks, node: events[0] };
+    return { kind: "event", blocks, baseUrl, node: events[0] };
   }
   const targets = extractPageIdentityUrls(html, pageUrl);
   const matches = events.filter((node) => nodeMatchesTargets(node, pageUrl, targets));
   if (matches.length === 1) {
-    return { kind: "event", blocks, node: matches[0] };
+    return { kind: "event", blocks, baseUrl, node: matches[0] };
   }
   return { kind: "multi_event" };
 }

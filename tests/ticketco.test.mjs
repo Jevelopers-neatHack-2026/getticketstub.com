@@ -474,3 +474,21 @@ test("only active HTML base elements determine the event identity", async () => 
   ]) await checkShow(event, 422, inert + foreign);
   await checkShow(event, 200, "<template><base href='https://beta.ticketco.events/'></template><base href='/'>");
 });
+
+test("TicketCo ignores inert JSON-LD while live conflicts still override the dated header", async () => {
+  const other = { ...show, url: "/no/en/e/other" };
+  const script = (data) => `<script type="application/ld+json">${JSON.stringify(data)}</script>`;
+  for (const inert of [
+    `<template>${script(other)}</template>`,
+    `<template>${script(show)}</template>`,
+    `<template>${script({ "@type": "WebPage", mainEntity: other })}</template>`,
+    `<textarea>${script(other)}</textarea>`,
+  ]) {
+    setTransport(async () => new Response(`${inert}<title>Header</title><h3><strong>24 Dec 2026</strong></h3>`));
+    const response = await POST(request(showUrl));
+    assert.equal(response.status, 200, inert);
+    assert.equal((await response.json()).dateISO, "2026-12-24", inert);
+  }
+  await checkShow(other, 422, `<template>${script(show)}</template>`);
+  await checkShow(show, 200, `<template>${script(other)}</template>`);
+});

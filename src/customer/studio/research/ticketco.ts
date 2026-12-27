@@ -1,6 +1,6 @@
 import type { EventData, EventType, Fact } from "../types";
 import { guessDateRangeFromText, localCalendarDate } from "./dates";
-import { analyzeJsonLdEvents, decodeHtmlEntities, htmlBaseUrl } from "./jsonLd";
+import { analyzeJsonLdEvents, decodeHtmlEntities } from "./jsonLd";
 import { cleanEventName } from "./names";
 
 const ROOT_HOSTS = new Set(["ticketco.events", "www.ticketco.events"]);
@@ -298,7 +298,7 @@ export function ticketcoEvent(html: string, link: TicketCoEventLink, documentUrl
 
   if (analysis.kind === "event") {
     const node = analysis.node;
-    if (!matchesEvent(analysis.blocks, node, link, htmlBaseUrl(html, documentUrl))) {
+    if (!matchesEvent(analysis.blocks, node, link, analysis.baseUrl)) {
       return { kind: "not_event", message: TICKETCO_NOT_EVENT_MESSAGE };
     }
     const rawName = str(node.name);
