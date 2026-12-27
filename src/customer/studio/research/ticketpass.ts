@@ -107,6 +107,17 @@ export function ticketpassEvent(html: string, link: TicketpassEventLink): Ticket
   }
   if (analysis.kind === "event") {
     const node = analysis.node;
+    for (const raw of [node.url, node["@id"]]) {
+      if (typeof raw !== "string" || !raw.trim()) continue;
+      try {
+        const identified = parseTicketpassUrl(new URL(raw.trim(), link.url));
+        if (identified?.kind === "event" && identified.canonicalId !== link.canonicalId) {
+          return { kind: "not_event", message: TICKETPASS_NOT_EVENT_MESSAGE };
+        }
+      } catch {
+        // An invalid identity URL does not identify another Ticketpass event.
+      }
+    }
     const rawName = str(node.name);
     const title = rawName ? cleanEventName(rawName) : undefined;
     const dateISO = localCalendarDate(node.startDate, TIME_ZONE);

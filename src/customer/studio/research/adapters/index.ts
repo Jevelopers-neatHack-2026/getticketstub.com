@@ -1080,7 +1080,7 @@ const ticketpassAdapter: ResearchAdapter = {
         sourceName: "Ticketpass",
         destinationAllowed: (destination) => {
           const next = parseTicketpassUrl(destination);
-          return next?.kind === "event";
+          return next?.kind === "event" && next.canonicalId === parsed.canonicalId;
         },
         redirectNotEventMessage: (destination) => {
           const next = parseTicketpassUrl(destination);
