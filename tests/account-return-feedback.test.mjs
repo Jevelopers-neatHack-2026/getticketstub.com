@@ -63,6 +63,24 @@ test("unconfirmed checkout retry preserves the pay destination without sign-in h
   assert.equal(f.syncCalls, 0);
 });
 
+test("unconfirmed claim retries preserve guest and set destinations without sign-in hints", async () => {
+  for (const path of ["/claim/g/example", "/claim/summer-set"]) {
+    const f = fixture("?signedIn=1&signin=expired&source=email", path); f.render(); f.setState({ status: "out" }); f.refresh.resolve(); await flush();
+    f.buttons()[0].props.onClick();
+    assert.equal(f.opens[0].reason, "claim");
+    assert.equal(f.opens[0].returnTo, `${path}?source=email`);
+    assert.equal(f.syncCalls, 0);
+  }
+});
+
+test("sign-in confirmed later clears the unconfirmed banner", async () => {
+  const f = fixture("?resume=pay&signedIn=1", "/checkout"); f.render(); f.setState({ status: "out" }); f.refresh.resolve(); await flush();
+  assert.match(f.text(), /couldn't confirm your sign-in/);
+  f.setState(account("a")); f.render(); await flush();
+  assert.doesNotMatch(f.text(), /couldn't confirm your sign-in/);
+  assert.equal(f.buttons().length, 0);
+});
+
 test("failed refresh without a confirmed account recovers safely", async () => {
   const f = fixture(); f.render(); f.setState({ status: "out" }); f.refresh.reject(new Error("offline")); await flush();
   assert.equal(f.syncCalls, 0); assert.match(f.text(), /sign in/i);

@@ -17,7 +17,7 @@ import { WallRecovery } from "./WallRecovery";
 /** The emailed link's return is reported once per page load, even when a remount (Strict Mode) runs the effect again. */
 let returnReported = false;
 
-type Slip = { id: number; kind: "saved"; text: string } | { id: number; kind: "expired" } | { id: number; kind: "offline" } | { id: number; kind: "unconfirmed"; returnTo?: string } | { id: number; kind: "savingOff" } | { id: number; kind: "local"; text: string };
+type Slip = { id: number; kind: "saved"; text: string } | { id: number; kind: "expired" } | { id: number; kind: "offline" } | { id: number; kind: "unconfirmed"; retry: { reason: "save" } | { reason: "checkout" | "claim"; returnTo: string } } | { id: number; kind: "savingOff" } | { id: number; kind: "local"; text: string };
 
 const localFailure = (r: SyncResult): boolean => !!(r.localReadFailed || r.localPersistenceFailed);
 const localMessage = (r: SyncResult): string => r.remoteAcknowledged
@@ -50,7 +50,11 @@ export function AccountRoot() {
     q.delete("signin");
     const rest = q.toString();
     window.history.replaceState(null, "", `${window.location.pathname}${rest ? `?${rest}` : ""}${window.location.hash}`);
-    const payReturn = q.get("resume") === "pay" ? payReturnTo() : undefined;
+    const path = window.location.pathname;
+    const claimReturn = /^\/claim\/(?:g\/)?[^/]+\/?$/.test(path) ? `${path}${rest ? `?${rest}` : ""}` : undefined;
+    const retry: Extract<Slip, { kind: "unconfirmed" }>["retry"] = claimReturn
+      ? { reason: "claim", returnTo: claimReturn }
+      : q.get("resume") === "pay" ? { reason: "checkout", returnTo: payReturnTo() } : { reason: "save" };
     let live = true;
     if (came === "expired") {
       if (!returnReported) flow("sign_in_return", { result: "expired" });
@@ -73,7 +77,7 @@ export function AccountRoot() {
         return;
       }
       if (!confirmed || current.status !== "in") {
-        setSlip({ id: Date.now(), kind: "unconfirmed", returnTo: payReturn });
+        setSlip({ id: Date.now(), kind: "unconfirmed", retry });
         return;
       }
       const accountId = current.account.id;
@@ -95,6 +99,10 @@ export function AccountRoot() {
   // Signed in: merge now, then on every change and on focus.
   useEffect(() => {
     if (status !== "in") return;
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) setSlip(previous => previous?.kind === "unconfirmed" ? null : previous);
+    });
     const result = (event: Event) => {
       const r = (event as CustomEvent<SyncResult>).detail;
       if (localFailure(r)) setSlip({ id: Date.now(), kind: "local", text: localMessage(r) });
@@ -103,7 +111,7 @@ export function AccountRoot() {
     window.addEventListener(WALL_SYNC_RESULT, result);
     void syncNow();
     const stop = startSync();
-    return () => { stop(); window.removeEventListener(WALL_SYNC_RESULT, result); };
+    return () => { active = false; stop(); window.removeEventListener(WALL_SYNC_RESULT, result); };
   }, [status]);
 
   // Link sent from a pay step, opened in another tab of this browser: the cookie is shared, so ask the server on focus
@@ -164,7 +172,7 @@ export function AccountRoot() {
           ) : slip.kind === "unconfirmed" ? (
             <>
               <p className={s.toastText} data-announce>We couldn&apos;t confirm your sign-in. Please try signing in again.</p>
-              <TearLink type="button" onClick={() => { setSlip(null); openSignIn(slip.returnTo ? { reason: "checkout", returnTo: slip.returnTo } : { reason: "save" }); }}>Sign in</TearLink>
+              <TearLink type="button" onClick={() => { setSlip(null); openSignIn(slip.retry); }}>Sign in</TearLink>
               <TearLink type="button" onClick={() => setSlip(null)}>Dismiss</TearLink>
             </>
           ) : slip.kind === "offline" ? (
