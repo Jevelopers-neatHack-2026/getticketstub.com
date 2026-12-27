@@ -109,4 +109,5 @@ test('restricted links lead through the client to customer-entered events offlin
     }
     rmSync(scratch, { recursive: true, force: true });
   }
+  assert.equal(process.env.TICKETSTUB_HARNESS_EXPORT, previousEnv.TICKETSTUB_HARNESS_EXPORT);
 });
