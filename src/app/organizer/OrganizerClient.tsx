@@ -54,6 +54,7 @@ import {
   type StickerFormat,
 } from "@/customer/pages/ticket-stickers";
 import { projectRoster, previewIndex } from "@/customer/pages/roster-preview";
+import { createRunTracker } from "@/customer/pages/organizer-run";
 import { useMounted } from "@/customer/pages/useMounted";
 import { LockSwitch, Padlock } from "./LockSwitch";
 import { PrintRun } from "./PrintRun";
@@ -183,6 +184,8 @@ export default function OrganizerClient() {
   const [publish, setPublish] = useState<"print" | "claim">("print");
   const [ordered, setOrdered] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
+  const [playback, setPlayback] = useState<{ stubs: Stub[]; names: string[]; orderId: string; problem?: string } | null>(null);
+  const runTracker = useRef(createRunTracker<Stub>());
   const [published, setPublished] = useState(false);
   const [fileError, setFileError] = useState("");
   const [over, setOver] = useState(false);
@@ -253,7 +256,13 @@ export default function OrganizerClient() {
   );
   const previewCaption = inspect >= 0 ? `${guests[inspect].name}, guest ${inspect + 1} of ${n}` : guests.length ? `Shown with ${sampleGuest.name}, your first guest.` : `Shown with a sample guest, ${sampleGuest.name}.`;
 
+  function invalidateOrder() {
+    runTracker.current.invalidate();
+    setOrdered(null);
+  }
+
   function patch(p: Partial<OrganizerDesign>) {
+    invalidateOrder();
     setDesign((x) => ({ ...x, ...p }));
   }
 
@@ -265,18 +274,18 @@ export default function OrganizerClient() {
       const nextBulk: BulkColumnMap = { ...bulkMap, ...next };
       setBulkMap(nextBulk);
       setParticipants((prev) => remapRosterParticipants(prev, list.rows, map, nextBulk));
-      setOrdered(null);
+      invalidateOrder();
     }
   }
 
   function updateParticipant(rowId: string, patchRow: Partial<RosterParticipant>) {
     setParticipants((prev) => prev.map((p) => (p.rowId === rowId ? patchRosterParticipant(p, patchRow) : p)));
-    setOrdered(null);
+    invalidateOrder();
   }
 
   function updateParticipantAddress(rowId: string, patchAddr: Partial<ShippingAddress>) {
     setParticipants((prev) => prev.map((p) => (p.rowId === rowId ? { ...p, address: { ...p.address, ...patchAddr } } : p)));
-    setOrdered(null);
+    invalidateOrder();
   }
 
   function loadText(text: string, name: string, source: "file" | "sample") {
@@ -298,7 +307,7 @@ export default function OrganizerClient() {
     setPage(0);
     setSelectedRowId(null);
     setShown(PAGE);
-    setOrdered(null);
+    invalidateOrder();
     setHeldOrder(null);
     setPublished(false);
     play("drop");
@@ -368,7 +377,11 @@ export default function OrganizerClient() {
     setRecoveryError(null);
   }
   function retryOrder() {
-    if (heldOrder) void orderProgress.run(() => resendOrder(heldOrder)).then(settleOrder);
+    if (!heldOrder) return;
+    const revision = runTracker.current.revision();
+    void orderProgress.run(() => resendOrder(heldOrder)).then((p) => {
+      if (runTracker.current.isCurrent(revision)) settleOrder(p);
+    });
   }
 
   async function retryShipment(shipmentId: string) {
@@ -405,6 +418,7 @@ export default function OrganizerClient() {
   function startRun() {
     if (!canPlaceBulk) return;
     if (!ordered) {
+      const submitted = runTracker.current.capture(guestStubs, guests.map((g) => g.name));
       const hasBulk = bulkQuote.valid && bulkQuote.shipments.length > 0;
       const orderProduction = hasBulk ? bulkQuote.productionMinor : run.itemMinor + run.finishMinor;
       const orderTotal = hasBulk ? bulkQuote.totalMinor : total;
@@ -442,8 +456,11 @@ export default function OrganizerClient() {
         email: account?.email,
         ...(bulkPayload ? { bulk: bulkPayload } : {}),
       })).then((p) => {
-        settleOrder(p);
-        if (p) setRunning(true);
+        if (!p) return;
+        const completed = runTracker.current.complete(submitted, { id: p.order.id, problem: p.code });
+        if (completed.current) settleOrder(p);
+        setPlayback(completed.playback);
+        setRunning(true);
       });
     } else {
       setRunning(true);
@@ -915,7 +932,7 @@ export default function OrganizerClient() {
                       value={material}
                       onChange={(m: Material) => {
                         setMaterial(m);
-                        setOrdered(null);
+                        invalidateOrder();
                       }}
                     />
                   </div>
@@ -927,7 +944,7 @@ export default function OrganizerClient() {
                       marks={finishMarks(material, size)}
                       onChange={(f) => {
                         setFinish(f);
-                        setOrdered(null);
+                        invalidateOrder();
                       }}
                     />
                     <VariantNote material={material} finish={finish} size={size} withSize={false} />
@@ -935,7 +952,7 @@ export default function OrganizerClient() {
                   {sizes.length > 1 ? (
                     <div className={s.group}>
                       <span className="desk-label">Size</span>
-                      <PunchTabs label="Size" options={sizes.map(sizeOption)} value={size} onChange={(v) => (setSizePick(v), setOrdered(null))} />
+                      <PunchTabs label="Size" options={sizes.map(sizeOption)} value={size} onChange={(v) => (setSizePick(v), invalidateOrder())} />
                     </div>
                   ) : null}
                   <p className={ui.status}>{SIZE_COPY[size].caption}</p>
@@ -952,7 +969,7 @@ export default function OrganizerClient() {
                         value={deliveryMode}
                         onChange={(mode) => {
                           setDeliveryMode(mode);
-                          setOrdered(null);
+                          invalidateOrder();
                         }}
                       />
                       {deliveryMode === "shared" ? (
@@ -965,42 +982,42 @@ export default function OrganizerClient() {
                               aria-label="Shared recipient"
                               className={s.inlineInput}
                               value={sharedAddress.recipient ?? ""}
-                              onChange={(e) => (setSharedAddress((a) => ({ ...a, recipient: e.target.value })), setOrdered(null))}
+                              onChange={(e) => (setSharedAddress((a) => ({ ...a, recipient: e.target.value })), invalidateOrder())}
                               placeholder="Recipient / Attn"
                             />
                             <input
                               aria-label="Shared street"
                               className={s.inlineInput}
                               value={sharedAddress.line1}
-                              onChange={(e) => (setSharedAddress((a) => ({ ...a, line1: e.target.value })), setOrdered(null))}
+                              onChange={(e) => (setSharedAddress((a) => ({ ...a, line1: e.target.value })), invalidateOrder())}
                               placeholder="Street address"
                             />
                             <input
                               aria-label="Shared city"
                               className={s.inlineInput}
                               value={sharedAddress.city}
-                              onChange={(e) => (setSharedAddress((a) => ({ ...a, city: e.target.value })), setOrdered(null))}
+                              onChange={(e) => (setSharedAddress((a) => ({ ...a, city: e.target.value })), invalidateOrder())}
                               placeholder="City"
                             />
                             <input
                               aria-label="Shared region"
                               className={s.inlineInput}
                               value={sharedAddress.region}
-                              onChange={(e) => (setSharedAddress((a) => ({ ...a, region: e.target.value })), setOrdered(null))}
+                              onChange={(e) => (setSharedAddress((a) => ({ ...a, region: e.target.value })), invalidateOrder())}
                               placeholder="State / Region"
                             />
                             <input
                               aria-label="Shared postal code"
                               className={s.inlineInput}
                               value={sharedAddress.postalCode}
-                              onChange={(e) => (setSharedAddress((a) => ({ ...a, postalCode: e.target.value })), setOrdered(null))}
+                              onChange={(e) => (setSharedAddress((a) => ({ ...a, postalCode: e.target.value })), invalidateOrder())}
                               placeholder="Postal code"
                             />
                             <input
                               aria-label="Shared country"
                               className={s.inlineInput}
                               value={sharedAddress.country}
-                              onChange={(e) => (setSharedAddress((a) => ({ ...a, country: e.target.value })), setOrdered(null))}
+                              onChange={(e) => (setSharedAddress((a) => ({ ...a, country: e.target.value })), invalidateOrder())}
                               placeholder="Country (US, CA, GB...)"
                             />
                           </div>
@@ -1268,12 +1285,12 @@ export default function OrganizerClient() {
         </aside>
       </div>
 
-      {running && ordered ? (
+      {running && playback ? (
         <PrintRun
-          stubs={guestStubs}
-          names={guests.map((g) => g.name)}
-          orderId={ordered}
-          problem={heldOrder?.code}
+          stubs={playback.stubs}
+          names={playback.names}
+          orderId={playback.orderId}
+          problem={playback.problem}
           onClose={() => setRunning(false)}
           onClaim={() => {
             setRunning(false);

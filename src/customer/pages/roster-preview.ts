@@ -6,7 +6,7 @@ export function projectRoster(participants: Pick<RosterParticipant, "rowId" | "n
     rowId: p.rowId,
     id: `${setId}-${p.rowId}`,
     name: p.name,
-    seat: p.seat,
+    seat: p.seat?.trim() || undefined,
     extra: p.extra,
     quantity: p.quantity,
   }));

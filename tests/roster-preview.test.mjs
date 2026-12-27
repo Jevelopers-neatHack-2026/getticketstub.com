@@ -53,3 +53,10 @@ test('the quoted ticket quantity prices the run while identities stay per partic
   assert.equal(run.finishMinor, 5 * single.finishMinor);
   assert.notEqual(run.quoteId, single.quoteId);
 });
+
+test('blank and padded seats are normalized for previews and guest claim data', () => {
+  const projected = projectRoster([{ ...rows[0], seat: '  ' }, { ...rows[1], seat: ' B4 ' }], 'set');
+  assert.deepEqual(projected.map(g => g.seat), [undefined, 'B4']);
+  const claims = projected.map(g => ({ name: g.name, seat: g.seat }));
+  assert.deepEqual(JSON.parse(JSON.stringify(claims)), [{ name: 'Alex' }, { name: 'Alex', seat: 'B4' }]);
+});
