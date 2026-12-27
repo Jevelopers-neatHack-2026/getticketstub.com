@@ -1,0 +1,108 @@
+type Json = Record<string, unknown>;
+type Term = { iri?: string; scope?: unknown; prefix: boolean };
+export type JsonLdContext = { terms: Map<string, Term>; base: string | undefined; vocab?: string };
+
+function expandTerm(key: string, { terms, vocab = "" }: JsonLdContext): string {
+  const colon = key.indexOf(":");
+  if (key.startsWith("@") || key.includes("://")) return key;
+  if (colon < 0) return terms.get(key)?.iri ?? vocab + key;
+  const prefix = terms.get(key.slice(0, colon));
+  return prefix?.iri && prefix.prefix ? prefix.iri + key.slice(colon + 1) : key;
+}
+
+// Interpret local terms and the standard schema.org vocabulary offline. Never fetch a remote context to resolve a base.
+function applyContext(active: JsonLdContext, value: unknown): JsonLdContext {
+  if (Array.isArray(value)) return value.reduce<JsonLdContext>(applyContext, active);
+  if (value === null) return { terms: new Map(), base: active.base };
+  if (typeof value === "string") {
+    if (!/^https?:\/\/schema\.org\/?$/i.test(value)) return { ...active, base: undefined };
+    const terms = new Map(active.terms);
+    terms.set("schema", { iri: "https://schema.org/", prefix: true });
+    terms.set("id", { iri: "@id", prefix: false });
+    terms.set("type", { iri: "@type", prefix: false });
+    return { ...active, terms, vocab: "https://schema.org/" };
+  }
+  if (!value || typeof value !== "object") return active;
+  const context = value as Json;
+  const terms = new Map(active.terms);
+  const vocab = typeof context["@vocab"] === "string" ? context["@vocab"]
+    : context["@vocab"] === null ? undefined : active.vocab;
+  // Define dependencies first so compact IRIs can precede their prefix declaration.
+  const pending = new Set(Object.keys(context).filter((key) => !key.startsWith("@")));
+  function define(key: string) {
+    if (!pending.delete(key)) return;
+    const raw = context[key];
+    const definition = raw && typeof raw === "object" ? raw as Json : undefined;
+    const id = definition ? definition["@id"] : raw;
+    let iri: string | undefined;
+    if (typeof id === "string") {
+      define(id.split(":")[0]);
+      iri = expandTerm(id, { ...active, terms, vocab });
+    } else if (id === null) {
+      iri = "";
+    }
+    terms.set(key, { iri, scope: definition?.["@context"], prefix: definition?.["@prefix"] !== false });
+  }
+  pending.forEach(define);
+  let base = Object.hasOwn(context, "@import") ? undefined : active.base;
+  if (Object.hasOwn(context, "@base")) {
+    const raw = context["@base"];
+    try {
+      base = typeof raw === "string" ? new URL(raw, base).href : undefined;
+    } catch {
+      base = undefined;
+    }
+  }
+  return { terms, base, vocab };
+}
+
+type Property = { key: string; iri: string; value: unknown; context: JsonLdContext };
+export type JsonLdNode = { node: Json; types: string[]; properties: Property[]; valid: boolean };
+
+export function isUrlProperty({ key, iri }: Property): boolean {
+  return key === "url" || iri === "url" || /^https?:\/\/schema\.org\/url$/.test(iri);
+}
+
+export function resolveIdentity(value: unknown, context: JsonLdContext): URL | undefined {
+  if (typeof value !== "string" || !value.trim()) return undefined;
+  try {
+    const raw = value.trim();
+    return new URL(raw.includes(":") ? expandTerm(raw, context) : raw, context.base);
+  } catch {
+    return undefined;
+  }
+}
+
+// @nest groups properties of this node, even when the grouping term has its own scope.
+export function readJsonLdNode(node: Json, active: JsonLdContext): JsonLdNode {
+  const properties: Property[] = [];
+  const types: string[] = [];
+  let valid = true;
+  function addGroup(group: Json, inherited: JsonLdContext) {
+    const local = applyContext(inherited, group["@context"]);
+    let context = local;
+    for (const [key, value] of Object.entries(group)) {
+      if (expandTerm(key, local) !== "@type") continue;
+      for (const type of Array.isArray(value) ? value : [value]) {
+        if (typeof type !== "string") continue;
+        types.push(expandTerm(type, local));
+        context = applyContext(context, local.terms.get(type)?.scope);
+      }
+    }
+    for (const [key, value] of Object.entries(group)) {
+      if (key === "@context") continue;
+      const iri = expandTerm(key, context);
+      const scoped = applyContext(context, context.terms.get(key)?.scope);
+      if (iri === "@nest") {
+        for (const nested of Array.isArray(value) ? value : [value]) {
+          if (!nested || typeof nested !== "object" || Array.isArray(nested)) valid = false;
+          else addGroup(nested as Json, scoped);
+        }
+        continue;
+      }
+      properties.push({ key, iri, value, context: scoped });
+    }
+  }
+  addGroup(node, active);
+  return { node, types, properties, valid };
+}

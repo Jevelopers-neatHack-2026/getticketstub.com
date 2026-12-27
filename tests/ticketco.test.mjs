@@ -53,10 +53,12 @@ const { setTransport } = await import("../src/server/intake-url.ts");
 const { parseTicketCoUrl, ticketcoEvent, TICKETCO_MULTI_EVENT_MESSAGE } = await import("../src/customer/studio/research/ticketco.ts");
 
 const fixture = (name) => readFileSync(new URL(`../fixtures/research/ticketco/${name}`, import.meta.url), "utf8");
+// Keep the research route’s per-client request budget independent across tests.
+let client = 0;
 const request = (url) =>
   new Request("http://localhost/api/research", {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "x-real-ip": `192.0.2.${client}` },
     body: JSON.stringify({ url }),
   });
 
@@ -64,6 +66,7 @@ const oldFetch = globalThis.fetch;
 let pageCalls;
 
 beforeEach(() => {
+  client++;
   pageCalls = [];
   process.env.TICKETSTUB_RUNTIME_MODE = "live";
   setTransport(async (u) => {
@@ -388,16 +391,20 @@ for (const [identity, status, withBase] of [["show", 422], ["./", 200], ["#event
 const showUrl = "https://alpha.ticketco.events/no/en/e/show";
 const show = { "@type": "Event", name: "Winter show", startDate: "2026-12-25", "@id": "#show" };
 
-async function checkShow(data, status, prefix = "") {
-  const html = `${prefix}<script type="application/ld+json">${JSON.stringify(data)}</script>
-    <title>Header</title><h3><strong>24 Dec 2026</strong></h3>`;
+async function checkShow(data, status, {
+  prefix = "",
+  fallback = "<title>Header</title><h3><strong>24 Dec 2026</strong></h3>",
+  date = show.startDate,
+} = {}) {
+  const html = `${prefix}<script type="application/ld+json">${JSON.stringify(data)}</script>${fallback}`;
   const result = ticketcoEvent(html, parseTicketCoUrl(showUrl));
   assert.equal(result?.kind, status === 200 ? "ok" : "not_event", html);
+  if (status === 200) assert.equal(result.event.dateISO, date, html);
   setTransport(async () => new Response(html));
   const response = await POST(request(showUrl));
   assert.equal(response.status, status, html);
   const body = await response.json();
-  if (status === 200) assert.equal(body.dateISO, show.startDate);
+  if (status === 200) assert.equal(body.dateISO, date, html);
   else assert.equal(body.error.code, "unsupported_url");
 }
 
@@ -438,15 +445,87 @@ test("the first HTML base resolves translated event links before tenant comparis
   const event = { "@type": "Event", name: show.name, startDate: show.startDate, url: "/no/nb/e/show" };
   const root = "<base href='/'>";
   const beta = "<base href='https://beta.ticketco.events/'>";
-  await checkShow(event, 200, root + beta);
-  await checkShow(event, 422, beta + root);
-  await checkShow({ ...event, url: "show" }, 200, "<base href='/no/nb/e/'>");
-  await checkShow(event, 422, "<base href='https://['>");
+  await checkShow(event, 200, { prefix: root + beta });
+  await checkShow(event, 422, { prefix: beta + root });
+  await checkShow({ ...event, url: "show" }, 200, { prefix: "<base href='/no/nb/e/'>" });
+  await checkShow(event, 422, { prefix: "<base href='https://['>" });
 });
 
 test("WebPage mainEntity events cannot bypass identity checks via the dated header", async () => {
   await checkShow({ "@type": "WebPage", mainEntity: { ...show, url: "/no/en/e/other" } }, 422);
   await checkShow({ "@type": "WebPage", mainEntity: [{ ...show, url: "/no/en/e/show" }] }, 200);
+});
+
+for (const [key, context] of [
+  ["https://schema.org/mainEntity"],
+  ["http://schema.org/mainEntity"],
+  ["schema:mainEntity", "https://schema.org"],
+  ["s:mainEntity", { s: "http://schema.org/" }],
+  ["subject", { subject: "https://schema.org/mainEntity" }],
+  ["topic", { "@vocab": "https://schema.org/", topic: "mainEntity" }],
+  ["primary", { primary: { "@id": "s:mainEntity" }, s: "https://schema.org/" }],
+]) {
+  test(`WebPage resolves ${key} before using the TicketCo header`, async () => {
+    const page = { "@context": context, "@type": "WebPage" };
+    await checkShow({ ...page, [key]: [{ ...show, url: "https://beta.ticketco.events/no/en/e/show" }] }, 422);
+    await checkShow({ ...page, [key]: { ...show, url: "/no/nb/e/show" } }, 200);
+  });
+}
+
+test("WebPage selects the unique URL match across mainEntity keys without a header", async () => {
+  await checkShow({
+    "@type": "WebPage",
+    mainEntity: { "@type": "Event", name: "Another show", startDate: "2026-12-23" },
+    "https://schema.org/mainEntity": { ...show, url: showUrl },
+  }, 200, { fallback: "" });
+});
+
+test("WebPage selection honors the mainEntity property's scoped URL alias", async () => {
+  const page = {
+    "@type": "WebPage",
+    "@context": { subject: { "@id": "https://schema.org/mainEntity", "@context": {
+      link: "https://schema.org/url", ref: "@id", "@base": "/no/en/",
+    } } },
+    mainEntity: { "@type": "Event", name: "Another show", startDate: "2026-12-23" },
+  };
+  const event = { "@type": "Event", name: show.name, startDate: show.startDate };
+  await checkShow({ ...page, subject: { ...event, link: "e/show" } }, 200);
+  await checkShow({ ...page, subject: { ...event, link: [{ ref: "e/show" }] } }, 200);
+  await checkShow({ ...page, subject: { ...event, link: "e/other" } }, 422);
+  await checkShow({ ...page, subject: { ...event, link: ["e/show", { ref: "e/other" }] } }, 422);
+});
+
+test("WebPage mainEntity uses inherited and scoped terms without leaking overrides", async () => {
+  const context = { subject: { "@id": "https://schema.org/mainEntity", "@context": { page: "https://schema.org/url" } } };
+  const page = { "@type": "WebPage", subject: { ...show, page: "/no/en/e/other" } };
+  const override = { subject: "https://example.org/mainEntity" };
+  await checkShow({ "@context": context, "@graph": [page] }, 422);
+  await checkShow({ "@context": { WebPage: { "@context": context } }, ...page }, 422);
+  await checkShow({ "@context": context, "@graph": [{ ...page, "@context": override }, page] }, 422);
+  await checkShow({ "@context": [context, override], ...page }, 200, { date: "2026-12-24" });
+  await checkShow({ "@context": ["https://schema.org", { schema: "https://example.org/" }],
+    "@type": "WebPage", "schema:mainEntity": show }, 200, { date: "2026-12-24" });
+});
+
+test("WebPage mainEntity can be grouped under a scoped nest alias", async () => {
+  const page = { "@type": "WebPage", "@context": {
+    details: { "@id": "@nest", "@context": { subject: "https://schema.org/mainEntity" } },
+  } };
+  await checkShow({ ...page, details: { subject: { ...show, url: "/no/en/e/other" } } }, 422);
+  await checkShow({ ...page, details: { subject: show } }, 200);
+});
+
+test("WebPage discovery resolves aliased types, graph edges and event listings", async () => {
+  const context = ["https://schema.org", {
+    graph: "@graph", page: "schema:WebPage", subject: "schema:mainEntity", gig: "schema:Event",
+  }];
+  const event = { type: "gig", name: show.name, startDate: show.startDate, url: "/no/en/e/other" };
+  const page = { type: "page", subject: event };
+  await checkShow({ "@context": context, graph: [page] }, 422);
+  await checkShow({ "@context": context, "schema:subEvent": { ...page, subject: { ...event, url: showUrl } } }, 200);
+  await checkShow({ "@context": context, ...page, subject: {
+    type: "ItemList", "schema:itemListElement": [{ "schema:item": event }],
+  } }, 422);
 });
 
 test("JSON-LD bases resolve in context order for events and same-node descriptions", async () => {
@@ -471,8 +550,8 @@ test("only active HTML base elements determine the event identity", async () => 
     "<div data-note=\"<base href='/'>\"></div>",
     "<textarea><base href='/'></textarea>",
     "<!-- <base href='/'> -->",
-  ]) await checkShow(event, 422, inert + foreign);
-  await checkShow(event, 200, "<template><base href='https://beta.ticketco.events/'></template><base href='/'>");
+  ]) await checkShow(event, 422, { prefix: inert + foreign });
+  await checkShow(event, 200, { prefix: "<template><base href='https://beta.ticketco.events/'></template><base href='/'>" });
 });
 
 test("TicketCo ignores inert JSON-LD while live conflicts still override the dated header", async () => {
@@ -489,6 +568,6 @@ test("TicketCo ignores inert JSON-LD while live conflicts still override the dat
     assert.equal(response.status, 200, inert);
     assert.equal((await response.json()).dateISO, "2026-12-24", inert);
   }
-  await checkShow(other, 422, `<template>${script(show)}</template>`);
-  await checkShow(show, 200, `<template>${script(other)}</template>`);
+  await checkShow(other, 422, { prefix: `<template>${script(show)}</template>` });
+  await checkShow(show, 200, { prefix: `<template>${script(other)}</template>` });
 });

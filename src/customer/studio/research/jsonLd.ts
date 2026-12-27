@@ -1,4 +1,5 @@
 import { parse, type DefaultTreeAdapterMap } from "parse5";
+import { isUrlProperty, readJsonLdNode, resolveIdentity, type JsonLdContext, type JsonLdNode } from "./jsonLdContext";
 
 /** Decode HTML text and attribute references, never JSON-LD script contents. */
 export function decodeHtmlEntities(value: string): string {
@@ -17,41 +18,55 @@ const EVENT_TYPES =
 const ITEM_LIST_TYPE = /(^|:)ItemList$/;
 const WEB_PAGE_TYPE = /(^|:)(WebPage|AboutPage|CheckoutPage|CollectionPage|ContactPage|FAQPage|ItemPage|ProfilePage|QAPage|SearchResultsPage)$/;
 
-function hasSchemaType(node: Json, pattern: RegExp): boolean {
-  const types = Array.isArray(node["@type"]) ? node["@type"] : [node["@type"]];
-  return types.some((t) => typeof t === "string" && pattern.test(t.replace(/^https?:\/\/schema\.org\//, "")));
+function schemaTerm(iri: string): string {
+  return iri.replace(/^https?:\/\/schema\.org\//, "");
 }
 
-function collectNodes(value: unknown, out: Json[], itemListOut?: Json[]): void {
+function hasSchemaType(node: JsonLdNode, pattern: RegExp): boolean {
+  return node.types.some((type) => pattern.test(schemaTerm(type)));
+}
+
+function collectNodes(
+  value: unknown,
+  out: JsonLdNode[],
+  itemListOut?: Json[],
+  active: JsonLdContext = { terms: new Map(), base: undefined },
+): void {
   if (Array.isArray(value)) {
-    value.forEach((item) => collectNodes(item, out, itemListOut));
+    value.forEach((item) => collectNodes(item, out, itemListOut, active));
     return;
   }
   if (!value || typeof value !== "object") return;
-  const node = value as Json;
+  const node = readJsonLdNode(value as Json, active);
   if (itemListOut && hasSchemaType(node, ITEM_LIST_TYPE)) {
-    collectItemListEvents(node.itemListElement, itemListOut);
+    for (const { iri, value, context } of node.properties) {
+      if (schemaTerm(iri) === "itemListElement") collectItemListEvents(value, itemListOut, context);
+    }
     return;
   }
   out.push(node);
-  if (node["@graph"]) collectNodes(node["@graph"], out, itemListOut);
-  if (node.subEvent) collectNodes(node.subEvent, out, itemListOut);
-  if (hasSchemaType(node, WEB_PAGE_TYPE) && node.mainEntity) collectNodes(node.mainEntity, out, itemListOut);
+  const isPage = hasSchemaType(node, WEB_PAGE_TYPE);
+  for (const { iri, value, context } of node.properties) {
+    const term = schemaTerm(iri);
+    if (iri === "@graph" || term === "subEvent" || (isPage && term === "mainEntity")) {
+      collectNodes(value, out, itemListOut, context);
+    }
+  }
 }
 
-function collectItemListEvents(value: unknown, out: Json[]): void {
+function collectItemListEvents(value: unknown, out: Json[], active: JsonLdContext): void {
   if (Array.isArray(value)) {
-    value.forEach((entry) => collectItemListEvents(entry, out));
+    value.forEach((entry) => collectItemListEvents(entry, out, active));
     return;
   }
   if (!value || typeof value !== "object") return;
-  const obj = value as Json;
-  if (hasSchemaType(obj, EVENT_TYPES)) {
-    out.push(obj);
+  const entry = readJsonLdNode(value as Json, active);
+  if (hasSchemaType(entry, EVENT_TYPES)) {
+    out.push(entry.node);
     return;
   }
-  if (obj.item && typeof obj.item === "object") {
-    collectItemListEvents(obj.item, out);
+  for (const { iri, value, context } of entry.properties) {
+    if (schemaTerm(iri) === "item") collectItemListEvents(value, out, context);
   }
 }
 
@@ -97,17 +112,17 @@ function htmlBaseUrl(href: string | undefined, documentUrl: string): string | un
 
 /** Entity-encoded MIME attributes occur on TICKETINO and are valid HTML. */
 export function findJsonLdEvents(html: string): Json[] {
-  const nodes: Json[] = [];
+  const nodes: JsonLdNode[] = [];
   for (const block of parseJsonLdPage(html).blocks) collectNodes(block, nodes);
-  return nodes.filter((node) => hasSchemaType(node, EVENT_TYPES));
+  return nodes.filter((node) => hasSchemaType(node, EVENT_TYPES)).map(({ node }) => node);
 }
 
 /** Index all JSON-LD nodes carrying `@id` so cross-referenced `@graph` entities (e.g. Organizer) can be resolved. */
 export function findJsonLdById(html: string): Map<string, Json> {
-  const nodes: Json[] = [];
+  const nodes: JsonLdNode[] = [];
   for (const block of parseJsonLdPage(html).blocks) collectNodes(block, nodes);
   const byId = new Map<string, Json>();
-  for (const node of nodes) {
+  for (const { node } of nodes) {
     if (typeof node["@id"] === "string" && node["@id"].trim()) {
       byId.set(node["@id"].trim(), node);
     }
@@ -146,27 +161,34 @@ function extractPageIdentityUrls(html: string, pageUrl: string): Set<string> {
   return targets;
 }
 
-function eventDistinctKey(node: Json, pageUrl: string): string {
-  for (const raw of [node.url, node["@id"]]) {
-    if (typeof raw === "string" && raw.trim()) {
-      try {
-        const u = new URL(raw.trim(), pageUrl);
-        return `${u.origin.toLowerCase()}${u.pathname.replace(/\/+$/, "") || "/"}${u.hash}`;
-      } catch {
-        return raw.trim();
+// Prefer event URLs to node IDs for deduplication, but allow either to match the page.
+function eventIdentities(entry: JsonLdNode): URL[] {
+  const urls: URL[] = [];
+  const ids: URL[] = [];
+  for (const property of entry.properties) {
+    const isId = property.iri === "@id";
+    if (!isId && !isUrlProperty(property)) continue;
+    const { value, context } = property;
+    for (const item of Array.isArray(value) ? value : [value]) {
+      if (!isId && item && typeof item === "object") {
+        const reference = readJsonLdNode(item as Json, context);
+        for (const ref of reference.properties) {
+          if (ref.iri !== "@id") continue;
+          const url = resolveIdentity(ref.value, ref.context);
+          if (url) urls.push(url);
+        }
+      } else {
+        const url = resolveIdentity(item, context);
+        if (url) (isId ? ids : urls).push(url);
       }
     }
   }
-  return `${typeof node.name === "string" ? node.name.trim() : ""}|${typeof node.startDate === "string" ? node.startDate.trim() : ""}`;
+  return urls.concat(ids);
 }
 
-function nodeMatchesTargets(node: Json, pageUrl: string, targets: Set<string>): boolean {
-  for (const raw of [node.url, node["@id"]]) {
-    if (typeof raw !== "string" || !raw.trim()) continue;
-    const norm = normalizePathUrl(raw.trim(), pageUrl);
-    if (norm && targets.has(norm)) return true;
-  }
-  return false;
+function eventDistinctKey(node: Json, url: URL | undefined): string {
+  if (url) return `${url.origin.toLowerCase()}${url.pathname.replace(/\/+$/, "") || "/"}${url.hash}`;
+  return `${typeof node.name === "string" ? node.name.trim() : ""}|${typeof node.startDate === "string" ? node.startDate.trim() : ""}`;
 }
 
 export type JsonLdAnalysis =
@@ -180,17 +202,19 @@ export type JsonLdAnalysis =
  *   Event matches the page URL / canonical URL / @id.
  */
 export function analyzeJsonLdEvents(html: string, pageUrl: string): JsonLdAnalysis {
-  const standalone: Json[] = [];
+  const standalone: JsonLdNode[] = [];
   const itemListEvents: Json[] = [];
   const { blocks, baseHref } = parseJsonLdPage(html);
   const baseUrl = htmlBaseUrl(baseHref, pageUrl);
-  for (const block of blocks) collectNodes(block, standalone, itemListEvents);
+  collectNodes(blocks, standalone, itemListEvents, { terms: new Map(), base: baseUrl });
 
-  const distinct = new Map<string, Json>();
-  for (const node of standalone) {
-    if (!hasSchemaType(node, EVENT_TYPES)) continue;
-    const key = eventDistinctKey(node, pageUrl);
-    if (!distinct.has(key)) distinct.set(key, node);
+  const distinct = new Map<string, { node: Json; identities: URL[] }>();
+  for (const entry of standalone) {
+    if (!hasSchemaType(entry, EVENT_TYPES)) continue;
+    const { node } = entry;
+    const identities = eventIdentities(entry);
+    const key = eventDistinctKey(node, identities[0]);
+    if (!distinct.has(key)) distinct.set(key, { node, identities });
   }
   const events = [...distinct.values()];
 
@@ -198,12 +222,15 @@ export function analyzeJsonLdEvents(html: string, pageUrl: string): JsonLdAnalys
     return itemListEvents.length > 0 ? { kind: "multi_event" } : { kind: "none" };
   }
   if (events.length === 1) {
-    return { kind: "event", blocks, baseUrl, node: events[0] };
+    return { kind: "event", blocks, baseUrl, node: events[0].node };
   }
   const targets = extractPageIdentityUrls(html, pageUrl);
-  const matches = events.filter((node) => nodeMatchesTargets(node, pageUrl, targets));
+  const matches = events.filter(({ identities }) => identities.some((url) => {
+    const norm = normalizePathUrl(url.href, pageUrl);
+    return norm && targets.has(norm);
+  }));
   if (matches.length === 1) {
-    return { kind: "event", blocks, baseUrl, node: matches[0] };
+    return { kind: "event", blocks, baseUrl, node: matches[0].node };
   }
   return { kind: "multi_event" };
 }

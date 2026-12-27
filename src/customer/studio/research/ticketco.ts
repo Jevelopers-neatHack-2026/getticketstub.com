@@ -1,6 +1,7 @@
 import type { EventData, EventType, Fact } from "../types";
 import { guessDateRangeFromText, localCalendarDate } from "./dates";
 import { analyzeJsonLdEvents, decodeHtmlEntities } from "./jsonLd";
+import { isUrlProperty, readJsonLdNode, resolveIdentity, type JsonLdContext, type JsonLdNode } from "./jsonLdContext";
 import { cleanEventName } from "./names";
 
 const ROOT_HOSTS = new Set(["ticketco.events", "www.ticketco.events"]);
@@ -83,112 +84,22 @@ export function parseTicketCoUrl(input: string | URL): TicketCoUrlMatch | undefi
 type Json = Record<string, unknown>;
 const str = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? decodeHtmlEntities(v) : undefined);
 
-type Term = { iri?: string; scope?: unknown; prefix: boolean };
-type IdentityContext = { terms: Map<string, Term>; base: string | undefined };
+type Description = JsonLdNode & { graph: string | Json; ids: string[] };
 
-function expandTerm(key: string, terms: Map<string, Term>): string {
-  const colon = key.indexOf(":");
-  if (key.includes("://")) return key;
-  if (colon < 0) return terms.get(key)?.iri ?? key;
-  const prefix = terms.get(key.slice(0, colon));
-  return prefix?.iri && prefix.prefix ? prefix.iri + key.slice(colon + 1) : key;
-}
-
-// Only interpret local identity terms. Never fetch a remote context to resolve a base.
-function applyContext(active: IdentityContext, value: unknown): IdentityContext {
-  if (Array.isArray(value)) return value.reduce<IdentityContext>(applyContext, active);
-  if (value === null) return { ...active, terms: new Map() };
-  if (typeof value === "string") {
-    if (!/^https?:\/\/schema\.org\/?$/i.test(value)) return { ...active, base: undefined };
-    const terms = new Map(active.terms);
-    terms.set("schema", { iri: "https://schema.org/", prefix: true });
-    terms.set("id", { iri: "@id", prefix: false });
-    return { ...active, terms };
-  }
-  if (!value || typeof value !== "object") return active;
-  const context = value as Json;
-  const terms = new Map(active.terms);
-  // Define dependencies first so compact IRIs can precede their prefix declaration.
-  const pending = new Set(Object.keys(context).filter((key) => !key.startsWith("@")));
-  function define(key: string) {
-    if (!pending.delete(key)) return;
-    const raw = context[key];
-    const definition = raw && typeof raw === "object" ? raw as Json : undefined;
-    const id = definition ? definition["@id"] : raw;
-    let iri: string | undefined;
-    if (typeof id === "string") {
-      define(id.split(":")[0]);
-      iri = expandTerm(id, terms);
-    }
-    terms.set(key, { iri, scope: definition?.["@context"], prefix: definition?.["@prefix"] !== false });
-  }
-  pending.forEach(define);
-  let base = Object.hasOwn(context, "@import") ? undefined : active.base;
-  if (Object.hasOwn(context, "@base")) {
-    const raw = context["@base"];
-    try {
-      base = typeof raw === "string" ? new URL(raw, base).href : undefined;
-    } catch {
-      base = undefined;
-    }
-  }
-  return { terms, base };
-}
-
-function nodeContext(active: IdentityContext, node: Json): IdentityContext {
-  let context = applyContext(active, node["@context"]);
-  const terms = context.terms;
-  for (const type of [node["@type"]].flat()) {
-    if (typeof type === "string") context = applyContext(context, terms.get(type)?.scope);
-  }
-  return context;
-}
-
-type Property = { key: string; iri: string; value: unknown; context: IdentityContext };
-type Description = { node: Json; graph: string | Json; properties: Property[]; ids: string[]; valid: boolean };
-
-function resolveIdentity(value: unknown, context: IdentityContext): URL | undefined {
-  if (typeof value !== "string" || !value.trim()) return undefined;
-  try {
-    const raw = value.trim();
-    return new URL(raw.includes(":") ? expandTerm(raw, context.terms) : raw, context.base);
-  } catch {
-    return undefined;
-  }
-}
-
-// @nest groups properties of this node, even when the grouping term has its own scope.
-function describe(node: Json, active: IdentityContext, graph: string | Json): Description {
-  const properties: Property[] = [];
+function describe(node: Json, active: JsonLdContext, graph: string | Json): Description {
+  const description = readJsonLdNode(node, active);
   const ids: string[] = [];
-  let valid = true;
-  function addGroup(group: Json, inherited: IdentityContext) {
-    const context = nodeContext(inherited, group);
-    for (const [key, value] of Object.entries(group)) {
-      if (key === "@context") continue;
-      const iri = expandTerm(key, context.terms);
-      const scoped = applyContext(context, context.terms.get(key)?.scope);
-      if (iri === "@nest") {
-        for (const nested of Array.isArray(value) ? value : [value]) {
-          if (!nested || typeof nested !== "object" || Array.isArray(nested)) valid = false;
-          else addGroup(nested as Json, scoped);
-        }
-        continue;
-      }
-      if (iri === "@id") {
-        const id = resolveIdentity(value, scoped);
-        if (id) ids.push(id.href);
-        else valid = false;
-      }
-      properties.push({ key, iri, value, context: scoped });
-    }
+  for (const { iri, value, context } of description.properties) {
+    if (iri !== "@id") continue;
+    const id = resolveIdentity(value, context);
+    if (id) ids.push(id.href);
+    else description.valid = false;
   }
-  addGroup(node, active);
-  return { node, graph, properties, ids, valid };
+  return { ...description, graph, ids };
 }
 
 function matchesIdentities(description: Description, link: TicketCoEventLink): boolean {
-  function matches(value: unknown, context: IdentityContext): boolean {
+  function matches(value: unknown, context: JsonLdContext): boolean {
     if (Array.isArray(value)) return value.length > 0 && value.every((item) => matches(item, context));
     if (value && typeof value === "object") {
       const reference = describe(value as Json, context, description.graph);
@@ -198,15 +109,15 @@ function matchesIdentities(description: Description, link: TicketCoEventLink): b
     const identity = url && parseTicketCoUrl(url);
     return identity?.kind === "event" && identity.canonicalId === link.canonicalId;
   }
-  return description.valid && description.properties.every(({ key, iri, value, context }) => {
-    if (key !== "url" && iri !== "@id" && iri !== "url" && !/^https?:\/\/schema\.org\/url$/.test(iri)) return true;
-    return matches(value, context);
+  return description.valid && description.properties.every((property) => {
+    if (property.iri !== "@id" && !isUrlProperty(property)) return true;
+    return matches(property.value, property.context);
   });
 }
 
 function matchesEvent(blocks: unknown[], event: Json, link: TicketCoEventLink, base: string | undefined): boolean {
   const descriptions: Description[] = [];
-  function visit(value: unknown, context: IdentityContext, graph: string | Json, topLevel = false) {
+  function visit(value: unknown, context: JsonLdContext, graph: string | Json, topLevel = false) {
     if (Array.isArray(value)) {
       for (const item of value) visit(item, context, graph, topLevel);
       return;
