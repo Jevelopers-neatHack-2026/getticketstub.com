@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { projectRoster, previewIndex } from '../src/customer/pages/roster-preview.ts';
+import { claimGuestError, projectRoster, previewIndex } from '../src/customer/pages/roster-preview.ts';
 
 const rows = [
   { rowId: 'row_1', name: 'Alex', seat: 'A1', extra: 'one', quantity: 2, included: true },
@@ -59,4 +59,20 @@ test('blank and padded seats are normalized for previews and guest claim data', 
   assert.deepEqual(projected.map(g => g.seat), [undefined, 'B4']);
   const claims = projected.map(g => ({ name: g.name, seat: g.seat }));
   assert.deepEqual(JSON.parse(JSON.stringify(claims)), [{ name: 'Alex' }, { name: 'Alex', seat: 'B4' }]);
+});
+
+test('claim limits apply to normalized included guests and report the original roster row', () => {
+  const excluded = { ...rows[0], included: false, name: '', seat: 'x'.repeat(61) };
+  const project = patch => projectRoster([excluded, { ...rows[1], ...patch }], 'set');
+  const name = 'a'.repeat(120);
+  const seat = 's'.repeat(60);
+  const boundary = project({ name: ' ' + name + ' ', seat: ' ' + seat + ' ' });
+  assert.equal(boundary[0].name, name);
+  assert.equal(boundary[0].seat, seat);
+  assert.equal(claimGuestError(boundary), null);
+  assert.match(claimGuestError(project({ name: name + 'a' })), /row 2.*name.*120/);
+  assert.match(claimGuestError(project({ name: '   ' })), /row 2.*name/);
+  assert.match(claimGuestError(project({ seat: seat + 's' })), /row 2.*60.*seat/);
+  assert.equal(claimGuestError(Array(500).fill(boundary[0])), null);
+  assert.match(claimGuestError(Array(501).fill(boundary[0])), /500/);
 });

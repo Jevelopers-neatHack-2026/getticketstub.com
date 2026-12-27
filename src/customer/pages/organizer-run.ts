@@ -8,7 +8,11 @@ export function createRunTracker<T>() {
     capture: (stubs: T[], names: string[]) => ({ revision: version, stubs: [...stubs], names: [...names] }),
     complete: (submitted: { revision: number; stubs: T[]; names: string[] }, order: { id: string; problem?: string }) => ({
       current: submitted.revision === version,
-      playback: { stubs: submitted.stubs, names: submitted.names, orderId: order.id, problem: order.problem },
+      playback: runPlayback(submitted, order),
     }),
   };
+}
+
+export function runPlayback<T>(submitted: { stubs: T[]; names: string[] }, order: { id: string; problem?: string }) {
+  return { stubs: submitted.stubs, names: submitted.names, orderId: order.id, problem: order.problem };
 }

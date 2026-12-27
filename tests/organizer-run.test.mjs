@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createRunTracker } from '../src/customer/pages/organizer-run.ts';
+import { createRunTracker, runPlayback } from '../src/customer/pages/organizer-run.ts';
 
 test('a delayed order plays the submitted roster but cannot mark edited data ordered', async () => {
   const tracker = createRunTracker();
@@ -23,4 +23,13 @@ test('a delayed order plays the submitted roster but cannot mark edited data ord
   assert.equal(tracker.isCurrent(next.revision), true);
   tracker.invalidate(); // editing back to an earlier value still invalidates the attempt
   assert.equal(tracker.isCurrent(next.revision), false);
+});
+
+test('replay after a successful resend keeps the submitted guests and clears the local failure', () => {
+  const tracker = createRunTracker();
+  const submitted = tracker.capture([{ id: 'a' }], ['Alex']);
+  const failed = tracker.complete(submitted, { id: 'sbx_local', problem: 'timeout' });
+  const replay = runPlayback(failed.playback, { id: 'server-order' });
+  assert.deepEqual(replay, { orderId: 'server-order', problem: undefined, stubs: [{ id: 'a' }], names: ['Alex'] });
+  assert.equal(runPlayback(failed.playback, { id: 'sbx_local', problem: 'offline' }).problem, 'offline');
 });

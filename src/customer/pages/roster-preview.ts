@@ -5,7 +5,7 @@ export function projectRoster(participants: Pick<RosterParticipant, "rowId" | "n
   return participants.filter((p) => p.included).map((p) => ({
     rowId: p.rowId,
     id: `${setId}-${p.rowId}`,
-    name: p.name,
+    name: p.name.trim(),
     seat: p.seat?.trim() || undefined,
     extra: p.extra,
     quantity: p.quantity,
@@ -17,4 +17,15 @@ export function previewIndex(rows: { rowId: string }[], selectedRowId: string | 
   if (!rows.length) return -1;
   const selected = rows.findIndex((row) => row.rowId === selectedRowId);
   return selected >= 0 ? selected : Math.max(0, Math.min(previousIndex, rows.length - 1));
+}
+
+/** Validate the normalized rows sent to /api/organizer/events. */
+export function claimGuestError(guests: ReturnType<typeof projectRoster>): string | null {
+  if (guests.length > 500) return "Include up to 500 guests for individual links.";
+  for (const guest of guests) {
+    const row = guest.rowId.replace(/^row_/, "");
+    if (!guest.name || guest.name.length > 120) return `Check row ${row}. Enter a guest name of 1 to 120 characters.`;
+    if (guest.seat && guest.seat.length > 60) return `Check row ${row}. Use up to 60 characters for the seat.`;
+  }
+  return null;
 }

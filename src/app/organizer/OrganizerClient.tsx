@@ -53,8 +53,9 @@ import {
   evaluateTicketStickerAvailability,
   type StickerFormat,
 } from "@/customer/pages/ticket-stickers";
-import { projectRoster, previewIndex } from "@/customer/pages/roster-preview";
-import { createRunTracker } from "@/customer/pages/organizer-run";
+import { useClaimPublication } from "./useClaimPublication";
+import { claimGuestError, projectRoster, previewIndex } from "@/customer/pages/roster-preview";
+import { createRunTracker, runPlayback } from "@/customer/pages/organizer-run";
 import { useMounted } from "@/customer/pages/useMounted";
 import { LockSwitch, Padlock } from "./LockSwitch";
 import { PrintRun } from "./PrintRun";
@@ -186,7 +187,6 @@ export default function OrganizerClient() {
   const [running, setRunning] = useState(false);
   const [playback, setPlayback] = useState<{ stubs: Stub[]; names: string[]; orderId: string; problem?: string } | null>(null);
   const runTracker = useRef(createRunTracker<Stub>());
-  const [published, setPublished] = useState(false);
   const [fileError, setFileError] = useState("");
   const [over, setOver] = useState(false);
   // Material, finish and size are chosen the way a fan chooses them at checkout, and priced by the same quote().
@@ -194,8 +194,7 @@ export default function OrganizerClient() {
   const [finish, setFinish] = useState<Finish>("foil");
   const [sizePick, setSizePick] = useState<PrintSize | null>(null);
   const { status: acct, account, savingOff } = useAccount();
-  const [events, setEvents] = useState<OrganizerEventReply | null>(null);
-  const publishProgress = useProgress();
+  const { publication, progress: publishProgress, invalidateClaims, publishGuests, publishLocal } = useClaimPublication();
   const orderProgress = useProgress();
   const [heldOrder, setHeldOrder] = useState<Placed | null>(null);
   const [resumed, setResumed] = useState(false);
@@ -233,7 +232,8 @@ export default function OrganizerClient() {
 
   const guests = useMemo(() => projectRoster(participants, design.setId), [participants, design.setId]);
   const n = guests.length;
-  const canPublishGuests = n > 0 && guests.every((g) => g.name.trim().length > 0);
+  const claimError = claimGuestError(guests);
+  const canPublishGuests = n > 0 && !claimError;
   const seatLabel = (g: Guest) => (g.seat ? `Seat ${g.seat}` : undefined);
 
   // One stub per guest: the contact sheet, the preview and the print run all draw from these.
@@ -263,12 +263,14 @@ export default function OrganizerClient() {
 
   function patch(p: Partial<OrganizerDesign>) {
     invalidateOrder();
+    invalidateClaims();
     setDesign((x) => ({ ...x, ...p }));
   }
 
   /** A column picked by hand: which columns are in use, never what they are called or hold. */
   function remap(next: ColumnMap) {
     flow("organizer_mapping", { result: "manual", has_seat: next.seat >= 0, has_extra: next.extra >= 0 });
+    if (next.name !== map.name || next.seat !== map.seat) invalidateClaims();
     setMap(next);
     if (list && bulkMap) {
       const nextBulk: BulkColumnMap = { ...bulkMap, ...next };
@@ -279,6 +281,7 @@ export default function OrganizerClient() {
   }
 
   function updateParticipant(rowId: string, patchRow: Partial<RosterParticipant>) {
+    if ("name" in patchRow || "seat" in patchRow || "included" in patchRow) invalidateClaims();
     setParticipants((prev) => prev.map((p) => (p.rowId === rowId ? patchRosterParticipant(p, patchRow) : p)));
     invalidateOrder();
   }
@@ -309,7 +312,7 @@ export default function OrganizerClient() {
     setShown(PAGE);
     invalidateOrder();
     setHeldOrder(null);
-    setPublished(false);
+    invalidateClaims();
     play("drop");
     haptic(10);
   }
@@ -377,10 +380,12 @@ export default function OrganizerClient() {
     setRecoveryError(null);
   }
   function retryOrder() {
-    if (!heldOrder) return;
+    if (!heldOrder || !playback) return;
     const revision = runTracker.current.revision();
     void orderProgress.run(() => resendOrder(heldOrder)).then((p) => {
-      if (runTracker.current.isCurrent(revision)) settleOrder(p);
+      if (!p || !runTracker.current.isCurrent(revision)) return;
+      settleOrder(p);
+      setPlayback(runPlayback(playback, { id: p.order.id, problem: p.code }));
     });
   }
 
@@ -487,7 +492,7 @@ export default function OrganizerClient() {
       return;
     }
     const base = { ...designStub(design, { id: `${design.setId}-base` }), material, finish };
-    const res = await publishProgress.run(() =>
+    const res = await publishGuests(() =>
       api
         .publishEvent(
           design.title,
@@ -502,9 +507,6 @@ export default function OrganizerClient() {
     if (!res) return;
     // guest links kept on the server: prepared, not delivered (the organizer hands them out)
     flow("organizer_publish", { mode: "links", result: "server", guest_count: res.claims.length });
-    publishProgress.reset();
-    setEvents(res);
-    setPublished(true);
     play("success");
     haptic([18, 40, 28]);
   }
@@ -817,11 +819,12 @@ export default function OrganizerClient() {
                   <p className="desk-label">Roster quantities &amp; delivery rows</p>
                   <p className={ui.status}>Distinct rows stay separate even when guests share names or addresses. Invalid rows can be fixed or explicitly excluded.</p>
                   <ul className={s.rosterList}>
-                    {participants.map((p) => {
+                    {participants.map((p, index) => {
                       const rowErr = bulkQuote.rowErrors.find((er) => er.rowId === p.rowId);
                       return (
                         <li key={p.rowId} className={s.rosterRow} data-excluded={!p.included ? "" : undefined}>
                           <div className={s.rosterRowHead}>
+                            <span className={ui.status}>Row {index + 1}</span>
                             <input
                               aria-label={`Participant name for ${p.rowId}`}
                               className={s.inlineInput}
@@ -931,6 +934,7 @@ export default function OrganizerClient() {
                       options={MATERIAL_OPTIONS}
                       value={material}
                       onChange={(m: Material) => {
+                        if (m !== material) invalidateClaims();
                         setMaterial(m);
                         invalidateOrder();
                       }}
@@ -943,6 +947,7 @@ export default function OrganizerClient() {
                       prices={finishPrices(material)}
                       marks={finishMarks(material, size)}
                       onChange={(f) => {
+                        if (f !== finish) invalidateClaims();
                         setFinish(f);
                         invalidateOrder();
                       }}
@@ -1207,12 +1212,12 @@ export default function OrganizerClient() {
               ) : (
                 <div className={s.publish}>
                   <p className={ui.muted}>Each guest gets their own link. It signs them in with their email and puts their named stub on their wall. Links last 30 days.</p>
-                  {published && events ? (
+                  {publication && publication !== "local" ? (
                     <div className={s.done}>
                       <Stamped say>Published</Stamped>
-                      <GuestLinks claims={events.claims} />
+                      <GuestLinks claims={publication.claims} />
                     </div>
-                  ) : published ? (
+                  ) : publication === "local" ? (
                     <div className={s.done}>
                       <Stamped say>Published</Stamped>
                       <CopyField path={claimPath} label="Guest claim link" context="organizer" content="claim_link" />
@@ -1220,6 +1225,7 @@ export default function OrganizerClient() {
                     </div>
                   ) : (
                     <>
+                      {claimError ? <p className={ui.err}>{claimError}</p> : null}
                       <Stamp block disabled={publishProgress.busy || !canPublishGuests || savingOff} onClick={() => void publishClaims()}>
                         {publishProgress.busy ? "Publishing" : savingOff ? "Saving is off on this preview" : acct === "in" ? `Publish ${n} guest ${n === 1 ? "link" : "links"}` : "Sign in to publish"}
                       </Stamp>
@@ -1234,7 +1240,7 @@ export default function OrganizerClient() {
                         onClick={() => {
                           // one shared link made on this device: nothing goes to the server
                           flow("organizer_publish", { mode: "links", result: "local", guest_count: n });
-                          setPublished(true);
+                          publishLocal();
                         }}
                       >
                         Share one link without guest names

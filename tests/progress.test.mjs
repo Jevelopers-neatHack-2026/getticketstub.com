@@ -62,10 +62,10 @@ function deferred() {
 
 const roots = [];
 /** Mounts a component that exposes the latest hook value as `.current`. */
-function mount() {
+function mount(useValue = useProgress) {
   const out = { current: null };
   function Probe() {
-    out.current = useProgress({ slowMs: SLOW, unknownMs: UNKNOWN });
+    out.current = useValue({ slowMs: SLOW, unknownMs: UNKNOWN });
     return null;
   }
   const container = { nodeType: 1, namespaceURI: "http://www.w3.org/1999/xhtml", tagName: "DIV", ownerDocument: { nodeType: 9, addEventListener() {}, removeEventListener() {} }, addEventListener() {}, removeEventListener() {}, appendChild() {}, removeChild() {} };
@@ -242,4 +242,26 @@ test("the timers belong to the current run only", async (t) => {
   assert.equal(m.out.current.state.phase, "done");
   await advance(t, UNKNOWN);
   assert.equal(m.out.current.state.phase, "done", "completed state stays final after later clock advances");
+});
+
+test("editing claim inputs clears published links and ignores an earlier request after republishing", async () => {
+  const { useClaimPublication } = await import("@/app/organizer/useClaimPublication");
+  const m = mount(useClaimPublication);
+  await m.render();
+  const old = { claims: [{ name: "Alex", seat: "A1" }, { name: "Sam" }] };
+  const edited = { claims: [{ name: "Alex", seat: "B4" }] };
+  await settle(() => m.out.current.publishGuests(async () => old));
+  assert.equal(m.out.current.publication, old);
+  act(() => m.out.current.invalidateClaims());
+  assert.equal(m.out.current.publication, null);
+
+  const pending = deferred();
+  let request;
+  act(() => { request = m.out.current.publishGuests(() => pending.promise); });
+  assert.equal(m.out.current.progress.busy, true);
+  act(() => m.out.current.invalidateClaims());
+  assert.equal(m.out.current.progress.busy, false);
+  await settle(() => m.out.current.publishGuests(async () => edited));
+  await settle(async () => { pending.resolve(old); assert.equal(await request, undefined); });
+  assert.equal(m.out.current.publication, edited);
 });
