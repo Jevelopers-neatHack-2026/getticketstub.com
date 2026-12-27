@@ -229,17 +229,22 @@ export function cartTotals(items: CartItem[]) {
 }
 
 export function updateSeat(itemId: string, seatIndex: number, patch: Partial<CartSeat>): boolean {
-  return saveCart(loadCart().map((c) => (c.id === itemId ? { ...c, seats: c.seats.map((x, i) => (i === seatIndex ? { ...x, ...patch } : x)) } : c)));
+  const cart = read<CartItem>(CART_KEY);
+  if (!cart.ok) return false;
+  return saveCart(cart.value.map((c) => (c.id === itemId ? { ...c, seats: c.seats.map((x, i) => (i === seatIndex ? { ...x, ...patch } : x)) } : c)));
 }
 
 const storeOf = (key: string) => (key === CART_KEY ? "cart" : "orders");
-function read<T>(key: string): T[] {
+function read<T>(key: string): { ok: true; value: T[] } | { ok: false } {
   try {
     const raw = localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as T[]) : [];
+    if (raw === null) return { ok: true, value: [] };
+    const value: unknown = JSON.parse(raw);
+    if (!Array.isArray(value)) throw new SyntaxError("Invalid storage root");
+    return { ok: true, value: value as T[] };
   } catch (e) {
     storageFailure(storeOf(key), "read", e);
-    return [];
+    return { ok: false };
   }
 }
 /** True when stored. A failure is reported (store and reason only, never the records). */
@@ -257,7 +262,7 @@ function write<T>(key: string, value: T[]): boolean {
 /** Thrown when an order names a variant the gate won't let through (live mode and a preview, or an unavailable finish). */
 export class OrderBlocked extends Error {}
 
-export const loadOrders = () => read<Order>(ORDERS_KEY);
+export const loadOrders = () => { const result = read<Order>(ORDERS_KEY); return result.ok ? result.value : []; };
 /** The sandbox record, as addOrder() returns it, and whether it reached this device's storage. */
 export function addOrderStored(order: Omit<Order, "id" | "mode" | "createdAt">): { order: Order; stored: boolean } {
   const mode = runtimeMode();
@@ -269,20 +274,23 @@ export function addOrderStored(order: Omit<Order, "id" | "mode" | "createdAt">):
     return { ...l, variantStatus: v?.status };
   });
   const full: Order = { currency: "USD", ...order, lines, capabilityVersion: CAPABILITY_VERSION, id: `sbx_${Math.random().toString(36).slice(2, 10)}`, mode: "sandbox", createdAt: new Date().toISOString() };
-  const stored = write(ORDERS_KEY, [full, ...loadOrders()]);
+  const previous = read<Order>(ORDERS_KEY);
+  const stored = previous.ok && write(ORDERS_KEY, [full, ...previous.value]);
   return { order: full, stored };
 }
 /** Forgets a local order record: used when a checkout turns out to be the provider's to settle, not a sandbox order. */
 export function dropOrder(id: string): void {
-  write(ORDERS_KEY, loadOrders().filter((o) => o.id !== id));
+  const orders = read<Order>(ORDERS_KEY);
+  if (orders.ok) write(ORDERS_KEY, orders.value.filter((o) => o.id !== id));
 }
 export function addOrder(order: Omit<Order, "id" | "mode" | "createdAt">): Order {
   return addOrderStored(order).order;
 }
 
-export const loadCart = () => read<CartItem>(CART_KEY);
+export const loadCart = () => { const result = read<CartItem>(CART_KEY); return result.ok ? result.value : []; };
 /** True when the cart was stored. */
 export function saveCart(items: CartItem[]): boolean {
+  if (!read<CartItem>(CART_KEY).ok) return false;
   const ok = write(CART_KEY, items);
   if (typeof window !== "undefined") window.dispatchEvent(new Event(CART_EVENT));
   return ok;
@@ -290,7 +298,9 @@ export function saveCart(items: CartItem[]): boolean {
 
 /** Put a removed line back where it was (the mini cart's undo). */
 export function restoreCartItem(item: CartItem, index: number): boolean {
-  const cart = loadCart().filter((c) => c.id !== item.id);
+  const result = read<CartItem>(CART_KEY);
+  if (!result.ok) return false;
+  const cart = result.value.filter((c) => c.id !== item.id);
   cart.splice(Math.min(index, cart.length), 0, item);
   return saveCart(cart);
 }
@@ -316,7 +326,9 @@ export function cartItemFromStub(stub: Stub, material: Material, finish: Finish,
 
 /** True when the cart was stored. */
 export function addToCart(item: CartItem): boolean {
-  return saveCart([...loadCart().filter((c) => c.stubId !== item.stubId), item]);
+  const cart = read<CartItem>(CART_KEY);
+  if (!cart.ok) return false;
+  return saveCart([...cart.value.filter((c) => c.stubId !== item.stubId), item]);
 }
 
 // ---- Order handoff & order-authorization binding helpers (GT-07) ----
