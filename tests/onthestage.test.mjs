@@ -223,8 +223,17 @@ test("asks again for stale date and performance selectors without falling back t
     }))],
   ];
   const baseUrl = "https://www.onthestage.com/show/civic-theatre/hadestown-teen-edition";
+  const metadata = `<meta property="og:title" content="Fallback Open Graph Title">
+    <meta property="og:description" content="Performance on 2026-11-21">`;
+  setTransport(async () => new Response(`<!DOCTYPE html><html><head>${metadata}</head></html>`, { status: 200 }));
+  const fallbackResponse = await POST(request(`${baseUrl}?date=2026-11-20`));
+  assert.equal(fallbackResponse.status, 200);
+  const fallback = await fallbackResponse.json();
+  assert.equal(fallback.title, "Fallback Open Graph Title");
+  assert.equal(fallback.dateISO, "2026-11-21");
+
   for (const [label, schedule] of schedules) {
-    const html = `<!DOCTYPE html><html><head><meta property="og:title" content="Fallback Open Graph Title">
+    const html = `<!DOCTYPE html><html><head>${metadata}
       <script type="application/ld+json">${JSON.stringify(schedule)}</script></head><body></body></html>`;
     setTransport(async () => new Response(html, { status: 200 }));
 
