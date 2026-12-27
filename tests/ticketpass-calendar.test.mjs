@@ -20,7 +20,9 @@ for (const [description, startDate, expected, label] of [
   ["compact positive zero offset", "2027-07-10T23:30:00+0000", "2027-07-11", "11 Jul 2027"],
   ["compact negative zero offset", "2027-07-10T23:30:00-0000", "2027-07-11", "11 Jul 2027"],
   ["explicit summer local offset", "2027-07-10T23:30:00+01:00", "2027-07-10", "10 Jul 2027"],
-  ["explicit nonzero negative offset", "2027-01-10T23:30:00-05:00", "2027-01-10", "10 Jan 2027"],
+  ["explicit nonzero negative offset", "2027-01-10T23:30:00-05:00", "2027-01-11", "11 Jan 2027"],
+  ["compact positive offset crosses to the previous day", "2027-01-10T00:30:00+0530", "2027-01-09", "9 Jan 2027"],
+  ["offset-free datetime", "2027-07-10T23:30:00", "2027-07-10", "10 Jul 2027"],
   ["date only", "2027-07-10", "2027-07-10", "10 Jul 2027"],
 ]) {
   test(`Ticketpass calendar: ${description}`, () => {
@@ -38,6 +40,9 @@ for (const [description, startDate, expected, label] of [
 
 for (const [description, startDate, endDate, expectedRange] of [
   ["end on a later London day", "2027-07-10T20:00:00Z", "2027-07-10T23:30:00Z", {
+    value: "2027-07-10 – 2027-07-11", label: "10 Jul 2027 – 11 Jul 2027",
+  }],
+  ["offset end on a later London day", "2027-07-10T20:00:00+01:00", "2027-07-10T22:30:00-02:00", {
     value: "2027-07-10 – 2027-07-11", label: "10 Jul 2027 – 11 Jul 2027",
   }],
   ["end on the same London day", "2027-07-10T23:30:00Z", "2027-07-11T01:00:00Z", null],
