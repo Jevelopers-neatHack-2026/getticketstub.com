@@ -258,6 +258,35 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
       target?.isConnected && !ownsFocus(root, target));
     if (opener) modalOpeners.set(root, opener);
     const resolveOpener = (dialogs: HTMLElement[]) => {
+      // Recorded focus entries establish the opening order even when a portal
+      // precedes its parent in the DOM. Use the unchanged snapshots for every
+      // dialog so effect registration order cannot reverse the relationship.
+      const recordedParent = (dialog: HTMLElement) => {
+        const entry = pendingOpenings.get(dialog)?.enteredFrom;
+        if (!entry) return undefined;
+        return dialogs.find((other) => other !== dialog && other.contains(entry) && !dialog.contains(other));
+      };
+      const recordedChain = (dialog: HTMLElement) => {
+        const chain: HTMLElement[] = [];
+        const seen = new Set([dialog]);
+        let parent = recordedParent(dialog);
+        while (parent && !seen.has(parent)) {
+          chain.push(parent);
+          seen.add(parent);
+          parent = recordedParent(parent);
+        }
+        return parent ? [] : chain;
+      };
+      const chain = recordedChain(root);
+      const recordedParentHasEntry = chain[0] && pendingOpenings.get(chain[0])?.enteredFrom;
+      const snapshotIsChild = opener && dialogs.some((other) =>
+        other !== root && other.contains(opener!) && recordedChain(other).includes(root));
+      if (enteredFrom?.isConnected && !ownsFocus(root, enteredFrom)
+        && (recordedParentHasEntry || snapshotIsChild)) {
+        opener = enteredFrom;
+        modalOpeners.set(root, opener);
+        return;
+      }
       // Both the effect snapshot and the recorded entry can be controls in
       // the same appended portal. Follow original entries, independent of
       // the order in which effects update modalOpeners.
