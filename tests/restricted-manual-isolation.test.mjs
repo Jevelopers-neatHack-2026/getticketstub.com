@@ -17,6 +17,7 @@ test('the offline journey cannot write to an inherited harness outbox', () => {
       env: {
         ...childEnv,
         TICKETSTUB_HARNESS_EXPORT: 'neatlogs',
+        TICKETSTUB_OPS_TELEMETRY: 'neatlogs',
         TICKETSTUB_HARNESS_DB: outbox,
         AGENT_HARNESS_TELEMETRY_KEY: 'ab'.repeat(32),
         NEATLOGS_INGEST_KEY: 'offline-ingest-key-0123456789',

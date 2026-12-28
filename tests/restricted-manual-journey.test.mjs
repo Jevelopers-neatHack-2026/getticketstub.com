@@ -32,6 +32,7 @@ test('restricted links lead through the client to customer-entered events offlin
   const env = {
     TICKETSTUB_DB: join(scratch, 'test.sqlite'),
     TICKETSTUB_HARNESS_EXPORT: undefined,
+    TICKETSTUB_OPS_TELEMETRY: 'off',
     TICKETSTUB_FILES: join(scratch, 'files'),
     TICKETSTUB_RUNTIME_MODE: 'live',
     TICKETSTUB_RESEARCH_PROVIDER: 'anthropic',
@@ -110,4 +111,5 @@ test('restricted links lead through the client to customer-entered events offlin
     rmSync(scratch, { recursive: true, force: true });
   }
   assert.equal(process.env.TICKETSTUB_HARNESS_EXPORT, previousEnv.TICKETSTUB_HARNESS_EXPORT);
+  assert.equal(process.env.TICKETSTUB_OPS_TELEMETRY, previousEnv.TICKETSTUB_OPS_TELEMETRY);
 });
