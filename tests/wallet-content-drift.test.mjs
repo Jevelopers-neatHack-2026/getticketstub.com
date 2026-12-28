@@ -32,6 +32,7 @@ test("overview and handoff detect same-version content drift without exposing or
   const storage = {
     getAccount: async () => null,
     getWallStub: async () => current,
+    getShare: async (token) => token === "opaqueToken123" ? stub : null,
     listWalletPasses: async () => passes,
     listApprovals: async () => [],
     getWalletHandoff: async () => ({ status: "active", tenant: "owner", stub: current, provider: "any", expiresAt: Date.now() + 10000, passes }),

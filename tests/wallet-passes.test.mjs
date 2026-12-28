@@ -499,6 +499,33 @@ describe("wallet persistence, approval binding, reissue, revocation & phone hand
           const reissuedHandoff = await walletSvc.createPhoneHandoff(ownerCtx, stub.id, "google");
           assert.equal((await walletSvc.resolvePhoneHandoff(reissuedHandoff.token)).provider, "google");
 
+          // Stopping and restarting sharing leaves the issued QR pointing at the deleted share.
+          const qrInput = { stubId: stub.id, provider: "google", includeMemoryQr: true };
+          await walletSvc.issueWalletPass(ownerCtx, req, qrInput);
+          const [issued] = await storage.listWalletPasses(owner.id, stub.id);
+          assert.ok(issued.shareToken);
+          const replacement = "replacementToken";
+          const changes = () => db.prepare("SELECT total_changes() AS n").get().n;
+          async function checkQrReads(expected) {
+            const before = changes();
+            const overview = await walletSvc.getWalletOverview(ownerCtx, stub.id, req);
+            const handoff = await walletSvc.resolvePhoneHandoff(reissuedHandoff.token, req);
+            assert.equal(changes(), before);
+            for (const result of [overview, handoff]) {
+              assert.equal(result.passes[0].hasMemoryQr, true);
+              assert.equal(result.passes[0].needsReissue, expected);
+              const json = JSON.stringify(result);
+              assert.ok(!json.includes(issued.shareToken) && !json.includes(replacement));
+            }
+          }
+          await checkQrReads(false);
+          assert.equal(await storage.revokeShare(owner.id, stub.id), true);
+          await checkQrReads(true);
+          assert.equal(await storage.upsertShare(owner.id, stubV2, replacement, Date.now()), replacement);
+          await checkQrReads(true);
+          assert.equal((await walletSvc.issueWalletPass(ownerCtx, req, qrInput)).action, "reissued");
+          await checkQrReads(false);
+
           // Expired & malformed handoff tokens fail cleanly
           db.prepare("UPDATE wallet_handoffs SET expires_at = ?").run(Date.now() - 1000);
           await assert.rejects(

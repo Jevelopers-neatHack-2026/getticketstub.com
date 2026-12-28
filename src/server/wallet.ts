@@ -15,7 +15,7 @@ import {
   requireGoogleWalletConfig,
   type WalletProviderStatus,
 } from "./signing-keys";
-import type { WalletPassRow, WalletProvider } from "./storage";
+import type { Storage, WalletPassRow, WalletProvider } from "./storage";
 import { parseToken } from "./validate";
 import {
   buildApplePkpass,
@@ -62,10 +62,19 @@ function hasComparableWalletFields(stub: Stub): boolean {
       && stub.event.assets.every((asset) => asset !== null && typeof asset === "object")));
 }
 
-function summarizePass(row: WalletPassRow, stub: Stub, req?: Request): WalletPassSummary {
+async function summarizeStoredPasses(storage: Storage, rows: WalletPassRow[], stub: Stub, req?: Request) {
+  return Promise.all(rows.map(async (row) => {
+    // Revoking a share deletes its URL but leaves the issued token on the pass.
+    const missingShare = row.status === "active" && row.shareToken !== null
+      && (await storage.getShare(row.shareToken)) === null;
+    return summarizePass(row, stub, req, missingShare);
+  }));
+}
+
+function summarizePass(row: WalletPassRow, stub: Stub, req?: Request, missingShare = false): WalletPassSummary {
   let needsReissue = false;
   if (row.status === "active") {
-    if (row.revisionId !== stub.currentVersionId || !hasComparableWalletFields(stub)) {
+    if (missingShare || row.revisionId !== stub.currentVersionId || !hasComparableWalletFields(stub)) {
       needsReissue = true;
     } else {
       if (row.shareToken !== null && !req) {
@@ -133,7 +142,7 @@ export async function getWalletOverview(ctx: RequestContext, stubId?: string, re
     signedIn: true,
     approved: approval !== null,
     approvalId: approval?.approval.id ?? null,
-    passes: passes.map((p) => summarizePass(p, stub, req)),
+    passes: await summarizeStoredPasses(storage, passes, stub, req),
   };
 }
 
@@ -312,6 +321,6 @@ export async function resolvePhoneHandoff(rawToken: string, req?: Request): Prom
       apple: appleWalletStatus(),
       google: googleWalletStatus(acct?.email ?? null),
     },
-    passes: res.passes.map((p) => summarizePass(p, res.stub, req)),
+    passes: await summarizeStoredPasses(storage, res.passes, res.stub, req),
   };
 }
