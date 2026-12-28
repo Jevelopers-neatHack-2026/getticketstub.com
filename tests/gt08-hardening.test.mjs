@@ -348,3 +348,14 @@ test("organizer publication rejects a changed or missing expected account", asyn
   const ok = await POST_CREATE_EVENT(apiReq("/api/organizer/events", "POST", { ...body, expectedAccountId: owner.id }, owner.cookieHeader));
   assert.equal(ok.status, 200);
 });
+
+test("event creation describes the required account and validates guests after confirmation", async () => {
+  const owner = await makeAccount();
+  const post = (body) => POST_CREATE_EVENT(apiReq("/api/organizer/events", "POST", body, owner.cookieHeader));
+  const malformed = await post([]);
+  assert.equal(malformed.status, 400);
+  assert.match((await malformed.json()).error.message, /expectedAccountId/);
+  const empty = await post({ expectedAccountId: owner.id, title: "Empty", stub: stubDoc(`empty-${randomUUID()}`, uniquePng()), guests: [] });
+  assert.equal(empty.status, 400);
+  assert.equal((await empty.json()).error.message, "Add between 1 and 500 guests.");
+});

@@ -16,7 +16,7 @@ export const POST = route(async (req: Request) => {
   requireCapability(ctx, "event.create");
   const account = await accountOf(ctx); // the authenticated creator becomes the event's captain
   const body = await readJson(req, MAX_STUB_BODY + 256 * 1024);
-  if (!isObject(body)) throw bad("Send { title, stub, guests }.");
+  if (!isObject(body)) throw bad("Send { expectedAccountId, title, stub, guests }.");
   if (typeof body.expectedAccountId !== "string" || !body.expectedAccountId) throw bad("Confirm the account before publishing.");
   if (body.expectedAccountId !== account.id) throw new HttpError(409, "account_changed", "Your account changed. Refresh and check your sign-in before publishing.");
   const now = Date.now();

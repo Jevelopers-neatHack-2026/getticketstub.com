@@ -13,7 +13,7 @@ import { EDITIONS, MATERIALS, formatMoney, withGuestName, type Edition, type Fin
 import { api, type OrganizerEventReply } from "@/customer/account/api";
 import { goToCheckout, placeOrder, resendOrder, type Placed } from "@/customer/account/orders";
 import { FeedbackNote, ProgressNote, useProgress } from "@/customer/feedback-messages/progress";
-import { discardPublishDraft, recoverableDraft, takeDraft, takeRecoverableDraft, useOrganizerSignIn, useUnsavedPublishReturn, type Draft } from "@/customer/account/organizerSignIn";
+import { discardPublishDraft, matchesPublishEmail, recoverableDraft, takeDraft, takeRecoverableDraft, useOrganizerSignIn, useUnsavedPublishReturn, type Draft } from "@/customer/account/organizerSignIn";
 import { useAccount } from "@/customer/account/useAccount";
 import { absoluteUrl, copyLink } from "@/customer/pages/share";
 import { errorCode, flow } from "@/customer/flows/events";
@@ -165,14 +165,15 @@ export default function OrganizerClient() {
   const orderProgress = useProgress();
   const [heldOrder, setHeldOrder] = useState<Placed | null>(null);
   const [draftRef, setDraftRef] = useState<{ key: string; at: number } | null>(null);
-  const [publishRequest, setPublishRequest] = useState<"auto" | "manual" | null>(null);
-  const pendingPublish = publishRequest === "auto";
+  const [publishRequest, setPublishRequest] = useState<{ email: string } | "manual" | null>(null);
+  const pendingPublish = publishRequest !== null && publishRequest !== "manual";
   const signInToPublish = useOrganizerSignIn(
     { design, list, fileName, map, material, finish, sizePick, publish },
     publishRequest !== null,
     () => setPublishRequest("manual"),
   );
-  const accountMatches = useUnsavedPublishReturn(publish === "claim" && !published, account);
+  const accountMatches = useUnsavedPublishReturn(publish === "claim" && !published, account)
+    && (!pendingPublish || matchesPublishEmail(account, publishRequest.email));
   const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>("shared");
   const [sharedAddress, setSharedAddress] = useState<ShippingAddress>(() => ({ ...SANDBOX_SHARED_ADDRESS }));
   const [participants, setParticipants] = useState<RosterParticipant[]>([]);
@@ -191,7 +192,7 @@ export default function OrganizerClient() {
     setSizePick(d.sizePick);
     setPublish(d.publish);
     setStep(3);
-    setPublishRequest(autoPublish ? "auto" : null);
+    setPublishRequest(autoPublish ? (d.expectedEmail ? { email: d.expectedEmail } : "manual") : null);
   }
 
   // Only a request-specific link can resume automatic publication.

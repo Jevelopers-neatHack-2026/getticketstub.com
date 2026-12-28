@@ -27,6 +27,7 @@ function clearTabDraft() {
 
 export interface Draft {
   at: number;
+  expectedEmail?: string;
   design: OrganizerDesign;
   list: GuestList | null;
   fileName: string;
@@ -37,7 +38,7 @@ export interface Draft {
   publish: "print" | "claim";
 }
 
-type CurrentDraft = Omit<Draft, "at">;
+type CurrentDraft = Omit<Draft, "at" | "expectedEmail">;
 
 // Only a guest-link request can start sign-in. Older retries also stored ordinary forms.
 function canResumePublish({ publish, list, map }: CurrentDraft): boolean {
@@ -55,6 +56,7 @@ function readDraft(key: string): Draft | null {
     const draft = JSON.parse(raw) as Draft;
     const age = Date.now() - draft.at;
     if (!Number.isFinite(draft.at) || age < 0 || age >= DRAFT_MAX_AGE) return null;
+    if (draft.expectedEmail !== undefined && typeof draft.expectedEmail !== "string") return null;
     // The preview reads these fields immediately, even before the organizer edits anything.
     if (!draft.design?.locks || !Array.isArray(draft.design.allowed) || !Array.isArray(draft.list?.headers)) return null;
     if (!MATERIALS.some(m => m.id === draft.material)) return null;
@@ -154,9 +156,9 @@ let currentDraft: { draft: CurrentDraft; onRetry: () => void } | undefined;
 export function useOrganizerSignIn(draft: CurrentDraft, retryable: boolean, onRetry: () => void) {
   const request = useSignInRequest();
   useEffect(() => {
-    if (request?.sent && !request.unsavedPublish) {
-      clearTabDraft();
-    }
+    if (!request?.sent) return;
+    const key = requestDraftKey(request);
+    if (key && key === tabDraftKey()) clearTabDraft();
   }, [request]);
   useEffect(() => {
     if (!retryable) return;
@@ -179,7 +181,7 @@ export function useUnsavedPublishReturn(active: boolean, account: Account | null
 
   // A failed publish can leave a stale account cached until the server answers again.
   const confirmed = !!target && !!account && account !== target.previous
-    && account.email.trim().toLowerCase() === target.sent.email.trim().toLowerCase();
+    && matchesPublishEmail(account, target.sent.email);
   useEffect(() => {
     if (!target || (request && !sent)) return;
     if (confirmed && sent) closeSignIn();
@@ -194,36 +196,75 @@ export function useUnsavedPublishReturn(active: boolean, account: Account | null
   return !target || confirmed;
 }
 
+export function matchesPublishEmail(account: Account | null, email: string): boolean {
+  return !!account && account.email.trim().toLowerCase() === email.trim().toLowerCase();
+}
+
+function requestDraftKey(request: SignInRequest): string | null {
+  if (request.reason !== "claim" || !request.returnTo) return null;
+  const url = new URL(request.returnTo, window.location.href);
+  const id = url.searchParams.get(DRAFT_PARAM);
+  return url.pathname === "/organizer" && id ? DRAFT_KEY + id : null;
+}
+
+const unsaved = {
+  returnTo: "/organizer",
+  unsavedPublish: true,
+  lede: "We couldn't save this draft. Keep this tab open and return here after signing in to publish.",
+};
+
+function saveDraft(draft: Draft) {
+  const id = crypto.randomUUID();
+  const key = DRAFT_KEY + id;
+  localStorage.setItem(key, JSON.stringify(draft));
+  activeKeys.set(draft.design.setId, key);
+  try { sessionStorage.setItem(TAB_DRAFT, key); } catch { /* The link still carries the draft. */ }
+  return `/organizer?${DRAFT_PARAM}=${id}`;
+}
+
+// Bind before requesting mail. Even a send whose response was lost may have
+// issued a link, so never assign an already-bound key to another address.
+export function preparePublishLink(request: SignInRequest, email?: string): SignInRequest {
+  const key = requestDraftKey(request);
+  if (!key) return request;
+  try {
+    const draft = readDraft(key);
+    if (draft && activeKeys.get(draft.design.setId) === key) {
+      if (email && !draft.expectedEmail) {
+        localStorage.setItem(key, JSON.stringify({ ...draft, expectedEmail: email }));
+        return request;
+      }
+      retireDraft(draft.design.setId);
+      return { ...request, returnTo: saveDraft({ ...draft, expectedEmail: email }) };
+    }
+  } catch (e) {
+    storageFailure("prefs", "write", e);
+  }
+  return { ...request, ...unsaved };
+}
+
 export function signInToPublish(draft = currentDraft?.draft) {
-  let returnTo = "/organizer";
-  let saveFailed = false;
+  let request: SignInRequest = {
+    reason: "claim",
+    returnTo: "/organizer",
+    title: "Sign in to publish",
+    lede: "Guest links live in your account, so you can find them again. We'll email you a link.",
+  };
   if (draft && canResumePublish(draft)) {
     try {
       retireDraft(draft.design.setId);
       if (pruneDrafts() < MAX_DRAFTS) {
-        const id = crypto.randomUUID();
-        const key = DRAFT_KEY + id;
-        localStorage.setItem(key, JSON.stringify({ ...draft, at: Date.now() }));
-        activeKeys.set(draft.design.setId, key);
-        try { sessionStorage.setItem(TAB_DRAFT, key); } catch { /* The link still carries the draft. */ }
-        returnTo += `?${DRAFT_PARAM}=${id}`;
+        request.returnTo = saveDraft({ ...draft, at: Date.now(), expectedEmail: undefined });
+        request.formKey = request.returnTo;
       } else {
-        saveFailed = true;
+        request = { ...request, ...unsaved };
       }
     } catch (e) {
-      saveFailed = true;
+      request = { ...request, ...unsaved };
       storageFailure("prefs", "write", e);
     }
   }
   // Only a new link carrying its own draft can publish automatically after a retry.
   if (currentDraft && currentDraft.draft === draft) currentDraft.onRetry();
-  openSignIn({
-    reason: "claim",
-    returnTo,
-    title: "Sign in to publish",
-    unsavedPublish: saveFailed,
-    lede: saveFailed
-      ? "We couldn't save this draft. Keep this tab open and return here after signing in to publish."
-      : "Guest links live in your account, so you can find them again. We'll email you a link.",
-  });
+  openSignIn(request);
 }

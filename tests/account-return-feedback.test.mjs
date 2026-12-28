@@ -48,7 +48,7 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock
       },
     },
     "./saving": { isSavingOff: () => savingOff, SAVING_OFF_LINE: "Saving is off on this preview. Your stubs stay on this device." },
-    "@/customer/flows/events": { storageFailure() {}, flow: (name, data) => name === "sign_in_return" && events.push([name, data.result]) }, "./account.module.css": { default: {} },
+    "@/customer/flows/events": { storageFailure() {}, errorCode: () => "offline", flow: (name, data) => name === "sign_in_return" && events.push([name, data.result]) }, "./account.module.css": { default: {} },
   };
   const signin = {};
   vm.runInNewContext(signinCode, { exports: signin, require: name => modules[name], window, URL, URLSearchParams });
@@ -57,14 +57,29 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock
     openSignIn(arg) { opens.push(arg); signin.openSignIn(arg); },
     markPayResumed() { resumes++; signin.markPayResumed(); },
   };
-  const sheet = {};
+  const sheet = {}, links = [];
+  const lostResponse = new Error("offline");
+  let loseResponse = false;
+  modules["./api"] = {
+    EMAIL_RE: /.+@.+/,
+    api: {
+      async link(email, reason, returnTo) {
+        links.push({ email, reason, returnTo });
+        if (loseResponse) throw lostResponse;
+        return {};
+      },
+    },
+  };
   modules["./saving"].useSavingOff = () => savingOff;
-  modules["@/customer/feedback-messages/progress"] = { useProgress: () => ({ run: fn => fn(), reset() {} }) };
-  vm.runInNewContext(sheetCode, { exports: sheet, require: name => modules[name] ?? { default: {} } });
-  const sheetText = () => {
+  modules["@/customer/feedback-messages/progress"] = { useProgress: () => ({
+    run: fn => fn().catch(e => { if (e !== lostResponse) throw e; }),
+    reset() {}, state: { phase: "idle" },
+  }) };
+  const sheetBody = () => {
+    index = sheetStart;
     let body = sheet.SignInSheet({ request: signin.useSignInRequest() }).props.children;
     while (typeof body?.type === "function") body = body.type(body.props);
-    return JSON.stringify(body);
+    return body;
   };
   const storage = clientStorage ?? new Map(), organizer = {};
   const localStorage = {
@@ -78,6 +93,7 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock
   const document = { addEventListener: window.addEventListener, removeEventListener: window.removeEventListener };
   vm.runInNewContext(organizerCode, { exports: organizer, document, require: name => modules[name], localStorage, sessionStorage, window, URL, Date: clock, crypto: { randomUUID } });
   modules["./organizerSignIn"] = organizer;
+  vm.runInNewContext(sheetCode, { exports: sheet, require: name => modules[name] ?? { default: {} } });
   const client = {}, publications = [];
   if (clientStorage) {
     const defaults = () => ({ setId: "same", locks: {}, allowed: [] });
@@ -104,11 +120,13 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock
   }
   let draft, pendingPublish = false;
   vm.runInNewContext(code, { exports, require: name => modules[name], window, document, URLSearchParams, setTimeout: () => 1, clearTimeout() {}, setInterval: fn => listeners.set("poll", fn), clearInterval: () => listeners.delete("poll") });
+  let sheetStart = 0;
   const render = () => {
     index = 0;
     const tree = exports.AccountRoot();
     if (clientStorage) tree.props.children.push(client.default());
     if (draft) organizer.useOrganizerSignIn(draft, pendingPublish, () => {});
+    sheetStart = index;
     effects.splice(0).forEach(fn => fn());
     return tree;
   };
@@ -116,7 +134,18 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock
   const text = () => JSON.stringify(render());
   return {
     setSession(value) { session = value; },
-    sheetText, signin, listeners, publications, controls: () => all(render()), get refreshCalls() { return refreshCalls; }, get resumes() { return resumes; },
+    sheetText: () => JSON.stringify(sheetBody()),
+    async sendLink(email, lost = false) {
+      render();
+      loseResponse = lost;
+      all(sheetBody()).find(n => n.props.id === "signin-email").props.onChange({ target: { value: email } });
+      sheetBody().props.onSubmit({ preventDefault() {} });
+      await flush();
+      render();
+      return links.at(-1).returnTo;
+    },
+    changeEmail() { all(sheetBody()).find(n => n.props.children === "Use a different email").props.onClick(); render(); },
+    signin, listeners, publications, controls: () => all(render()), get refreshCalls() { return refreshCalls; }, get resumes() { return resumes; },
     organizer, storage, tabStorage, goReturn: (url = opens.at(-1).returnTo) => { location.href = new URL(url, location.href).href; }, setDraft: (value, pending = false) => { draft = value; pendingPublish = pending; }, render, text, refresh, sync, events, opens, get syncCalls() { return syncCalls; }, setState: v => { state = v; }, setOff: v => { savingOff = v; }, cleanup: () => cells.forEach(c => c?.cleanup?.()), buttons: () => all(render()).filter(n => n.type === "button") };
 }
 const account = (id, email = "example@example.test") => ({ status: "in", account: { id, email } });
@@ -255,7 +284,7 @@ for (const choice of ["anonymous sharing", "print"]) {
     const returns = [];
     for (let i = 0; i < 2; i++) {
       f.buttons().find(b => b.props.children === "Sign in to publish").props.onClick();
-      returns.push(f.opens.at(-1).returnTo);
+      returns.push(await f.sendLink("example@example.test"));
       f.signin.closeSignIn();
     }
     assert.notEqual(returns[0], returns[1]);
@@ -328,12 +357,13 @@ test("a new sign-in saves and restores only its own draft alongside a valid lega
   const f = fixture("", "/organizer", storage);
   f.organizer.signInToPublish({ ...namedDraft, design: { ...namedDraft.design, title: "New event" } });
   assert.equal(storage.get(legacyKey), raw);
-  f.goReturn(); f.signin.closeSignIn(); f.setState(account("a"));
-  f.render(); f.render(); await flush();
-  assert.equal(f.publications.length, 1);
-  assert.equal(f.publications[0][0], "New event");
+  const next = fixture("", "/organizer", storage);
+  next.goReturn(await f.sendLink("example@example.test"));
+  next.setState(account("a")); next.render(); next.render(); await flush();
+  assert.equal(next.publications.length, 1);
+  assert.equal(next.publications[0][0], "New event");
   assert.equal(storage.get(legacyKey), raw);
-  assert.doesNotMatch(f.text(), /Restore guest list/);
+  assert.doesNotMatch(next.text(), /Restore guest list/);
 });
 
 test("a stale recovery offer cannot consume another tab's newer legacy draft", () => {
@@ -482,12 +512,13 @@ test("a saved retry transfers publication to the latest link and disarms the ori
   click("Sign in to publish");
   f.signin.closeSignIn();
   click("Sign in");
-  assert.match(f.opens.at(-1).returnTo, /publishDraft=/);
+  const link = await f.sendLink("example@example.test");
+  assert.match(link, /publishDraft=/);
   assert.equal(storage.size, 1);
   f.setState(account("b")); f.render(); await flush();
   assert.equal(f.publications.length, 0);
   const next = fixture("", "/organizer", storage);
-  next.goReturn(f.opens.at(-1).returnTo);
+  next.goReturn(link);
   next.setState(account("a")); next.render(); next.render(); await flush();
   assert.equal(next.publications.length, 1);
   assert.equal(storage.size, 0);
@@ -832,4 +863,101 @@ test("dismissed unsent draft survives reload only in its own tab and restores fo
   await flush();
   assert.equal(reloaded.publications[0][0], "In memory");
   assert.equal(reloaded.publications[0][3], "a");
+});
+
+for (const first of ["old", "new"]) {
+  test(`changing the publish email only lets the replacement publish (${first} link first)`, async () => {
+    const storage = new Map();
+    const f = startPublish(storage);
+    const oldLink = await f.sendLink("old@example.test");
+    f.changeEmail();
+    const newLink = await f.sendLink("New@Example.test");
+    const links = { old: oldLink, new: newLink };
+    for (const id of first === "old" ? ["old", "new"] : ["new", "old"]) {
+      const tab = fixture("", "/organizer", storage);
+      tab.goReturn(links[id] + "&signedIn=1");
+      tab.render(); tab.setState(account(id, id + "@example.test")); tab.refresh.resolve(); await flush(); tab.render();
+      assert.deepEqual(tab.publications.map(args => args[3]), id === "new" ? ["new"] : []);
+    }
+    assert.notEqual(oldLink, newLink);
+    assert.equal(storage.size, 0);
+  });
+}
+
+test("the replacement link cannot automatically publish under a different session", async () => {
+  const storage = new Map();
+  const f = startPublish(storage);
+  await f.sendLink("old@example.test");
+  f.changeEmail();
+  const link = await f.sendLink("new@example.test");
+  const tab = fixture("", "/organizer", storage);
+  tab.goReturn(link + "&signedIn=1");
+  tab.render(); tab.setState(account("old", "old@example.test")); tab.refresh.resolve(); await flush(); tab.render();
+  assert.equal(tab.publications.length, 0);
+  assert.ok(tab.buttons().some(b => b.props.children === "Sign in to publish"));
+});
+
+test("changing email retires the old link immediately and keeps the unsent replacement recoverable", async () => {
+  const f = startPublish(new Map());
+  const oldLink = await f.sendLink("old@example.test");
+  assert.equal(f.organizer.recoverableDraft(), null);
+  f.changeEmail();
+  f.signin.closeSignIn();
+  const old = fixture("", "/organizer", f.storage);
+  old.goReturn(oldLink);
+  assert.equal(old.organizer.takeDraft(), null);
+  assert.ok(f.organizer.recoverableDraft());
+});
+
+test("a wall sign-in after dismissing publish preserves guest list recovery on reload", async () => {
+  const f = startPublish(new Map());
+  f.signin.closeSignIn(); f.render();
+  f.signin.openSignIn({ reason: "save" });
+  await f.sendLink("wall@example.test");
+  const reload = fixture("", "/organizer", f.storage, Date, f.tabStorage);
+  reload.render();
+  const restore = reload.buttons().find(b => b.props.children === "Restore guest list");
+  assert.ok(restore);
+  restore.props.onClick();
+  assert.ok(reload.buttons().some(b => b.props.children === "Sign in to publish"));
+  assert.equal(reload.publications.length, 0);
+});
+
+test("sending a different organizer request cannot clear this tab's draft", async () => {
+  const f = startPublish(new Map());
+  f.signin.closeSignIn(); f.render();
+  f.signin.openSignIn({ reason: "claim", returnTo: `/organizer?publishDraft=${randomUUID()}`, sent: { email: "other@example.test" } });
+  f.render();
+  assert.ok(f.organizer.recoverableDraft());
+});
+
+test("retrying after a lost email response retires the possibly delivered link", async () => {
+  const f = startPublish(new Map());
+  const oldLink = await f.sendLink("old@example.test", true);
+  const replacement = await f.sendLink("new@example.test");
+  f.goReturn(oldLink);
+  assert.equal(f.organizer.takeDraft(), null);
+  f.goReturn(replacement);
+  assert.equal(f.organizer.takeDraft().expectedEmail, "new@example.test");
+});
+
+test("a failed save on email change retires the old link and uses in-tab recovery", async () => {
+  const f = startPublish(new Map());
+  const oldLink = await f.sendLink("old@example.test");
+  f.storage.set = () => { throw new Error("quota"); };
+  f.changeEmail();
+  assert.match(f.sheetText(), /couldn't save/);
+  assert.equal(await f.sendLink("new@example.test"), "/organizer");
+  assert.match(f.sheetText(), /return here to publish/);
+  f.goReturn(oldLink);
+  assert.equal(f.organizer.takeDraft(), null);
+});
+
+test("an older draft with no requested email restores without automatic publication", async () => {
+  const f = startPublish(new Map());
+  const tab = fixture("", "/organizer", f.storage);
+  tab.goReturn(f.opens[0].returnTo);
+  tab.setState(account("a")); tab.render(); tab.render(); await flush();
+  assert.equal(tab.publications.length, 0);
+  assert.ok(tab.buttons().some(b => b.props.children === "Publish 1 guest link"));
 });

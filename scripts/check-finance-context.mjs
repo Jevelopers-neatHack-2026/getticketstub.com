@@ -108,7 +108,7 @@ async function main() {
   check("/2 carries issuer and audience", c.issuer === "getticketstub.com" && c.audience === "ticketstub.finance");
 
   // --- selected project: the server proves it, the body and query never grant it
-  const ev = (await X.api("POST", "/api/organizer/events", { title: "Finance event", stub: stub(`ev-${run}`, "Finance event"), guests: [{ name: "G" }] })).json;
+  const ev = (await X.api("POST", "/api/organizer/events", { expectedAccountId: (await X.api("GET", "/api/auth/me")).json.account.id, title: "Finance event", stub: stub(`ev-${run}`, "Finance event"), guests: [{ name: "G" }] })).json;
   const stubId = `st-${run}`;
   await X.api("POST", "/api/wall/sync", { stubs: [stub(stubId, "Finance stub")], deleted: [] });
   const evCtx = await ctx2(X, `event:${ev.eventId}`);
@@ -140,7 +140,7 @@ async function main() {
   check("verify: the issued context maps to a versioned adapter result (none/preview/synthetic -> simulated/test/sandbox), evidence beside a five-field scope", mapped.ok === true && mapped.schema === "ticketstub.finance-scope-adapter/1" && mapped.scope.billingMode === "simulated" && mapped.scope.environment === "test" && mapped.evidenceMode === "sandbox" && mapped.scope.projectId === `event:${ev.eventId}` && Object.keys(mapped.scope).length === 5 && !("evidenceMode" in mapped.scope));
 
   // --- current membership and revocation, through the live port
-  const wEvent = (await W.api("POST", "/api/organizer/events", { title: "W event", stub: stub(`wev-${run}`, "W event"), guests: [{ name: "G" }] })).json;
+  const wEvent = (await W.api("POST", "/api/organizer/events", { expectedAccountId: (await W.api("GET", "/api/auth/me")).json.account.id, title: "W event", stub: stub(`wev-${run}`, "W event"), guests: [{ name: "G" }] })).json;
   const wStub = `wst-${run}`;
   await W.api("POST", "/api/wall/sync", { stubs: [stub(wStub, "W stub")], deleted: [] });
   const wTokStub = (await ctx2(W, `stub:${wStub}`)).json.token;

@@ -8,6 +8,8 @@ export interface SignInRequest {
   reason: LinkReason;
   /** Where the emailed link lands. Defaults to the wall. Must be a relative path. */
   returnTo?: string;
+  /** Keep the form mounted when a send rotates the organizer return URL. */
+  formKey?: string;
   email?: string;
   /** Replace the sheet's title and lede when the default copy for `reason` doesn't fit the place. */
   title?: string;

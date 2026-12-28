@@ -9,6 +9,7 @@ import { LeavesMark } from "@/customer/pages/ui";
 import { ProgressNote, useProgress } from "@/customer/feedback-messages/progress";
 import { play } from "@/customer/studio/feedback";
 import { EMAIL_RE, api, type LinkReason } from "./api";
+import { preparePublishLink } from "./organizerSignIn";
 import { SAVING_OFF_LINE, useSavingOff } from "./saving";
 import { closeSignIn, isPaySignIn, updateSignIn, type SignInRequest } from "./signin";
 import { errorCode, flow } from "@/customer/flows/events";
@@ -24,7 +25,7 @@ export function SignInSheet({ request }: { request: SignInRequest | null }) {
   const off = useSavingOff();
   return (
     <PaperSheet open={!!request} onClose={closeSignIn} title={request ? (off ? "Saving is off" : request.sent ? "Check your email" : (request.title ?? COPY[request.reason].title)) : ""}>
-      {request ? <Body key={`${request.reason}-${request.returnTo ?? ""}`} request={request} /> : null}
+      {request ? <Body key={`${request.reason}-${request.formKey ?? request.returnTo ?? ""}`} request={request} /> : null}
     </PaperSheet>
   );
 }
@@ -77,8 +78,10 @@ function Form({ request }: { request: SignInRequest }) {
     }
     setError("");
     // a link sent is not a sign-in: the session only exists once the emailed link is opened
+    const prepared = preparePublishLink(request, to);
+    if (prepared !== request) updateSignIn(prepared);
     const res = await progress.run(() =>
-      api.link(to, request.reason, request.returnTo).then(
+      api.link(to, prepared.reason, prepared.returnTo).then(
         (r) => (flow("sign_in_link", { reason: request.reason, result: r.sandbox || r.devLink ? "sandbox" : "sent" }), r),
         (e: unknown) => {
           flow("sign_in_link", { reason: request.reason, result: "error", error_code: errorCode(e) });
@@ -122,7 +125,7 @@ function Form({ request }: { request: SignInRequest }) {
           <TearLink
             type="button"
             onClick={() => {
-              updateSignIn({ sent: undefined, email: sent.email });
+              updateSignIn({ ...preparePublishLink(request), sent: undefined, email: sent.email });
               setError("");
               progress.reset();
             }}
