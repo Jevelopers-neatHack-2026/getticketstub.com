@@ -111,3 +111,55 @@ test("retains the UK and US fixture dates and venues", () => {
     assert.equal(result.event.venue, venue);
   }
 });
+
+test("checks every URL in JSON-LD lists, including lists inside sets", () => {
+  const matching = { "@id": "/e/7724m810" };
+  for (const [code, expected] of [["b2he728o", "not_event"], ["7724M810", "ok"]]) {
+    const list = { "@list": [matching, { "@id": `/e/${code}` }] };
+    for (const url of [list, { "@set": [list] }]) {
+      assert.equal(fatsomaEvent(html({ url }), link)?.kind, expected, JSON.stringify(url));
+    }
+  }
+});
+
+test("resolves event IDs and URLs against the local JSON-LD base", () => {
+  const context = ["https://schema.org", { "@base": "https://www.fatsoma.com/e/" }];
+  for (const [code, expected] of [["b2he728o", "not_event"], ["7724m810", "ok"]]) {
+    for (const fields of [{ "@id": code }, { url: code }, { url: { "@id": code } }]) {
+      assert.equal(fatsomaEvent(html({ "@context": context, ...fields }), link)?.kind, expected);
+    }
+  }
+});
+
+test("inherits graph bases and scopes relative overrides to their URL node", () => {
+  const graph = (url) => html({
+    "@type": "WebPage",
+    "@context": { "@base": "/e/" },
+    "@graph": [{ "@type": "Event", name: "Graph Show", url }],
+  });
+  const local = { "@context": { "@base": "7724m810/" }, "@id": "b2he728o" };
+  assert.equal(fatsomaEvent(graph([local, "7724m810"]), link)?.kind, "ok");
+  assert.equal(fatsomaEvent(graph(["b2he728o", local]), link)?.kind, "not_event");
+});
+
+test("a cleared base leaves relative IDs unresolved but still checks absolute URLs", () => {
+  const context = { "@base": null };
+  assert.equal(fatsomaEvent(html({ "@context": context, "@id": "/e/b2he728o" }), link)?.kind, "ok");
+  assert.equal(fatsomaEvent(html({ "@context": context, url: "https://fatsoma.com/e/b2he728o" }), link)?.kind, "not_event");
+});
+
+test("uses local bases to distinguish events and select the final page match", () => {
+  const event = (code, name) => html({
+    "@context": { "@base": `/e/${code}/` }, "@id": "original-slug", name,
+  });
+  const result = fatsomaEvent(event("b2he728o", "Other Show") + event("7724m810", "Requested Show"), link);
+  assert.equal(result?.kind, "ok");
+  assert.equal(result.event.title, "Requested Show");
+});
+
+test("applies ordered base changes and resets contexts to the final URL", () => {
+  const context = [{ "@base": "https://example.com/" }, null, { "@base": "../" }];
+  assert.equal(fatsomaEvent(html({ "@context": context, "@id": "b2he728o" }), link)?.kind, "not_event");
+  const external = [{ "@base": "/e/" }, { "@base": "https://example.com/" }];
+  assert.equal(fatsomaEvent(html({ "@context": external, url: "/e/b2he728o" }), link)?.kind, "ok");
+});

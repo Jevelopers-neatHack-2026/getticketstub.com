@@ -19,9 +19,26 @@ function hasSchemaType(node: Json, pattern: RegExp): boolean {
   return types.some((t) => typeof t === "string" && pattern.test(t.replace(/^https?:\/\/schema\.org\//, "")));
 }
 
-function collectNodes(value: unknown, out: Json[], itemListOut?: Json[]): void {
+/** Resolve local contexts in order without fetching remote contexts. */
+export function jsonLdBase(context: unknown, inherited: string | undefined, pageUrl: string): string | undefined {
+  let base = inherited;
+  for (const entry of Array.isArray(context) ? context : [context]) {
+    if (entry === null) {
+      base = pageUrl;
+    } else if (typeof entry === "object") {
+      const raw = (entry as Json)["@base"];
+      if (raw === null) base = undefined;
+      else if (typeof raw === "string") base = URL.parse(raw, base)?.href ?? base;
+    }
+  }
+  return base;
+}
+
+type BaseScope = { pageUrl: string; base: string | undefined; bases: Map<Json, string | undefined> };
+
+function collectNodes(value: unknown, out: Json[], itemListOut?: Json[], scope?: BaseScope): void {
   if (Array.isArray(value)) {
-    value.forEach((item) => collectNodes(item, out, itemListOut));
+    value.forEach((item) => collectNodes(item, out, itemListOut, scope));
     return;
   }
   if (!value || typeof value !== "object") return;
@@ -31,8 +48,13 @@ function collectNodes(value: unknown, out: Json[], itemListOut?: Json[]): void {
     return;
   }
   out.push(node);
-  if (node["@graph"]) collectNodes(node["@graph"], out, itemListOut);
-  if (node.subEvent) collectNodes(node.subEvent, out, itemListOut);
+  if (scope) {
+    const base = jsonLdBase(node["@context"], scope.base, scope.pageUrl);
+    scope.bases.set(node, base);
+    scope = { ...scope, base };
+  }
+  if (node["@graph"]) collectNodes(node["@graph"], out, itemListOut, scope);
+  if (node.subEvent) collectNodes(node.subEvent, out, itemListOut, scope);
 }
 
 function collectItemListEvents(value: unknown, out: Json[]): void {
@@ -94,7 +116,7 @@ export function findJsonLdById(html: string): Map<string, Json> {
   return byId;
 }
 
-function normalizePathUrl(raw: string, base: string): string | undefined {
+function normalizePathUrl(raw: string, base: string | undefined): string | undefined {
   try {
     const u = new URL(raw, base);
     if (!/^https?:$/.test(u.protocol)) return undefined;
@@ -125,7 +147,7 @@ function extractPageIdentityUrls(html: string, pageUrl: string): Set<string> {
   return targets;
 }
 
-function eventDistinctKey(node: Json, pageUrl: string): string {
+function eventDistinctKey(node: Json, pageUrl: string | undefined): string {
   for (const raw of [node.url, node["@id"]]) {
     if (typeof raw === "string" && raw.trim()) {
       try {
@@ -139,7 +161,7 @@ function eventDistinctKey(node: Json, pageUrl: string): string {
   return `${typeof node.name === "string" ? node.name.trim() : ""}|${typeof node.startDate === "string" ? node.startDate.trim() : ""}`;
 }
 
-function nodeMatchesTargets(node: Json, pageUrl: string, targets: Set<string>): boolean {
+function nodeMatchesTargets(node: Json, pageUrl: string | undefined, targets: Set<string>): boolean {
   for (const raw of [node.url, node["@id"]]) {
     if (typeof raw !== "string" || !raw.trim()) continue;
     const norm = normalizePathUrl(raw.trim(), pageUrl);
@@ -149,7 +171,7 @@ function nodeMatchesTargets(node: Json, pageUrl: string, targets: Set<string>): 
 }
 
 export type JsonLdAnalysis =
-  | { kind: "event"; node: Json }
+  | { kind: "event"; node: Json; base?: string }
   | { kind: "multi_event" }
   | { kind: "none" };
 
@@ -158,15 +180,25 @@ export type JsonLdAnalysis =
  * - Rejects multi-event pages and ItemList event listings unless exactly one standalone
  *   Event matches the page URL / canonical URL / @id.
  */
-export function analyzeJsonLdEvents(html: string, pageUrl: string): JsonLdAnalysis {
+export function analyzeJsonLdEvents(
+  html: string,
+  pageUrl: string,
+  options?: { resolveLocalBases: boolean },
+): JsonLdAnalysis {
   const standalone: Json[] = [];
   const itemListEvents: Json[] = [];
-  for (const block of parseJsonLdBlocks(html)) collectNodes(block, standalone, itemListEvents);
+  const scope = options?.resolveLocalBases
+    ? { bases: new Map<Json, string | undefined>(), pageUrl, base: pageUrl }
+    : undefined;
+  for (const block of parseJsonLdBlocks(html)) collectNodes(block, standalone, itemListEvents, scope);
+  const baseFor = (node: Json) => scope ? scope.bases.get(node) : pageUrl;
+  const selected = (node: Json): JsonLdAnalysis =>
+    scope ? { kind: "event", node, base: baseFor(node) } : { kind: "event", node };
 
   const distinct = new Map<string, Json>();
   for (const node of standalone) {
     if (!hasSchemaType(node, EVENT_TYPES)) continue;
-    const key = eventDistinctKey(node, pageUrl);
+    const key = eventDistinctKey(node, baseFor(node));
     if (!distinct.has(key)) distinct.set(key, node);
   }
   const events = [...distinct.values()];
@@ -175,12 +207,12 @@ export function analyzeJsonLdEvents(html: string, pageUrl: string): JsonLdAnalys
     return itemListEvents.length > 0 ? { kind: "multi_event" } : { kind: "none" };
   }
   if (events.length === 1) {
-    return { kind: "event", node: events[0] };
+    return selected(events[0]);
   }
   const targets = extractPageIdentityUrls(html, pageUrl);
-  const matches = events.filter((node) => nodeMatchesTargets(node, pageUrl, targets));
+  const matches = events.filter((node) => nodeMatchesTargets(node, baseFor(node), targets));
   if (matches.length === 1) {
-    return { kind: "event", node: matches[0] };
+    return selected(matches[0]);
   }
   return { kind: "multi_event" };
 }

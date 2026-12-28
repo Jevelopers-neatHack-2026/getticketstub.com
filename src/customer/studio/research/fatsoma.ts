@@ -1,5 +1,5 @@
 import type { EventData } from "../types";
-import { analyzeJsonLdEvents } from "./jsonLd";
+import { analyzeJsonLdEvents, jsonLdBase } from "./jsonLd";
 import { cleanStr, coerceHttpUrl, firstItem, mapSchemaOrgEvent, type Json } from "./adapters/schemaOrg";
 import { resolveEventTimeZone } from "./adapters/timezones";
 
@@ -96,29 +96,30 @@ function inferFatsomaTimeZone(node: Json): string | undefined {
  * so converting `Z` into UK (`Europe/London`) or US (`America/New_York`) prevents off-by-one UTC day bugs.
  */
 export function fatsomaEvent(html: string, link: FatsomaEventLink, pageUrl = link.url): FatsomaExtractResult {
-  const analysis = analyzeJsonLdEvents(html, pageUrl);
+  const analysis = analyzeJsonLdEvents(html, pageUrl, { resolveLocalBases: true });
   if (analysis.kind === "multi_event") {
     return { kind: "not_event", message: FATSOMA_NOT_EVENT_MESSAGE };
   }
   if (analysis.kind !== "event") return undefined;
 
-  const references: unknown[] = [analysis.node.url, analysis.node["@id"]];
+  const references = [analysis.node.url, analysis.node["@id"]].map((value) => ({ value, base: analysis.base }));
   while (references.length) {
-    const value = references.pop();
+    const { value, base } = references.pop()!;
     if (Array.isArray(value)) {
-      references.push(...value);
+      for (const item of value) references.push({ value: item, base });
       continue;
     }
     if (value && typeof value === "object") {
       const node = value as Json;
-      references.push(node["@set"]);
-      if (typeof node["@id"] === "string") references.push(node["@id"]);
-      if (typeof node["@value"] === "string") references.push(node["@value"]);
+      const local = jsonLdBase(node["@context"], base, pageUrl);
+      for (const key of ["@set", "@list", "@id", "@value"]) {
+        if (key in node) references.push({ value: node[key], base: local });
+      }
       continue;
     }
     if (typeof value !== "string" || !value.trim()) continue;
     try {
-      const identity = parseFatsomaUrl(new URL(value.trim(), pageUrl));
+      const identity = parseFatsomaUrl(new URL(value.trim(), base));
       if (identity?.kind === "event" && identity.code !== link.code) {
         return { kind: "not_event", message: FATSOMA_NOT_EVENT_MESSAGE };
       }
