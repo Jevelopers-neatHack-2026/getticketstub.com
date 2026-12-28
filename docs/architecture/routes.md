@@ -22,7 +22,7 @@ Legend. **Owner** is the module that owns the behaviour, not a person. **Access*
 | `/new` | `app/new` | public (guest) | demo: fixtures only | The printing stage between intake and the editor. `?url=`, `?q=`, `?demo=`, `?pick=1`. With a finished stub it `replace`s to `/studio/<id>`; with no input it `replace`s to `/make`. |
 | `/studio/[id]` | `customer/studio/editor` | owner on this device | art provenance `simulated` in demo | stubs live in the browser; the id is a device-local id |
 | `/checkout/[id]` | `customer/pages` (commerce) | guest or account (order needs an email) | sandbox checkout, "Preview, not yet orderable" for unbacked SKUs | |
-| `/payment/return` | `app/payment/return` | public (guest or account) | same | `noindex`; `?status=failed\|cancelled` shows retry-in-cart copy, otherwise confirms settlement awaits signed webhooks |
+| `/payment/return` | `app/payment/return` | public (guest or account) | same | `noindex`; every return shows unconfirmed payment guidance regardless of query parameters; settlement awaits signed webhooks |
 | `/wallet/[id]` | `customer/pages` | owner on this device | passes and QR are simulated | |
 | `/wallet/h/[token]` | `app/wallet/h` | public (link holder) | same | Resolves an opaque short-lived phone-handoff link via `GET /api/wallet/handoff/[token]` without desktop `localStorage`; invalid/expired links point back to `/wall` |
 | `/friends/[id]` | `customer/pages` | owner on this device | | matching stubs for friends |
@@ -104,7 +104,7 @@ States a screen can show. `yes` means the code has a screen for it, `n/a` means 
 | `/new` | yes | n/a | yes | | demo: 422 copy | n/a | yes (back to `/make`) | yes | Make, Search |
 | `/studio/[id]` | yes | yes ("not on this device") | yes | art falls back to procedural | | n/a | n/a | yes | Wall, Make |
 | `/checkout/[id]` | | yes | yes (sandbox) | "Preview, not yet orderable" lines | yes | sign in to pay | yes | yes | Wall, edit the stub |
-| `/payment/return` | n/a | n/a | yes | n/a | n/a | n/a | yes (`?status=cancelled`) | yes (`?status=failed`) | Back to your cart, Your wall, Make another stub |
+| `/payment/return` | n/a | n/a | yes | n/a | n/a | n/a | unconfirmed guidance | unconfirmed guidance | Back to your cart, Your account, Your wall |
 | `/wallet/[id]`, `/friends/[id]`, `/gift/[id]` | | yes | yes (simulated) | | yes (simulated pass) | n/a | n/a | | Wall |
 | `/wallet/h/[token]` | yes | n/a | yes | n/a | yes (simulated pass) | n/a | n/a | yes (expired or invalid link) | Open your wall |
 | `/wall` | | yes | yes | stubs not yet synced | | sign-in prompt | yes (dismiss prompt) | yes | sign in, Make |

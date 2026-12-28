@@ -6,6 +6,8 @@ import { flow } from "@/customer/flows/events";
 
 export interface SignInRequest {
   reason: LinkReason;
+  /** Unique to each opening, including replacements with the same destination. */
+  instance?: number;
   /** Where the emailed link lands. Defaults to the wall. Must be a relative path. */
   returnTo?: string;
   email?: string;
@@ -19,19 +21,21 @@ export interface SignInRequest {
 }
 
 let current: SignInRequest | null = null;
+let nextInstance = 0;
 const listeners = new Set<() => void>();
 
 export function openSignIn(req: SignInRequest) {
   // a choice to start signing in, never a sign-in: that is only known when the emailed link comes back
   if (!current) flow("signin_choice", { choice: "sign_in", reason: req.reason });
-  current = req;
+  current = { ...req, instance: ++nextInstance };
   listeners.forEach((l) => l());
 }
 /** Change the open request in place (the sheet stays open). */
-export function updateSignIn(patch: Partial<SignInRequest>) {
-  if (!current) return;
+export function updateSignIn(patch: Partial<SignInRequest>, expectedInstance?: number): boolean {
+  if (!current || (expectedInstance !== undefined && current.instance !== expectedInstance)) return false;
   current = { ...current, ...patch };
   listeners.forEach((l) => l());
+  return true;
 }
 export function closeSignIn() {
   current = null;

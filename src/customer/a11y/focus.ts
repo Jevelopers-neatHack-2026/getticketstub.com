@@ -191,29 +191,39 @@ function boundaryStops(root: HTMLElement): { targets: FocusTarget[]; implicitScr
   return { targets, implicitScrolls };
 }
 
+function focusInitial(root: HTMLElement, initial?: string) {
+  const current = document.activeElement;
+  if (isFocusTarget(current) && root.contains(current) && current !== root && availableForFocus(current)) return;
+  // Explicit initial targets may have tabindex=-1 (for example a heading), but must still be available.
+  const requested = initial && initial !== "self" ? root.querySelector<FocusTarget>(initial) : null;
+  const list = focusables(root);
+  const target = (initial === "self" ? root : requested && availableForFocus(requested) ? requested : null) ?? list.find((el) => !el.hasAttribute("data-close")) ?? list[0] ?? root;
+  target.focus({ preventScroll: true });
+}
+
 /**
  * Hold focus inside `ref` while `active`. `initial` picks what gets focus first (a selector inside the dialog);
  * by default the first control, or the dialog itself when it has none ("self" always picks the dialog). Restores focus to the opener on close.
  */
-export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boolean, initial?: string): void {
+export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boolean, initial?: string, topDialog?: () => HTMLElement | undefined): void {
   useEffect(() => {
     const root = ref.current;
     if (!active || !root) return;
     const here = isFocusTarget(document.activeElement) ? document.activeElement : null;
     const enteredFrom = modalOpeners.get(root);
-    const opener = here && !root.contains(here) ? here : enteredFrom?.isConnected ? enteredFrom : lastOutside;
+    // A simultaneously mounted child may have already taken autofocus in its portal.
+    // Its control will disappear before this dialog can restore the original opener.
+    const top = topDialog?.();
+    const childFocused = top && top !== root && top.contains(here);
+    const opener = childFocused ? enteredFrom ?? modalOpeners.get(top) ?? lastOutside
+      : here && !root.contains(here) ? here : enteredFrom?.isConnected ? enteredFrom : lastOutside;
     if (opener) modalOpeners.set(root, opener);
     const parentModal = opener?.closest('[aria-modal="true"]') ?? null;
     if (!root.hasAttribute("tabindex")) root.setAttribute("tabindex", "-1");
     // after paint, so the entering animation never moves focus off the target
     const raf = requestAnimationFrame(() => {
-      const current = document.activeElement;
-      if (isFocusTarget(current) && root.contains(current) && current !== root && availableForFocus(current)) return;
-      // Explicit initial targets may have tabindex=-1 (for example a heading), but must still be available.
-      const requested = initial && initial !== "self" ? root.querySelector<FocusTarget>(initial) : null;
-      const list = focusables(root);
-      const target = (initial === "self" ? root : requested && availableForFocus(requested) ? requested : null) ?? list.find((el) => !el.hasAttribute("data-close")) ?? list[0] ?? root;
-      target.focus({ preventScroll: true });
+      // Portaled siblings may schedule their frames in child-first effect order.
+      if (!topDialog || topDialog() === root) focusInitial(root, initial);
     });
     let restoreHidden: (() => void) | null = null;
     let nativeBoundary: { first: FocusTarget; last: FocusTarget; reverse: boolean } | null = null;
@@ -265,6 +275,7 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
       next.focus();
     };
     const ownsTab = () => {
+      if (topDialog && topDialog() !== root) return false;
       const at = document.activeElement;
       const modal = at?.closest('[aria-modal="true"]');
       // A nested or portaled dialog owns its Tab, even when the parent has no usable controls.
@@ -355,8 +366,13 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
       restore();
       // Back to the opener, unless focus already went somewhere on purpose (a link that navigated, another dialog).
       const now = document.activeElement;
-      if (opener && opener.isConnected && (!now || now === document.body || root.contains(now))) opener.focus({ preventScroll: true });
+      if (!now || now === document.body || root.contains(now)) {
+        // Sheets opened together share an outside opener. Keep it for the final dismissal.
+        const remaining = topDialog?.();
+        if (remaining && !remaining.contains(opener)) focusInitial(remaining);
+        else if (opener?.isConnected) opener.focus({ preventScroll: true });
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, ref]);
+  }, [active, ref, topDialog]);
 }

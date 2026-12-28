@@ -52,6 +52,7 @@ export interface ServerOrderAuthView {
 
 export interface OrderAuthFlowInput {
   requireAuthorization: boolean;
+  isCurrent: () => boolean;
   stubId: string;
   approvalId?: string;
   expectedVersionId: string;
@@ -67,6 +68,8 @@ export interface OrderAuthFlowInput {
   onAuthorized?: (auth: BoundOrderAuthorization) => void;
   onDenied?: (code: string, message: string) => void;
 }
+
+type ConfirmationInput = Omit<OrderAuthFlowInput, "requireAuthorization" | "isCurrent" | "existing" | "onAuthorized" | "onDenied">;
 
 const HARD_AUTH_DENIALS = new Set([
   "authorization_invalid",
@@ -157,7 +160,7 @@ export async function fetchOrderStanding(stubId: string): Promise<{ approvals: A
 }
 
 /** Issues an explicit order authorization via POST /api/order-authorizations (confirm: true) and verifies every bound term. */
-export async function issueOrderConfirmation(input: Omit<OrderAuthFlowInput, "requireAuthorization" | "existing" | "onAuthorized" | "onDenied">, attemptId: string): Promise<BoundOrderAuthorization> {
+export async function issueOrderConfirmation(input: ConfirmationInput, attemptId: string): Promise<BoundOrderAuthorization> {
   if (isSavingOff()) {
     throw new ApiError(SAVING_OFF_CODE, messageFor(SAVING_OFF_CODE).message, 503);
   }
@@ -285,6 +288,9 @@ export function useOrderFlow() {
   const payable = useRef(false);
   // One id per checkout attempt, kept until the order is placed, so a double press or a retry can't start a second checkout.
   const attempt = useRef<string | undefined>(undefined);
+  // Multiple calls can share an idempotency key. Only the latest owns the pending UI.
+  const request = useRef(0);
+  const attemptAuthorization = useRef<string | null>(null);
   const heldAuth = useRef<BoundOrderAuthorization | null>(null);
   const heldOnDenied = useRef<((code: string, message: string) => void) | undefined>(undefined);
 
@@ -299,6 +305,7 @@ export function useOrderFlow() {
     // A closed checkout can't be retried: the next press starts a fresh attempt.
     if (!p.code || p.code === "checkout_closed") {
       attempt.current = undefined;
+      attemptAuthorization.current = null;
       heldAuth.current = null;
       heldOnDenied.current = undefined;
     }
@@ -306,35 +313,45 @@ export function useOrderFlow() {
     setPlaced(p);
   }
 
-  function resetAttempt() {
+  function resetAttempt(authorizationId?: string) {
+    if (authorizationId !== undefined && attemptAuthorization.current !== authorizationId) return;
     attempt.current = undefined;
+    attemptAuthorization.current = null;
     heldAuth.current = null;
     heldOnDenied.current = undefined;
   }
 
-  async function authorize(input: Omit<OrderAuthFlowInput, "requireAuthorization" | "existing" | "onAuthorized" | "onDenied">): Promise<{ ok: true; authorization: BoundOrderAuthorization } | { ok: false; code: string; message: string }> {
+  async function authorize(input: ConfirmationInput): Promise<{ ok: true; authorization: BoundOrderAuthorization } | { ok: false; code: string; message: string }> {
+    const pending = ++request.current;
     setAuthorizing(true);
     // Always allocate a fresh attempt/idempotency key for explicit confirmation so re-confirming after revoke or expiry never replays a dead row.
     const nextAttempt = newAttemptId();
     attempt.current = nextAttempt;
+    attemptAuthorization.current = null;
     try {
       const authorization = await issueOrderConfirmation(input, nextAttempt);
+      if (attempt.current === nextAttempt) attemptAuthorization.current = authorization.authorizationId;
       return { ok: true, authorization };
     } catch (e) {
       const code = codeOf(e);
       const message = e instanceof ApiError && e.message ? e.message : messageFor(code).message;
-      attempt.current = undefined;
+      if (attempt.current === nextAttempt) {
+        attempt.current = undefined;
+        attemptAuthorization.current = null;
+      }
       return { ok: false, code, message };
     } finally {
-      setAuthorizing(false);
+      if (request.current === pending) setAuthorizing(false);
     }
   }
 
   function place(draft: Draft, onPlaced?: () => void, authInput?: OrderAuthFlowInput) {
+    const pending = ++request.current;
     afterPlaced.current = onPlaced;
     payable.current = isPayable(draft);
     attempt.current ??= newAttemptId();
     const attemptId = attempt.current;
+    attemptAuthorization.current = authInput?.existing?.authorizationId ?? null;
     setPlaced(null);
 
     if (!authInput?.requireAuthorization) {
@@ -344,9 +361,18 @@ export function useOrderFlow() {
       return;
     }
 
+    const acceptConfirmation = () => {
+      if (request.current !== pending || attempt.current !== attemptId) return false;
+      if (authInput.isCurrent()) return true;
+      // A replacement approval must not replay the stale issuance key.
+      resetAttempt();
+      afterPlaced.current = undefined;
+      return false;
+    };
     heldOnDenied.current = authInput.onDenied;
     setAuthorizing(true);
     void run(async () => {
+      let posting = false;
       try {
         let auth = authInput.existing ?? null;
         const matches = boundAuthorizationMatches(auth, {
@@ -366,11 +392,16 @@ export function useOrderFlow() {
         });
         if (!matches) {
           auth = await issueOrderConfirmation(authInput, attemptId);
-          authInput.onAuthorized?.(auth);
         }
+        if (!acceptConfirmation()) return;
+        authInput.onAuthorized?.(auth!);
+        attemptAuthorization.current = auth!.authorizationId;
         heldAuth.current = auth;
+        posting = true;
         return await postAuthorizedOrder(draft, attemptId, auth!);
       } catch (e) {
+        // Once submitted, an order still needs its outcome even if the quote expires.
+        if (!posting && !acceptConfirmation()) return;
         const code = codeOf(e);
         const message = e instanceof ApiError && e.message ? e.message : messageFor(code).message;
         attempt.current = undefined;
@@ -380,7 +411,7 @@ export function useOrderFlow() {
         authInput.onDenied?.(code, message);
         throw e;
       } finally {
-        setAuthorizing(false);
+        if (request.current === pending) setAuthorizing(false);
       }
     }).then(settle);
   }

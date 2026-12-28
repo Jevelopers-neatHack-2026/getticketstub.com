@@ -168,7 +168,7 @@ function grouper() {
         if (!groups.has(k)) {
           const g = { environment: v.environment, mode: v.mode, ...make() };
           if (overflow) {
-            for (const label of ["route", "operation", "capability", "provider", "model", "phase", "source", "parser"]) if (label in g) g[label] = "other";
+            for (const label of ["route", "operation", "capability", "provider", "model", "phase", "source", "parser", "step"]) if (label in g && (g[label] === null || typeof g[label] === "string")) g[label] = "other";
           } else {
             named++;
           }
@@ -184,7 +184,7 @@ async function summarize(lines, opts) {
   const input = { lines: 0, opsLines: 0, accepted: 0, filteredOut: 0, ignoredNonOps: 0, rejected: {} };
   const scope = {};
   let first = null; let last = null;
-  const api = grouper(); const prov = grouper(); const src = grouper(); const parse = grouper();
+  const api = grouper(); const prov = grouper(); const src = grouper(); const parse = grouper(); const agent = grouper();
   const code = (c) => (c === undefined ? undefined : KNOWN_CODES.has(c) ? c : "other");
   const model = (m) => (m === undefined ? "?" : PRINTABLE_MODEL.test(m) ? m : "other_model");
 
@@ -246,7 +246,16 @@ async function summarize(lines, opts) {
       if (f.outcome) inc(g.outcome, f.outcome);
       if (f.upstreamStatus !== undefined) inc(g.upstreamStatus, String(f.upstreamStatus));
       if (f.durationMs !== undefined) g.ms.push(f.durationMs);
-    } else {
+    } else if (v.name === "agent_step") {
+      const g = agent.get(v, `${f.step ?? "?"}`, () => ({ step: f.step ?? null, events: 0, outcome: {}, action: {}, source: {}, code: {}, count: { sum: 0, reportedEvents: 0 }, ms: [] }));
+      g.events++;
+      if (f.outcome) inc(g.outcome, f.outcome);
+      if (f.action) inc(g.action, f.action);
+      if (f.source) inc(g.source, f.source);
+      if (f.code) inc(g.code, code(f.code));
+      if (f.count !== undefined) { g.count.sum += f.count; g.count.reportedEvents++; }
+      if (f.durationMs !== undefined) g.ms.push(f.durationMs);
+    } else if (v.name === "source_parse") {
       const g = parse.get(v, `${f.parser ?? "?"}`, () => ({ parser: f.parser ?? null, parses: 0, facts: 0, withDate: 0 }));
       g.parses++;
       g.facts += f.facts ?? 0;
@@ -278,6 +287,9 @@ async function summarize(lines, opts) {
     }),
     sourceFetches: [...src.groups.values()].map(finish),
     sourceParses: [...parse.groups.values()],
+    agentSteps: [...agent.groups.values()].map((g) => ({
+      ...finish(g), count: { sum: g.count.reportedEvents ? g.count.sum : null, reportedEvents: g.count.reportedEvents },
+    })),
   };
 }
 
@@ -318,6 +330,13 @@ function text(s) {
   out.push("", "Source fetches (data sources, not AI usage)");
   if (!s.sourceFetches.length) out.push("  none");
   for (const g of s.sourceFetches) out.push(`  [${g.environment}/${g.mode}] ${g.source}: fetches=${g.fetches} ${lat(g.latencyMs)}  outcome: ${counts(g.outcome)}${Object.keys(g.upstreamStatus).length ? `  upstream_status: ${counts(g.upstreamStatus)}` : ""}`);
+  out.push("", "Agent steps");
+  if (!s.agentSteps.length) out.push("  none");
+  for (const g of s.agentSteps) {
+    out.push(`  [${g.environment}/${g.mode}] ${g.step}: events=${g.events} ${lat(g.latencyMs)}  count_sum=${g.count.sum === null ? "unknown" : g.count.sum} (${g.count.reportedEvents} reporting)`);
+    out.push(`    outcome: ${counts(g.outcome)}  action: ${counts(g.action)}  source: ${counts(g.source)}`);
+    if (Object.keys(g.code).length) out.push(`    codes: ${counts(g.code)}`);
+  }
   out.push("", "Page parses");
   if (!s.sourceParses.length) out.push("  none");
   for (const g of s.sourceParses) out.push(`  [${g.environment}/${g.mode}] ${g.parser}: parses=${g.parses} facts=${g.facts} with_date=${g.withDate}`);

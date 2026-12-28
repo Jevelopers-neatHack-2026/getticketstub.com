@@ -184,7 +184,7 @@ function Chip({ c, f }: { c: Ctx; f: Fact }) {
 }
 
 function WeatherCredit() {
-  return <span className={s.weatherCredit}>Weather data by Open-Meteo.com</span>;
+  return <span className={s.weatherCredit} data-clip-guard="weather_credit">Weather data by Open-Meteo.com</span>;
 }
 
 function Facts({ c, className, sep = " · ", upper }: { c: Ctx; className?: string; sep?: string; upper?: boolean }) {
