@@ -44,9 +44,19 @@ export function createPhotoActions<F>(host: PhotoHost<F>) {
 
   function saveAddition(results: (string | null)[], operation: number) {
     if (!host.isActive()) return;
+    const urls = results.filter((url): url is string => !!url);
     const row = host.read();
-    if (!row) {
-      host.say(failure("save your photos"), false, row === null ? { kind: "add", results } : undefined, operation);
+    if (!urls.length) {
+      host.addedEvent("error", row?.stub.photos?.length ?? 0);
+      host.say("We couldn't read those photos. Try a JPG or PNG.", false, undefined, operation);
+      return;
+    }
+    if (row === null) {
+      host.say(failure("save your photos"), false, { kind: "add", results }, operation);
+      return;
+    }
+    if (row === undefined) {
+      host.say("Your saved memory is gone. Reopen it to continue.", false, undefined, operation);
       return;
     }
     if (row.stub.id !== host.id || row.incarnation !== host.incarnation) {
@@ -54,12 +64,6 @@ export function createPhotoActions<F>(host: PhotoHost<F>) {
       return;
     }
     const current = row.stub;
-    const urls = results.filter((url): url is string => !!url);
-    if (!urls.length) {
-      host.addedEvent("error", current.photos?.length ?? 0);
-      host.say("We couldn't read those photos. Try a JPG or PNG.", false, undefined, operation);
-      return;
-    }
     const photos = current.photos ?? [];
     const next = { ...current, photos: [...photos, ...urls].slice(-12) };
     const saved = host.write(next);

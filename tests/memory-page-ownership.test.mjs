@@ -36,6 +36,48 @@ const { default: MemoryPage } = await import("../src/app/s/[token]/MemoryPage.ts
 const { newStub, PALE_HOURS } = await import("../src/customer/studio/fixtures.ts");
 const store = await import("../src/customer/studio/store.ts");
 
+test("a deleted memory is explained when a pending photo finishes decoding", async t => {
+  localStorage.clear();
+  const stub = newStub(structuredClone(PALE_HOURS), "a");
+  assert.ok(store.upsertStub(stub));
+  const root = createRoot(document.getElementById("root"));
+  t.after(async () => { delete globalThis.decodePhoto; await act(() => root.unmount()); localStorage.clear(); });
+  let resolve;
+  globalThis.decodePhoto = () => new Promise(r => { resolve = r; });
+  await act(async () => root.render(createElement(MemoryPage, { token: "test", gift: false })));
+  const picker = document.querySelector('input[type="file"]');
+  Object.defineProperty(picker, "files", { value: [new dom.window.File([], "new.jpg")] });
+  await act(() => picker.dispatchEvent(new dom.window.Event("change", { bubbles: true })));
+  localStorage.setItem(store.WALL_STORAGE_KEY, "[]");
+  await act(async () => resolve("new.jpg"));
+  assert.match(document.body.textContent, /saved memory.*(gone|deleted).*reopen/i);
+  assert.doesNotMatch(document.body.textContent, /free up storage/i);
+  assert.equal(Array.from(document.querySelectorAll("button")).some(b => b.textContent === "Try again"), false);
+  assert.equal(store.getStub("a"), undefined);
+});
+
+test("unreadable photos are reported immediately even when the wall is unavailable", async t => {
+  localStorage.clear();
+  const stub = newStub(structuredClone(PALE_HOURS), "a");
+  assert.ok(store.upsertStub(stub));
+  const root = createRoot(document.getElementById("root"));
+  t.after(async () => { delete globalThis.decodePhoto; await act(() => root.unmount()); localStorage.clear(); });
+  let resolve;
+  globalThis.decodePhoto = () => new Promise(r => { resolve = r; });
+  await act(async () => root.render(createElement(MemoryPage, { token: "test", gift: false })));
+  const picker = document.querySelector('input[type="file"]');
+  Object.defineProperty(picker, "files", { value: [new dom.window.File([], "bad.jpg")] });
+  await act(() => picker.dispatchEvent(new dom.window.Event("change", { bubbles: true })));
+  localStorage.setItem("ticketstub.wall.deleted.v1", "{}");
+  await act(async () => resolve(null));
+  assert.match(document.body.textContent, /couldn't read those photos/i);
+  assert.doesNotMatch(document.body.textContent, /free up storage/i);
+  localStorage.setItem("ticketstub.wall.deleted.v1", "[]");
+  const retry = Array.from(document.querySelectorAll("button")).find(b => b.textContent === "Try again");
+  if (retry) await act(() => retry.click());
+  assert.equal(Array.from(document.querySelectorAll("button")).some(b => b.textContent === "Try again"), false);
+});
+
 test("bad deletion records leave local photos and owner controls available while photo edits wait for recovery", async t => {
   const stub = newStub(structuredClone(PALE_HOURS), "a");
   stub.photos = ["local.jpg"];
