@@ -1,7 +1,7 @@
 import "server-only";
 import { publicFactDefaults } from "@/customer/studio/facts/public";
 import { EDITIONS } from "@/customer/studio/types";
-import { publicVersionHistory } from "@/customer/studio/versions/public-history";
+import { publicVersionHistory, uniquePublicVersions } from "@/customer/studio/versions/public-history";
 import { validateTypographySettings } from "@/customer/studio/stub/fonts";
 import { isValidStubSizeSpec, presetSizeSpec, validateCustomSize } from "@/customer/studio/stub/sizes";
 import type { DesignVersion, EventData, Fact, OwnAssetRecord, Stub } from "@/customer/studio/types";
@@ -137,10 +137,10 @@ function publicSize(size: unknown) {
 /** The part of a stub a link holder may see. No friends, note, photos or claim set. */
 export function publicStub(s: Stub): Stub {
   const p = s.personal;
-  const versions = (Array.isArray(s.versions) ? s.versions : []).filter(
+  const versions = uniquePublicVersions((Array.isArray(s.versions) ? s.versions : []).filter(
     (v): v is DesignVersion => !!v && typeof v === "object" && typeof v.id === "string" && v.id.length > 0
       && !!v.art && typeof v.art === "object",
-  );
+  ));
   // Legacy sync accepts stale selections. Match the studio's first-design fallback before remapping IDs.
   const selected = versions.find((v) => v.id === s.currentVersionId) ?? versions[0];
   const limited = versions.filter((v) => v === selected || EDITIONS.includes(v.edition)).slice(0, 50);

@@ -102,8 +102,9 @@ export function decodeWall(token: string): Stub[] {
     if (!Array.isArray(stub.event.facts)) return [];
     stub.event.facts = stub.event.facts.map((f) =>
       f && typeof f === "object" ? { ...f, ...publicFactDefaults(f) } : f);
-    // Older links can carry the original whitespace IDs, without a server projection.
-    if (readableGenerationHistory(stub) && stub.versions.some((v) => !v.id.trim() || (v.parentId && !v.parentId.trim()))) {
+    // Older links can carry whitespace or duplicate IDs, without a server projection.
+    if (readableGenerationHistory(stub) && (new Set(stub.versions.map((v) => v.id)).size !== stub.versions.length
+      || stub.versions.some((v) => !v.id.trim() || (v.parentId && !v.parentId.trim())))) {
       stubs.push({ ...stub, ...publicVersionHistory(stub.versions, stub.currentVersionId) });
     } else {
       stubs.push(stub);

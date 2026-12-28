@@ -42,6 +42,43 @@ const share = await import('../src/customer/pages/share.ts');
 const result = () => compile('../src/app/u/[token]/wall-result.ts', { '@/customer/studio/types': { currentVersion, EDITIONS }, '@/customer/studio/stub/sizes': sizes, '@/customer/studio/store': { readableWall }, '@/customer/studio/stub/fonts': { validateTypographySettings } });
 const stub = () => ({ id: 's', event: { title: 'Concert', facts: [], city: 'Paris' }, personal: { hiddenFields: [], friends: [] }, versions: [{ id: 'v', edition: 'classic', createdAt: '', art: { seed: 1, kind: 'procedural', provenance: 'simulated' } }], currentVersionId: 'v', finish: 'matte' });
 
+test('legacy duplicate IDs preserve first artwork and references on mixed public walls', () => {
+  const row = { ...stub(), id: 'legacy', torn: true };
+  row.versions = [
+    { ...row.versions[0], id: 'parent' },
+    { ...row.versions[0], parentId: 'parent', art: { ...row.versions[0].art, seed: 42 } },
+    { ...row.versions[0], parentId: 'parent', art: { ...row.versions[0].art, seed: 99 } },
+    { ...row.versions[0], id: 'child', parentId: 'v' },
+  ];
+  const original = structuredClone(row);
+  assert.ok(readableGenerationHistory(row));
+  const token = [row, stub()].map(s => share.memoryPath(s).slice(3)).join('.');
+  for (const rows of [[publicStub(row), publicStub(stub())], share.decodeWall(token)]) {
+    const wall = result().wallResult({ stubs: rows });
+    assert.equal(wall.status, 'success');
+    assert.deepEqual(wall.stubs.map(s => s.id), ['legacy', 's']);
+    const memory = decodeStub(share.memoryPath(wall.stubs[0]).slice(3));
+    assert.ok(readableWall([memory]));
+    assert.deepEqual(memory.versions.map(v => v.id), ['parent', 'v', 'child']);
+    assert.equal(currentVersion(memory).art.seed, 42);
+    assert.equal(currentVersion(memory).parentId, 'parent');
+    assert.equal(memory.versions[2].parentId, memory.currentVersionId);
+  }
+  assert.deepEqual(row, original);
+});
+
+test('duplicate IDs do not consume the public history limit or replace an unsupported first selection', () => {
+  const row = stub();
+  row.versions = [...Array.from({ length: 50 }, () => ({ ...row.versions[0] })), { ...row.versions[0], id: 'child', parentId: 'v' }];
+  const projected = publicStub(row);
+  assert.deepEqual(projected.versions.map(v => v.id), ['v', 'child']);
+  assert.equal(projected.versions[1].parentId, 'v');
+  row.versions[0] = { ...row.versions[0], edition: 'legacy' };
+  assert.equal(result().wallResult({ stubs: [publicStub(row), publicStub(stub())] }).status, 'error');
+  const token = [row, stub()].map(s => share.memoryPath(s).slice(3)).join('.');
+  assert.equal(result().wallResult({ stubs: share.decodeWall(token) }).status, 'error');
+});
+
 test('legacy facts cannot make a mixed public wall unreadable or print unsupported claims', async () => {
   const { includedExtraFacts } = await import('../src/customer/studio/facts/inclusion.ts');
   const row = { ...stub(), id: 'legacy', torn: true };
