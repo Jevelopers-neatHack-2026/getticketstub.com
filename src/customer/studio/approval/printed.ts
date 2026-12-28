@@ -1,10 +1,10 @@
 // What an approval covers, in words (GT-06B.1). Pure and shared: the server stores printedSummary() beside each approval
 // (owner-only, never in the signed record) and the review sheet shows printedLines() for the stub in front of the owner.
-// printedLines() reads exactly the fields bindStub() hashes into factsHash (event fields + kept facts), so what the sheet
-// lists is what the binding covers. Keep the two in step: scripts/check-approval.mjs fails if they drift apart.
+// The binding retains every kept row for compatibility. Only a printedAnswer flag makes an optional pending row
+// visible here, with customer attribution. The signed research provenance stays unchanged.
 // @ts-expect-error Plain Node approval tools require the .ts extension.
-import { approvalFacts, type FactSelection } from "../facts/inclusion.ts";
-import type { Stub } from "../types";
+import { approvalFacts, isCoreFact, type FactSelection } from "../facts/inclusion.ts";
+import type { Fact, Stub } from "../types";
 
 export interface PrintedLine {
   key: string;
@@ -50,17 +50,35 @@ const EVENT_LINES: [keyof Stub["event"], string][] = [
   ["seat", "Seat"],
 ];
 
-export function printedLines(stub: FactSelection): PrintedLine[] {
+function formatLines(stub: FactSelection, facts: Fact[], legacy = false): PrintedLine[] {
   const e = stub.event;
   const lines: PrintedLine[] = [];
   for (const [k, label] of EVENT_LINES) {
     const v = e[k];
     if (typeof v === "string" && v.trim()) lines.push({ key: k, label, value: v });
   }
-  for (const f of approvalFacts(stub)) {
-    lines.push({ key: `fact:${f.id}`, label: f.label, value: f.value, provenance: f.provenance });
+  for (const f of facts) {
+    const answer = !legacy && f.provenance === "pending" && !isCoreFact(f);
+    lines.push({ key: `fact:${f.id}`, label: f.label, value: f.value, provenance: answer ? "customer" : f.provenance });
   }
   return lines;
+}
+
+export function printedLines(stub: FactSelection): PrintedLine[] {
+  return formatLines(stub, approvalFacts(stub));
+}
+
+/** Older summaries listed every kept row. Only accept that exact snapshot
+ * while no optional pending answer adds a printedAnswer flag to the binding. */
+export function matchesPrintedSummary(stub: FactSelection, summary: ApprovalSummary): boolean {
+  const facts = approvalFacts(stub);
+  const stored = JSON.stringify(summary.printed);
+  if (stored === JSON.stringify(formatLines(stub, facts))) return true;
+  if (facts.some(f => f.provenance === "pending" && !isCoreFact(f))) return false;
+  const kept = (stub.event.facts ?? []).filter(f => f.kept);
+  if (kept.length === facts.length) return false;
+  kept.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  return stored === JSON.stringify(formatLines(stub, kept, true));
 }
 
 /** UI-only row identity, deliberately separate from the source/content-only approval summary DTO. */
@@ -128,7 +146,7 @@ export interface ChangeSource {
  * added, removed or changed (when the earlier approval kept a summary). Cannot say: what exactly changed in the title
  * style, hidden fields or note (only that something in the settings did), or art detail beyond "the art changed".
  */
-export function changesSince(prev: ChangeSource | undefined, now: { printed: PrintedLine[]; composition: Composition }): { first: boolean; items: string[]; same: boolean; hash: string } {
+export function changesSince(prev: ChangeSource | undefined, now: { printed: PrintedLine[]; composition: Composition; stub?: FactSelection }): { first: boolean; items: string[]; same: boolean; hash: string } {
   if (!prev) return { first: true, items: [], same: false, hash: "" };
   const hash = prev.id.slice(4, 10);
   const items: string[] = [];
@@ -144,7 +162,7 @@ export function changesSince(prev: ChangeSource | undefined, now: { printed: Pri
   ] as const) {
     if (a !== b) items.push(`${label}: ${label === "Size" ? sizeWords(a) : cap(a)} → ${label === "Size" ? sizeWords(b) : cap(b)}`);
   }
-  if (prev.summary) {
+  if (prev.summary && !(now.stub && matchesPrintedSummary(now.stub, prev.summary))) {
     const group = (lines: PrintedLine[]) => {
       const groups = new Map<string, PrintedLine[]>();
       for (const line of lines) groups.set(line.key, [...(groups.get(line.key) ?? []), line]);

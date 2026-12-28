@@ -14,7 +14,7 @@ import { PaperButton, PunchTabs, Tag, Tags, TearLink } from "@/customer/desk/Des
 import { WALL_SYNCED } from "@/customer/account/sync";
 import { WALL_STORAGE_KEY } from "../store";
 import { ApproveSheet, compositionNow } from "../approval/ApproveSheet";
-import { printedLines, sameComposition } from "../approval/printed";
+import { matchesPrintedSummary, sameComposition } from "../approval/printed";
 import { atVersion } from "../editor/ops";
 import { whenLabel } from "../facts/FactsReview";
 import {
@@ -191,7 +191,7 @@ function PrintApproval({
 
   // An edit shows here at once, from the same fields the binding covers, before the server has heard of it: an approval that no
   // longer matches never reads as approved. (Title style, hidden fields and the note are caught when the sync lands.)
-  const outOfDate = !!live && (!sameComposition(live.approval.binding.composition, compositionNow(stub)) || (!!live.summary && JSON.stringify(live.summary.printed) !== JSON.stringify(printedLines(stub))));
+  const outOfDate = !!live && (!sameComposition(live.approval.binding.composition, compositionNow(stub)) || (!!live.summary && !matchesPrintedSummary(stub, live.summary)));
   if (state === "loading") return null;
   return (
     <div ref={box} tabIndex={-1} className={styles.approval} data-approved={live && !outOfDate ? "true" : undefined}>
@@ -319,7 +319,6 @@ export function VersionsPanel({ stub, onChange, layout, pageSize = DEFAULT_VERSI
 
   const approvals = fetchedApprovals?.stubId === stubId ? fetchedApprovals.list : null;
   const compNow = useMemo(() => compositionNow(stub), [stub]);
-  const printedNowJson = useMemo(() => JSON.stringify(printedLines(stub)), [stub]);
   const badgeApprovals: ApprovalBadgeInput[] | null = useMemo(
     () =>
       approvals
@@ -332,10 +331,10 @@ export function VersionsPanel({ stub, onChange, layout, pageSize = DEFAULT_VERSI
               a.status === "active" &&
               (a.approval.binding.versionId !== stub.currentVersionId ||
                 !sameComposition(a.approval.binding.composition, compNow) ||
-                (!!a.summary && JSON.stringify(a.summary.printed) !== printedNowJson)),
+                (!!a.summary && !matchesPrintedSummary(stub, a.summary))),
           }))
         : null,
-    [approvals, stub.currentVersionId, compNow, printedNowJson],
+    [approvals, stub, compNow],
   );
 
   const versions = listVersions(viewStub);

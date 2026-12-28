@@ -41,3 +41,12 @@ test("ordinary keys and older summaries retain their behavior", () => {
   assert.deepEqual(diff([title], [title], true).items, ["Facts: a source or detail changed"]);
   assert.equal(changesSince(undefined, { printed: [], composition }).first, true);
 });
+
+test("review does not report a legacy unanswered row as removed when the binding matches", () => {
+  const pending = line("Weather", "Pending", "pending");
+  const stub = { event: { facts: [{ ...pending, id: "shared", kept: true }] }, personal: { hiddenFields: [] } };
+  const prev = { id: "apr_abcdef", status: "active", binding: { versionId: "v1", composition }, summary: { printed: [pending] }, drift };
+  const now = { stub, printed: [], composition };
+  assert.equal(changesSince(prev, now).same, true);
+  assert.equal(changesSince({ ...prev, drift: { ...drift, facts: true } }, now).same, false);
+});

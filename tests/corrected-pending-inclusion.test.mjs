@@ -264,3 +264,22 @@ test("shared facts credit the creator in the source mark and legend", async () =
   assert.match(html, />Entered by the creator</);
   assert.doesNotMatch(html, /Entered by you/);
 });
+
+test("the approval sheet credits the customer for a printed weather answer", async () => {
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { ApproveSheet } = await import("../src/customer/studio/approval/ApproveSheet.tsx");
+  const stub = applyCorrection(makeStub([{ ...pending(), id: "weather", label: "Weather" }]), { factId: "weather", value: "Sunny" });
+  globalThis.document = { body: { nodeType: 1 } };
+  let portal;
+  try {
+    portal = ApproveSheet({ stub, open: true, onClose() {}, onApproved() {} });
+  } finally {
+    delete globalThis.document;
+  }
+  const html = renderToStaticMarkup(portal.children.props.children);
+  const row = html.split("Printed facts").at(-1).match(/Sunny[^]*?<\/li>/)?.[0] ?? "";
+  assert.match(row, /aria-label="Entered by you"/);
+  assert.match(row, /title="Entered by you"/);
+  assert.equal(stub.event.facts[0].provenance, "pending");
+  await expectPrintHashes(stub);
+});

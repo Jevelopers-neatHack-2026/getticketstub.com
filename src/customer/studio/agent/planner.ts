@@ -122,12 +122,20 @@ function sentence(actions: Action[], state: StateSummary): string {
 
 // Recognize the request even when no row needs changing or the choice is ambiguous.
 function factCommand(t: string, state: StateSummary) {
-  const keepWord = /\b(keep|include|add|print)\b/.test(t) ? "keep" : /\b(unkeep|drop|remove|hide)\b/.test(t) ? "unkeep" : undefined;
-  if (keepWord && !/\b(date|venue|title|subtitle)\b/.test(t)) {
+  // Only a verb opening an instruction can toggle a fact. In "from print"
+  // print names the destination, and competing instructions need clarification.
+  const instruction = FACT_INSTRUCTION.exec(t);
+  if (instruction && !/\b(date|venue|title|subtitle)\b/.test(t)) {
+    const keepWord = /^(keep|include|add|print)$/.test(instruction[1]) ? "keep" : "unkeep";
+    const target = t.slice(instruction.index + instruction[0].length)
+      .replace(/\b(?:from|to|on|in|for)\s+(?:(?:the|my|a)\s+)?print\b/g, "");
+    if (FACT_VERB.test(t.slice(0, instruction.index)) || FACT_VERB.test(target)) {
+      return { field: keepWord, matches: [] } as const;
+    }
     // A named source takes precedence even if it cannot be toggled. Never guess between rows.
     const mentions = (term: string) => {
       const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      return new RegExp(`(?:^|[^\\p{L}\\p{N}_-])${escaped}(?=$|[^\\p{L}\\p{N}_-])`, "u").test(t);
+      return new RegExp(`(?:^|[^\\p{L}\\p{N}_-])${escaped}(?=$|[^\\p{L}\\p{N}_-])`, "u").test(target);
     };
     const ids = state.facts.filter(f => mentions(f.id.toLowerCase()));
     // The summary omits duplicate sources. A weather request still changes the topic
@@ -329,6 +337,8 @@ const FIELD_MAX: Record<AskField, number> = { date: LIMITS.value, venue: LIMITS.
  * or says "the <field> is/to ..."). A bare field word is not enough: "The Venue" or "Title Bar" is a literal answer.
  */
 const LEAD = String.raw`(?:(?:hi|hey|hello|ok(?:ay)?|so|well|actually|oh|u+m+|uh+|sorry|also|and|then|but|please|pls|kindly|(?:can|could|would|will) you(?: please)?|i'd like you to|i want you to|i (?:want|need|would like) to|i'd like to|let's|lets)\b[\s,.:;!-]*)*`;
+const FACT_VERB = /\b(keep|include|add|print|unkeep|drop|remove|hide)\b/;
+const FACT_INSTRUCTION = new RegExp(String.raw`(?:^|[,:;]|\b(?:and|then|also)\b)[\s,.:;!-]*${LEAD}${FACT_VERB.source}`);
 const VERB = String.raw`(?:fix|set|change|correct|update|switch|make|remix|regenerate|redo|show|flip|view|turn|keep|include|add|print|unkeep|drop|remove|hide|use|try|go|simulate|force)\b`;
 // an instruction verb opens the message, or any clause after a comma, colon, semicolon, "and" or "then"
 export const INSTRUCTION = new RegExp(String.raw`(?:^|[,:;]|\b(?:and|then|also)\b)[\s,.:;!-]*${LEAD}${VERB}`, "i");

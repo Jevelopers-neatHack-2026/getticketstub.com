@@ -174,3 +174,22 @@ test("answered weather and correction refusals coexist with remix reporting", ()
   assert.equal(resultLabel(remix), "Outcome unknown");
   assert.equal(resultAnnouncement([{ action: { type: "remix_art" }, ...remix }]), "0 changes confirmed. Art remix outcome unknown.");
 });
+
+test("from print is a destination and conflicting instructions cannot reveal weather", () => {
+  const original = makeStub();
+  const key = factKey(original.event.facts[1]);
+  const visible = applyCorrection(original, { factId: key, value: "Sunny" });
+  const removed = act(visible, "unkeep", "weather").stub;
+  const hidden = setHidden(visible, key, true);
+  for (const stub of [visible, removed, hidden]) {
+    for (const message of ["remove weather from print", "please hide weather from the print", "drop weather from my print"]) {
+      assert.deepEqual(plan(stub, message).actions, stub === visible ? [{ type: "set_fact", field: "unkeep", value: "weather" }] : []);
+    }
+    for (const message of ["remove or print weather", "keep and hide weather", "don't print weather", "weather from print"]) {
+      assert.deepEqual(plan(stub, message).actions, []);
+    }
+  }
+  for (const message of ["please print weather", "I want to print weather", "add weather to print"]) {
+    assert.deepEqual(plan(hidden, message).actions, [{ type: "set_fact", field: "keep", value: "weather" }]);
+  }
+});
