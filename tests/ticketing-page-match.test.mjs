@@ -315,3 +315,63 @@ test("requested event wins over redirect destination in a listing", () => {
   assert.equal(result.kind, "ok");
   assert.equal(result.event.title, "Summer");
 });
+
+test("empty IDs identify the effective base before mapping or preview", () => {
+  const link = parseSimpleTixUrl("https://alpha.simpletix.com/e/summer");
+  const context = { "@base": "https://beta.simpletix.com/e/winter" };
+  for (const name of ["Summer", undefined]) {
+    assert.equal(simpleTixEvent(page({ "@context": context, "@id": "", name }), link).kind, "not_event");
+  }
+  assert.equal(simpleTixEvent(page({ "@context": context }), link).kind, "ok");
+  assert.equal(simpleTixEvent(page({ "@context": { "@base": link.url }, "@id": "" }), link).kind, "ok");
+});
+
+const iriTerm = { "@id": "https://schema.org/url", "@type": "@id" };
+
+test("only IRI-valued relative URLs use the local base", () => {
+  const link = parseSimpleTixUrl("https://alpha.simpletix.com/e/summer");
+  const context = { "@base": "https://beta.simpletix.com/e/winter", url: iriTerm };
+  for (const url of ["/e/summer", "#event", "", { "@set": ["/e/summer"] }]) {
+    assert.equal(simpleTixEvent(page({ "@context": context, url }), link).kind, "not_event");
+  }
+  for (const override of [{ "@base": link.url }, { url: "https://schema.org/url" }, null]) {
+    assert.equal(simpleTixEvent(page({ "@context": [context, override], url: "/e/summer" }), link).kind, "ok");
+  }
+});
+
+test("selection and deduplication distinguish inherited IRI bases", () => {
+  const link = parseSimpleTixUrl("https://alpha.simpletix.com/e/summer");
+  const event = { "@type": "Event", url: "/e/summer", startDate: "2026-10-03" };
+  const html = `<script type="application/ld+json">${JSON.stringify({
+    "@context": { url: iriTerm, "@base": "https://beta.simpletix.com/" },
+    "@graph": [
+      { ...event, name: "Other tenant" },
+      { ...event, "@context": { "@base": link.url }, name: "Summer" },
+    ],
+  })}</script>`;
+  const result = simpleTixEvent(html, link);
+  assert.equal(result.kind, "ok");
+  assert.equal(result.event.title, "Summer");
+});
+
+test("generic pages retain conflicting canonical and Open Graph matches", async () => {
+  const { analyzeJsonLdEvents } = await import("../src/customer/studio/research/jsonLd.ts");
+  const url = "https://example.org/summer";
+  for (const metadata of ['<link rel="canonical" href="/winter">', '<meta property="og:url" content="/winter">']) {
+    const html = metadata + listing([{ url: "/summer" }, { url: "/winter" }]);
+    assert.equal(analyzeJsonLdEvents(html, url).kind, "multi_event");
+    assert.equal(analyzeJsonLdEvents(html, url, url).kind, "multi_event");
+  }
+});
+
+test("empty IDs distinguish events with the same name under different bases", async () => {
+  const { analyzeJsonLdEvents } = await import("../src/customer/studio/research/jsonLd.ts");
+  const url = "https://alpha.simpletix.com/e/summer";
+  const html = listing(["https://beta.simpletix.com/e/summer", url].map((base) => ({
+    "@context": { "@base": base }, "@id": "",
+  })));
+  const result = analyzeJsonLdEvents(html, url);
+  assert.equal(result.kind, "event");
+  assert.equal(result.node["@context"]["@base"], url);
+  assert.equal(result.declarations.length, 1);
+});

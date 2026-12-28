@@ -12,22 +12,34 @@ export function decodeHtmlEntities(value: string): string {
 type Json = Record<string, unknown>;
 
 // Retain the local context for each parsed node without changing its mapped data.
-const nodeBases = new WeakMap<Json, string | null>();
+type LocalContext = { base: string | null; urlIsId: boolean };
+const nodeContexts = new WeakMap<Json, LocalContext>();
 
-function localBase(context: unknown, inherited: string | null, documentUrl: string): string | null {
-  if (Array.isArray(context)) return context.reduce((base, item) => localBase(item, base, documentUrl), inherited);
-  if (context === null) return documentUrl;
-  if (!context || typeof context !== "object") return inherited; // Remote contexts are not fetched.
-  const base = (context as Json)["@base"];
-  if (base === null) return null;
-  if (typeof base !== "string") return inherited;
-  return URL.parse(base, inherited ?? documentUrl)?.href ?? inherited;
+function localContext(value: unknown, inherited: LocalContext, documentUrl: string): LocalContext {
+  if (Array.isArray(value)) return value.reduce((ctx, item) => localContext(item, ctx, documentUrl), inherited);
+  if (value === null) return { base: documentUrl, urlIsId: false };
+  if (typeof value !== "object") return inherited; // Remote contexts are not fetched.
+  const context = value as Json;
+  const base = context["@base"];
+  const result = { ...inherited };
+  if (base === null) result.base = null;
+  if (typeof base === "string") result.base = URL.parse(base, inherited.base ?? documentUrl)?.href ?? inherited.base;
+  if (Object.hasOwn(context, "url")) {
+    const term = context.url;
+    result.urlIsId = !!term && typeof term === "object" && (term as Json)["@type"] === "@id";
+  }
+  return result;
+}
+
+export function urlIsJsonLdId(node: Json): boolean {
+  return nodeContexts.get(node)?.urlIsId ?? false;
 }
 
 export function resolveJsonLdId(raw: string, node: Json, documentUrl: string): string | undefined {
-  const base = nodeBases.has(node) ? nodeBases.get(node) : documentUrl;
-  return (base === null ? URL.parse(raw) : URL.parse(raw, base))?.href;
+  const context = nodeContexts.get(node);
+  return (context?.base === null ? URL.parse(raw) : URL.parse(raw, context?.base ?? documentUrl))?.href;
 }
+
 const EVENT_TYPES =
   /(^|:)(Event|MusicEvent|SportsEvent|TheaterEvent|ComedyEvent|DanceEvent|Festival|ExhibitionEvent|SocialEvent|EducationEvent|BusinessEvent|FoodEvent|LiteraryEvent|ScreeningEvent|SaleEvent|ChildrensEvent|VisualArtsEvent|Hackathon|PublicationEvent)$/;
 const ITEM_LIST_TYPE = /(^|:)ItemList$/;
@@ -144,8 +156,8 @@ function extractPageIdentityUrls(html: string, pageUrl: string): Set<string> {
 }
 
 function eventDistinctKey(node: Json, pageUrl: string): string {
-  for (const [raw, isId] of [[node.url, false], [node["@id"], true]] as const) {
-    if (typeof raw === "string" && raw.trim()) {
+  for (const [raw, isId] of [[node.url, urlIsJsonLdId(node)], [node["@id"], true]] as const) {
+    if (typeof raw === "string" && (isId || raw.trim())) {
       try {
         const u = new URL(isId ? resolveJsonLdId(raw.trim(), node, pageUrl) ?? raw.trim() : new URL(raw.trim(), pageUrl).href);
         return `${u.origin.toLowerCase()}${u.pathname.replace(/\/+$/, "") || "/"}${u.hash}`;
@@ -158,8 +170,8 @@ function eventDistinctKey(node: Json, pageUrl: string): string {
 }
 
 function nodeMatchesTargets(node: Json, pageUrl: string, targets: Set<string>): boolean {
-  for (const [raw, isId] of [[node.url, false], [node["@id"], true]] as const) {
-    if (typeof raw !== "string" || !raw.trim()) continue;
+  for (const [raw, isId] of [[node.url, urlIsJsonLdId(node)], [node["@id"], true]] as const) {
+    if (typeof raw !== "string" || (!isId && !raw.trim())) continue;
     const resolved = isId ? resolveJsonLdId(raw.trim(), node, pageUrl) : raw.trim();
     const norm = resolved ? normalizePathUrl(resolved, pageUrl) : undefined;
     if (norm && targets.has(norm)) return true;
@@ -226,17 +238,18 @@ export function analyzeJsonLdEvents(html: string, pageUrl: string, requestedUrl 
   const blocks = parseJsonLdBlocks(html);
   for (const block of blocks) collectNodes(block, standalone, itemListEvents);
   // Index every declaration separately from selection, including nested entities.
-  const pending: { value: unknown; base: string | null }[] = blocks.map((value) => ({ value, base: pageUrl }));
+  const initial = { base: pageUrl, urlIsId: false };
+  const pending: { value: unknown; context: LocalContext }[] = blocks.map((value) => ({ value, context: initial }));
   while (pending.length) {
-    const { value, base } = pending.pop()!;
+    const { value, context } = pending.pop()!;
     if (!value || typeof value !== "object") continue;
     if (Array.isArray(value)) {
-      pending.push(...value.map((item) => ({ value: item, base })));
+      pending.push(...value.map((item) => ({ value: item, context })));
       continue;
     }
     const node = value as Json;
-    const effectiveBase = Object.hasOwn(node, "@context") ? localBase(node["@context"], base, pageUrl) : base;
-    nodeBases.set(node, effectiveBase);
+    const effective = localContext(node["@context"], context, pageUrl);
+    nodeContexts.set(node, effective);
     const id = resolvedId(node, pageUrl);
     if (id) {
       const entries = byResolvedId.get(id) ?? [];
@@ -244,7 +257,7 @@ export function analyzeJsonLdEvents(html: string, pageUrl: string, requestedUrl 
       byResolvedId.set(id, entries);
     }
     for (const [key, child] of Object.entries(node)) {
-      if (key !== "@context") pending.push({ value: child, base: effectiveBase });
+      if (key !== "@context") pending.push({ value: child, context: effective });
     }
   }
 
@@ -265,10 +278,12 @@ export function analyzeJsonLdEvents(html: string, pageUrl: string, requestedUrl 
   let selected = events[0];
   if (events.length > 1) {
     const requestedTarget = normalizePathUrl(requestedUrl, pageUrl);
-    const requestedTargets = new Set(requestedTarget ? [requestedTarget] : []);
-    // Only the representative we would map can select a group. Prefer the request,
-    // then consider the destination and page metadata if no requested event matches.
-    let matches = events.filter(([node]) => nodeMatchesTargets(node, pageUrl, requestedTargets));
+    // Only a redirect to a different page gives the original request priority.
+    let matches: Json[][] = [];
+    if (requestedTarget && requestedTarget !== normalizePathUrl(pageUrl, pageUrl)) {
+      const requestedTargets = new Set([requestedTarget]);
+      matches = events.filter(([node]) => nodeMatchesTargets(node, pageUrl, requestedTargets));
+    }
     if (matches.length === 0) {
       const targets = extractPageIdentityUrls(html, pageUrl);
       matches = events.filter(([node]) => nodeMatchesTargets(node, pageUrl, targets));
