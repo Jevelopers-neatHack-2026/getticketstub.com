@@ -1,0 +1,42 @@
+import { parseSummary } from "../studio/approval/printed";
+import type { ApprovalInfo } from "./api";
+
+const object = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+const string = (value: unknown): value is string => typeof value === "string" && value.length > 0;
+const statuses = ["active", "revoked", "expired", "stale"];
+const purposes = ["print.compose", "artifact.download"];
+const compositionFields = ["edition", "material", "finish", "size"];
+const driftFields = ["version", "art", "design", "facts", "composition"];
+
+/** Validate what review reads, and recover unreadable old summaries as the server does. */
+function readRow(value: unknown, stubId: string): ApprovalInfo | null {
+  if (!object(value) || !object(value.approval)) return null;
+  const a = value.approval;
+  const binding = a.binding;
+  if (!object(binding) || !object(binding.composition)) return null;
+  const composition = binding.composition;
+  if (!string(a.id) || !string(a.purpose) || !purposes.includes(a.purpose) ||
+      !string(a.issuedAt) || !string(a.expiresAt) || !object(a.project) ||
+      a.project.kind !== "stub" || a.project.id !== stubId ||
+      !string(binding.versionId) || !compositionFields.every((key) => typeof composition[key] === "string") ||
+      typeof value.status !== "string" || !statuses.includes(value.status) ||
+      !(value.revokedAt === null || typeof value.revokedAt === "string") ||
+      !(value.drift === null || (object(value.drift) && driftFields.every((key) => typeof (value.drift as Record<string, unknown>)[key] === "boolean"))) ||
+      !("summary" in value)) return null;
+  const summary = value.summary === null ? null : parseSummary(JSON.stringify(value.summary));
+  return { ...value, summary } as unknown as ApprovalInfo;
+}
+
+export function readApprovalHistory(value: unknown, stubId: string): ApprovalInfo[] | null {
+  if (!object(value) || !Array.isArray(value.approvals)) return null;
+  const rows = value.approvals.map((item) => readRow(item, stubId));
+  return rows.every((item) => item !== null) ? rows as ApprovalInfo[] : null;
+}
+
+export function readApprovalResult(value: unknown, stubId: string, versionId: string): (ApprovalInfo & { created: boolean }) | null {
+  if (!object(value) || typeof value.created !== "boolean") return null;
+  const row = readRow(value, stubId);
+  if (!row || row.status !== "active" || row.approval.purpose !== "print.compose" || row.approval.binding.versionId !== versionId) return null;
+  return { ...row, created: value.created };
+}

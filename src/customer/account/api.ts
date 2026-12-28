@@ -5,6 +5,7 @@ import type { Order } from "@/customer/pages/commerce";
 import type { Stub } from "@/customer/studio/types";
 import type { ApprovalDrift, ApprovalSummary, Composition } from "@/customer/studio/approval/printed";
 import { SAVING_OFF_CODE, markSavingOff } from "./saving";
+import { readApprovalHistory, readApprovalResult } from "./approval-reply";
 
 export interface Account {
   id: string;
@@ -22,7 +23,7 @@ export class ApiError extends Error {
   }
 }
 
-async function call<T>(method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", path: string, body?: unknown): Promise<T> {
+async function call<T>(method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", path: string, body?: unknown, safeApprovalErrors = false): Promise<T> {
   let res: Response;
   try {
     res = await fetch(path, {
@@ -43,6 +44,10 @@ async function call<T>(method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", path
   if (!res.ok) {
     const err = (data as { error?: { code?: string; message?: string } } | null)?.error;
     if (err?.code === SAVING_OFF_CODE) markSavingOff();
+    if (safeApprovalErrors) {
+      const allowed = [SAVING_OFF_CODE, "approval_conflict", "approval_unavailable", "signing_unavailable", "unauthorized", "forbidden", "not_found", "rate_limited", "bad_request"];
+      throw new ApiError(typeof err?.code === "string" && allowed.includes(err.code) ? err.code : "unavailable", "Something went wrong.", res.status);
+    }
     throw new ApiError(err?.code ?? "unavailable", err?.message ?? "Something went wrong.", res.status);
   }
   if (data === null || typeof data !== "object") throw new ApiError("unavailable", "The server sent something we didn't expect.", res.status);
@@ -251,9 +256,17 @@ export const api = {
   changeEmail: (email: string) => call<{ ok: true; sandbox?: true; devLink?: string }>("POST", "/api/account/email", { email }),
   deleteAccount: (confirm: string) => call<{ ok: true }>("DELETE", "/api/account", { confirm }),
   /** The owner's approvals for one stub, newest first. 404 when the stub isn't on their wall. */
-  approvals: async (stubId: string) => (await call<{ approvals: ApprovalInfo[] }>("GET", `/api/approvals?project=stub:${encodeURIComponent(stubId)}`)).approvals,
+  approvals: async (stubId: string) => {
+    const result = readApprovalHistory(await call<unknown>("GET", `/api/approvals?project=stub:${encodeURIComponent(stubId)}`, undefined, true), stubId);
+    if (!result) throw new ApiError("unavailable", "The server sent something we didn't expect.");
+    return result;
+  },
   /** Approves the selected version for printing. `expectedVersionId` is the one on screen; the server refuses (409) if it has moved on. */
-  approve: (stubId: string, expectedVersionId: string) => call<ApprovalInfo & { created: boolean }>("POST", "/api/approvals", { stubId, purpose: "print.compose", expectedVersionId }),
+  approve: async (stubId: string, expectedVersionId: string) => {
+    const result = readApprovalResult(await call<unknown>("POST", "/api/approvals", { stubId, purpose: "print.compose", expectedVersionId }, true), stubId, expectedVersionId);
+    if (!result) throw new ApiError("unavailable", "The server sent something we didn't expect.");
+    return result;
+  },
   revokeApproval: (stubId: string, approvalId: string) => call<{ ok: true; already: boolean }>("POST", "/api/approvals/revoke", { stubId, approvalId }),
   claim: (token: string) => call<{ stub: Stub }>("POST", `/api/claim/${encodeURIComponent(token)}`, {}),
   walletOverview: (stubId?: string) =>
