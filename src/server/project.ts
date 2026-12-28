@@ -14,6 +14,8 @@ const num = (v: unknown): number | undefined => (typeof v === "number" && Number
 const strs = (v: unknown, max = 100): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").slice(0, max).map((x) => x.slice(0, 200)) : []);
 
 function fact(f: Fact): Fact {
+  const confidence = num(f.confidence);
+  const provenance = (["live", "sandbox", "simulated", "estimated", "pending", "customer"] as const).find((p) => p === f.provenance) ?? "pending";
   return {
     id: String(f.id).slice(0, 128),
     // App-owned share DTO retains display identity, never a canonical fact ID.
@@ -22,9 +24,9 @@ function fact(f: Fact): Fact {
     value: String(f.value ?? "").slice(0, 500),
     source: String(f.source ?? "").slice(0, 200),
     ...(str(f.sourceUrl) ? { sourceUrl: str(f.sourceUrl) } : {}),
-    confidence: num(f.confidence) ?? 0,
+    confidence: confidence !== undefined && confidence >= 0 && confidence <= 1 ? confidence : 0,
     ...(Array.isArray(f.alternatives) ? { alternatives: strs(f.alternatives, 10) } : {}),
-    provenance: f.provenance,
+    provenance,
     ...(f.kept ? { kept: true } : {}),
   };
 }

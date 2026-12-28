@@ -42,6 +42,24 @@ const share = await import('../src/customer/pages/share.ts');
 const result = () => compile('../src/app/u/[token]/wall-result.ts', { '@/customer/studio/stub/sizes': sizes, '@/customer/studio/store': { readableWall }, '@/customer/studio/stub/fonts': { validateTypographySettings } });
 const stub = () => ({ id: 's', event: { title: 'Concert', facts: [], city: 'Paris' }, personal: { hiddenFields: [], friends: [] }, versions: [{ id: 'v', edition: 'classic', createdAt: '', art: { seed: 1, kind: 'procedural', provenance: 'simulated' } }], currentVersionId: 'v', finish: 'matte' });
 
+test('legacy facts cannot make a mixed public wall unreadable or print unsupported claims', async () => {
+  const { includedExtraFacts } = await import('../src/customer/studio/facts/inclusion.ts');
+  const row = { ...stub(), id: 'legacy', torn: true };
+  row.event.facts = [
+    { id: 'opener', label: 'Opening act', value: 'Band' },
+    { id: 'unknown', label: 'Unknown', value: 'Claim', provenance: 'unrecognized', confidence: 4, kept: true },
+    { id: 'known', label: 'Known', value: 'Supported', provenance: 'live', confidence: 0.8, kept: true },
+  ];
+  const projected = publicStub(row);
+  const wall = result().wallResult({ stubs: [projected, publicStub(stub())] });
+  assert.equal(wall.status, 'success');
+  assert.deepEqual(wall.stubs.map(s => s.id), ['legacy', 's']);
+  assert.deepEqual(projected.event.facts.map(f => f.provenance), ['pending', 'pending', 'live']);
+  assert.equal(projected.event.facts[1].confidence, 0);
+  assert.deepEqual(includedExtraFacts(projected).map(f => f.id), ['known']);
+  assert.equal(row.event.facts[0].provenance, undefined);
+});
+
 test('projected researched stubs keep wide title bounds without exposing extra size fields', () => {
   const row = stub();
   row.versions[0].edition = 'researched';
