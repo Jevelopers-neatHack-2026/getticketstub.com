@@ -83,6 +83,19 @@ test("malformed saved values are ineligible alongside valid pending answers", ()
   }
 });
 
+test("a malformed correction does not suppress a valid sibling answer when sharing", async () => {
+  const { publicStub } = await import("../src/server/project.ts");
+  const original = makeStub([pending(), pending()]);
+  const [a, b] = keys(original.event.facts);
+  const first = applyCorrection(original, { factId: a, value: "Balcony" });
+  const both = applyCorrection(first, { factId: b, value: "Front row" });
+  both.corrections[1].corrected.value = null;
+  expectSelected(publicStub(publicStub(both)), [a]);
+  delete both.corrections[1].corrected;
+  expectSelected(publicStub(publicStub(both)), [a]);
+  await expectPrintHashes(both);
+});
+
 test("correction belongs to one row even when source IDs match and rows reorder", () => {
   const original = makeStub([pending(), pending()]);
   const [a, b] = keys(original.event.facts);
@@ -202,6 +215,17 @@ async function expectPrintHashes(stub) {
   const bytes = Buffer.from("fixture art");
   const { designHash, factsHash, compositionHash, artHash } = bindStub(stub, "classic", { hash: sha256Hex(bytes), source: "bytes" });
   assert.deepEqual({ ...contentHashes(stub, "classic"), artHash: hashBytes(bytes) }, { designHash, factsHash, compositionHash, artHash });
+}
+
+for (const target of ["fact", "correction"]) {
+  test(`offline hashes match the issuer for malformed pending ${target} values`, async () => {
+    for (const value of [null, 42, {}, undefined]) {
+      const stub = applyCorrection(makeStub([pending()]), { factId: "note", value: "42" });
+      if (target === "fact") stub.event.facts[0].value = value;
+      else stub.corrections[0].corrected.value = value;
+      await expectPrintHashes(stub);
+    }
+  });
 }
 
 test("a peer correction changes the approval and review even when kept rows stay identical", async () => {

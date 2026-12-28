@@ -18,6 +18,7 @@ const { applyCorrection } = await import("../src/customer/studio/facts/correctio
 const { isFactIncluded } = await import("../src/customer/studio/facts/inclusion.ts");
 const { setHidden } = await import("../src/customer/studio/editor/ops.ts");
 const { AgentChat } = await import("../src/customer/studio/agent/AgentChat.tsx");
+const { AgentNotes } = await import("../src/customer/studio/agent/AgentNotes.tsx");
 const { applyToStub, eligibleWeather } = await import("../src/customer/studio/agent/apply.ts");
 const { summarize, parseRequest, AGENT_SCHEMA } = await import("../src/customer/studio/agent/protocol.ts");
 const { planDemo } = await import("../src/customer/studio/agent/planner.ts");
@@ -45,6 +46,35 @@ test("chat shows inclusion actions for answered pending facts and leaves placeho
   const removed = act(answered, "unkeep");
   assert.equal(removed.ok, true);
   assert.match(render(removed.stub), /Add to stub: Red vs Blue/);
+});
+
+const renderNotes = stub => renderToStaticMarkup(createElement(AgentNotes, {
+  stub, generation: { version: () => 0, get: () => null }, variant: "pin",
+}));
+
+for (const target of ["correction", "fact"]) {
+  test(`chat and notes leave a malformed pending ${target} value unattributed and ineligible`, () => {
+    for (const value of [null, 42, {}, undefined]) {
+      const stub = answer(makeStub());
+      stub.event.facts.pop(); // Only the malformed row can supply the pending source mark.
+      if (target === "correction") stub.corrections[0].corrected.value = value;
+      else stub.event.facts[0].value = value;
+      for (const html of [render(stub), renderNotes(stub)]) {
+        assert.match(html, />Not known yet</);
+        assert.doesNotMatch(html, /Entered by you|Your answer|(?:Add to|Remove from) stub: Red vs Blue/);
+      }
+      const [teams] = summarize(stub).facts;
+      assert.equal(teams.eligible, false);
+      assert.equal(teams.kept, false);
+      if (target === "fact") assert.equal(teams.value, "");
+    }
+  });
+}
+
+test("notes skip malformed non-pending facts when suggesting additions", () => {
+  const stub = makeStub();
+  Object.assign(stub.event.facts[0], { provenance: "live", value: 42, confidence: 1 });
+  assert.doesNotMatch(renderNotes(stub), /Teams/);
 });
 
 test("agent applies and plans inclusion using eligibility and visible selection", () => {
@@ -109,4 +139,24 @@ test("a redundant fact command clears the venue prompt without proposing a venue
   for (const message of ["remove weather", "please hide weather", "add teams"]) {
     assert.deepEqual(plan(hidden, message, pending).actions, []);
   }
+});
+
+test("a weather command after a venue question needs individual controls for duplicate rows", () => {
+  const stub = makeStub();
+  const weather = stub.event.facts[1];
+  stub.event.facts.push({ ...weather, clientEntityKey: "ce_second" });
+  const answered = applyCorrection(stub, { factId: factKey(weather), value: "Sunny" });
+  assert.equal(summarize(answered).facts.some(f => f.id === "weather"), false);
+  const [ask] = plan(answered, "change the venue").actions;
+  assert.equal(ask.field, "venue");
+  const pending = { field: ask.field, question: ask.question };
+  for (const message of ["remove weather", "please hide the weather", "drop weather", "unkeep weather", "remove rain", "hide temperature"]) {
+    const result = plan(answered, message, pending);
+    assert.deepEqual(result.actions, []);
+    assert.match(result.reply, /individual.*row/i);
+  }
+  // An unrelated answer with a matching label must not become the target.
+  const collision = applyCorrection(answered, { factId: "teams", value: "Weather" });
+  assert.deepEqual(plan(collision, "remove weather", pending).actions, []);
+  assert.deepEqual(plan(answered, "Weather Hall", pending).actions, [{ type: "set_fact", field: "venue", value: "Weather Hall" }]);
 });

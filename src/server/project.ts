@@ -34,7 +34,8 @@ function projectEvent(stub: Stub) {
   const hidden = new Set(Array.isArray(stub.personal?.hiddenFields) ? stub.personal.hiddenFields : []);
   const displayHidden = new Set(["title", "subtitle", "facts", "art", "date", "city", "venue", "seat"].filter(key => hidden.has(key)));
   const safeEvent = e && typeof e === "object" ? e : ({ type: "generic", title: "", facts: [] } as EventData);
-  const validCorrections = Array.isArray(stub.corrections) && stub.corrections.every(c => c && (c.kind === "undo" || typeof c.corrected?.value === "string"));
+  // Eligibility checks the active value per row. A malformed answer cannot invalidate its siblings.
+  const validCorrections = Array.isArray(stub.corrections) && stub.corrections.every(c => c && typeof c === "object");
   const originalFacts = Array.isArray(safeEvent.facts) ? safeEvent.facts.filter((x): x is Fact => !!x && typeof x === "object") : [];
   const originalStub = { ...stub, event: { ...safeEvent, facts: originalFacts } };
   const out: EventData = {

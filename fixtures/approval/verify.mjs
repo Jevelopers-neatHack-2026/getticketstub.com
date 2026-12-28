@@ -51,6 +51,7 @@ function printedAnswer(stub, fact) {
   const key = fact.clientEntityKey ?? fact.id;
   const hidden = stub.personal.hiddenFields;
   if (["facts", key, fact.id].some(ref => hidden.includes(ref))) return false;
+  if (typeof fact.value !== "string") return false;
   const value = fact.value.trim();
   if (["", "pending", "not known yet"].includes(value.toLowerCase())) return false;
   const facts = stub.event.facts;
@@ -66,7 +67,8 @@ function printedAnswer(stub, fact) {
       if (index >= 0) active.splice(index, 1);
     } else active.push(entry);
   }
-  return active.at(-1)?.corrected.value.trim() === value;
+  const answer = active.at(-1)?.corrected?.value;
+  return typeof answer === "string" && answer.trim() === value;
 }
 
 /** Recomputes designHash, factsHash and compositionHash from a stub shaped like content.json's, so a consumer holding the inputs can check them. */

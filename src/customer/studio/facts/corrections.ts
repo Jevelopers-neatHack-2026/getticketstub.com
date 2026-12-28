@@ -62,7 +62,7 @@ export function originalOf(stub: History, fact: Fact): Correction["original"] {
 }
 
 function isMissingValue(f: Fact): boolean {
-  return f.provenance === "pending" || EMPTY_VALUES.has(f.value.trim().toLowerCase());
+  return f.provenance === "pending" || typeof f.value !== "string" || EMPTY_VALUES.has(f.value.trim().toLowerCase());
 }
 
 /** More than one distinct known answer and no confident pick: the sources disagree, or the guess is a guess. */

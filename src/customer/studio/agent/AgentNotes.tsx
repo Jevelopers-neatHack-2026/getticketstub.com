@@ -19,7 +19,7 @@ import { haptic, play } from "@/customer/studio/feedback";
 import { MarkLegend, SourceMark, Tag, Tags } from "@/customer/desk/Desk";
 import { CloseIcon } from "@/customer/desk/icons";
 import { toggleKept } from "../editor/ops";
-import { includedExtraFacts, isCoreFact, isFactIncluded } from "../facts/inclusion";
+import { includedExtraFacts, isCoreFact, isFactEligible, isFactIncluded } from "../facts/inclusion";
 import { FactQuestion } from "../facts/FactsReview";
 import styles from "./AgentNotes.module.css";
 
@@ -188,7 +188,7 @@ export function AgentNotes({ stub, onChange, generation, onAsk, onShowBack, vari
 
   // 4. A couple of optional facts I found that are not currently on the stub.
   ev.facts
-    .filter((f) => !isCoreFact(f) && !isFactIncluded(stub, f) && f.provenance !== "pending" && !!f.value.trim() && f.confidence >= 0.8)
+    .filter((f) => !isCoreFact(f) && !isFactIncluded(stub, f) && f.provenance !== "pending" && isFactEligible(stub, f) && f.confidence >= 0.8)
     .slice(0, 2)
     .forEach((f) => {
       const id = `keep-${factKey(f)}`;

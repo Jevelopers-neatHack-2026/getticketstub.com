@@ -390,7 +390,7 @@ export function summarize(stub: Stub): StateSummary {
     facts: ev.facts.filter(f => sourceFactForAgent(ev.facts, f.id) === f).slice(0, LIMITS.facts).map((f) => ({
       id: f.id,
       label: clip(f.label || "fact", LIMITS.label),
-      value: clip(f.value ?? "", LIMITS.value),
+      value: typeof f.value === "string" ? clip(f.value, LIMITS.value) : "",
       kept: isFactIncluded(stub, f),
       eligible: !isCoreFact(f) && isFactEligible(stub, f),
       provenance: f.provenance,

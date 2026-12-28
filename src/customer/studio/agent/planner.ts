@@ -130,11 +130,17 @@ function factCommand(t: string, state: StateSummary) {
       return new RegExp(`(?:^|[^\\p{L}\\p{N}_-])${escaped}(?=$|[^\\p{L}\\p{N}_-])`, "u").test(t);
     };
     const ids = state.facts.filter(f => mentions(f.id.toLowerCase()));
+    // The summary omits duplicate sources. A weather request still changes the topic
+    // and must not fall through to a different row whose label happens to match.
+    const weather = mentions("weather") || (!ids.length && (mentions("rain") || mentions("temperature")));
+    if (weather && !state.facts.some(f => f.id.toLowerCase() === "weather")) {
+      return { field: keepWord, matches: [] } as const;
+    }
     const matches = ids.length ? ids : state.facts.filter(f => {
       const prefix = f.label.toLowerCase().split(/[:(]/)[0].trim();
       return prefix.length > 2 && /[\p{L}\p{N}]/u.test(prefix) && mentions(prefix);
     });
-    if (matches.length) return { field: keepWord, matches } as const;
+    if (matches.length || weather) return { field: keepWord, matches } as const;
   }
 }
 
@@ -212,6 +218,9 @@ function fromMessage(message: string, state: StateSummary): AgentPlan {
   }
   const picked = actions.slice(0, LIMITS.actions);
   if (!picked.length) {
+    if (command && command.matches.length !== 1) {
+      return { reply: "I can’t identify a single matching fact. Use the individual row controls to choose which one to change.", actions: [] };
+    }
     const question = raw.endsWith("?");
     return {
       reply: question

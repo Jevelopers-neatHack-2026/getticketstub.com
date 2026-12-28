@@ -15,8 +15,8 @@ export function isFactEligible(stub: Pick<Stub, "event" | "corrections">, f: Fac
   if (!value) return false;
   if (f.provenance !== "pending") return true;
   if (["pending", "not known yet"].includes(value.toLowerCase())) return false;
-  const correction = activeCorrection(stub, factKey(f));
-  return !!correction && typeof correction.corrected.value === "string" && correction.corrected.value.trim() === value;
+  const answer = activeCorrection(stub, factKey(f))?.corrected?.value;
+  return typeof answer === "string" && answer.trim() === value;
 }
 
 export type FactSelection = Pick<Stub, "event" | "corrections"> & { personal: Pick<Stub["personal"], "hiddenFields"> };
