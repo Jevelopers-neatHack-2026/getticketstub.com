@@ -12,7 +12,7 @@ const freePort = () => new Promise(resolve => {
   });
 });
 
-test("denied storage leaves landing navigation and notice operable", { timeout: 120000, skip: process.env.WALL_RECOVERY_BROWSER !== "1" && "set WALL_RECOVERY_BROWSER=1 and CHROME_PATH to run the browser test" }, async () => {
+test("wall recovery keeps mobile navigation and landing controls operable", { timeout: 120000, skip: process.env.WALL_RECOVERY_BROWSER !== "1" && "set WALL_RECOVERY_BROWSER=1 and CHROME_PATH to run the browser test" }, async () => {
   const port = await freePort();
   const server = spawn(process.execPath, ["node_modules/next/dist/bin/next", "dev", "--webpack", "-H", "127.0.0.1", "-p", String(port)], {
     env: { ...process.env, TICKETSTUB_RUNTIME_MODE: "demo", TICKETSTUB_ANALYTICS_DISABLED: "1", TICKETSTUB_OPS_TELEMETRY: "off" },
@@ -30,6 +30,7 @@ test("denied storage leaves landing navigation and notice operable", { timeout: 
     }
     assert.ok(ready, `local server started: ${log}`);
     browser = await launchBrowser();
+    await checkMobileDrawer(browser, `http://127.0.0.1:${port}`);
     for (const width of [375, 1280]) {
       const page = await browser.newPage({ width, height: 900 });
       await page.send("Page.addScriptToEvaluateOnNewDocument", { source: `Object.defineProperty(window, 'localStorage', { configurable: true, get() { throw new DOMException('denied', 'SecurityError'); } });` });
@@ -62,3 +63,43 @@ test("denied storage leaves landing navigation and notice operable", { timeout: 
     server.kill("SIGTERM");
   }
 });
+
+async function checkMobileDrawer(browser, origin) {
+  const writer = await browser.newPage();
+  await writer.goto(`${origin}/brand/favicon.svg`);
+  const page = await browser.newPage({ width: 375, height: 900, reducedMotion: true });
+  await page.goto(`${origin}/new`);
+  const panel = `document.querySelector('[aria-label="Recover interrupted wall save"]')`;
+  const menu = `document.querySelector('[aria-label="Open the menu"]')`;
+  const checkbox = `${panel}.querySelector('input[type=checkbox]')`;
+  const click = async element => {
+    const { x, y } = await page.eval(`(() => {
+      const r = ${element}.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    await page.click(x, y);
+  };
+  assert.ok(await page.waitFor(menu, 30000));
+  await click(menu);
+  assert.ok(await page.waitFor("document.querySelector('#content').inert"), "drawer opened");
+
+  const write = journal => writer.eval(`localStorage.setItem('ticketstub.wall.mutation.v1', ${JSON.stringify(journal)})`);
+  await write("{");
+  assert.ok(await page.waitFor(`${panel}?.querySelector('button')`));
+  assert.ok(await page.eval(`${panel}.getClientRects().length && getComputedStyle(${panel}).position === 'static'`), "unreadable notice stays in flow");
+  await write("{}");
+  assert.ok(await page.waitFor(`${panel}?.querySelector('[role=alert]')`));
+  assert.ok(await page.eval(`${panel}.getClientRects().length === 0`), "divergence warning hidden behind menu");
+  await write(JSON.stringify({ phase: "prepared", beforeWall: null, beforeDeleted: null, afterWall: "[]", afterDeleted: "[]" }));
+  assert.ok(await page.waitFor(checkbox));
+  assert.ok(await page.eval(`${panel}.getClientRects().length === 0`), "confirmation hidden behind menu");
+  await writer.close();
+  await page.key("Escape");
+  assert.ok(await page.waitFor(`!document.querySelector('#content').inert && ${checkbox}.getClientRects().length`));
+  await click(checkbox);
+  assert.ok(await page.waitFor(`${checkbox}.checked && document.activeElement === ${checkbox}`), "pointer checks confirmation");
+  await page.key(" ");
+  assert.ok(await page.waitFor(`!${checkbox}.checked`), "keyboard clears confirmation");
+  await page.eval("localStorage.removeItem('ticketstub.wall.mutation.v1')");
+  await page.close();
+}
