@@ -58,6 +58,21 @@ test("snapshots retain a single real project and selected version, and reject am
     assert.throws(() => new IntegrationEvidence().snapshot("invalid", bad), /invalid_project/);
   }
 });
+test("matching local and server snapshots cannot mask a reverted date at either boundary", () => {
+  const selected = stub();
+  selected.currentVersionId = "v1";
+  for (const [requiredDate, revertedDate] of [["2024-10-11", "2024-10-10"], ["2024-10-12", "2024-10-11"]]) {
+    selected.event.dateISO = revertedDate;
+    const expected = retentionSnapshot(selected);
+    const server = structuredClone(selected);
+    assert.equal(retentionComparison(expected, server, requiredDate).ok, false);
+    server.event.dateISO = requiredDate;
+    assert.equal(retentionComparison(expected, server, requiredDate).ok, false);
+    selected.event.dateISO = requiredDate;
+    assert.equal(retentionComparison(retentionSnapshot(selected), server, requiredDate).ok, true);
+  }
+});
+
 test("sync and recovery compare independent retained content, including normalized inline art", () => {
   const original = stub();
   const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1]);

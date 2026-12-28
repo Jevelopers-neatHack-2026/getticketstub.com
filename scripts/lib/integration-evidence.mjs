@@ -119,10 +119,12 @@ export function retentionSnapshot(stub) {
     eventSha256: objectHash(content.event) };
 }
 
-export function retentionComparison(expected, actual) {
+export function retentionComparison(expected, actual, requiredDateISO) {
   let observed;
   try { observed = retentionSnapshot(actual); } catch { return { ok: false, evidence: { code: "invalid_project_snapshot" } }; }
-  return { ok: canonical(expected) === canonical(observed), evidence: { expected, actual: observed } };
+  // Selection or another local action can undo an edit before the snapshot.
+  const dateMatches = requiredDateISO === undefined || actual.event.dateISO === requiredDateISO;
+  return { ok: dateMatches && canonical(expected) === canonical(observed), evidence: { expected, actual: observed, dateMatches } };
 }
 
 export function approvalBindsSnapshot(approval, snapshot, computedBinding) {

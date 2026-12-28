@@ -354,7 +354,7 @@ try {
   await runCase("account_sync", ["revision_compare_select"], async () => {
     const expected = retentionSnapshot(await localStub());
     await signIn(); const remote = await synced();
-    const retained = retentionComparison(expected, remote);
+    const retained = retentionComparison(expected, remote, "2024-10-11");
     requireCheck("server_sync_keeps_selected_history_corrections_and_event", retained.ok, retained.evidence);
     ledger.snapshot("server_synced", remote);
     await navigate(`/studio/${state.stubId}`); await wait('!!document.querySelector("figure[data-edition]")');
@@ -448,7 +448,7 @@ try {
     const owner = state.accountId;
     await signIn();
     const recovered = await synced();
-    const retained = retentionComparison(expected, recovered);
+    const retained = retentionComparison(expected, recovered, "2024-10-12");
     check("actual_signin_recovers_same_account_and_project", state.accountId === owner && retained.ok, retained.evidence);
     ledger.snapshot("recovered_after_expiry", recovered);
   });
