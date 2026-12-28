@@ -79,7 +79,8 @@ export interface GuessedDateRange {
 /**
  * Guess a start date (and optional end date) from visible title/description text.
  * Supports ISO ranges, English month ranges ("July 13–19, 2026", "13–19 Jul 2026",
- * "July 13 – August 2, 2026"), European dotted ranges ("15. - 18.10.2026"), and single dates.
+ * "July 13 – August 2, 2026", "December 31, 2026 – January 2, 2027"),
+ * European dotted ranges ("15. - 18.10.2026"), and single dates.
  */
 export function guessDateRangeFromText(text: string): GuessedDateRange | undefined {
   // 1. ISO date or ISO range ("2026-10-15 – 2026-10-18")
@@ -93,6 +94,20 @@ export function guessDateRangeFromText(text: string): GuessedDateRange | undefin
   if (iso) {
     const startISO = formatCalendarDate(Number(iso[1]), Number(iso[2]), Number(iso[3]));
     if (startISO) return { startISO };
+  }
+
+  // Both endpoints must be adjacent to the range separator, not merely dates in the same text.
+  const explicitMdy = text.match(/\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(20\d{2})\s*[–—-]\s*(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(20\d{2})\b/i);
+  if (explicitMdy) {
+    const startISO = formatCalendarDate(Number(explicitMdy[3]), monthIndex(explicitMdy[1]), Number(explicitMdy[2]));
+    const endISO = formatCalendarDate(Number(explicitMdy[6]), monthIndex(explicitMdy[4]), Number(explicitMdy[5]));
+    if (startISO) return { startISO, endISO: endISO && endISO > startISO ? endISO : undefined };
+  }
+  const explicitDmy = text.match(/\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?,?\s+(20\d{2})\s*[–—-]\s*(\d{1,2})(?:st|nd|rd|th)?\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?,?\s+(20\d{2})\b/i);
+  if (explicitDmy) {
+    const startISO = formatCalendarDate(Number(explicitDmy[3]), monthIndex(explicitDmy[2]), Number(explicitDmy[1]));
+    const endISO = formatCalendarDate(Number(explicitDmy[6]), monthIndex(explicitDmy[5]), Number(explicitDmy[4]));
+    if (startISO) return { startISO, endISO: endISO && endISO > startISO ? endISO : undefined };
   }
 
   // 2. Same-month English ranges: "July 13–19, 2026" or "13–19 July 2026"
