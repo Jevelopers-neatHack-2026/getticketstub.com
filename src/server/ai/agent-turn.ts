@@ -3,7 +3,7 @@ import { generateText } from "@/server/ai/providers";
 import type { ProviderMetadata, ProviderObserver } from "@/server/ai/providers";
 import { AGENT_SCHEMA, LIMITS, parsePlan } from "@/customer/studio/agent/protocol";
 import type { AgentPlan, AgentRequest } from "@/customer/studio/agent/protocol";
-import { ambiguousCoreField, needsRemixCheck, planDemo } from "@/customer/studio/agent/planner";
+import { ambiguousCoreField, ambiguousFactCommand, needsRemixCheck, planDemo } from "@/customer/studio/agent/planner";
 
 // One agent turn in live mode: the model returns strict JSON { reply, actions }, which is validated against the
 // closed action protocol. Invalid output gets one repair attempt; after that the turn is a safe plan with no actions
@@ -85,6 +85,7 @@ export interface TurnInput {
  */
 export async function liveTurn({ req, signal, observe }: TurnInput): Promise<Turn | undefined> {
   // Use deterministic guidance for ambiguous facts and remixes that are unsafe to retry.
+  if (ambiguousFactCommand(req)) return undefined;
   if (req.message === undefined && req.results?.some((r) => ambiguousCoreField(r) || needsRemixCheck(r))) return undefined;
   const first = await generateText({ capability: "agent", system: SYSTEM, prompt: userPrompt(req), maxTokens: 500, signal, observe });
   if (!first) return undefined;

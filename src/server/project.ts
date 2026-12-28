@@ -35,7 +35,6 @@ function projectEvent(stub: Stub) {
   const displayHidden = new Set(["title", "subtitle", "facts", "art", "date", "city", "venue", "seat"].filter(key => hidden.has(key)));
   const safeEvent = e && typeof e === "object" ? e : ({ type: "generic", title: "", facts: [] } as EventData);
   // Eligibility checks the active value per row. A malformed answer cannot invalidate its siblings.
-  const validCorrections = Array.isArray(stub.corrections) && stub.corrections.every(c => c && typeof c === "object");
   const originalFacts = Array.isArray(safeEvent.facts) ? safeEvent.facts.filter((x): x is Fact => !!x && typeof x === "object") : [];
   const originalStub = { ...stub, event: { ...safeEvent, facts: originalFacts } };
   const out: EventData = {
@@ -47,7 +46,7 @@ function projectEvent(stub: Stub) {
         displayHidden.add(projected.clientEntityKey ?? projected.id);
       }
       // Check the original value and identity before the public fields are truncated.
-      if (validCorrections && original.provenance === "pending" && typeof original.value === "string" && typeof (original.clientEntityKey ?? original.id) === "string" && isFactEligible(originalStub, original)) {
+      if (original.provenance === "pending" && typeof original.value === "string" && typeof (original.clientEntityKey ?? original.id) === "string" && isFactEligible(originalStub, original)) {
         projected.provenance = "customer";
         projected.source = "Customer";
         delete projected.sourceUrl;

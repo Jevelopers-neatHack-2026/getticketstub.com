@@ -1018,3 +1018,22 @@ test("an interrupted save shows an unknown outcome in chat", () => {
   assert.equal(resultAnnouncement([finish, { action: { type: "remix_art" }, ...result }]), "1 change confirmed. Art remix outcome unknown.");
   assert.equal(resultLabel({ status: "failed", code: "network" }), "Failed");
 });
+
+test("live requests for duplicate source IDs use row guidance before calling the provider", async () => {
+  live();
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls++;
+    return chat(JSON.stringify({ reply: "Change venue", actions: [{ type: "set_fact", field: "venue", value: "remove teams" }] }));
+  };
+  for (const [id, message] of [["teams", "remove teams"], ["weather", "remove rain"]]) {
+    const s = stub();
+    s.event.facts = [0, 1].map(() => ({ ...s.event.facts[0], id }));
+    const input = request({ state: P.summarize(s, message), message, pending: { field: "venue", question: "Where?" } });
+    const plan = await (await agent.POST(post(input))).json();
+    assert.equal(calls, 0);
+    assert.equal(plan.provenance, "rules");
+    assert.deepEqual(plan.actions, []);
+    assert.match(plan.reply, /individual row controls/i);
+  }
+});

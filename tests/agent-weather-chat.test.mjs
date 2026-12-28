@@ -115,3 +115,16 @@ test("chat and notes credit the active answer and restore lookup marks on undo",
     if (component === AgentChat) assert.match(undone, /Open-Meteo/);
   }
 });
+
+test("a duplicate rain source takes priority over the add-weather shortcut", async () => {
+  const { stub } = await chat("Add the weather", true);
+  const first = stub.event.facts[0];
+  const hidden = setHidden(stub, first.clientEntityKey, true);
+  const rain = ["ce_one", "ce_two"].map(clientEntityKey => ({ ...first, id: "rain", clientEntityKey }));
+  let changed = false;
+  AgentChat({ stub: { ...hidden, event: { ...hidden.event, facts: [first, ...rain] } }, initial: "Add rain",
+    generation: {}, onChange() { changed = true; } });
+  await Promise.resolve();
+  assert.equal(changed, false);
+  assert.match(messages.at(-1).text, /individual row controls/i);
+});

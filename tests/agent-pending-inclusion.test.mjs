@@ -193,3 +193,36 @@ test("from print is a destination and conflicting instructions cannot reveal wea
     assert.deepEqual(plan(hidden, message).actions, [{ type: "set_fact", field: "keep", value: "weather" }]);
   }
 });
+
+for (const value of ["Teams: Red", "Red"]) {
+  test(`duplicate teams cannot target the answer "${value}" or fill a pending question`, () => {
+    const stub = makeStub();
+    stub.event.facts[1].id = "winners";
+    stub.event.facts.push({ ...stub.event.facts[0], clientEntityKey: "ce_second" });
+    const answered = applyCorrection(stub, { factId: "winners", value });
+    const [ask] = plan(answered, "change the venue").actions;
+    const pending = { field: ask.field, question: ask.question };
+    for (const message of ["remove teams", "please hide the TEAMS from print", "add teams"]) {
+      for (const question of [pending, undefined]) {
+        const result = plan(answered, message, question);
+        assert.deepEqual(result.actions, []);
+        assert.match(result.reply, /individual row controls/i);
+      }
+    }
+    assert.deepEqual(plan(answered, "Teams Hall", pending).actions, [{ type: "set_fact", field: "venue", value: "Teams Hall" }]);
+    assert.deepEqual(plan(answered, "remove winners", pending).actions, [{ type: "set_fact", field: "unkeep", value: "winners" }]);
+  });
+}
+
+test("ambiguous source IDs are bounded and cannot carry local keys or malformed IDs", () => {
+  const stub = makeStub();
+  const ids = ["ce_local", "bad.id", ...Array.from({ length: 15 }, (_, i) => "team-" + i)];
+  stub.event.facts = ids.flatMap(id => [0, 1].map(() => ({ ...stub.event.facts[0], id })));
+  const state = summarize(stub);
+  assert.deepEqual(state.ambiguousFactIds, ids.slice(2, 14));
+  const message = "remove team-14";
+  assert.deepEqual(summarize(stub, message).ambiguousFactIds, ["team-14"]);
+  for (const ambiguousFactIds of ["teams", [null], ["ce_local"], ["bad.id"], ids.slice(2)]) {
+    assert.equal(parseRequest({ schema: AGENT_SCHEMA, state: { ...state, ambiguousFactIds }, message }).ok, false);
+  }
+});

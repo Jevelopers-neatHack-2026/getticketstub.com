@@ -76,6 +76,8 @@ export interface StateSummary {
   venue?: string;
   city?: string;
   facts: { id: string; label: string; value: string; kept: boolean; provenance: Provenance; eligible?: boolean }[];
+  /** Repeated source IDs are only for disambiguation, never action targets. */
+  ambiguousFactIds?: string[];
   edition: Edition;
   material: Material;
   finish: Finish;
@@ -119,6 +121,7 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 const CONTROL = /[\u0000-\u001f\u007f]/;
 const CODE = /^[a-z][a-z0-9_]{0,47}$/;
 const FACT_ID = /^[A-Za-z0-9_-]{1,40}$/;
+const isSourceId = (id: unknown): id is string => typeof id === "string" && FACT_ID.test(id) && !id.startsWith("ce_");
 const ISO = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 /** A real calendar date in 1900..2100 as yyyy-mm-dd. */
@@ -271,7 +274,7 @@ export function parsePlan(raw: unknown, opts: { allowSimulate?: boolean } = {}):
 
 function parseState(raw: unknown): Parsed<StateSummary> {
   if (!isObject(raw)) return bad("state must be an object");
-  const extra = onlyKeys(raw, ["title", "subtitle", "dateISO", "venue", "city", "facts", "edition", "material", "finish", "art", "versions"]);
+  const extra = onlyKeys(raw, ["title", "subtitle", "dateISO", "venue", "city", "facts", "ambiguousFactIds", "edition", "material", "finish", "art", "versions"]);
   if (extra) return bad(extra);
   const title = text(raw.title, LIMITS.title, "title");
   if (!title.ok) return title;
@@ -285,6 +288,11 @@ function parseState(raw: unknown): Parsed<StateSummary> {
   if (raw.dateISO !== undefined) {
     if (typeof raw.dateISO !== "string" || !isRealDate(raw.dateISO)) return bad("dateISO must be a real yyyy-mm-dd date");
     out.dateISO = raw.dateISO;
+  }
+  if (raw.ambiguousFactIds !== undefined) {
+    const ids = raw.ambiguousFactIds;
+    if (!Array.isArray(ids) || ids.length > LIMITS.facts || !ids.every(isSourceId)) return bad("invalid ambiguous fact IDs");
+    out.ambiguousFactIds = [...ids];
   }
   if (!Array.isArray(raw.facts) || raw.facts.length > LIMITS.facts) return bad(`facts must be a list of at most ${LIMITS.facts}`);
   for (const f of raw.facts) {
@@ -374,20 +382,35 @@ export function parseRequest(raw: unknown): Parsed<AgentRequest> {
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
-/** Source-only boundary shared by summary and apply: never manufacture an ID or accept a client targeting key. */
-export function sourceFactForAgent(facts: readonly Fact[], id: unknown): Fact | undefined {
-  if (typeof id !== "string" || !FACT_ID.test(id) || id.startsWith("ce_")) return undefined;
-  const matches = facts.filter(f => f.id === id);
-  return matches.length === 1 ? matches[0] : undefined;
+/** Keep repeated sources distinct from missing IDs without exposing any row data. */
+function agentSources(facts: readonly Fact[]) {
+  const sources = new Map<string, Fact | undefined>();
+  for (const f of facts) {
+    if (isSourceId(f.id)) sources.set(f.id, sources.has(f.id) ? undefined : f);
+  }
+  return sources;
 }
 
+export function sourceFactForAgent(facts: readonly Fact[], id: unknown): Fact | undefined {
+  return isSourceId(id) ? agentSources(facts).get(id) : undefined;
+}
+
+export const factIdTokens = (text: string) => new Set(text.toLowerCase().match(/[\p{L}\p{N}_-]+/gu));
+
 /** The stub as the agent may see it. Excludes guest name, friends, photos, seat, notes and links (the Apply chip reads the local note itself); strings are clipped to the limits. */
-export function summarize(stub: Stub): StateSummary {
+export function summarize(stub: Stub, message?: string): StateSummary {
   const ev = stub.event;
+  const sources = agentSources(ev.facts);
+  // Filter before the cap so a command can address a duplicate late in the list.
+  const tokens = message === undefined ? undefined : factIdTokens(message);
+  if (tokens?.has("rain") || tokens?.has("temperature")) tokens.add("weather");
+  const ambiguousFactIds = [...sources].filter(([id, row]) => !row && (!tokens || tokens.has(id.toLowerCase())))
+    .slice(0, LIMITS.facts).map(([id]) => id);
   const v = currentVersion(stub);
   const out: StateSummary = {
     title: clip(ev.title || "Untitled", LIMITS.title),
-    facts: ev.facts.filter(f => sourceFactForAgent(ev.facts, f.id) === f).slice(0, LIMITS.facts).map((f) => ({
+    ...(ambiguousFactIds.length ? { ambiguousFactIds } : {}),
+    facts: ev.facts.filter(f => sources.get(f.id) === f).slice(0, LIMITS.facts).map((f) => ({
       id: f.id,
       label: clip(f.label || "fact", LIMITS.label),
       value: typeof f.value === "string" ? clip(f.value, LIMITS.value) : "",

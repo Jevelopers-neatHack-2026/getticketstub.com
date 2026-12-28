@@ -33,9 +33,16 @@ export function isIsoDate(v: string): boolean {
   return d <= days[m - 1];
 }
 
+// Saved walls may contain malformed history. Preserve the array on append,
+// but only use records with a source and a usable optional row key for lookup.
+function savedCorrections(stub: History): Correction[] {
+  return Array.isArray(stub.corrections) ? stub.corrections : [];
+}
+
 export function entries(stub: History, factId?: string): Correction[] {
-  const all = stub.corrections ?? [];
-  if (!factId) return all;
+  const all = savedCorrections(stub).filter(c => typeof c?.factId === "string" &&
+    (c.clientEntityKey === undefined ? !!c.factId : typeof c.clientEntityKey === "string" && !!c.clientEntityKey));
+  if (factId === undefined) return all;
   const facts = stub.event?.facts;
   const target = facts ? resolveFact(facts, factId) : undefined;
   return all.filter(c => !c.unresolvedIdentity && (facts
@@ -160,7 +167,7 @@ export function openQuestions(stub: Stub): Question[] {
 export type CorrectionInput = { factId: string; value: string; reason?: string; now?: Date; id?: string };
 
 function entryId(stub: Stub, now: Date): string {
-  return `c${(stub.corrections?.length ?? 0) + 1}-${now.getTime().toString(36)}`;
+  return `c${savedCorrections(stub).length + 1}-${now.getTime().toString(36)}`;
 }
 
 /** Fold a value into the fields the stub prints from, so the stub shows what the person said. */
@@ -216,7 +223,7 @@ export function applyCorrection(stub: Stub, input: CorrectionInput): Stub {
     at: now.toISOString(),
     ...(input.reason?.trim() ? { reason: input.reason.trim() } : {}),
   };
-  return { ...withValue(stub, base, value, label, 1, true), corrections: [...(stub.corrections ?? []), entry] };
+  return { ...withValue(stub, base, value, label, 1, true), corrections: [...savedCorrections(stub), entry] };
 }
 
 /** Undo the entry currently deciding a fact by adding a new entry that restores the value before it. Nothing is rewritten. */
@@ -236,7 +243,7 @@ export function undoCorrection(stub: Stub, factId: string, now = new Date()): St
     at: now.toISOString(),
     undoes: active.id,
   };
-  const restored = { ...stub, corrections: [...(stub.corrections ?? []), entry] };
+  const restored = { ...stub, corrections: [...savedCorrections(stub), entry] };
   // Back to what the research said, unless an earlier correction of yours still stands.
   const still = activeCorrection(restored, factId);
   const first = entries(stub, factId)[0];
@@ -273,7 +280,7 @@ export function assetExplanation(a: ReviewAsset): string {
 
 /** Derived only: immutable legacy history is never rewritten to invent its target. */
 export function unresolvedHistory(stub: Stub): boolean {
-  return !!stub.corrections?.some(c => {
+  return entries(stub).some(c => {
     const target = resolveFact(stub.event.facts, c.clientEntityKey ?? c.factId);
     return c.unresolvedIdentity || !target || target.id !== c.factId;
   });

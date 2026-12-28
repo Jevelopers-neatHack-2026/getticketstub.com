@@ -30,10 +30,10 @@ export function isFactIncluded(stub: FactSelection, f: Fact): boolean {
 
 export const includedExtraFacts = (stub: Stub): Fact[] => stub.event.facts.filter((f) => !isCoreFact(f) && isFactIncluded(stub, f));
 
-// Retain the existing kept-row binding except for optional pending facts, whose
-// printed presence also depends on the active answer and visibility.
+// The approval sheet lists only included optional rows. The signed binding
+// separately retains all kept rows for compatibility with older approvals.
 export function approvalFacts(stub: FactSelection): Fact[] {
   return (stub.event.facts ?? [])
-    .filter(f => f.kept && (f.provenance !== "pending" || isCoreFact(f) || isFactIncluded(stub, f)))
+    .filter(f => isCoreFact(f) ? f.kept : isFactIncluded(stub, f))
     .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }

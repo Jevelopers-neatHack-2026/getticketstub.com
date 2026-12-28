@@ -265,10 +265,25 @@ test("shared facts credit the creator in the source mark and legend", async () =
   assert.doesNotMatch(html, /Entered by you/);
 });
 
-test("the approval sheet credits the customer for a printed weather answer", async () => {
+test("the approval sheet credits the customer for a printed weather answer and omits its hidden live sibling", async () => {
   const { renderToStaticMarkup } = await import("react-dom/server");
   const { ApproveSheet } = await import("../src/customer/studio/approval/ApproveSheet.tsx");
-  const stub = applyCorrection(makeStub([{ ...pending(), id: "weather", label: "Weather" }]), { factId: "weather", value: "Sunny" });
+  const { printedRowKeys, printedSummary, matchesPrintedSummary } = await import("../src/customer/studio/approval/printed.ts");
+  const original = makeStub([{ ...pending("Balcony"), provenance: "live" }, { ...pending(), id: "weather", label: "Weather" }]);
+  const [note, weather] = keys(original.event.facts);
+  const answered = applyCorrection(original, { factId: weather, value: "Sunny" });
+  const hidden = setHidden(answered, "facts", true);
+  const stub = toggleKept(hidden, weather);
+  expectSelected(stub, [weather]);
+  assert.equal(stub.event.facts[0].kept, true);
+  assert.deepEqual(stub.personal.hiddenFields, [note]);
+  const legacy = printedSummary(answered);
+  legacy.printed.at(-1).provenance = "pending";
+  assert.equal(matchesPrintedSummary(hidden, legacy), true);
+  assert.equal(matchesPrintedSummary(stub, legacy), false);
+  assert.equal(matchesPrintedSummary(stub, printedSummary(stub)), true);
+  assert.deepEqual(printedSummary(stub).printed.filter(l => l.key.startsWith("fact:")).map(l => l.value), ["Sunny"]);
+  assert.deepEqual(printedRowKeys(stub).filter(k => [note, weather].includes(k)), [weather]);
   globalThis.document = { body: { nodeType: 1 } };
   let portal;
   try {
@@ -277,9 +292,53 @@ test("the approval sheet credits the customer for a printed weather answer", asy
     delete globalThis.document;
   }
   const html = renderToStaticMarkup(portal.children.props.children);
+  assert.doesNotMatch(html.split("Printed facts").at(-1).split("</ul>")[0], /Balcony/);
   const row = html.split("Printed facts").at(-1).match(/Sunny[^]*?<\/li>/)?.[0] ?? "";
   assert.match(row, /aria-label="Entered by you"/);
   assert.match(row, /title="Entered by you"/);
-  assert.equal(stub.event.facts[0].provenance, "pending");
+  assert.equal(stub.event.facts[1].provenance, "pending");
   await expectPrintHashes(stub);
+});
+
+test("unusable history entries leave valid answers intact in selection, sharing and approval", async () => {
+  const { publicStub } = await import("../src/server/project.ts");
+  const { entries, unresolvedHistory } = await import("../src/customer/studio/facts/corrections.ts");
+  const stub = applyCorrection(makeStub([{ ...pending(), id: "weather" }]), { factId: "weather", value: "Clear skies" });
+  const key = factKey(stub.event.facts[0]);
+  const corrections = [...stub.corrections, null, false, {}, { factId: "weather", clientEntityKey: 0 }];
+  const saved = { ...stub, corrections };
+  expectSelected(saved, [key]);
+  expectSelected(publicStub(saved), [key]);
+  assert.deepEqual(entries(saved), stub.corrections);
+  assert.equal(unresolvedHistory(saved), false);
+  await expectPrintHashes(saved);
+  const undone = undoCorrection(saved, key);
+  assert.deepEqual(undone.corrections.slice(0, -1), corrections);
+  expectSelected(undone, []);
+  expectSelected(publicStub(undone), []);
+  await expectPrintHashes(undone);
+});
+
+test("non-array history cannot supply an answer or prevent a new one", async () => {
+  const { publicStub } = await import("../src/server/project.ts");
+  for (const corrections of [{}, "invalid", 42]) {
+    const stub = { ...makeStub([pending("Balcony")]), corrections };
+    expectSelected(stub, []);
+    expectSelected(publicStub(stub), []);
+    await expectPrintHashes(stub);
+    const answered = applyCorrection(stub, { factId: "note", value: "Front row" });
+    expectSelected(answered, keys(stub.event.facts));
+    assert.equal(answered.corrections.length, 1);
+  }
+});
+
+test("a valid local key still identifies an answer with an empty source ID", async () => {
+  const { publicStub } = await import("../src/server/project.ts");
+  const stub = makeStub([{ ...pending(), id: "" }]);
+  const key = factKey(stub.event.facts[0]);
+  const answered = applyCorrection(stub, { factId: key, value: "Front row" });
+  expectSelected(answered, [key]);
+  expectSelected(publicStub(answered), [key]);
+  await expectPrintHashes(answered);
+  expectSelected(undoCorrection(answered, key), []);
 });

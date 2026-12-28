@@ -59,9 +59,11 @@ function printedAnswer(stub, fact) {
   const local = facts.filter(row => row.clientEntityKey === key);
   if (local.length ? local.length !== 1 || local[0] !== fact : key.startsWith("ce_") || !uniqueSource) return false;
   const active = [];
-  for (const entry of stub.corrections ?? []) {
-    if (entry.unresolvedIdentity || entry.factId !== fact.id) continue;
-    if (entry.clientEntityKey ? entry.clientEntityKey !== fact.clientEntityKey : !uniqueSource) continue;
+  for (const entry of Array.isArray(stub.corrections) ? stub.corrections : []) {
+    if (typeof entry?.factId !== "string" || entry.factId !== fact.id || entry.unresolvedIdentity) continue;
+    if (entry.clientEntityKey === undefined) {
+      if (!entry.factId || !uniqueSource) continue;
+    } else if (typeof entry.clientEntityKey !== "string" || !entry.clientEntityKey || entry.clientEntityKey !== fact.clientEntityKey) continue;
     if (entry.kind === "undo") {
       const index = active.findIndex(answer => answer.id === entry.undoes);
       if (index >= 0) active.splice(index, 1);

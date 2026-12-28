@@ -3,7 +3,7 @@
 // It proposes; the owner applies. Every plan it returns passes parsePlan.
 import { EDITIONS } from "../types";
 import type { Edition, Material } from "../types";
-import { LIMITS, describeAction, describeDone, editionLabel, isRealDate, parsePlan } from "./protocol";
+import { LIMITS, describeAction, describeDone, editionLabel, factIdTokens, isRealDate, parsePlan } from "./protocol";
 import type { Action, ActionResult, AgentPlan, AgentRequest, AskField, PendingQuestion, StateSummary } from "./protocol";
 
 const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
@@ -120,15 +120,30 @@ function sentence(actions: Action[], state: StateSummary): string {
   return `Here is what I would change: ${joined}. Nothing changes until you apply it.`;
 }
 
+const ROW_GUIDANCE = "I can’t identify a single matching fact. Use the individual row controls to choose which one to change.";
+
+/** Guide both live and rules turns before a command can fill a pending field. */
+export function ambiguousFactCommand({ message, state }: AgentRequest): boolean {
+  return !!message && !!state.ambiguousFactIds?.length && !!factCommand(message.trim().toLowerCase(), state)?.ambiguous;
+}
+
 // Recognize the request even when no row needs changing or the choice is ambiguous.
 function factCommand(t: string, state: StateSummary) {
   // Only a verb opening an instruction can toggle a fact. In "from print"
   // print names the destination, and competing instructions need clarification.
   const instruction = FACT_INSTRUCTION.exec(t);
-  if (instruction && !/\b(date|venue|title|subtitle)\b/.test(t)) {
+  if (instruction) {
     const keepWord = /^(keep|include|add|print)$/.test(instruction[1]) ? "keep" : "unkeep";
     const target = t.slice(instruction.index + instruction[0].length)
       .replace(/\b(?:from|to|on|in|for)\s+(?:(?:the|my|a)\s+)?print\b/g, "");
+    const tokens = factIdTokens(target);
+    const ids = state.facts.filter(f => tokens.has(f.id.toLowerCase()));
+    const weather = tokens.has("weather") || (!ids.length && (tokens.has("rain") || tokens.has("temperature")));
+    // Repeated sources are absent from facts. Never match them to another row's label.
+    if (state.ambiguousFactIds?.some(id => tokens.has(id.toLowerCase()) || (weather && id.toLowerCase() === "weather"))) {
+      return { field: keepWord, matches: [], ambiguous: true } as const;
+    }
+    if (/\b(date|venue|title|subtitle)\b/.test(t)) return;
     if (FACT_VERB.test(t.slice(0, instruction.index)) || FACT_VERB.test(target)) {
       return { field: keepWord, matches: [] } as const;
     }
@@ -137,10 +152,6 @@ function factCommand(t: string, state: StateSummary) {
       const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       return new RegExp(`(?:^|[^\\p{L}\\p{N}_-])${escaped}(?=$|[^\\p{L}\\p{N}_-])`, "u").test(target);
     };
-    const ids = state.facts.filter(f => mentions(f.id.toLowerCase()));
-    // The summary omits duplicate sources. A weather request still changes the topic
-    // and must not fall through to a different row whose label happens to match.
-    const weather = mentions("weather") || (!ids.length && (mentions("rain") || mentions("temperature")));
     if (weather && !state.facts.some(f => f.id.toLowerCase() === "weather")) {
       return { field: keepWord, matches: [] } as const;
     }
@@ -227,7 +238,7 @@ function fromMessage(message: string, state: StateSummary): AgentPlan {
   const picked = actions.slice(0, LIMITS.actions);
   if (!picked.length) {
     if (command && command.matches.length !== 1) {
-      return { reply: "I can’t identify a single matching fact. Use the individual row controls to choose which one to change.", actions: [] };
+      return { reply: ROW_GUIDANCE, actions: [] };
     }
     const question = raw.endsWith("?");
     return {
@@ -398,6 +409,7 @@ export function resolvePending(message: string, pending: PendingQuestion, state:
 
 /** One turn: a plan for a new message, or the follow-up to results. Always valid. */
 export function planDemo(req: AgentRequest): AgentPlan {
+  if (ambiguousFactCommand(req)) return { reply: ROW_GUIDANCE, actions: [] };
   const answered = req.message !== undefined && req.pending ? resolvePending(req.message, req.pending, req.state) : undefined;
   const plan = answered ?? (req.message !== undefined ? fromMessage(req.message, req.state) : fromResults(req.results ?? [], req.state));
   const checked = parsePlan(plan, { allowSimulate: true });

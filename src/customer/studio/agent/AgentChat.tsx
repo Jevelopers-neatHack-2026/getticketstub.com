@@ -206,7 +206,7 @@ export function AgentChat(props: {
     try {
       const res = await planAgent({
         schema: AGENT_SCHEMA,
-        state: summarize(stubRef.current),
+        state: summarize(stubRef.current, message),
         ...(message !== undefined ? { message } : {}),
         ...(results?.length ? { results } : {}),
         ...(message !== undefined && pendingRef.current ? { pending: pendingRef.current } : {}),
@@ -289,7 +289,9 @@ export function AgentChat(props: {
     userSays(text);
     const t = text.toLowerCase();
     const answering = pendingRef.current?.options?.some((o) => o.toLowerCase() === t);
-    if (!answering && /^(?:please\s+)?add (?:the )?(?:weather|rain|temperature)(?: please)?[.!?]*$/.test(t)) {
+    const weather = /^(?:please\s+)?add (?:the )?(weather|rain|temperature)(?: please)?[.!?]*$/.exec(t);
+    // An explicit source takes precedence over a weather alias.
+    if (!answering && weather && (weather[1] === "weather" || !stubRef.current.event.facts.some(f => typeof f.id === "string" && f.id.toLowerCase() === weather[1]))) {
       pendingRef.current = undefined;
       return addWeather();
     }
