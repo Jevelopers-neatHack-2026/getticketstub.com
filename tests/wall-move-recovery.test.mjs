@@ -133,10 +133,11 @@ function canvasHarness(native, board) {
 }
 
 function shortWall(narrowHeight, stubY, toolbarBottom = 68, wall) {
-  let scroll = 0, cap = 340;
+  const headerHeight = 500;
+  let scroll = headerHeight, cap = 340;
   const header = {};
   const parent = { children: [header] };
-  const areaTop = () => (parseFloat(h.stage.style.marginTop) || 0) - scroll;
+  const areaTop = () => headerHeight + (parseFloat(h.stage.style.marginTop) || 0) - scroll;
   const stub = { getBoundingClientRect: () => ({ left: 140, right: 200, top: areaTop() + stubY, bottom: areaTop() + stubY + 20 }) };
   const area = Object.assign(new EventTarget(), {
     getBoundingClientRect: () => ({ left: 0, right: 340, top: areaTop(), bottom: areaTop() + 440 }),
@@ -194,6 +195,19 @@ for (const method of ['arrow', 'drag']) {
     const focus = stub.getBoundingClientRect();
     assert.ok(bounds().top >= 0 && bounds().bottom <= focus.top - 1.2, 'the refusal reveals the error above focus');
     assert.ok(focus.bottom <= 158.8);
+
+    for (const top of [-500, 600]) {
+      h.window.scrollBy({ top });
+      h.window.dispatchEvent(new Event('scroll'));
+      show();
+      const away = stub.getBoundingClientRect();
+      assert.ok(top < 0 ? away.top > 160 : away.bottom < 0);
+      move();
+      show();
+      const restored = stub.getBoundingClientRect();
+      assert.ok(bounds().top >= 0 && bounds().bottom <= restored.top - 1.2);
+      assert.ok(restored.bottom <= 158.8);
+    }
   });
 }
 
@@ -229,6 +243,36 @@ test('a header growing above the board repositions a visible error without scrol
 });
 
 for (const native of [true, false]) {
+  test(`short fullscreen ${native ? 'native' : 'fallback'} keeps the focus ring above a wrapped refusal`, async () => {
+    let top = 110.5, cap = 284;
+    const stub = { getBoundingClientRect: () => ({ left: 137, right: 183, top, bottom: top + 19 }) };
+    const area = Object.assign(new EventTarget(), {
+      getBoundingClientRect: () => ({ left: 0, right: 320, top: 0, bottom: 180 }),
+      querySelector: () => stub,
+    });
+    const message = {
+      style: { setProperty(_, value) { cap = parseFloat(value); } },
+      offsetLeft: 18,
+      get offsetWidth() { return Math.min(284, cap); },
+      get offsetHeight() { return cap < 200 ? 170 : 63; },
+      get offsetTop() { return 162 - this.offsetHeight; },
+    };
+    const h = canvasHarness(native, { area, message });
+    const toolbar = { left: 50, bottom: 72 };
+    h.stage.querySelector = () => ({ getBoundingClientRect: () => toolbar });
+    Object.assign(h.window, { innerWidth: 320, innerHeight: 180 });
+    h.cam.scale = () => 0.2;
+    h.cam.panBy = (_, dy) => { top += dy; };
+    await h.enter();
+    h.render('Couldn’t save that move. Check your browser storage and try again.');
+    area.changed();
+    const [dx, dy] = message.style.translate.split(' ').map(parseFloat);
+    const y = message.offsetTop + dy;
+    assert.ok(message.offsetLeft + dx >= 0 && message.offsetLeft + dx + message.offsetWidth <= 320);
+    assert.ok(y >= toolbar.bottom && y + message.offsetHeight <= 180);
+    assert.ok(top - 1.2 >= toolbar.bottom && top + 19 + 1.2 <= y);
+  });
+
   test(`fullscreen ${native ? 'native' : 'fallback'} keeps the notice and live region in the stage through retry`, async () => {
     const h = canvasHarness(native);
     await h.enter();

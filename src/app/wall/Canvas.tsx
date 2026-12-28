@@ -112,20 +112,32 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
 
     const positionNotice = (revealFocus: boolean, useViewport = false): void => {
       if (message.hidden) return;
-      const board = area.getBoundingClientRect();
-      const controls = toolbar.getBoundingClientRect();
-      const stub = area.querySelector<HTMLElement>("[data-stub-id]:focus")?.getBoundingClientRect();
+      let board = area.getBoundingClientRect();
+      const focused = area.querySelector<HTMLElement>("[data-stub-id]:focus");
       const ring = 6 * cam.scale(); // The 2px outline and 4px offset scale with the world.
       const vx = viewport?.offsetLeft ?? 0;
       const vy = viewport?.offsetTop ?? 0;
       const vw = viewport?.width ?? window.innerWidth;
       const vh = viewport?.height ?? window.innerHeight;
 
-      // Dropping the margin as the board leaves view would scroll it back in.
-      if (board.top >= vy + vh || board.bottom <= vy || board.left >= vx + vw || board.right <= vx) {
+      const offscreen = () =>
+        board.top >= vy + vh || board.bottom <= vy || board.left >= vx + vw || board.right <= vx;
+      if (offscreen()) {
         returnToStage();
-        return;
+        // Keep ordinary scrolling free. A refused arrow prevents the browser's
+        // default scroll, so reveal focus before measuring the layout again.
+        if (!revealFocus || !focused) return;
+        const rect = focused.getBoundingClientRect();
+        window.scrollBy({
+          top: (rect.top + rect.bottom - vh) / 2 - vy,
+          left: (rect.left + rect.right - vw) / 2 - vx,
+          behavior: "instant",
+        });
+        board = area.getBoundingClientRect();
+        if (offscreen()) return;
       }
+      const controls = toolbar.getBoundingClientRect();
+      const stub = focused?.getBoundingClientRect();
 
       // A thin strip cannot fit the padding and a line of text. Use the top
       // layer to escape the page clip and sidebar without moving focus.
@@ -259,6 +271,22 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
         }
         // Even without fixed controls, one extra line can put the pair over the height limit.
         if (canExpand) return positionNotice(revealFocus, true);
+      }
+      if (!outside && stub && fs !== "off") {
+        // Fullscreen has no page margin to borrow. Give the notice the bottom
+        // strip and move the camera only on refusal or focus, never during a pan.
+        const top = Math.max(vy, controls.bottom);
+        const needed = stub.bottom - stub.top + 2 * ring;
+        if (lastRow - top < needed && canExpand) return positionNotice(revealFocus, true);
+        const y = Math.max(vy, lastRow);
+        message.style.translate = `${left - baseX}px ${y - baseY}px`;
+        if (revealFocus) {
+          const beside = y - top < needed && controls.left - left >= stub.right - stub.left + 2 * ring;
+          const dx = beside ? (left + controls.left - stub.left - stub.right) / 2 : 0;
+          const dy = ((beside ? vy : top) + y - stub.top - stub.bottom) / 2;
+          cam.panBy(dx, dy);
+        }
+        return;
       }
       const { x, min, max, start, bottom } = outside ?? columns[0];
       const preferTop = stub && stub.top - start > bottom + height - stub.bottom;

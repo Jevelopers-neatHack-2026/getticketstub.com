@@ -56,6 +56,7 @@ export interface BoardCamera {
   fitNow: () => void;
   /** Re-read where the stubs are (after one moved, was added or filtered). */
   measure: () => void;
+  panBy: (dx: number, dy: number) => void;
   zoomBy: (factor: number) => void;
   scale: () => number;
   /** True while a drag-pan is running, so other pointer gestures on the board stand down. */
@@ -269,6 +270,14 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
       if (a) zoomAt(a.clientWidth / 2, a.clientHeight / 2, f);
     },
     [areaRef, zoomAt],
+  );
+  const panBy = useCallback(
+    (dx: number, dy: number) => {
+      const { x, y, s } = cam.current;
+      jump({ x: x + dx, y: y + dy, s });
+      paint();
+    },
+    [jump, paint],
   );
   const scale = useCallback(() => cam.current.s, []);
 
@@ -540,5 +549,5 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
     };
   }, [areaRef, zoomAt, jump, glide, zoomBy, fit]);
 
-  return useMemo(() => ({ fit, fitNow, measure, zoomBy, scale, panning, touched }), [fit, fitNow, measure, zoomBy, scale]);
+  return useMemo(() => ({ fit, fitNow, measure, panBy, zoomBy, scale, panning, touched }), [fit, fitNow, measure, panBy, zoomBy, scale]);
 }
