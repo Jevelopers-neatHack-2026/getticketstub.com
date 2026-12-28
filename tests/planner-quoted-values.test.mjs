@@ -665,3 +665,77 @@ test("a competing bare date needs no year from the stub", () => {
     assert.deepEqual(actions, [{ type: "ask_user", ...pendingDate }], date);
   }
 });
+
+test("complete quoted dates compete even when the stub has no date", () => {
+  const undated = { ...state, dateISO: undefined };
+  for (const date of ['"October 13"', '“13 Oct”', '"13 Oct."', "'the 13th'", '"13th"', '"next month the 13th"']) {
+    for (const message of [
+      "2024-10-12 and " + date,
+      date + " and 2024-10-12",
+      "2024-10-12 and set title to Encore and " + date,
+      "2024-10-12 and set title to Encore and date: " + date,
+    ]) {
+      assert.deepEqual(planDemo({ state: undated, pending: pendingDate, message }).actions,
+        [{ type: "ask_user", ...pendingDate }], message);
+    }
+  }
+  const message = '2024-10-12 and title: "October 13"';
+  assert.deepEqual(planDemo({ state: undated, pending: pendingDate, message }).actions,
+    [october12, { ...encore, value: "October 13" }]);
+});
+
+test("a question mark keeps competing date answers with the pending date", () => {
+  const message = '2024-10-12 and "October 13"?';
+  for (const dateISO of [state.dateISO, undefined]) {
+    assert.deepEqual(planDemo({ state: { ...state, dateISO }, pending: pendingDate, message }).actions,
+      [{ type: "ask_user", ...pendingDate }]);
+  }
+});
+
+test("an unresolved quoted date keeps separate edits without guessing a date", () => {
+  const undated = { ...state, dateISO: undefined };
+  for (const message of ['"October 13" and title: "Encore"', 'title: "Encore" and "the 13th"', 'title: "Encore" and October 13']) {
+    assert.deepEqual(planDemo({ state: undated, pending: pendingDate, message }).actions,
+      [encore, { type: "ask_user", ...pendingDate }], message);
+  }
+});
+
+test("but separates commands after a quoted value and flags an unquoted boundary", () => {
+  for (const field of ["title", "subtitle", "venue"]) {
+    const type = field === "venue" ? "set_fact" : "set_text";
+    const prefix = "set " + field + " to ";
+    assert.deepEqual(plan(prefix + "Encore but show the back").actions.map((a) => [a.type, a.field]), [["ask_user", field]]);
+    assert.deepEqual(plan(prefix + '"Encore" but show the back').actions, [{ type, field, value: "Encore" }, { type: "show_back" }]);
+    assert.deepEqual(plan(prefix + '"Encore but show the back"').actions, [{ type, field, value: "Encore but show the back" }]);
+  }
+  assert.deepEqual(plan("title: Last but Not Least").actions, [{ ...encore, value: "Last but Not Least" }]);
+});
+
+test("but also separates commands and answers in pending questions", () => {
+  const pending = { field: "title", question: "What title?" };
+  assert.deepEqual(planDemo({ state, pending, message: "Encore but show the back" }).actions, [{ type: "show_back" }]);
+  assert.deepEqual(dateReply('title: "Encore" but "October 12"?'), [october12, encore]);
+  assert.deepEqual(dateReply('2024-10-12 and title: Encore but "October 13"'), [{ type: "ask_user", ...pendingDate }]);
+});
+
+test("a wrong venue report asks for a name and accepts the next answer", () => {
+  for (const message of ["wrong venue", "Incorrect venue!", "the venue is wrong", "my venue was incorrect"]) {
+    const { actions } = plan(message);
+    assert.deepEqual(actions, [venueQuestion], message);
+    assert.deepEqual(planDemo({ state, pending: actions[0], message: "Hall" }).actions,
+      [{ type: "set_fact", field: "venue", value: "Hall" }]);
+    assert.deepEqual(planDemo({ state, pending: pendingDate, message }).actions, [venueQuestion], message);
+  }
+  assert.deepEqual(plan("keep the venue").actions, []);
+  assert.deepEqual(plan("keep the wrong venue").actions, []);
+  assert.deepEqual(plan('title: "wrong venue"').actions, [{ ...encore, value: "wrong venue" }]);
+  assert.deepEqual(plan('the venue is "Wrong"').actions, [{ type: "set_fact", field: "venue", value: "Wrong" }]);
+  assert.deepEqual(plan("the venue is Wrong Way").actions, [{ type: "set_fact", field: "venue", value: "Wrong Way" }]);
+});
+
+test("a separate wrong venue report stays outside the preceding field", () => {
+  for (const tail of ["but wrong venue", "and the venue is wrong"]) {
+    assert.deepEqual(plan('title: "Encore" ' + tail).actions, [encore, venueQuestion], tail);
+    assert.deepEqual(plan("title: Encore " + tail).actions.map((a) => [a.type, a.field]), [["ask_user", "title"]], tail);
+  }
+});

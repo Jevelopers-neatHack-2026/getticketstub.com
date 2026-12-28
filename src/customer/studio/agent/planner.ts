@@ -45,28 +45,27 @@ const yearQualifier = (after: string) => {
  */
 function locateDate(t: string, fallbackYear?: number, fallbackMonth?: number): Located | null {
   const r = locateFirst(t, fallbackYear, fallbackMonth);
-  if (!r) return null;
+  if (!r?.iso) return null;
   const rest = without(t, r.span);
-  return hasDateCandidate(rest) || /\b(or|month|week|weekend|year|tomorrow|yesterday)\b/i.test(rest) ? null : r;
+  if (hasDateCandidate(rest) || /\b(or|month|week|weekend|year|tomorrow|yesterday)\b/i.test(rest)) return null;
+  return { iso: r.iso, real: isRealDate(r.iso), span: r.span };
 }
 
-function locateFirst(t: string, fallbackYear?: number, fallbackMonth?: number): Located | null {
+// A complete candidate has a span even when the stub lacks the year or month
+// needed to resolve it. Only locateDate can turn it into a proposed date.
+function locateFirst(t: string, fallbackYear?: number, fallbackMonth?: number): { iso: string | null; span: Located["span"] } | null {
   const iso = /\b(\d{4})-(\d{2})-(\d{2})\b/.exec(t);
-  if (iso) return { iso: iso[0], real: isRealDate(iso[0]), span: dateSpan(iso) };
-  const dayFirst = /\b(\d{1,2})(?:st|nd|rd|th)?(?:\s+of)?\s+([a-z]{3,9})\.?(?:,?\s+(\d{4}))?\b/i.exec(t);
+  if (iso) return { iso: iso[0], span: dateSpan(iso) };
+  const dayFirst = /\b(\d{1,2})(?:st|nd|rd|th)?(?:\s+of)?\s+([a-z]{3,9})\b\.?(?:,?\s+(\d{4})\b)?/i.exec(t);
   const monthFirst = /\b([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?\b/i.exec(t);
-  const pick = (day: string, mon: string, year: string | undefined) => {
-    const mi = monthIndex(mon.toLowerCase());
-    const y = year ? Number(year) : fallbackYear;
-    if (mi < 0 || !y) return null;
-    const out = `${y}-${pad(mi + 1)}-${pad(Number(day))}`;
-    return { iso: out, real: isRealDate(out) };
-  };
   // a named month, with "next year" / "last year" honoured when it follows
-  const named = (m: RegExpExecArray, day: string, mon: string, year: string | undefined): Located | null => {
-    const yq = !year && fallbackYear ? yearQualifier(t.slice(m.index + m[0].length)) : null;
-    const r = pick(day, mon, yq ? String(fallbackYear! + yq.shift) : year);
-    return r && { ...r, span: dateSpan(m, yq?.text) };
+  const named = (m: RegExpExecArray, day: string, mon: string, year: string | undefined) => {
+    const mi = monthIndex(mon.toLowerCase());
+    if (mi < 0) return null;
+    const yq = year ? null : yearQualifier(t.slice(m.index + m[0].length));
+    const y = year ? Number(year) : fallbackYear && fallbackYear + (yq?.shift ?? 0);
+    const iso = y ? `${y}-${pad(mi + 1)}-${pad(Number(day))}` : null;
+    return { iso, span: dateSpan(m, yq?.text) };
   };
   if (dayFirst) {
     const r = named(dayFirst, dayFirst[1], dayFirst[2], dayFirst[3]);
@@ -81,16 +80,18 @@ function locateFirst(t: string, fallbackYear?: number, fallbackMonth?: number): 
   // "12th-ish", "next week", "of this year") is not guessed, so the caller asks.
   const ordinals = t.match(/\b\d{1,2}(?:st|nd|rd|th)\b/gi) ?? [];
   const ordinal = /\b(\d{1,2})(?:st|nd|rd|th)\b/i.exec(t);
-  if (!ordinal || ordinals.length !== 1 || !fallbackYear || !fallbackMonth) return null;
+  if (!ordinal || ordinals.length !== 1) return null;
   const before = t.slice(0, ordinal.index);
   const after = t.slice(ordinal.index + ordinal[0].length);
   // "the 12th in November [next year]" / "the 12th of November 2025": an explicit month
-  const month = /^\s+(?:in|of)\s+([a-z]{3,9})\.?(?:,?\s+(\d{4}))?\b/i.exec(after);
+  const month = /^\s+(?:in|of)\s+([a-z]{3,9})\b\.?(?:,?\s+(\d{4})\b)?/i.exec(after);
   const monthAt = month ? monthIndex(month[1].toLowerCase()) : -1;
   if (month && monthAt >= 0) {
     const yq = month[2] ? null : yearQualifier(after.slice(month[0].length));
+    const span = dateSpan(ordinal, month[0] + (yq?.text ?? ""));
+    if (!fallbackYear || !fallbackMonth) return { iso: null, span };
     const out = `${month[2] ?? fallbackYear + (yq ? yq.shift : 0)}-${pad(monthAt + 1)}-${pad(Number(ordinal[1]))}`;
-    return { iso: out, real: isRealDate(out), span: dateSpan(ordinal, month[0] + (yq?.text ?? "")) };
+    return { iso: out, span };
   }
   const relAfter = /^\s*,?\s*(?:(?:of|in|on)\s+)?(?:the\s+)?(next|following|last|previous|this)\s+month\b/i.exec(after);
   const relBefore = relativeMonthBefore.exec(before);
@@ -98,9 +99,11 @@ function locateFirst(t: string, fallbackYear?: number, fallbackMonth?: number): 
   const rel = relAfter ?? relBefore;
   const bare = /^\s*(?:$|[.,;!?]|(?:and|then|please|also|but|instead|make|remix|switch|show|use|change|keep)\b)/i.test(after);
   if (!rel && !bare) return null;
+  const span = { start: relBefore?.index ?? ordinal.index, end: ordinal.index + ordinal[0].length + (relAfter?.[0].length ?? 0) };
+  if (!fallbackYear || !fallbackMonth) return { iso: null, span };
   const zero = fallbackYear * 12 + (fallbackMonth - 1) + (rel ? REL_SHIFT[rel[1].toLowerCase()] : 0);
   const out = `${Math.floor(zero / 12)}-${pad((zero % 12) + 1)}-${pad(Number(ordinal[1]))}`;
-  return { iso: out, real: isRealDate(out), span: { start: relBefore?.index ?? ordinal.index, end: ordinal.index + ordinal[0].length + (relAfter?.[0].length ?? 0) } };
+  return { iso: out, span };
 }
 const stateYear = (state: StateSummary) => (state.dateISO ? Number(state.dateISO.slice(0, 4)) : undefined);
 const stubMonth = (state: StateSummary) => (state.dateISO ? Number(state.dateISO.slice(5, 7)) || undefined : undefined);
@@ -108,8 +111,9 @@ const stubMonth = (state: StateSummary) => (state.dateISO ? Number(state.dateISO
 const tidy = (s: string) => s.trim().replace(/^["'“”‘’]+|["'“”‘’.!?]+$/g, "").trim();
 
 const VERB = String.raw`(?:fix|set|change|correct|update|switch|make|remix|regenerate|redo|show|see|flip|view|turn|keep|include|add|print|unkeep|drop|remove|hide|use|try|go|frame\s+it|simulate|force)\b`;
-const LEAD = String.raw`(?:(?:hi|hey|hello|ok(?:ay)?|so|well|actually|oh|u+m+|uh+|sorry|also|and|then|but|please|pls|kindly|(?:can|could|would|will) you(?: please)?|i'd like you to|i want you to|i (?:want|need|would like) to|i'd like to|let's|lets)\b[\s,.:;!-]*)*`;
-const SEPARATOR = String.raw`(?:[,:;.!?]\s*|\s+(?:and|then|also)\s+)`;
+const CONJUNCTION = "(?:and|then|also|but)";
+const LEAD = String.raw`(?:(?:hi|hey|hello|ok(?:ay)?|so|well|actually|oh|u+m+|uh+|sorry|${CONJUNCTION}|please|pls|kindly|(?:can|could|would|will) you(?: please)?|i'd like you to|i want you to|i (?:want|need|would like) to|i'd like to|let's|lets)\b[\s,.:;!-]*)*`;
+const SEPARATOR = String.raw`(?:[,:;.!?]\s*|\s+${CONJUNCTION}\s+)`;
 const FIELD = String.raw`(?:title|subtitle|venue|date|note)`;
 // Words like "show" can be nouns inside a description. A new field or clause ends it.
 const description = String.raw`(?:(?!\b(?:${FIELD}|but)\b|${SEPARATOR})[^"])*?`;
@@ -119,15 +123,21 @@ const CHOICE = String.raw`(?:finish|style|edition|look|material)`;
 const assignment = fieldIntro(`(?:${FIELD}|${CHOICE})`);
 const assignedValue = new RegExp(String.raw`${assignment}(?:the\s+)?$`, "i");
 // Allow descriptive words such as "the show's" without crossing into another clause or field.
-const fieldModifier = String.raw`(?!(?:${FIELD}|${CHOICE}|and|then|also|but|keep|at|for)\s)[\p{L}\p{N}'’-]+\s+`;
+const fieldModifier = String.raw`(?!(?:${FIELD}|${CHOICE}|${CONJUNCTION}|keep|at|for)\s)[\p{L}\p{N}'’-]+\s+`;
 const possessiveModifier = new RegExp(String.raw`^\s+(?:${fieldModifier})*(?:${FIELD}|${CHOICE})\b`, "iu");
-const venueRequest = new RegExp(String.raw`\b(?:fix|change|correct|set|update|switch)\s+(?:${fieldModifier})*venue\b`, "iu");
-const COMMAND = String.raw`${LEAD}(?:${VERB}|(?:the\s+)?${assignment})`;
+const venueError = String.raw`(?:wrong|incorrect)\b`;
+const venueStatement = String.raw`venue\s+(?:is|was)\s+${venueError}(?=\s*(?:$|[,:;.!?]|\b${CONJUNCTION}\b))`;
+const venueDeterminer = String.raw`(?:(?:the|my|our)\s+)?`;
+const venueReport = String.raw`(?:${venueError}\s+venue\b|${venueStatement})`;
+const reportedVenue = new RegExp(`^${venueStatement}`, "i");
+const venueRequest = new RegExp(String.raw`\b(?:(?<!\bkeep\s+${venueDeterminer})${venueReport}|(?:fix|change|correct|set|update|switch)\s+(?:${fieldModifier})*venue\b)`, "iu");
+const requestStart = String.raw`(?:${VERB}|${venueDeterminer}${venueReport})`;
+const COMMAND = String.raw`${LEAD}(?:${requestStart}|(?:the\s+)?${assignment})`;
 const commandStart = new RegExp(String.raw`(?:^|${SEPARATOR})${COMMAND}`, "i");
 const nextCommand = new RegExp(String.raw`${SEPARATOR}(?=${COMMAND})`, "i");
 const quotedSuffix = new RegExp(String.raw`^\s*${nextCommand.source}`, "i");
 
-const answerSeparator = String.raw`(?:[,:;.!?]\s*(?:(?:and|then|also)\s+)?|\b(?:and|then|also)\s+)(?:the\s+)?`;
+const answerSeparator = String.raw`(?:[,:;.!?]\s*(?:${CONJUNCTION}\s+)?|\b${CONJUNCTION}\s+)(?:the\s+)?`;
 const beforeAnswer = new RegExp(`${answerSeparator}$`, "i");
 const afterValue = new RegExp(String.raw`^\s*${answerSeparator}`, "i");
 
@@ -206,7 +216,7 @@ function maskQuotes(raw: string) {
   return { masked: chars.join(""), spans };
 }
 
-function quotedValues(raw: string, state: StateSummary, pendingDate = false, includeNote = false) {
+function quotedValues(raw: string, pendingDate = false, includeNote = false) {
   const values: Partial<Record<QuotedField, string>> = {};
   const { masked, spans } = maskQuotes(raw);
   let hasQuotedAssignment = false;
@@ -222,7 +232,7 @@ function quotedValues(raw: string, state: StateSummary, pendingDate = false, inc
   const completeDate = (index: number) => {
     const span = spans.get(index);
     if (!span || span.end === raw.length) return;
-    const date = locateDate(span.value, stateYear(state), stubMonth(state));
+    const date = locateFirst(span.value);
     if (!date || span.value.slice(date.span.end).trim()) return;
     const before = span.value.slice(0, date.span.start).trim();
     if (!before || (/^the$/i.test(before) && /^\d{1,2}(?:st|nd|rd|th)\b/i.test(span.value.slice(date.span.start)))) return span.value;
@@ -233,7 +243,7 @@ function quotedValues(raw: string, state: StateSummary, pendingDate = false, inc
     const separator = pendingDate && afterValue.exec(suffix);
     if (!separator) return false;
     const rest = suffix.slice(separator[0].length);
-    return rest.startsWith('"') || locateFirst(rest, stateYear(state), stubMonth(state))?.span.start === 0;
+    return rest.startsWith('"') || locateFirst(rest)?.span.start === 0;
   };
   const unclear = (index: number, ambiguous: QuotedField | "unknown") => {
     const prefix = commands.slice(0, index);
@@ -295,7 +305,7 @@ function quotedValues(raw: string, state: StateSummary, pendingDate = false, inc
       if (pendingDate || explicitDate) {
         const value = completeDate(match.index);
         if (value) {
-          if (!prefix.trim() || (beforeAnswer.test(prefix) && (hasQuotedAssignment || commandStart.test(prefix)))) standaloneQuotedDate = true;
+          if (!prefix.trim() || (beforeAnswer.test(prefix) && (hasQuotedAssignment || commandStart.test(prefix) || hasDateCandidate(prefix)))) standaloneQuotedDate = true;
           commands = commands.slice(0, match.index + 1) + value + commands.slice(span.end);
           continue;
         }
@@ -311,6 +321,8 @@ function quotedValues(raw: string, state: StateSummary, pendingDate = false, inc
       return unclear(match.index, named ? named[1].toLowerCase() as QuotedField : "unknown");
     }
     const field = match[1].toLowerCase() as QuotedField;
+    // Leave "venue is wrong" for the correction prompt. A quoted name stays literal.
+    if (field === "venue" && reportedVenue.test(masked.slice(match.index))) continue;
     if (field === "note" && !includeNote) return unclear(match.index, "unknown");
     // Keep descriptive words ("of the remix") out of command matching without shifting offsets.
     const descriptionStart = match.index + field.length;
@@ -361,7 +373,7 @@ function proposal(actions: Action[], state: StateSummary, clarification = ""): A
 }
 
 function fromMessage(message: string, state: StateSummary): AgentPlan {
-  return planCommands(quotedValues(message.trim(), state), state);
+  return planCommands(quotedValues(message.trim()), state);
 }
 
 function planCommands(quoted: ReturnType<typeof quotedValues>, state: StateSummary, includeNote = false): AgentPlan {
@@ -497,11 +509,10 @@ const FIELD_LABEL: Record<AskField, string> = { date: "date", venue: "venue", ti
 const FIELD_MAX: Record<AskField, number> = { date: LIMITS.value, venue: LIMITS.value, title: LIMITS.title, subtitle: LIMITS.subtitle, note: LIMITS.note };
 
 /**
- * A message that is a clear instruction: it parses to an action AND is phrased as one (opens with an instruction verb,
- * or says "the <field> is/to ..."). A bare field word is not enough: "The Venue" or "Title Bar" is a literal answer.
+ * A verb or an explicit venue correction can open a new instruction.
+ * A bare field word is not enough. "The Venue" or "Title Bar" can be a literal answer.
  */
-// an instruction verb opens the message, or any clause after a comma, colon, semicolon, "and" or "then"
-export const INSTRUCTION = new RegExp(String.raw`(?:^|[,:;]|\b(?:and|then|also)\b)[\s,.:;!-]*${LEAD}${VERB}`, "i");
+export const INSTRUCTION = new RegExp(String.raw`(?:^|[,:;]|\b${CONJUNCTION}\b)[\s,.:;!-]*${LEAD}${requestStart}`, "i");
 const FIELD_STATEMENT = new RegExp(fieldIntro("(?:date|venue|title|subtitle)"), "i");
 const FIELDS = ["date", "venue", "title", "subtitle"];
 /** An explicit instruction naming a field other than the one being asked about, wherever it sits in the message. */
@@ -524,9 +535,9 @@ export function resolvePending(message: string, pending: PendingQuestion, state:
   const isOption = !!pending.options?.some((o) => o.toLowerCase() === raw.toLowerCase());
   const again = (why: string): AgentPlan => ({ reply: why, actions: [ask(pending.question, pending.options, pending.field)] });
   if (!isOption && (pending.field === "title" || pending.field === "subtitle" || pending.field === "venue" || pending.field === "note") && /^["'“‘]/.test(raw)) {
-    return planCommands(quotedValues(`set ${pending.field} to ${raw}`, state, false, pending.field === "note"), state, pending.field === "note");
+    return planCommands(quotedValues(`set ${pending.field} to ${raw}`, false, pending.field === "note"), state, pending.field === "note");
   }
-  const parsed = isOption ? undefined : quotedValues(raw, state, pending.field === "date");
+  const parsed = isOption ? undefined : quotedValues(raw, pending.field === "date");
   const dateInput = pending.field === "date" ? parsed : undefined;
   if (dateInput?.competingDates) return again("I found more than one possible date.");
   if (!isOption && raw.endsWith("?") && !dateInput?.standaloneQuotedDate) return undefined;
