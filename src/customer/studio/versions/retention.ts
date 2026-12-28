@@ -215,6 +215,8 @@ export type ArtifactRefStatus =
   | "invalid"
   | "error";
 
+export type ArtifactResolutions = Readonly<Record<string, ResolvedArtifactRef>>;
+
 export interface ResolvedArtifactRef {
   stubId: string;
   versionId: string;
@@ -516,7 +518,13 @@ export function applyResolvedArtifacts(stub: Stub, resolved: Readonly<Record<str
   let changed = false;
   const versions = stub.versions.map((v) => {
     const r = resolved[v.id];
-    if (!r || r.stubId !== stub.id) return v;
+    if (!r || r.stubId !== stub.id || r.versionId !== v.id) {
+      // Until verification finishes, matching server URLs are not evidence of matching pictures.
+      const src = v.art.src;
+      if (!src || isInline(src) || isStaticBrandAsset(src)) return v;
+      changed = true;
+      return releaseArt(v);
+    }
     if (r.status === "resolved" && r.src) {
       if (v.art.kind === "image" && v.art.src === r.src && !v.art.unavailable) return v;
       changed = true;

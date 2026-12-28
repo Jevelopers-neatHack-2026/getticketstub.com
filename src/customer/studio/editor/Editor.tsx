@@ -710,6 +710,7 @@ function EditorLoaded({ id }: { id: string }) {
       <PaperSheet title="Ask the agent" open={sheet === "agent"} onClose={() => setSheet(null)}>
         <div className={styles.agentSheet}>
           <AgentChat
+            resolutions={resolutions}
             key={agentSeed?.n ?? 0}
             stub={stub}
             onChange={update}
@@ -744,7 +745,7 @@ function EditorLoaded({ id }: { id: string }) {
       </PaperSheet>
       <PaperSheet title="Design controls" open={sheet === "controls"} onClose={() => setSheet(null)}>
         <div className={styles.reviewSheet}>
-          <DesignControlsPanel stub={stub} onChange={update} generation={generation} onDone={() => setSheet(null)} />
+          <DesignControlsPanel resolutions={resolutions} stub={stub} onChange={update} generation={generation} onDone={() => setSheet(null)} />
         </div>
       </PaperSheet>
       <FinishSheet stub={stub} open={sheet === "finish"} onClose={() => setSheet(null)} />

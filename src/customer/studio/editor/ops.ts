@@ -5,8 +5,8 @@ import type { ArtLayer, DesignVersion, Edition, Finish, Material, Stub, StubSize
 import { CURATED_FONT_CATALOG_VERSION, curatedFontById, isTypographyFieldLocked, typographyBoundsFor } from "../stub/fonts";
 import { applyCorrection } from "../facts/corrections";
 import { isCoreFact, isFactIncluded } from "../facts/inclusion";
-import { applyResolvedArtifacts, type ResolvedArtifactRef } from "../versions/retention";
-import { contextOf, sameArt } from "../versions/versions";
+import { applyResolvedArtifacts, type ArtifactResolutions } from "../versions/retention";
+import { artNotComparable, contextOf, sameArt } from "../versions/versions";
 
 export type Selectable = "title" | "subtitle" | "facts" | "art";
 
@@ -20,7 +20,7 @@ export function atVersion(stub: Stub, versionId: string): Stub {
 }
 
 /** The same stub, viewed in another edition with the current art (for the style grid). */
-export function previewEdition(stub: Stub, edition: Edition, resolutions: Readonly<Record<string, ResolvedArtifactRef>> = {}): Stub {
+export function previewEdition(stub: Stub, edition: Edition, resolutions: ArtifactResolutions = {}): Stub {
   const cur = currentVersion(stub);
   const existing = findVersion(stub, edition, resolutions);
   if (existing) return atVersion(stub, existing.id);
@@ -28,15 +28,17 @@ export function previewEdition(stub: Stub, edition: Edition, resolutions: Readon
   return { ...stub, versions: [...stub.versions, v], currentVersionId: v.id };
 }
 
-function findVersion(stub: Stub, edition: Edition, resolutions: Readonly<Record<string, ResolvedArtifactRef>>): DesignVersion | undefined {
+function findVersion(stub: Stub, edition: Edition, resolutions: ArtifactResolutions): DesignVersion | undefined {
   const view = applyResolvedArtifacts(stub, resolutions);
   const art = currentVersion(view).art;
-  const match = view.versions.find((v) => v.edition === edition && sameArt(v.art, art));
-  return match && stub.versions.find((v) => v.id === match.id);
+  // Selection only changes the ID. A recovered placeholder would still render as a sample.
+  return stub.versions.find((v, index) =>
+    v.edition === edition && !artNotComparable(v.art) && sameArt(view.versions[index].art, art),
+  );
 }
 
 /** Switch edition, keeping the data and the art. Reuses a matching version so history stays short. */
-export function setEdition(stub: Stub, edition: Edition, resolutions: Readonly<Record<string, ResolvedArtifactRef>> = {}): Stub {
+export function setEdition(stub: Stub, edition: Edition, resolutions: ArtifactResolutions = {}): Stub {
   const cur = currentVersion(stub);
   if (cur.edition === edition) return stub;
   const existing = findVersion(stub, edition, resolutions);
@@ -45,7 +47,7 @@ export function setEdition(stub: Stub, edition: Edition, resolutions: Readonly<R
   return { ...stub, versions: [...stub.versions, v], currentVersionId: v.id };
 }
 
-export function stepEdition(stub: Stub, dir: 1 | -1, resolutions: Readonly<Record<string, ResolvedArtifactRef>> = {}): Stub {
+export function stepEdition(stub: Stub, dir: 1 | -1, resolutions: ArtifactResolutions = {}): Stub {
   const i = EDITIONS.indexOf(currentVersion(stub).edition);
   const next = EDITIONS[(i + dir + EDITIONS.length) % EDITIONS.length];
   return setEdition(stub, next, resolutions);

@@ -1,3 +1,4 @@
+import type { ArtifactResolutions } from "../versions/retention";
 import { factKey } from "../facts/identity";
 // Applying one agent action to a stub. Pure: it returns the next stub, or a bounded reason it refused. It goes through
 // the same edit functions the editor's own controls use (corrections for facts and the title, setEdition,
@@ -14,7 +15,7 @@ export type Applied = { ok: true; stub: Stub } | { ok: false; code: "invalid_val
 const refuse = (code: "invalid_value" | "not_found" | "unchanged"): Applied => ({ ok: false, code });
 
 /** The synchronous actions. remix_art, show_back and ask_user are carried out by the chat (art route, editor view, a question). */
-export function applyToStub(stub: Stub, action: Action, opts: { allowSimulate?: boolean } = {}): Applied {
+export function applyToStub(stub: Stub, action: Action, opts: { allowSimulate?: boolean; resolutions?: ArtifactResolutions } = {}): Applied {
   const checked = parseAction(action, opts);
   if (!checked.ok) return refuse("invalid_value");
   const a = checked.value;
@@ -33,7 +34,7 @@ export function applyToStub(stub: Stub, action: Action, opts: { allowSimulate?: 
     }
     case "set_style":
       if (currentVersion(stub).edition === a.edition) return refuse("unchanged");
-      return { ok: true, stub: setEdition(stub, a.edition) };
+      return { ok: true, stub: setEdition(stub, a.edition, opts.resolutions) };
     case "set_material":
       if (stub.material === a.material) return refuse("unchanged");
       return { ok: true, stub: setMaterial(stub, a.material) };

@@ -1,3 +1,4 @@
+import type { ArtifactResolutions } from "../versions/retention";
 import { factKey, requireSourceIdentity, resolveFact, sourceHiddenFields } from "../facts/identity";
 // The studio's allowlisted controls, declared in creative-engine's creative-controls/1.1 shape.
 // Ids, ranges and enums mirror the real editor (ops.ts, editions.ts, RemixSheet.tsx, Memories.tsx).
@@ -1000,7 +1001,7 @@ export function applyControlDraftToStub(
   stub: Stub,
   schemaRaw: unknown,
   draftRaw: unknown,
-  opts: { allowArtworkUpdates?: boolean } = {},
+  opts: { allowArtworkUpdates?: boolean; resolutions?: ArtifactResolutions } = {},
 ): ApplyControlDraftResult {
   const schemaCheck = validateControlSchema(schemaRaw, { requireStudioAllowlist: true });
   if (!schemaCheck.ok) {
@@ -1023,7 +1024,7 @@ export function applyControlDraftToStub(
   for (const ch of draftCheck.compositionChanges) {
     switch (ch.controlId) {
       case "edition":
-        next = setEdition(next, ch.value as Edition);
+        next = setEdition(next, ch.value as Edition, opts.resolutions);
         break;
       case "title_font":
         if (isTypographyFieldLocked(next, "title")) {

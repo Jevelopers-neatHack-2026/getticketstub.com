@@ -255,6 +255,8 @@ test("VersionsPanel SSR renders unavailable art honestly and preserves version s
       stub: s,
       onChange: () => {},
       layout: "side",
+      resolutions: {},
+      retryArtifacts: () => {},
     }),
   );
   assert.match(html, /Selected for print/);
@@ -262,4 +264,26 @@ test("VersionsPanel SSR renders unavailable art honestly and preserves version s
   assert.match(html, /Design versions, newest first/);
   assert.match(html, /Generated art, image not kept on this device \(sample shown\)/);
   assert.match(html, /Art unavailable/);
+});
+
+test("a recovered candidate cannot replace the current inline image with a sample", async () => {
+  const { previewEdition, setEdition } = await import("../src/customer/studio/editor/ops.ts");
+  const src = dataUrlFor(PNG_1X1);
+  const full = makeStub("recovered", src, src);
+  full.versions[0].art.seed = full.versions[1].art.seed;
+  const input = retention.releaseOldest([full], 1)[0];
+  const snapshot = structuredClone(input);
+  const resolutions = await retention.resolveStubVersionArtifacts(input, {
+    fetchImpl: async () => new Response(PNG_1X1, { headers: { "content-type": "image/png" } }),
+  });
+  assert.equal(resolutions["recovered-v0"].src, src);
+  assert.equal(input.versions[0].art.unavailable, true);
+  for (const switchStyle of [previewEdition, setEdition]) {
+    const next = switchStyle(input, "researched", resolutions);
+    const selected = next.versions.find((v) => v.id === next.currentVersionId);
+    assert.equal(selected.edition, "researched");
+    assert.deepEqual(selected.art, full.versions[1].art);
+    assert.deepEqual(next.versions.slice(0, 2), snapshot.versions);
+  }
+  assert.deepEqual(input, snapshot);
 });

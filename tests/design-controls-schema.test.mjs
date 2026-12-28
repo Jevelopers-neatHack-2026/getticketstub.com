@@ -518,3 +518,34 @@ test("submitDesignControlsApply keeps error/ready outcomes open instead of repor
   assert.equal(appliedRes.kind, "applied");
   assert.match(appliedRes.summary, /Artwork updated as a new version/);
 });
+
+test("Ask and Design controls use the editor's failed and successful artwork lookups", async () => {
+  const { applyToStub } = await import("../src/customer/studio/agent/apply.ts");
+  const { resolveStubVersionArtifacts } = await import("../src/customer/studio/versions/retention.ts");
+  const stub = makeStub();
+  const cur = currentVersion(stub);
+  cur.edition = "classic";
+  cur.art = { kind: "image", seed: 7, src: `/api/files/${"c".repeat(64)}.png` };
+  stub.versions = [cur, { ...cur, id: "older", edition: "minimal" }];
+  const schema = localStudioControlSchema(scope, "brief-apply", { brief: "b1", design: cur.id, composition: "c1" }, stub);
+  const validSchema = validateControlSchema(schema, { requireStudioAllowlist: true }).schema;
+  const activeDraft = buildDefaultControlDraft(validSchema);
+  activeDraft.selections.edition = "minimal";
+  const missing = await resolveStubVersionArtifacts(stub, { fetchImpl: async () => new Response(null, { status: 404 }) });
+  assert.equal(missing.older.status, "missing");
+  const verified = Object.fromEntries(Object.entries(missing).map(([id, ref]) =>
+    [id, { ...ref, status: "resolved", src: "data:image/png;base64,AAAA" }]));
+  for (const resolutions of [missing, verified]) {
+    const ask = applyToStub(stub, { type: "set_style", edition: "minimal" }, { resolutions });
+    assert.equal(ask.ok, true);
+    let design;
+    const outcome = await submitDesignControlsApply({
+      stub, resolutions, validSchema, activeDraft, usingOverride: false, onChange(next) { design = next; },
+    });
+    assert.equal(outcome.kind, "applied");
+    for (const next of [ask.stub, design]) {
+      assert.equal(currentVersion(next).edition, "minimal");
+      assert.equal(next.currentVersionId === "older", resolutions === verified);
+    }
+  }
+});

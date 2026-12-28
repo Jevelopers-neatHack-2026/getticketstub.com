@@ -121,3 +121,22 @@ test("a missing server image prevents reuse in history, previews and selection w
     assert.equal(setEdition(input, "minimal", { [id]: resolutions[id] }).versions.length, 3);
   }
 });
+
+test("matching server URLs cannot establish identity while a delayed 404 is pending", async () => {
+  const { resolveStubVersionArtifacts, applyResolvedArtifacts } = await import("../src/customer/studio/versions/retention.ts");
+  const layer = { ...art, src: `/api/files/${"b".repeat(64)}.png` };
+  const input = { ...stub(layer, { ...layer }), id: "pending" };
+  const gate = Promise.withResolvers();
+  const lookup = resolveStubVersionArtifacts(input, { fetchImpl: async () => {
+    await gate.promise;
+    return new Response(null, { status: 404 });
+  } });
+  const selected = setEdition(input, "minimal", {});
+  const preview = previewEdition(input, "minimal", {});
+  const comparison = compareVersions(applyResolvedArtifacts(input, {}), "current", "candidate");
+  gate.resolve();
+  assert.equal((await lookup).candidate.status, "missing");
+  assert.equal(selected.versions.length, 3);
+  assert.equal(preview.currentVersionId, "preview-minimal");
+  assert.match(comparison[0].text, /cannot be compared/);
+});

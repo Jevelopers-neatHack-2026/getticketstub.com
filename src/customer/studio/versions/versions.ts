@@ -41,7 +41,7 @@ function isUpload(a: ArtLayer): boolean {
   return a.vibe === "own-asset" || a.provenance === "customer";
 }
 
-function artNotComparable(a: ArtLayer): boolean {
+export function artNotComparable(a: ArtLayer): boolean {
   // Share links replace inline uploads with procedural placeholders, retaining the upload metadata.
   return artUnavailable(a) || (!a.src && (a.kind === "image" || isUpload(a)));
 }
