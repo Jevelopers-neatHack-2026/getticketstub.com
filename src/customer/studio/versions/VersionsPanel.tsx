@@ -26,6 +26,7 @@ import {
   DEFAULT_VERSION_PAGE_SIZE,
   adoptCrossTabSelection,
   artLabel,
+  historyArt,
   compareFactRevisions,
   compareVersions,
   detectCrossTabSelectionConflict,
@@ -117,7 +118,7 @@ function Identity({
 }) {
   const displayed = displayedVersion(viewStub, v);
   const made = howMade(viewStub, displayed);
-  const art = artLabel(displayed.art, resolution);
+  const art = artLabel(historyArt(viewStub, displayed), resolution);
   const parent = v.parentId ? stub.versions.find((x) => x.id === v.parentId) : undefined;
   const artifactStatus = resolution?.status ?? (artUnavailable(displayed.art) ? "unavailable" : "inline");
   return (

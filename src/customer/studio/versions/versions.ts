@@ -41,6 +41,30 @@ function isUpload(a: ArtLayer): boolean {
   return a.vibe === "own-asset" || a.provenance === "customer";
 }
 
+/** Old demo remixes inherited the upload marker. Interpret it only for display and
+ * comparison, keeping saved versions and their hashes intact. Follow style copies
+ * back to the seed change, stopping on incomplete or cyclic history. */
+export function historyArt(stub: Stub, version: DesignVersion): ArtLayer {
+  let child = version;
+  const seen = new Set<string>();
+  while (child.parentId && !seen.has(child.id)) {
+    const a = child.art;
+    if (a.vibe !== "own-asset" || a.kind !== "procedural" || a.provenance !== "simulated" ||
+        a.src !== undefined || a.assetId !== undefined || a.assetVersion !== undefined ||
+        a.unavailable || !Number.isFinite(a.seed)) break;
+    seen.add(child.id);
+    const parent = stub.versions.find((v) => v.id === child.parentId);
+    if (!parent) break;
+    const prior = parent.art;
+    if (prior.provenance === "customer" || (prior.kind === "image" && isUpload(prior))) {
+      if (Number.isFinite(prior.seed) && prior.seed !== a.seed) return { ...version.art, vibe: undefined };
+      break;
+    }
+    child = parent;
+  }
+  return version.art;
+}
+
 export function artNotComparable(a: ArtLayer): boolean {
   // Share links replace inline uploads with procedural placeholders, retaining the upload metadata.
   return artUnavailable(a) || (!a.src && (a.kind === "image" || isUpload(a)));
@@ -104,15 +128,17 @@ export type MadeKind = "first" | "edition" | "photo" | "remix" | "procedural" | 
 export function howMade(stub: Stub, v: DesignVersion): { kind: MadeKind; text: string } {
   const parent = v.parentId ? stub.versions.find((x) => x.id === v.parentId) : undefined;
   if (!v.parentId || !parent) return { kind: "first", text: v.parentId ? "From an earlier version no longer kept" : "First version" };
-  if (artNotComparable(parent.art) || artNotComparable(v.art)) {
+  const before = historyArt(stub, parent);
+  const art = historyArt(stub, v);
+  if (artNotComparable(before) || artNotComparable(art)) {
     return { kind: "unknown", text: parent.edition !== v.edition
       ? `New style: ${v.edition}. Artwork cannot be compared.`
       : "Artwork cannot be compared with the earlier version." };
   }
-  if (sameArt(parent.art, v.art) && parent.edition !== v.edition) return { kind: "edition", text: `New style: ${v.edition}` };
-  if (v.art.vibe === "photo") return { kind: "photo", text: "Remix from your photo" };
-  if (v.art.vibe) return { kind: "remix", text: `Remix, ${v.art.vibe} vibe` };
-  if (v.art.kind === "procedural") return { kind: "procedural", text: "Procedural remix" };
+  if (sameArt(before, art) && parent.edition !== v.edition) return { kind: "edition", text: `New style: ${v.edition}` };
+  if (art.vibe === "photo") return { kind: "photo", text: "Remix from your photo" };
+  if (art.vibe) return { kind: "remix", text: `Remix, ${art.vibe} vibe` };
+  if (art.kind === "procedural") return { kind: "procedural", text: "Procedural remix" };
   return { kind: "remix", text: "Remix" };
 }
 
@@ -185,10 +211,12 @@ export function compareVersions(stub: Stub, aId: string, bId: string): VersionCh
   const b = stub.versions.find((v) => v.id === bId);
   if (!a || !b) return [];
   const out: VersionChange[] = [];
-  const la = artLabel(a.art);
-  const lb = artLabel(b.art);
-  if (artNotComparable(a.art) || artNotComparable(b.art)) out.push({ field: "art", text: "Art: cannot be compared because an image is unavailable." });
-  else if (!sameArt(a.art, b.art)) out.push({ field: "art", text: `Art: ${la.text}${a.art.vibe ? `, ${a.art.vibe}` : ""} became ${lb.text}${b.art.vibe ? `, ${b.art.vibe}` : ""}.` });
+  const before = historyArt(stub, a);
+  const after = historyArt(stub, b);
+  const la = artLabel(before);
+  const lb = artLabel(after);
+  if (artNotComparable(before) || artNotComparable(after)) out.push({ field: "art", text: "Art: cannot be compared because an image is unavailable." });
+  else if (!sameArt(before, after)) out.push({ field: "art", text: `Art: ${la.text}${before.vibe ? `, ${before.vibe}` : ""} became ${lb.text}${after.vibe ? `, ${after.vibe}` : ""}.` });
   else out.push({ field: "art", text: "Art: the same." });
   if (a.edition !== b.edition) out.push({ field: "edition", text: `Style: ${a.edition} became ${b.edition}.` });
   const ca = a.id === stub.currentVersionId ? contextOf(stub) : a.context;
@@ -216,7 +244,7 @@ export function selectedSummary(
   viewStub: Stub = stub,
 ): { hash: string; text: string } {
   const v = stub.versions.find((x) => x.id === stub.currentVersionId) ?? stub.versions[0];
-  const art = viewStub.versions.find((x) => x.id === v.id)?.art ?? v.art;
+  const art = historyArt(viewStub, viewStub.versions.find((x) => x.id === v.id) ?? v);
   return { hash: versionHash(v), text: `${v.edition} style, ${artLabel(art, resolutions?.[v.id]).text.toLowerCase()}, ${stub.material}, ${stub.finish}` };
 }
 

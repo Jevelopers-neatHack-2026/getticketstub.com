@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { DesignVersion, Stub } from "../types";
+import type { ArtLayer, DesignVersion, Stub } from "../types";
 import { currentVersion } from "../types";
 import { PaperButton, PaperSheet, Tag, Tags, TearLink } from "@/customer/desk/Desk";
 import type { GenerationController } from "../generation/operations";
@@ -9,7 +9,7 @@ import { captureFocusHandoff, type FocusHandoff } from "../generation/focus-hand
 import { photoProducer, remixProducer } from "../generation/producers";
 import { play } from "@/customer/studio/feedback";
 import { blockerMessage, requiredBlockers } from "../facts/corrections";
-import { listVersions, restoreVersion, sameArt, versionHash } from "../versions/versions";
+import { historyArt, listVersions, restoreVersion, sameArt, versionHash } from "../versions/versions";
 import { vibeOf } from "@/customer/flows/events";
 import styles from "./overlays.module.css";
 
@@ -26,24 +26,28 @@ interface PanelProps {
   onDone?: () => void;
 }
 
+type EarlierLook = { version: DesignVersion; art: ArtLayer };
+
 /** Earlier looks to go back to: one version per distinct art, the current look left out, the same style preferred. Going back selects that version. */
-function earlierVersions(stub: Stub): DesignVersion[] {
+function earlierVersions(stub: Stub): EarlierLook[] {
   const cur = currentVersion(stub);
-  const byArt: DesignVersion[] = [];
+  const currentArt = historyArt(stub, cur);
+  const byArt: EarlierLook[] = [];
   for (const v of listVersions(stub)) {
-    if (v.id === cur.id || sameArt(v.art, cur.art)) continue;
-    const i = byArt.findIndex((x) => sameArt(x.art, v.art));
-    if (i < 0) byArt.push(v);
-    else if (v.edition === cur.edition && byArt[i].edition !== cur.edition) byArt[i] = v;
+    const art = historyArt(stub, v);
+    if (v.id === cur.id || sameArt(art, currentArt)) continue;
+    const match = byArt.find((x) => sameArt(x.art, art));
+    if (!match) byArt.push({ version: v, art });
+    else if (v.edition === cur.edition && match.version.edition !== cur.edition) match.version = v;
   }
   return byArt;
 }
 
 /** One name per chip, told apart when two remixes used the same vibe ("Neon", "Neon 2"). */
-function chipNames(versions: DesignVersion[]): string[] {
+function chipNames(versions: EarlierLook[]): string[] {
   const seen: Record<string, number> = {};
-  return versions.map((v) => {
-    const base = v.art.vibe === "photo" ? "Your photo" : v.art.vibe ? v.art.vibe : v.parentId ? "Remix" : "First art";
+  return versions.map(({ version: v, art: { vibe } }) => {
+    const base = vibe === "photo" ? "Your photo" : vibe || (v.parentId ? "Remix" : "First art");
     seen[base] = (seen[base] ?? 0) + 1;
     return seen[base] > 1 ? `${base} ${seen[base]}` : base;
   });
@@ -148,7 +152,7 @@ export function RemixPanel({ stub, onChange, generation, onDescribe, onReviewFac
         <>
           <span className="desk-label">Go back to</span>
           <Tags label="Earlier art">
-            {earlier.map((v, i) => (
+            {earlier.map(({ version: v }, i) => (
               <Tag
                 key={v.id}
                 disabled={busy}

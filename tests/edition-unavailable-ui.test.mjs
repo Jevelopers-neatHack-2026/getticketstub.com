@@ -80,3 +80,15 @@ test("editor shares artwork resolution with style controls and both history layo
   assert.match(editor, /<Inspector stub=\{stub\} selected=\{selected\} onChange=\{update\} resolutions=\{resolutions\}/);
   assert.match(inspector, /<VersionsPanel stub=\{stub\} onChange=\{onChange\} resolutions=\{resolutions\}/);
 });
+
+test("the remix panel groups legacy procedural styles as a single look", () => {
+  const generation = { get: () => null, version: () => 0, subscribe: () => () => {} };
+  const upload = { ...current, art: { kind: "image", src: "data:image/png;base64,AAAA", seed: 1, vibe: "own-asset", provenance: "customer" } };
+  const remix = addArtVersion({ ...stub, versions: [upload] }, { kind: "procedural", seed: 2, vibe: "own-asset", provenance: "simulated" });
+  const changed = structuredClone(setEdition(remix, "minimal"));
+  const events = [];
+  reportVersionChange(remix, changed, "visit", 1, (name) => events.push(name));
+  assert.deepEqual(events, ["version_selected"]);
+  const html = renderToStaticMarkup(React.createElement(RemixPanel, { stub: changed, generation, onChange() {}, onDescribe() {} }));
+  assert.equal((html.match(/aria-label="Go back to /g) ?? []).length, 1);
+});

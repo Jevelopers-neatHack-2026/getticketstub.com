@@ -4,7 +4,7 @@ import "./analytics-hooks.mjs";
 
 const { setEdition, previewEdition } = await import("../src/customer/studio/editor/ops.ts");
 const { encodeStub, decodeStub } = await import("../src/customer/studio/store.ts");
-const { artLabel, sameArt, howMade, compareVersions } = await import("../src/customer/studio/versions/versions.ts");
+const { artLabel, selectedSummary, sameArt, howMade, compareVersions } = await import("../src/customer/studio/versions/versions.ts");
 
 const art = { kind: "image", src: "data:image/png;base64,AAAA", seed: 7, vibe: "own-asset", provenance: "customer", assetId: "asset-a", assetVersion: 1 };
 const version = (id, edition, layer, parentId) => ({ id, edition, art: layer, createdAt: "2026-01-01T00:00:00.000Z", ...(parentId ? { parentId } : {}) });
@@ -139,4 +139,33 @@ test("matching server URLs cannot establish identity while a delayed 404 is pend
   assert.equal(selected.versions.length, 3);
   assert.equal(preview.currentVersionId, "preview-minimal");
   assert.match(comparison[0].text, /cannot be compared/);
+});
+
+test("reopening a legacy demo remix of an upload preserves its identity across styles", () => {
+  const remix = { kind: "procedural", seed: 8, vibe: "own-asset", provenance: "simulated" };
+  const saved = JSON.stringify({
+    ...stub(art, art),
+    versions: [version("upload", "classic", art), version("current", "classic", remix, "upload")],
+  });
+  const draft = JSON.parse(saved);
+  const changed = JSON.parse(JSON.stringify(setEdition(draft, "minimal")));
+  assert.equal(previewEdition(changed, "classic").currentVersionId, "current");
+  const restored = setEdition(changed, "classic");
+  assert.equal(restored.currentVersionId, "current");
+  assert.deepEqual(restored.versions, changed.versions);
+  assert.equal(JSON.stringify(draft), saved);
+  assert.equal(howMade(draft, draft.versions[1]).kind, "procedural");
+  assert.equal(howMade(changed, changed.versions[2]).kind, "edition");
+  assert.equal(compareVersions(changed, "current", changed.currentVersionId)[0].text, "Art: the same.");
+  assert.match(selectedSummary(changed).text, /procedural art/);
+  assert.match(selectedSummary(restored).text, /procedural art/);
+});
+
+test("an uploaded parent alone cannot establish a procedural remix", () => {
+  for (const fields of [{ seed: 7 }, { assetId: "asset-a" }, { assetVersion: 1 }, { unavailable: true }]) {
+    const child = { kind: "procedural", seed: 8, vibe: "own-asset", provenance: "simulated", ...fields };
+    const input = { ...stub(art, art), versions: [version("upload", "classic", art), version("current", "classic", child, "upload")] };
+    assert.match(selectedSummary(input).text, /image not kept/);
+    assert.equal(setEdition(setEdition(input, "minimal"), "classic").versions.length, 4);
+  }
 });

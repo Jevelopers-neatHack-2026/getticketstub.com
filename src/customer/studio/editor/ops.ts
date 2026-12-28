@@ -6,7 +6,7 @@ import { CURATED_FONT_CATALOG_VERSION, curatedFontById, isTypographyFieldLocked,
 import { applyCorrection } from "../facts/corrections";
 import { isCoreFact, isFactIncluded } from "../facts/inclusion";
 import { applyResolvedArtifacts, type ArtifactResolutions } from "../versions/retention";
-import { artNotComparable, contextOf, sameArt } from "../versions/versions";
+import { artNotComparable, contextOf, historyArt, sameArt } from "../versions/versions";
 
 export type Selectable = "title" | "subtitle" | "facts" | "art";
 
@@ -30,10 +30,10 @@ export function previewEdition(stub: Stub, edition: Edition, resolutions: Artifa
 
 function findVersion(stub: Stub, edition: Edition, resolutions: ArtifactResolutions): DesignVersion | undefined {
   const view = applyResolvedArtifacts(stub, resolutions);
-  const art = currentVersion(view).art;
+  const art = historyArt(view, currentVersion(view));
   // Selection only changes the ID. A recovered placeholder would still render as a sample.
   return stub.versions.find((v, index) =>
-    v.edition === edition && !artNotComparable(v.art) && sameArt(view.versions[index].art, art),
+    v.edition === edition && !artNotComparable(historyArt(stub, v)) && sameArt(historyArt(view, view.versions[index]), art),
   );
 }
 
