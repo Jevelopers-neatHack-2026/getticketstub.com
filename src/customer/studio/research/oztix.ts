@@ -118,7 +118,9 @@ function inferType(types: string[], text: string): EventType {
 function hasConflictingIdentity(node: Json, link: OztixEventLink): boolean {
   const isOutlet = (url: string) => /^\/outlet\/event\//i.test(new URL(url).pathname);
   const requestedOutlet = isOutlet(link.url);
-  return [node.url, node["@id"]].some((raw) => {
+  const conflicts = (raw: unknown): boolean => {
+    if (Array.isArray(raw)) return raw.some(conflicts);
+    if (raw && typeof raw === "object") return conflicts((raw as Json)["@id"]);
     if (typeof raw !== "string" || !raw.trim()) return false;
     try {
       const identity = parseOztixUrl(new URL(raw.trim(), link.url));
@@ -127,7 +129,8 @@ function hasConflictingIdentity(node: Json, link: OztixEventLink): boolean {
     } catch {
       return false;
     }
-  });
+  };
+  return [node.url, node["@id"]].some(conflicts);
 }
 
 export type OztixExtractResult =
