@@ -4,7 +4,7 @@ import "./analytics-hooks.mjs";
 
 const { setEdition, previewEdition } = await import("../src/customer/studio/editor/ops.ts");
 const { encodeStub, decodeStub } = await import("../src/customer/studio/store.ts");
-const { artLabel, selectedSummary, sameArt, howMade, compareVersions } = await import("../src/customer/studio/versions/versions.ts");
+const { artLabel, selectedSummary, sameArt, howMade, compareVersions, versionStatusBadges } = await import("../src/customer/studio/versions/versions.ts");
 
 const art = { kind: "image", src: "data:image/png;base64,AAAA", seed: 7, vibe: "own-asset", provenance: "customer", assetId: "asset-a", assetVersion: 1 };
 const version = (id, edition, layer, parentId) => ({ id, edition, art: layer, createdAt: "2026-01-01T00:00:00.000Z", ...(parentId ? { parentId } : {}) });
@@ -168,4 +168,42 @@ test("an uploaded parent alone cannot establish a procedural remix", () => {
     assert.match(selectedSummary(input).text, /image not kept/);
     assert.equal(setEdition(setEdition(input, "minimal"), "classic").versions.length, 4);
   }
+});
+
+test("reopened legacy photo remixes and style copies remain available without changing saved artwork", async () => {
+  const { resolveStubVersionArtifacts, releaseArt } = await import("../src/customer/studio/versions/retention.ts");
+  const photo = { kind: "image", src: "data:image/png;base64,AAAA", seed: 7, vibe: "photo" };
+  const remix = { kind: "procedural", seed: 8, vibe: "photo", provenance: "simulated" };
+  const saved = { ...stub(photo, photo), id: "draft", versions: [version("photo", "classic", photo), version("current", "classic", remix, "photo")] };
+  const draft = JSON.parse(JSON.stringify(saved));
+  const changed = JSON.parse(JSON.stringify(setEdition(draft, "minimal")));
+  assert.equal(previewEdition(changed, "classic").currentVersionId, "current");
+  const restored = setEdition(changed, "classic");
+  assert.equal(restored.currentVersionId, "current");
+  assert.deepEqual(restored.versions, changed.versions);
+  assert.deepEqual(draft, saved);
+  assert.equal(compareVersions(changed, "current", changed.currentVersionId)[0].text, "Art: the same.");
+  assert.equal(howMade(changed, changed.versions.at(-1)).kind, "edition");
+  assert.match(selectedSummary(changed).text, /procedural art/);
+  const resolutions = await resolveStubVersionArtifacts(changed);
+  assert.equal(resolutions.current.status, "inline");
+  assert.equal(resolutions[changed.currentVersionId].status, "inline");
+  assert.ok(!versionStatusBadges(changed, changed.versions.at(-1), null).some((b) => b.kind === "unavailable"));
+
+  const released = releaseArt(version("released", "classic", photo));
+  const missing = { ...draft, currentVersionId: "released", versions: [released, version("copy", "minimal", released.art, "released")] };
+  assert.match(compareVersions(missing, "released", "copy")[0].text, /cannot be compared/);
+  assert.equal(previewEdition(missing, "minimal").currentVersionId, "preview-minimal");
+  assert.equal((await resolveStubVersionArtifacts(missing)).released.status, "unavailable");
+  for (const ambiguous of [
+    { ...remix, seed: photo.seed },
+    { ...remix, unavailable: true },
+    { ...remix, assetId: "asset-a" },
+  ]) {
+    const input = { ...draft, versions: [draft.versions[0], version("current", "classic", ambiguous, "photo")] };
+    assert.match(selectedSummary(input).text, /image not kept/);
+    assert.notEqual((await resolveStubVersionArtifacts(input)).current.status, "inline");
+  }
+  const orphan = { ...draft, versions: [version("current", "classic", remix, "missing")] };
+  assert.match(selectedSummary(orphan).text, /image not kept/);
 });

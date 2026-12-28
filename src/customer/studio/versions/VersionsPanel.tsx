@@ -120,7 +120,7 @@ function Identity({
   const made = howMade(viewStub, displayed);
   const art = artLabel(historyArt(viewStub, displayed), resolution);
   const parent = v.parentId ? stub.versions.find((x) => x.id === v.parentId) : undefined;
-  const artifactStatus = resolution?.status ?? (artUnavailable(displayed.art) ? "unavailable" : "inline");
+  const artifactStatus = resolution?.status ?? (artUnavailable(historyArt(viewStub, displayed)) ? "unavailable" : "inline");
   return (
     <span className={styles.meta}>
       <span className={styles.hash}>#{versionHash(v)}</span>
@@ -247,15 +247,15 @@ function PrintApproval({
   );
 }
 
-function selectionMessage(hash: string, v: DesignVersion, res?: ResolvedArtifactRef): string {
+function selectionMessage(hash: string, stub: Stub, v: DesignVersion, res?: ResolvedArtifactRef): string {
   const selected = `Selected #${hash}`;
   const kept = "Nothing was overwritten and nothing was made again.";
-  if (!res && artUnavailable(v.art)) return `${selected}. Checking for saved artwork. ${kept}`;
+  if (!res && artUnavailable(historyArt(stub, v))) return `${selected}. Checking for saved artwork. ${kept}`;
   let reason;
   if (res?.status === "forbidden") reason = "access to its saved image was refused";
   else if (res?.status === "missing") reason = "its saved image is missing or was revoked on the server";
   else if (res?.status === "invalid" || res?.status === "error") reason = "its server image could not be verified";
-  else if (res?.status !== "resolved" && artUnavailable(v.art)) reason = "its image is not kept on this device";
+  else if (res?.status !== "resolved" && artUnavailable(historyArt(stub, v))) reason = "its image is not kept on this device";
   return reason ? `${selected}, but ${reason}, so a sample is shown. ${kept}` : `${selected}. ${kept}`;
 }
 
@@ -347,7 +347,7 @@ export function VersionsPanel({ stub, onChange, layout, resolutions, retryArtifa
     said = announcement;
   } else if (announcement.stubId === stubId && announcement.versionId === stub.currentVersionId) {
     const restored = viewStub.versions.find((v) => v.id === announcement.versionId);
-    if (restored) said = selectionMessage(selected.hash, restored, resolutions[restored.id]);
+    if (restored) said = selectionMessage(selected.hash, viewStub, restored, resolutions[restored.id]);
   }
 
   return (

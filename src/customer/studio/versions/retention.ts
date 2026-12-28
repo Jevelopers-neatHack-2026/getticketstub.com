@@ -3,6 +3,7 @@
 // copy of the same version that still has its picture (the account's wall, another tab) or an authorized server
 // artifact ref (/api/files/<sha256>.<ext> or /api/creative) is used to fill it back in safely.
 import type { ArtLayer, DesignVersion, Stub } from "../types";
+import { historyArt } from "./history-art";
 import { dataUrlFileName, sha256Hex } from "../generation/art-identity";
 
 const isInline = (src: string | undefined): src is string => !!src && src.startsWith("data:");
@@ -347,7 +348,7 @@ export async function resolveStubVersionArtifacts(
   const directFileFetch: { version: DesignVersion; ref: string }[] = [];
 
   for (const v of versions) {
-    if (!artUnavailable(v.art)) {
+    if (!artUnavailable(historyArt(stub, v))) {
       if (v.art.kind === "procedural") {
         out[v.id] = { stubId: stub.id, versionId: v.id, status: "inline" };
         continue;
