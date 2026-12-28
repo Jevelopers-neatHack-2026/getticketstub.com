@@ -12,10 +12,19 @@ import { refreshAccount } from "./useAccount";
 const LEGACY_KEY = "ticketstub.organizer.draft.v1";
 const DRAFT_KEY = "ticketstub.organizer.draft.v2.";
 const DRAFT_PARAM = "publishDraft";
+const TAB_DRAFT = "ticketstub.organizer.tabDraft";
 const DRAFT_MAX_AGE = 30 * 60_000;
 const MAX_DRAFTS = 8;
 // Only this tab's requests may be superseded or cancelled, even for the same set.
 const activeKeys = new Map<string, string>();
+function tabDraftKey(): string | null {
+  try { return sessionStorage.getItem(TAB_DRAFT); } catch { return null; }
+}
+
+function clearTabDraft() {
+  try { sessionStorage.removeItem(TAB_DRAFT); } catch { /* Storage may be unavailable. */ }
+}
+
 export interface Draft {
   at: number;
   design: OrganizerDesign;
@@ -74,8 +83,11 @@ function pruneDrafts(): number {
 }
 
 function retireDraft(setId: string) {
-  const key = activeKeys.get(setId);
+  let key = activeKeys.get(setId);
+  const tabKey = tabDraftKey();
+  if (!key && tabKey && readDraft(tabKey)?.design.setId === setId) key = tabKey;
   if (!key) return;
+  if (tabKey === key) clearTabDraft();
   localStorage.removeItem(key);
   activeKeys.delete(setId);
 }
@@ -99,6 +111,7 @@ export function takeDraft(): Draft | null {
     const key = DRAFT_KEY + id;
     const draft = readDraft(key);
     localStorage.removeItem(key);
+    if (tabDraftKey() === key) clearTabDraft();
     if (draft && activeKeys.get(draft.design.setId) === key) activeKeys.delete(draft.design.setId);
     return draft;
   } catch {
@@ -108,20 +121,27 @@ export function takeDraft(): Draft | null {
 
 // Old links have no request ID. Offer recovery on plain visits and recheck expiry
 // and ownership of the storage slot when the organizer chooses to restore.
-export function legacyDraftTime(): number | null {
+export function recoverableDraft(): { key: string; at: number } | null {
   try {
     if (new URL(window.location.href).searchParams.has(DRAFT_PARAM)) return null;
-    return readDraft(LEGACY_KEY)?.at ?? null;
+    const key = tabDraftKey();
+    const tabDraft = key?.startsWith(DRAFT_KEY) ? readDraft(key) : null;
+    if (key && tabDraft) return { key, at: tabDraft.at };
+    const legacy = readDraft(LEGACY_KEY);
+    return legacy ? { key: LEGACY_KEY, at: legacy.at } : null;
   } catch {
     return null;
   }
 }
 
-export function takeLegacyDraft(at: number): Draft | null {
+export function takeRecoverableDraft(ref: { key: string; at: number }): Draft | null {
   try {
-    const draft = readDraft(LEGACY_KEY);
-    if (draft && draft.at !== at) return null;
-    localStorage.removeItem(LEGACY_KEY);
+    if (ref.key !== LEGACY_KEY && tabDraftKey() !== ref.key) return null;
+    const draft = readDraft(ref.key);
+    if (draft && draft.at !== ref.at) return null;
+    localStorage.removeItem(ref.key);
+    if (ref.key !== LEGACY_KEY) clearTabDraft();
+    if (draft && activeKeys.get(draft.design.setId) === ref.key) activeKeys.delete(draft.design.setId);
     return draft;
   } catch {
     return null;
@@ -132,6 +152,12 @@ export function takeLegacyDraft(at: number): Draft | null {
 let currentDraft: { draft: CurrentDraft; onRetry: () => void } | undefined;
 
 export function useOrganizerSignIn(draft: CurrentDraft, retryable: boolean, onRetry: () => void) {
+  const request = useSignInRequest();
+  useEffect(() => {
+    if (request?.sent && !request.unsavedPublish) {
+      clearTabDraft();
+    }
+  }, [request]);
   useEffect(() => {
     if (!retryable) return;
     currentDraft = { draft, onRetry };
@@ -156,10 +182,7 @@ export function useUnsavedPublishReturn(active: boolean, account: Account | null
     && account.email.trim().toLowerCase() === target.sent.email.trim().toLowerCase();
   useEffect(() => {
     if (!target || (request && !sent)) return;
-    if (confirmed) {
-      if (sent) closeSignIn();
-      return;
-    }
+    if (confirmed && sent) closeSignIn();
     const checkAccount = () => { if (!document.hidden) void refreshAccount(); };
     window.addEventListener("focus", checkAccount);
     document.addEventListener("visibilitychange", checkAccount);
@@ -182,6 +205,7 @@ export function signInToPublish(draft = currentDraft?.draft) {
         const key = DRAFT_KEY + id;
         localStorage.setItem(key, JSON.stringify({ ...draft, at: Date.now() }));
         activeKeys.set(draft.design.setId, key);
+        try { sessionStorage.setItem(TAB_DRAFT, key); } catch { /* The link still carries the draft. */ }
         returnTo += `?${DRAFT_PARAM}=${id}`;
       } else {
         saveFailed = true;

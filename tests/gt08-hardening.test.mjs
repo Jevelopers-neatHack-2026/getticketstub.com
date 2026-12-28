@@ -321,6 +321,7 @@ test("/api/files/[name]: private-by-default wall access, revoked-share denial, o
 
   // 5. Organizer event claim preview art stays readable; tombstoned wall stub stays 404.
   const evRes = await POST_CREATE_EVENT(apiReq("/api/organizer/events", "POST", {
+    expectedAccountId: owner.id,
     title: "Org art",
     stub: stubDoc(`ev-${randomUUID()}`, uniquePng()),
     guests: [{ name: "Sam" }],
@@ -333,4 +334,17 @@ test("/api/files/[name]: private-by-default wall access, revoked-share denial, o
 
   await POST_WALL_SYNC(apiReq("/api/wall/sync", "POST", { stubs: [], deleted: [untornId] }, owner.cookieHeader));
   assert.equal((await readFileRoute(untornFileName, owner.cookieHeader)).status, 404);
+});
+
+
+test("organizer publication rejects a changed or missing expected account", async () => {
+  const owner = await makeAccount();
+  const other = await makeAccount();
+  const body = { title: "Guest list", stub: stubDoc(`guard-${randomUUID()}`, uniquePng()), guests: [{ name: "Guest" }] };
+  for (const expectedAccountId of [owner.id, undefined]) {
+    const res = await POST_CREATE_EVENT(apiReq("/api/organizer/events", "POST", { ...body, expectedAccountId }, other.cookieHeader));
+    assert.equal(res.status, expectedAccountId ? 409 : 400);
+  }
+  const ok = await POST_CREATE_EVENT(apiReq("/api/organizer/events", "POST", { ...body, expectedAccountId: owner.id }, owner.cookieHeader));
+  assert.equal(ok.status, 200);
 });

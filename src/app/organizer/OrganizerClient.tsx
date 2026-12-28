@@ -13,7 +13,7 @@ import { EDITIONS, MATERIALS, formatMoney, withGuestName, type Edition, type Fin
 import { api, type OrganizerEventReply } from "@/customer/account/api";
 import { goToCheckout, placeOrder, resendOrder, type Placed } from "@/customer/account/orders";
 import { FeedbackNote, ProgressNote, useProgress } from "@/customer/feedback-messages/progress";
-import { discardPublishDraft, legacyDraftTime, takeDraft, takeLegacyDraft, useOrganizerSignIn, useUnsavedPublishReturn, type Draft } from "@/customer/account/organizerSignIn";
+import { discardPublishDraft, recoverableDraft, takeDraft, takeRecoverableDraft, useOrganizerSignIn, useUnsavedPublishReturn, type Draft } from "@/customer/account/organizerSignIn";
 import { useAccount } from "@/customer/account/useAccount";
 import { absoluteUrl, copyLink } from "@/customer/pages/share";
 import { errorCode, flow } from "@/customer/flows/events";
@@ -164,7 +164,7 @@ export default function OrganizerClient() {
   const publishProgress = useProgress();
   const orderProgress = useProgress();
   const [heldOrder, setHeldOrder] = useState<Placed | null>(null);
-  const [legacyAt, setLegacyAt] = useState<number | null>(null);
+  const [draftRef, setDraftRef] = useState<{ key: string; at: number } | null>(null);
   const [publishRequest, setPublishRequest] = useState<"auto" | "manual" | null>(null);
   const pendingPublish = publishRequest === "auto";
   const signInToPublish = useOrganizerSignIn(
@@ -198,12 +198,12 @@ export default function OrganizerClient() {
   const opened = useRef(false);
   useEffect(() => {
     if (opened.current) return;
-    const savedAt = legacyDraftTime();
+    const savedAt = recoverableDraft();
     const d = takeDraft();
     reportOpeningStep(opened, !!d);
     /* eslint-disable react-hooks/set-state-in-effect */
     if (d) restoreDraft(d, true);
-    else setLegacyAt(savedAt);
+    else setDraftRef(savedAt);
     /* eslint-enable react-hooks/set-state-in-effect */
   }, []);
 
@@ -441,7 +441,7 @@ export default function OrganizerClient() {
 
   /** Publishing keeps the guest links on the server, so it needs an account. Signed out, the sheet opens first. */
   async function publishClaims() {
-    if (acct !== "in" || !accountMatches) {
+    if (acct !== "in" || !account || !accountMatches) {
       signInToPublish();
       return;
     }
@@ -452,6 +452,7 @@ export default function OrganizerClient() {
           design.title,
           base,
           guests.map((g) => ({ name: g.name, seat: g.seat })),
+          account.id,
         )
         .catch((e: unknown) => {
           flow("organizer_publish", { mode: "links", result: "error", guest_count: n, error_code: errorCode(e) });
@@ -516,12 +517,12 @@ export default function OrganizerClient() {
 
           {step === 0 ? (
             <div className={s.body}>
-              {legacyAt !== null && !list ? (
+              {draftRef !== null && !list ? (
                 <div className={s.group}>
                   <p className={ui.muted}>A guest list was saved in this browser. Restore it to review the design and guests before publishing.</p>
                   <PaperButton type="button" onClick={() => {
-                    const draft = takeLegacyDraft(legacyAt);
-                    setLegacyAt(null);
+                    const draft = takeRecoverableDraft(draftRef);
+                    setDraftRef(null);
                     if (draft) restoreDraft(draft, false);
                   }}>
                     Restore guest list

@@ -15,7 +15,7 @@ const sheetCode = compile("SignInSheet.tsx");
 const signinCode = compile("signin.ts");
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
-function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock = Date) {
+function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock = Date, tabStorage = new Map()) {
   const cells = [], effects = [], events = [], opens = [], listeners = new Map();
   let refreshCalls = 0, resumes = 0, index = 0, state = { status: "loading" }, savingOff = false, syncCalls = 0;
   let session;
@@ -74,8 +74,9 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock
     setItem: (key, value) => storage.set(key, value),
     removeItem: key => storage.delete(key),
   };
+  const sessionStorage = { getItem: key => tabStorage.get(key) ?? null, setItem: (key, value) => tabStorage.set(key, value), removeItem: key => tabStorage.delete(key) };
   const document = { addEventListener: window.addEventListener, removeEventListener: window.removeEventListener };
-  vm.runInNewContext(organizerCode, { exports: organizer, document, require: name => modules[name], localStorage, window, URL, Date: clock, crypto: { randomUUID } });
+  vm.runInNewContext(organizerCode, { exports: organizer, document, require: name => modules[name], localStorage, sessionStorage, window, URL, Date: clock, crypto: { randomUUID } });
   modules["./organizerSignIn"] = organizer;
   const client = {}, publications = [];
   if (clientStorage) {
@@ -116,7 +117,7 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock
   return {
     setSession(value) { session = value; },
     sheetText, signin, listeners, publications, controls: () => all(render()), get refreshCalls() { return refreshCalls; }, get resumes() { return resumes; },
-    organizer, storage, goReturn: (url = opens.at(-1).returnTo) => { location.href = new URL(url, location.href).href; }, setDraft: (value, pending = false) => { draft = value; pendingPublish = pending; }, render, text, refresh, sync, events, opens, get syncCalls() { return syncCalls; }, setState: v => { state = v; }, setOff: v => { savingOff = v; }, cleanup: () => cells.forEach(c => c?.cleanup?.()), buttons: () => all(render()).filter(n => n.type === "button") };
+    organizer, storage, tabStorage, goReturn: (url = opens.at(-1).returnTo) => { location.href = new URL(url, location.href).href; }, setDraft: (value, pending = false) => { draft = value; pendingPublish = pending; }, render, text, refresh, sync, events, opens, get syncCalls() { return syncCalls; }, setState: v => { state = v; }, setOff: v => { savingOff = v; }, cleanup: () => cells.forEach(c => c?.cleanup?.()), buttons: () => all(render()).filter(n => n.type === "button") };
 }
 const account = (id, email = "example@example.test") => ({ status: "in", account: { id, email } });
 
@@ -456,8 +457,8 @@ for (const failure of ["draft limit", "write error"]) {
     assert.equal(f.refreshCalls, 2);
     await flush(); f.render();
     assert.equal(f.signin.useSignInRequest(), null);
-    assert.equal(f.listeners.has("focus"), false);
-    assert.equal(f.listeners.has("visibilitychange"), false);
+    assert.equal(f.listeners.has("focus"), true);
+    assert.equal(f.listeners.has("visibilitychange"), true);
     assert.equal(f.resumes, 0);
     assert.equal(f.publications.length, 0);
     f.buttons().find(b => b.props.children === "Publish 1 guest link").props.onClick();
@@ -531,7 +532,7 @@ for (const dismiss of [false, true]) {
     f.listeners.get("visibilitychange")();
     await flush(); f.render(); await flush();
     assert.equal(f.signin.useSignInRequest(), null);
-    assert.equal(f.listeners.has("focus"), false);
+    assert.equal(f.listeners.has("focus"), true);
     assert.equal(f.publications.length, 0);
     if (dismiss) {
       f.setState(account("b", "other@example.test"));
@@ -796,4 +797,39 @@ test("a return sync cannot use an older account's overlapping result", async () 
   const f = fixture(); f.render(); f.setState(account("b")); f.refresh.resolve(); await flush();
   f.sync.resolve({ ok: true, count: 3, accountId: "a" }); await flush();
   assert.doesNotMatch(f.text(), /Saved|3 stubs/);
+});
+
+
+test("confirmed unsaved recovery refreshes again after another tab changes the session", async () => {
+  const storage = new Map();
+  storage.set = () => { throw new Error("quota"); };
+  const f = startPublish(storage);
+  f.signin.updateSignIn({ sent: { email: "guest@example.test" } });
+  f.render();
+  f.setSession(account("a", "guest@example.test"));
+  f.listeners.get("focus")(); await flush(); f.render();
+  assert.ok(f.buttons().find(b => b.props.children === "Publish 1 guest link"));
+  f.setSession(account("b", "other@example.test"));
+  f.listeners.get("focus")(); await flush(); f.render();
+  assert.equal(f.buttons().find(b => b.props.children === "Publish 1 guest link"), undefined);
+  assert.equal(f.publications.length, 0);
+});
+
+test("dismissed unsent draft survives reload only in its own tab and restores for review", async () => {
+  const storage = new Map();
+  const first = startPublish(storage);
+  first.signin.closeSignIn();
+  const other = fixture("", "/organizer", storage);
+  other.render();
+  assert.equal(other.buttons().find(b => b.props.children === "Restore guest list"), undefined);
+  const reloaded = fixture("", "/organizer", storage, Date, first.tabStorage);
+  reloaded.setState(account("a")); reloaded.render();
+  const restore = reloaded.buttons().find(b => b.props.children === "Restore guest list");
+  assert.ok(restore);
+  restore.props.onClick(); reloaded.render(); await flush();
+  assert.equal(reloaded.publications.length, 0);
+  reloaded.buttons().find(b => b.props.children === "Publish 1 guest link").props.onClick();
+  await flush();
+  assert.equal(reloaded.publications[0][0], "In memory");
+  assert.equal(reloaded.publications[0][3], "a");
 });
