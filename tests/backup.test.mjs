@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { registerHooks } from "node:module";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -129,4 +129,68 @@ test("TICKETSTUB_BACKUP_EVERY_DAYS: default 7, 0 or off disables", () => {
   }
   if (was === undefined) delete process.env.TICKETSTUB_BACKUP_EVERY_DAYS;
   else process.env.TICKETSTUB_BACKUP_EVERY_DAYS = was;
+});
+
+test("listing isolates broken entries and validates completed manifests", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "backup-list-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dbFile = join(root, "db.sqlite");
+  const db = new DatabaseSync(dbFile);
+  db.exec("CREATE TABLE items (id INTEGER)");
+  db.close();
+  const filesDir = join(root, "art");
+  const older = createBackup({ dbFile, filesDir, now: new Date("2026-01-01T00:00:00.000Z") });
+  const newer = createBackup({ dbFile, filesDir, now: new Date("2026-01-02T00:00:00.000Z") });
+  newer.ok = false;
+  writeFileSync(join(backupsDir(dbFile), newer.id, "manifest.json"), JSON.stringify(newer));
+  const put = (id, value) => {
+    const folder = join(backupsDir(dbFile), id);
+    mkdirSync(folder);
+    if (value !== undefined) writeFileSync(join(folder, "manifest.json"), typeof value === "string" ? value : JSON.stringify(value));
+  };
+  put("unfinished.partial", older);
+  put("missing", undefined);
+  put("malformed", "{");
+  put("null", "null");
+  put("array", []);
+  const mutations = [
+    (m) => { delete m.createdAt; },
+    (m) => { m.createdAt = "not a date"; },
+    (m) => { m.createdAt = "2026-02-30T00:00:00.000Z"; },
+    (m) => { m.createdAt = "2026-01-02T00:00:00Z"; },
+    (m) => { m.schema = "other"; },
+    (m) => { m.id = "different"; },
+    (m) => { m.ok = "false"; },
+    (m) => { m.downloadable = null; },
+    (m) => { delete m.database; },
+    (m) => { m.database.sha256 = "bad"; },
+    (m) => { m.database.tables = []; },
+    (m) => { m.files = [null]; },
+    (m) => { m.missing = [1]; },
+  ];
+  mutations.forEach((mutate, index) => {
+    const id = `invalid-${index}`;
+    const m = structuredClone(older);
+    m.id = id;
+    mutate(m);
+    put(id, m);
+  });
+  symlinkSync(join(root, "absent"), join(backupsDir(dbFile), "dangling"));
+  mkdirSync(join(backupsDir(dbFile), "unreadable-manifest"));
+  mkdirSync(join(backupsDir(dbFile), "unreadable-manifest", "manifest.json"));
+  assert.deepEqual(listBackups(dbFile), [newer, older].map(({ id, createdAt, ok, downloadable }) => ({ id, createdAt, ok, downloadable })));
+  assert.equal(backupDue(dbFile, Date.parse(newer.createdAt) + 6 * DAY, 7 * DAY), false);
+  const scheduled = runScheduledBackup({ dbFile, filesDir, everyMs: 7 * DAY, now: new Date(Date.parse(newer.createdAt) + 7 * DAY) });
+  assert.ok(scheduled);
+  assert.equal(listBackups(dbFile)[0].id, scheduled.id);
+});
+
+test("only invalid entries leave a scheduled backup due", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "backup-invalid-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dbFile = join(root, "db.sqlite");
+  mkdirSync(join(backupsDir(dbFile), "bad"), { recursive: true });
+  writeFileSync(join(backupsDir(dbFile), "bad", "manifest.json"), JSON.stringify({ createdAt: "invalid" }));
+  assert.deepEqual(listBackups(dbFile), []);
+  assert.equal(backupDue(dbFile, Date.now(), DAY), true);
 });

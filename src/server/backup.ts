@@ -123,20 +123,40 @@ function finish(opts: { dbFile: string; filesDir: string }, id: string, now: Dat
   return manifest;
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const isCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+const isBackupFile = (value: unknown): value is BackupFile =>
+  isRecord(value) && typeof value.name === "string" && isCount(value.bytes) &&
+  typeof value.sha256 === "string" && /^[a-f0-9]{64}$/.test(value.sha256);
+
+function isManifest(value: unknown, id: string): value is BackupManifest {
+  if (!isRecord(value) || value.schema !== BACKUP_SCHEMA || value.id !== id || typeof value.createdAt !== "string" ||
+      typeof value.ok !== "boolean" || typeof value.downloadable !== "boolean") return false;
+  const time = Date.parse(value.createdAt);
+  if (!Number.isFinite(time) || new Date(time).toISOString() !== value.createdAt) return false;
+  const db = value.database;
+  if (!isBackupFile(db) || db.name !== "ticketstub.sqlite" || !isRecord(db) || typeof db.integrity !== "string" ||
+      !isRecord(db.tables) || !Object.values(db.tables).every(isCount)) return false;
+  return Array.isArray(value.files) && value.files.every((file: unknown) => isBackupFile(file) && FILE_NAME.test(file.name)) &&
+    Array.isArray(value.missing) && value.missing.every((name: unknown) => typeof name === "string" && FILE_NAME.test(name));
+}
+
 /** Finished backups, newest first. Unfinished `.partial` folders are skipped. */
 export function listBackups(dbFile: string): Pick<BackupManifest, "id" | "createdAt" | "ok" | "downloadable">[] {
   const root = backupsDir(dbFile);
   let ids: string[] = [];
   try {
-    ids = readdirSync(root).filter((n) => !n.endsWith(".partial") && statSync(join(root, n)).isDirectory());
+    ids = readdirSync(root);
   } catch {
     return [];
   }
   const out = [];
   for (const id of ids) {
     try {
-      const m = JSON.parse(readFileSync(join(root, id, "manifest.json"), "utf8")) as BackupManifest;
-      out.push({ id: m.id, createdAt: m.createdAt, ok: m.ok, downloadable: m.downloadable });
+      if (id.endsWith(".partial") || !statSync(join(root, id)).isDirectory()) continue;
+      const m: unknown = JSON.parse(readFileSync(join(root, id, "manifest.json"), "utf8"));
+      if (isManifest(m, id)) out.push({ id: m.id, createdAt: m.createdAt, ok: m.ok, downloadable: m.downloadable });
     } catch {
       /* not a backup */
     }
