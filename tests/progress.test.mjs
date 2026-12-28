@@ -409,13 +409,25 @@ test("organizer sign-in restores edits and only auto-publishes an unchanged rost
   assert.deepEqual(steps, [{ step: "design", via: "open" }]);
   await page.unmount();
 
-  // Another tab may have replaced the draft while the file was being read.
+  const accessWarning = () => controls(p => p.role === "alert" && /may still publish/.test(p.children));
+  function blockStorage(method) {
+    const original = globalThis.localStorage[method];
+    globalThis.localStorage[method] = () => { throw new Error("storage blocked"); };
+    return () => { globalThis.localStorage[method] = original; };
+  }
+
+  // A retry must check whether another tab has replaced the draft.
   await requestLink();
   await step("Guest list");
   const [key] = store.keys();
+  const resume = blockStorage("removeItem");
+  await upload("name,seat\nReplacement,C3");
+  assert.equal(accessWarning().length, 1);
+  resume();
   store.set(key, "another tab");
   await click("Use a sample list");
   assert.equal(store.get(key), "another tab");
+  assert.equal(accessWarning().length, 0);
   store.clear();
   await page.unmount();
 
@@ -446,14 +458,61 @@ test("organizer sign-in restores edits and only auto-publishes an unchanged rost
   store.clear();
   await page.unmount();
 
-  // If access is revoked, warn that the email link can still publish the saved roster.
+  // Recovering access must let a replacement cancel the original email request.
+  for (const method of ["getItem", "removeItem"]) {
+    await requestLink();
+    const restore = blockStorage(method);
+    if (method === "getItem") {
+      await step("Check");
+      await click("Exclude");
+    } else {
+      await click(share);
+    }
+    assert.equal(accessWarning().length, 1);
+    assert.equal(JSON.parse(store.get(key)).autoPublish, true);
+    restore();
+    await step("Guest list");
+    await upload("name,seat\nReplacement,C3");
+    assert.equal(accessWarning().length, 0);
+    assert.equal(store.size, 0);
+    await page.unmount();
+    await open("in");
+    assert.equal(sent.length, 2);
+    assert.deepEqual(steps, [{ step: "design", via: "open" }]);
+    await page.unmount();
+  }
+
+  // If replacement itself fails to remove the draft, later edits can only remove it.
   await requestLink();
-  const remove = globalThis.localStorage.removeItem;
-  globalThis.localStorage.removeItem = () => { throw new Error("storage blocked"); };
+  await step("Guest list");
+  const saved = store.get(key);
+  const allowRemoval = blockStorage("removeItem");
+  await upload("name,seat\nReplacement,C3");
+  await upload("name,seat\nAnother,D4");
+  assert.equal(accessWarning().length, 1);
+  assert.equal(store.get(key), saved);
+  allowRemoval();
+  await step("Check");
+  await click("Exclude");
+  assert.equal(accessWarning().length, 0);
+  assert.equal(store.size, 0);
+  await page.unmount();
+
+  // Sharing after a failed update can still save edits to the same list.
+  await requestLink();
+  await step("Check");
+  const allowRead = blockStorage("getItem");
+  await click("Exclude");
+  allowRead();
+  await step("Publish");
   await click(share);
-  assert.equal(controls(p => p.role === "alert" && /may still publish/.test(p.children)).length, 1);
-  globalThis.localStorage.removeItem = remove;
-  store.clear();
+  assert.equal(accessWarning().length, 0);
+  const updated = JSON.parse(store.get(key));
+  assert.equal(updated.autoPublish, false);
+  assert.equal(updated.participants[0].included, false);
+  await page.unmount();
+  await open("in");
+  assert.equal(sent.length, 2);
   await page.unmount();
 
   // A larger draft may no longer fit. Never fall back to the authorized snapshot.

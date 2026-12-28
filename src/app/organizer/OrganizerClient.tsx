@@ -213,18 +213,21 @@ export default function OrganizerClient() {
     () => ({ design, list, fileName, map, material, finish, sizePick, publish, participants, bulkMap }),
     [design, list, fileName, map, material, finish, sizePick, publish, participants, bulkMap],
   );
-  const pending = useRef<{ raw: string; at: number } | null>(null);
+  const pending = useRef<{ raw: string; at: number; list: GuestList | null } | null>(null);
 
-  function saveDraft(draft: Draft) {
-    pending.current = null;
+  function replaceDraft(draft: Draft | null) {
     let cleared = false;
     try {
       // A failed replacement (e.g. storage full) must not leave the old roster authorized.
       localStorage.removeItem(DRAFT_KEY);
+      pending.current = null;
       cleared = true;
-      const raw = JSON.stringify(draft);
-      localStorage.setItem(DRAFT_KEY, raw);
-      pending.current = { raw, at: draft.at };
+      if (draft) {
+        const raw = JSON.stringify(draft);
+        localStorage.setItem(DRAFT_KEY, raw);
+        pending.current = { raw, at: draft.at, list: draft.list };
+      }
+      setDraftWarning("");
       return true;
     } catch (e) {
       storageFailure("prefs", "write", e);
@@ -235,30 +238,31 @@ export default function OrganizerClient() {
     }
   }
 
-  function takePendingDraft() {
-    const previous = pending.current;
-    pending.current = null;
-    return previous && localStorage.getItem(DRAFT_KEY) === previous.raw ? previous : null;
-  }
-
   // Only revise this tab's outstanding request. A return in another tab may already
   // have consumed or replaced it. Edits never extend the original expiry.
   const disarmPendingDraft = useCallback(() => {
+    const previous = pending.current;
+    if (!previous) return;
     try {
-      const previous = takePendingDraft();
-      if (!previous) return;
-      if (Date.now() - previous.at >= DRAFT_MAX_AGE) {
-        localStorage.removeItem(DRAFT_KEY);
+      if (localStorage.getItem(DRAFT_KEY) !== previous.raw) {
+        pending.current = null;
+        setDraftWarning("");
         return;
       }
-      saveDraft({ ...draftFields, at: previous.at, autoPublish: false });
+      // Each import creates a new list. Even after a failed removal, never save
+      // a replacement under the previous list's sign-in request.
+      if (previous.list !== draftFields.list || Date.now() - previous.at >= DRAFT_MAX_AGE) {
+        replaceDraft(null);
+      } else {
+        replaceDraft({ ...draftFields, at: previous.at, autoPublish: false });
+      }
     } catch (e) {
       storageFailure("prefs", "read", e);
       setDraftWarning(DRAFT_ACCESS_WARNING);
     }
   }, [draftFields]);
 
-  // Only storage failures trigger a render here. Show the warning with the unsaved edit.
+  // Keep the warning in sync with storage failures and successful retries before paint.
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useLayoutEffect(disarmPendingDraft, [disarmPendingDraft]);
 
@@ -366,14 +370,7 @@ export default function OrganizerClient() {
     const { map: auto, bulkMap: autoBulk, participants: imported } = initialRosterMapping(parsed.headers, parsed.rows);
     flow("organizer_mapping", { result: "auto", has_seat: auto.seat >= 0, has_extra: auto.extra >= 0 });
     setFileError("");
-    // A replacement list needs its own sign-in request before it can be saved.
-    try {
-      if (takePendingDraft()) localStorage.removeItem(DRAFT_KEY);
-      setDraftWarning("");
-    } catch (e) {
-      storageFailure("prefs", "write", e);
-      setDraftWarning(DRAFT_ACCESS_WARNING);
-    }
+    if (!pending.current) setDraftWarning("");
     setList(parsed);
     setFileName(name);
     setMap(auto);
@@ -546,8 +543,7 @@ export default function OrganizerClient() {
 
   function signInToPublish() {
     setAutoPublish(false);
-    if (!saveDraft({ ...draftFields, at: Date.now(), autoPublish: true })) return;
-    setDraftWarning("");
+    if (!replaceDraft({ ...draftFields, at: Date.now(), autoPublish: true })) return;
     openSignIn({
       reason: "claim",
       returnTo: "/organizer",
