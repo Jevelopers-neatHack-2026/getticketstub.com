@@ -98,6 +98,40 @@ function titleTag(html: string): string | undefined {
   return m?.[1] ? decodeHtmlEntities(m[1].replace(/\s+/g, " ")).trim() : undefined;
 }
 
+// Ignore inert markup only for the widget fallback; JSON-LD still needs the original HTML.
+function activeMarkup(html: string): string {
+  const tokens = /<!--[\s\S]*?(?:-->|$)|<script\b(?:"[^"]*"|'[^']*'|[^'">])*>[\s\S]*?(?:<\/script\s*>|$)|<\/?template\b(?:"[^"]*"|'[^']*'|[^'">])*>|<[a-z!\/](?:"[^"]*"|'[^']*'|[^'">])*>/gi;
+  // Do not let a quoted > in an opening tag terminate that tag early.
+  let depth = 0;
+  let cursor = 0;
+  let active = "";
+  for (const match of html.matchAll(tokens)) {
+    if (!depth) active += html.slice(cursor, match.index);
+    const token = match[0];
+    if (/^<template\b/i.test(token)) depth++;
+    else if (/^<\/template\b/i.test(token)) depth = Math.max(0, depth - 1);
+    else if (!depth && !/^<!--|^<script\b/i.test(token)) active += token;
+    else if (!depth) active += " ";
+    cursor = match.index + token.length;
+  }
+  if (!depth) active += html.slice(cursor);
+  return active;
+}
+
+function mapLocationName(html: string): string | undefined {
+  for (const match of html.matchAll(/<[a-z][a-z0-9:-]*\b(?:"[^"]*"|'[^']*'|[^'">])*>/gi)) {
+    const attributes = new Map<string, string>();
+    for (const attr of match[0].matchAll(/\s([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)) {
+      attributes.set(attr[1].toLowerCase(), attr[2] ?? attr[3] ?? attr[4]);
+    }
+    if (attributes.get("class")?.split(/\s+/).includes("js-google-map")) {
+      const name = attributes.get("data-location-name");
+      if (name) return decodeHtmlEntities(name).trim();
+    }
+  }
+  return undefined;
+}
+
 function inferType(text: string): EventType {
   const lower = text.toLowerCase();
   if (/\bconcert\b|\bkonsert\b|\btour\b|\bfestival\b|\blive\b|\btribute\b/i.test(lower)) return "concert";
@@ -166,14 +200,15 @@ export function ticketcoEvent(html: string, link: TicketCoEventLink): TicketCoEx
     };
   }
 
-  const rawOgTitle = metaTag(html, "og:title")?.replace(/\s*@TicketCo\s*$/i, "").trim();
-  const title = rawOgTitle || titleTag(html);
+  const activeHtml = activeMarkup(html);
+  const rawOgTitle = metaTag(activeHtml, "og:title")?.replace(/\s*@TicketCo\s*$/i, "").trim();
+  const title = rawOgTitle || titleTag(activeHtml);
   if (!title || /^TicketCo$/i.test(title)) return undefined;
 
   // TicketCo event pages with active dates emit a structured header:
   // <h3 ...><span>Friday</span> <strong>25 Dec 2026</strong> ...</h3> [Ends ... <strong>26 Dec 2026</strong>]
   let dateISO: string | undefined;
-  for (const h3Match of html.matchAll(/<h3\b[^>]*>([\s\S]{0,400}?)<\/h3>/gi)) {
+  for (const h3Match of activeHtml.matchAll(/<h3\b[^>]*>([\s\S]{0,400}?)<\/h3>/gi)) {
     for (const strongMatch of h3Match[1].matchAll(/<strong\b[^>]*>\s*([^<]{6,32}?)\s*<\/strong>/gi)) {
       const guess = guessDateRangeFromText(decodeHtmlEntities(strongMatch[1]));
       if (guess?.startISO) {
@@ -184,9 +219,8 @@ export function ticketcoEvent(html: string, link: TicketCoEventLink): TicketCoEx
     if (dateISO) break;
   }
 
-  const mapVenue = /class=['"][^'"]*js-google-map[^'"]*['"][^>]*data-location-name=['"]([^'"]+)['"]/i.exec(html)?.[1];
-  const venue = mapVenue ? decodeHtmlEntities(mapVenue).trim() : undefined;
-  const desc = metaTag(html, "og:description") ?? metaTag(html, "Description");
+  const venue = mapLocationName(activeHtml);
+  const desc = metaTag(activeHtml, "og:description") ?? metaTag(activeHtml, "Description");
   const city = extractCityFromDescription(desc);
 
   if (!dateISO) {
@@ -197,7 +231,7 @@ export function ticketcoEvent(html: string, link: TicketCoEventLink): TicketCoEx
     };
   }
 
-  const endWidget = /Ends\s+(?:[A-Za-z]+\s+)?<strong>\s*([^<]{6,32}?)\s*<\/strong>/i.exec(html);
+  const endWidget = /Ends\s+(?:[A-Za-z]+\s+)?<strong>\s*([^<]{6,32}?)\s*<\/strong>/i.exec(activeHtml);
   const endGuess = endWidget?.[1] ? guessDateRangeFromText(decodeHtmlEntities(endWidget[1])) : undefined;
   const endISO = endGuess?.startISO && endGuess.startISO > dateISO ? endGuess.startISO : undefined;
 
