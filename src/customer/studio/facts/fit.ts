@@ -1,4 +1,4 @@
-import { activeCorrection } from "./corrections";
+import { activeCorrection, originalOf } from "./corrections";
 import { factKey } from "./identity";
 import { includedExtraFacts } from "./inclusion";
 import { EDITION_META } from "../stub/editions";
@@ -68,7 +68,8 @@ export const isFromOpenMeteo = (stub: Stub) => (f: Fact): boolean =>
   f.id === "weather" &&
   f.provenance === "live" &&
   f.source.startsWith("Open-Meteo") &&
-  activeCorrection(stub, factKey(f))?.kind !== "correct";
+  activeCorrection(stub, factKey(f))?.kind !== "correct" &&
+  f.value === originalOf(stub, f)?.value;
 
 export function backListOccupiedBy(stub: Pick<Stub, "event">): BackOccupiedBy | null {
   const e = stub.event;

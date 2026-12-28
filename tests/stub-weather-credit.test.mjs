@@ -238,3 +238,25 @@ test("the back's fact list credits the weather it lists, and not a programme", (
   assert.equal(count(last), 0);
   assert.ok(!last.includes("17°C · rain") && last.includes("Fact 7"), "eight facts, no uncredited weather");
 });
+
+
+test("early peer undo credits only the displayed research weather", async () => {
+  const { applyCorrection, undoCorrection } = await import("../src/customer/studio/facts/corrections.ts");
+  const { mergePeerStub } = await import("../src/customer/studio/wall-merge.ts");
+  const { ChipPopover } = await import("../src/customer/studio/editor/ChipPopover.tsx");
+  const initial = newStub(event([weather()]), "peer-weather");
+  const edited = applyCorrection(initial, { factId: "weather", value: "Sunny", now: new Date("2026-01-02") });
+  const undone = undoCorrection(edited, "weather", new Date("2026-01-01"));
+  const show = st => renderToStaticMarkup(createElement(StubView, { stub: st }));
+  const popover = st => renderToStaticMarkup(ChipPopover({ stub: st, factId: "weather", onChange() {}, onToggleFact() {}, onClose() {} }).props.children);
+  const stale = mergePeerStub({ ...edited, updatedAt: 2 }, { ...undone, updatedAt: 1 });
+  const restored = mergePeerStub({ ...undone, updatedAt: 2 }, { ...edited, updatedAt: 1 });
+  assert.equal(count(show(stale)), 0);
+  assert.doesNotMatch(popover(stale), /Open-Meteo|data-p="live"/);
+  assert.equal(count(show(restored)), 1);
+  assert.match(popover(restored), /Open-Meteo/);
+  const confirmed = applyCorrection(initial, { factId: "weather", value: weather().value, now: new Date("2026-01-02") });
+  const confirmationUndone = undoCorrection(confirmed, "weather", new Date("2026-01-01"));
+  assert.equal(count(show(confirmed)), 1);
+  assert.equal(count(show(mergePeerStub({ ...confirmed, updatedAt: 2 }, { ...confirmationUndone, updatedAt: 1 }))), 1);
+});

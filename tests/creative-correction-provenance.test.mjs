@@ -286,3 +286,17 @@ test("an undone confirmation retained by a peer cannot lend confidence to the di
   assert.ok(openQuestions(merged).some(q => q.factId === "date"));
   for (const id of ["date", "event_date"]) assert.equal(has(brief(merged), id), undefined);
 });
+
+
+test("undo skips cancelled predecessors when restoring print choice", () => {
+  const initial = toggleKept(newStub(structuredClone(PALE_HOURS), "cancelled-predecessor"), "run");
+  const first = applyCorrection(initial, { factId: "run", value: "First", id: "first", now: new Date("2026-01-01") });
+  const second = applyCorrection(first, { factId: "run", value: "Second", id: "second", now: new Date("2026-01-03") });
+  const peer = undoCorrection(first, "run", new Date("2026-01-02"));
+  const merged = mergePeerStub({ ...second, updatedAt: 2 }, { ...peer, updatedAt: 1 });
+  const restored = undoCorrection(merged, "run", new Date("2026-01-04"));
+  const run = restored.event.facts.find(f => f.id === "run");
+  assert.equal(run.value, "Night 2 of 3");
+  assert.equal(run.kept, false);
+  assert.ok(!toBriefCreatePayload(restored).locked_fields.some(f => f.field === "run"));
+});

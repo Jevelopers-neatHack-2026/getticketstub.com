@@ -308,7 +308,17 @@ export function undoCorrection(stub: Stub, factId: string, now = new Date()): St
   const still = latestActive(history.filter(c => c !== active));
   // Restore this edit's print preference separately from shared evidence.
   // An independent peer answer was itself marked kept when applied.
-  const kept = still && still.id !== active.previousEditId ? true : active.original.kept;
+  const byId = new Map(history.filter(c => c.kind !== "undo").map(c => [c.id, c]));
+  const cancelled = new Set(history.filter(c => c.kind === "undo").map(c => c.undoes));
+  let snapshot = active;
+  const visited = new Set([active.id]);
+  while (snapshot.previousEditId && cancelled.has(snapshot.previousEditId) && !visited.has(snapshot.previousEditId)) {
+    const previous = byId.get(snapshot.previousEditId);
+    if (!previous) break;
+    visited.add(previous.id);
+    snapshot = previous;
+  }
+  const kept = still && still.id !== snapshot.previousEditId ? true : snapshot.original.kept;
   const back = still ? { ...still.corrected, confidence: 1 }
     : researchOrigin(history)?.original ?? active.original;
   const entry: Correction = {
