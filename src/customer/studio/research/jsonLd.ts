@@ -126,17 +126,25 @@ function extractPageIdentityUrls(html: string, pageUrl: string): Set<string> {
 }
 
 function eventDistinctKey(node: Json, pageUrl: string): string {
+  let identity = "";
   for (const raw of [node.url, node["@id"]]) {
     if (typeof raw === "string" && raw.trim()) {
       try {
         const u = new URL(raw.trim(), pageUrl);
-        return `${u.origin.toLowerCase()}${u.pathname.replace(/\/+$/, "") || "/"}${u.hash}`;
+        identity = `${u.origin.toLowerCase()}${u.pathname.replace(/\/+$/, "") || "/"}${u.hash}`;
       } catch {
-        return raw.trim();
+        identity = raw.trim();
       }
+      break;
     }
   }
-  return `${typeof node.name === "string" ? node.name.trim() : ""}|${typeof node.startDate === "string" ? node.startDate.trim() : ""}`;
+  // A page URL can represent several performances, so it is not sufficient
+  // identity on its own. Keep missing details distinct rather than guessing.
+  return JSON.stringify([
+    identity,
+    typeof node.name === "string" ? node.name.trim() : "",
+    typeof node.startDate === "string" ? node.startDate.trim() : "",
+  ]);
 }
 
 function nodeMatchesTargets(node: Json, pageUrl: string, targets: Set<string>): boolean {

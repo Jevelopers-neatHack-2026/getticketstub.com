@@ -112,6 +112,76 @@ test("deduplicates bare and www district.in links in bulk paste (#141)", () => {
   assert.equal(pasted.duplicateCount, 1);
 });
 
+test("batch paste keeps the same event slug in both regions while collapsing host aliases", () => {
+  const path = "/events/shared-show-buy-tickets";
+  const pasted = parseBatchPaste([
+    `https://district.in${path}`,
+    `https://www.district.in${path}?src=web`,
+    `https://district.ae${path}`,
+    `https://www.district.ae${path}?src=web`,
+  ].join("\n"), () => undefined);
+
+  assert.equal(pasted.validCount, 2);
+  assert.equal(pasted.invalidCount, 0);
+  assert.equal(pasted.duplicateCount, 2);
+  assert.deepEqual(pasted.rows.map((row) => row.originalText), [
+    `https://district.in${path}`,
+    `https://district.ae${path}`,
+  ]);
+  assert.notEqual(pasted.rows[0].dedupeKey, pasted.rows[1].dedupeKey);
+});
+
+test("the same UTC instant maps to different regional dates and canonical fact sources", async () => {
+  const event = {
+    "@context": "https://schema.org",
+    "@type": "Event",
+    name: "Shared Show",
+    startDate: "2026-11-01T19:00:00.000Z",
+    location: { "@type": "Place", name: "The Hall" },
+  };
+  const html = `<script type="application/ld+json">${JSON.stringify(event)}</script>`;
+  setTransport(async () => new Response(html, { status: 200 }));
+
+  for (const [region, date] of [["in", "2026-11-02"], ["ae", "2026-11-01"]]) {
+    const canonical = `https://www.district.${region}/events/shared-show-buy-tickets`;
+    const res = await POST(request(`https://district.${region}/events/shared-show-buy-tickets?ref=test`));
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.dateISO, date);
+    const dateFact = body.facts.find((fact) => fact.id === "date");
+    assert.equal(dateFact?.value, date);
+    assert.equal(dateFact?.source, "District");
+    assert.equal(dateFact?.sourceUrl, canonical);
+  }
+});
+
+test("Indian comma addresses and structured locality yield one consistent city fact", async () => {
+  const canonical = "https://www.district.in/events/shared-show-buy-tickets";
+  for (const address of [
+    "The Hall, Bengaluru, Karnataka 560001, India",
+    { "@type": "PostalAddress", streetAddress: "The Hall, Bengaluru, Karnataka 560001, India", addressLocality: "Bengaluru", addressRegion: "Karnataka", postalCode: "560001", addressCountry: "India" },
+  ]) {
+    const event = {
+      "@context": "https://schema.org",
+      "@type": "Event",
+      name: "Shared Show",
+      startDate: "2026-11-01T19:00:00.000Z",
+      location: { "@type": "Place", name: "The Hall", address },
+    };
+    setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(event)}</script>`, { status: 200 }));
+    const res = await POST(request(canonical));
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.city, "Bengaluru");
+    const cityFacts = body.facts.filter((fact) => fact.id === "city");
+    assert.equal(cityFacts.length, 1);
+    assert.equal(cityFacts[0].label, body.city);
+    assert.equal(cityFacts[0].value, body.city);
+    assert.equal(cityFacts[0].source, "District");
+    assert.equal(cityFacts[0].sourceUrl, canonical);
+  }
+});
+
 test("maps India and UAE 2026-12-24 captures plus late-night GST local date crossing, stripping '| City' suffix", async () => {
   setTransport(async () => new Response(fixture("shreya-ghoshal.capture.html"), { status: 200 }));
   const inRes = await POST(request("https://www.district.in/events/shreya-ghoshal-the-unstoppable-india-tour-delhi-buy-tickets"));
