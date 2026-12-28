@@ -1,14 +1,25 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { registerHooks } from 'node:module';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 
-registerHooks({ load(url, context, next) {
-  if (url.endsWith('.ts')) return { format: 'module', shortCircuit: true, source: ts.transpileModule(readFileSync(fileURLToPath(url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText };
-  return next(url, context);
-} });
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.startsWith('@/') || specifier.startsWith('.')) {
+      const url = specifier.startsWith('@/')
+        ? new URL(`../src/${specifier.slice(2)}.ts`, import.meta.url)
+        : new URL(`${specifier}.ts`, context.parentURL);
+      if (existsSync(url)) return { url: url.href, shortCircuit: true };
+    }
+    return next(specifier, context);
+  },
+  load(url, context, next) {
+    if (url.endsWith('.ts')) return { format: 'module', shortCircuit: true, source: ts.transpileModule(readFileSync(fileURLToPath(url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText };
+    return next(url, context);
+  },
+});
 const { buildArtPrompt } = await import('../src/customer/studio/research/artPrompt.ts');
 const fact = (value, extra = {}) => ({ id: 'weather', label: value, value, provenance: 'live', ...extra });
 const prompt = (facts, vibe) => buildArtPrompt({ type: 'game', city: 'Leeds', venue: 'Ground', dateISO: '2026-03-01', facts }, vibe);
@@ -45,6 +56,9 @@ test('colon answers deny their condition without losing later observations', () 
 
 test('negative predicates deny the preceding weather condition in either report order', () => {
   for (const [text, condition] of [
+    ['Rain is not in the forecast', 'rain'],
+    ['Snow showers were not in the forecast', 'snow'],
+    ['Rain: none', 'rain'],
     ['Rain is not expected', 'rain'],
     ['Snow was not observed', 'snow'],
     ['Snow showers are not forecast', 'snow'],
@@ -66,7 +80,7 @@ test('negative predicates deny the preceding weather condition in either report 
 });
 
 test('shared negative predicates deny every condition in a coordinated subject', () => {
-  for (const text of ['Rain and snow are not expected', 'Snow and rain are not expected',
+  for (const text of ['Rain and snow: no', 'Snow and rain: no', 'Rain, heavy snow, and sunshine: none', 'Rain and snow are not expected', 'Snow and rain are not expected',
     'Rain, snow, and sunshine are not forecast', 'Snow or rain will not fall']) {
     const denial = fact(text, { label: 'Weather' });
     assert.equal(prompt([denial]), prompt([]), text);
@@ -78,7 +92,7 @@ test('shared negative predicates deny every condition in a coordinated subject',
 });
 
 test('independent affirmative predicates end comma-separated negation', () => {
-  for (const text of ['No rain, snow is expected', 'No rain, snow will fall', 'No rain, snow falls', 'Without rain, heavy snow was observed']) {
+  for (const text of ['No rain, snow: yes', 'Without rain, heavy snow: yes', 'No rain, snow is expected', 'No rain, snow will fall', 'No rain, snow falls', 'Without rain, heavy snow was observed']) {
     const mixed = fact(text, { label: 'Weather' });
     const snow = fact('snow', { label: 'Weather' });
     const clear = fact('clear', { label: 'Weather' });
@@ -162,4 +176,43 @@ test('contradictory temperatures and weather do not create opposite instructions
 test('scene styling, season, location and user mood remain intact', () => {
   const result = prompt([], 'moodier');
   for (const text of ['spring evening in Leeds', 'football ground', 'Ground', 'Ticket Orange #E4572E scarf', 'painterly vintage travel-poster', 'Mood: moodier.']) assert.ok(result.includes(text), text);
+});
+
+test('split weather answers apply to the whole label', () => {
+  for (const value of ['no', 'none', 'not in the forecast']) {
+    const denial = fact(value, { label: 'Rain and snow' });
+    assert.equal(prompt([denial]), prompt([]), value);
+    for (const positive of [fact('rain'), fact('snow')]) {
+      assert.equal(prompt([positive, denial]), prompt([]), value);
+      assert.equal(prompt([denial, positive]), prompt([]), value);
+    }
+  }
+});
+
+test('remix uses only the corrected pending row until undo', async t => {
+  const { applyCorrection, undoCorrection } = await import('../src/customer/studio/facts/corrections.ts');
+  const { remixArtNoted } = await import('../src/customer/studio/research/client.ts');
+  const pending = { provenance: 'pending', confidence: 0, source: 'Open-Meteo.com' };
+  const facts = [
+    fact('Snow', { ...pending, clientEntityKey: 'ce_other' }),
+    fact('Not known yet', { ...pending, clientEntityKey: 'ce_target' }),
+  ];
+  const stub = { event: { type: 'game', facts }, versions: [] };
+  let rows;
+  t.mock.method(globalThis, 'fetch', async (_, request) => {
+    rows = JSON.parse(request.body).event.facts;
+    return Response.json({ kind: 'procedural', provenance: 'simulated' });
+  });
+  await remixArtNoted(stub);
+  assert.equal(prompt(rows), prompt([]));
+  const corrected = applyCorrection(stub, { factId: 'ce_target', value: 'Rain' });
+  await remixArtNoted(corrected);
+  assert.deepEqual(rows.map(row => row.provenance), ['pending', 'customer']);
+  assert.ok(rows.every(row => !('clientEntityKey' in row)));
+  assert.equal(prompt(rows), prompt([fact('Rain')]));
+  assert.equal(corrected.event.facts[1].provenance, 'pending');
+  await remixArtNoted(undoCorrection(corrected, 'ce_target'));
+  assert.equal(rows[1].provenance, 'pending');
+  assert.equal(rows[1].value, 'Not known yet');
+  assert.equal(prompt(rows), prompt([]));
 });
