@@ -6,6 +6,7 @@ const store = await import("../src/customer/studio/store.ts");
 const sync = await import("../src/customer/account/sync.ts");
 const { newStub, PALE_HOURS } = await import("../src/customer/studio/fixtures.ts");
 const { currentVersion } = await import("../src/customer/studio/types.ts");
+const { readableGenerationHistory } = await import("../src/customer/studio/generation/readable-history.ts");
 const WALL = "ticketstub.wall.v1", DELETED = "ticketstub.wall.deleted.v1";
 let bytes, writes, events, requests;
 const stub = id => {
@@ -38,6 +39,14 @@ const broken = {
   "duplicate selected ids": s => { s.versions[1].id = "first"; },
   "duplicate unselected ids": s => { s.versions.push(structuredClone(s.versions[1])); },
 };
+test("legacy history validation remains separate from local resume identity checks", () => {
+  for (const damage of Object.values(broken)) {
+    const legacy = stub("legacy");
+    damage(legacy);
+    assert.equal(readableGenerationHistory(legacy), true);
+    assert.equal(store.readableWall([legacy]), false);
+  }
+});
 for (const [name, damage] of Object.entries(broken)) test(`${name} makes the whole wall unknown without side effects`, async () => {
   const bad = stub("bad"); damage(bad);
   bytes.set(WALL, JSON.stringify([stub("healthy"), bad]));
