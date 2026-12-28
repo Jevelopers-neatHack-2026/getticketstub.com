@@ -230,6 +230,9 @@ function remixFollowUp({ action, status, code }: ActionResult, applied = ""): Ag
     let reply = "The art remix was declined.";
     if (code === "review_required") reply = "Review the required details in Facts before remixing the art.";
     if (code === "needs_review") reply = "Your new art is ready for review. You can apply it to your stub.";
+    if (code === "art_unverifiable") reply = "I cannot compare the two copies of an earlier picture, so the new art is on hold. Discard it and try again, or reopen the project.";
+    if (code === "project_removed") reply = "This project was removed from this device. This open draft cannot start another art generation request.";
+    if (code === "project_changed") reply = "The project changed or was removed, so the new art was not applied. Check your wall and reopen the project if available.";
     if (code === "busy") reply = "Art generation is already in progress.";
     return { reply: reply + applied, actions: [] };
   }

@@ -43,7 +43,7 @@ delete process.env.TICKETSTUB_OPS_TELEMETRY;
 const P = await import("../src/customer/studio/agent/protocol.ts");
 const { validateAgentActionAgainstControls, studioControlSchema } = await import("../src/customer/studio/creative/controls.ts");
 const { planDemo, findDate, INSTRUCTION, namesOtherField } = await import("../src/customer/studio/agent/planner.ts");
-const { applyToStub } = await import("../src/customer/studio/agent/apply.ts");
+const { applyToStub, remixResult } = await import("../src/customer/studio/agent/apply.ts");
 const { PALE_HOURS, newStub } = await import("../src/customer/studio/fixtures.ts");
 const { currentVersion } = await import("../src/customer/studio/types.ts");
 const { memoryCollector, setOpsSink } = await import("../src/server/observability/sink.ts");
@@ -914,10 +914,27 @@ test("live turns still use the model for new messages and non-conflict rejection
   assert.equal(calls, 3);
 });
 
+for (const [started, op, code] of [
+  [true, { phase: "ready" }, "needs_review"],
+  [true, { phase: "ready", code: "peer_selected" }, "needs_review"],
+  [true, { phase: "ready", code: "art_unverifiable" }, "art_unverifiable"],
+  [false, { phase: "pending" }, "busy"],
+  [false, { phase: "discarded", code: "project_removed" }, "project_removed"],
+  [true, { phase: "discarded", code: "project_removed" }, "project_removed"],
+  [true, { phase: "discarded", code: "project_changed" }, "project_changed"],
+]) {
+  test(`agent reports ${code} for ${op.code ?? op.phase} (started=${started})`, () => {
+    assert.deepEqual(remixResult({ started, op }), { status: "rejected", code });
+  });
+}
+
 for (const [code, guidance, procedural] of [
   ["review_required", /required.*Facts/i, false],
   ["review_required", /required.*Facts/i, true],
   ["needs_review", /art.*ready.*review.*apply/i, false],
+  ["art_unverifiable", /cannot compare.*earlier.*discard.*try again.*reopen/i, false],
+  ["project_removed", /project.*removed.*cannot start.*generation/i, false],
+  ["project_changed", /project.*changed.*reopen/i, false],
   ["busy", /already in progress/i, false],
 ]) {
   const remix = { action: { type: "remix_art", procedural }, status: "rejected", code };

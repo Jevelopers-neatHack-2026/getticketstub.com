@@ -7,7 +7,8 @@ import { addArtVersion, setEdition, setFinish, setMaterial, setFactValue, setHid
 import { currentVersion } from "../types";
 import type { ArtLayer, Stub } from "../types";
 import { parseAction, sourceFactForAgent } from "./protocol";
-import type { Action } from "./protocol";
+import type { StartResult } from "../generation/operations";
+import type { Action, ActionResult } from "./protocol";
 
 export type Applied = { ok: true; stub: Stub } | { ok: false; code: "invalid_value" | "not_found" | "unchanged" };
 
@@ -19,6 +20,19 @@ function setCoreFact(stub: Stub, field: "date" | "venue" | "title", value: strin
   const next = setFactValue(stub, field, value, "Changed with the agent");
   const applied = field === "date" ? next.event.dateISO : next.event[field];
   return applied === value ? { ok: true, stub: next } : refuse("not_found");
+}
+
+export function remixResult({ started, op }: StartResult): Pick<ActionResult, "status" | "code"> {
+  if (!started) return { status: "rejected", code: op.phase === "pending" ? "busy" : op.code };
+  if (op.phase === "discarded" && (op.code === "project_removed" || op.code === "project_changed")) {
+    return { status: "rejected", code: op.code };
+  }
+  if (op.phase === "applied") return { status: "applied" };
+  if (op.phase === "ready") {
+    // Explicit Apply repeats the comparison and cannot resolve an unverifiable picture.
+    return { status: "rejected", code: op.code === "art_unverifiable" ? op.code : "needs_review" };
+  }
+  return { status: "failed", code: op.code ?? "unknown" };
 }
 
 /** The synchronous actions. remix_art, show_back and ask_user are carried out by the chat (art route, editor view, a question). */
