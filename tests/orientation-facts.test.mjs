@@ -9,18 +9,25 @@ try {
   const page = await browser.newPage({ width: 1024, height: 480, mobile: true });
   await test('inspector controls fit their column at each desktop width', async () => {
     const css = readFileSync(new URL('../src/customer/studio/editor/Editor.module.css', import.meta.url), 'utf8');
-    const result = await page.eval(`(() => {
+    await page.eval(`(() => {
       document.head.innerHTML = '<style>*{box-sizing:border-box} body{margin:0}</style>';
       const style = document.createElement('style'); style.textContent = ${JSON.stringify(css)}; document.head.append(style);
-      document.body.innerHTML = '<div class="desk" style="width:956px"><div style="min-width:985px"></div><div class="deskGrid"><div></div><div></div><aside class="inspector"><div class="inspBody"><div class="inspectorScroll"><button style="width:100%">Facts</button></div></div></aside></div></div>';
-      return [320, 340, 380].map(width => {
-        const grid = document.querySelector('.deskGrid'); grid.style.setProperty('--insp-w', width + 'px');
-        const inspector = document.querySelector('.inspector').getBoundingClientRect();
-        const button = document.querySelector('button').getBoundingClientRect();
-        return {width, left: button.left - inspector.left, right: button.right - inspector.right, gridRight: grid.getBoundingClientRect().right - document.querySelector('.desk').getBoundingClientRect().right};
-      });
+      document.body.innerHTML = '<div class="desk"><div style="min-width:985px"></div><div class="deskGrid"><aside class="rail"></aside><main class="deskCentre"></main><aside class="inspector"><div class="inspBody"><div class="inspectorScroll"><button style="width:100%">Facts</button></div></div></aside></div></div>';
     })()`);
-    for (const { width, left, right, gridRight } of result) assert.ok(left >= -1 && right <= 1 && gridRight <= 1, `${width}px inspector: left ${left}, right ${right}, grid ${gridRight}`);
+    for (const [deskWidth, expectedWidth] of [[956, 320], [959, 320], [960, 340], [1279, 340], [1280, 380]]) {
+      const { desk, grid, inspector, button } = await page.eval(`(() => {
+        const desk = document.querySelector('.desk');
+        desk.style.width = '${deskWidth}px';
+        const bounds = selector => document.querySelector(selector).getBoundingClientRect().toJSON();
+        return { desk: bounds('.desk'), grid: bounds('.deskGrid'), inspector: bounds('.inspector'), button: bounds('button') };
+      })()`);
+      const label = `${deskWidth}px desk`;
+      assert.equal(grid.right, desk.right, `${label}: grid right edge`);
+      assert.equal(inspector.width, expectedWidth, `${label}: inspector width`);
+      assert.equal(inspector.right, desk.right, `${label}: inspector right edge`);
+      assert.ok(button.left >= inspector.left && button.right <= inspector.right,
+        `${label}: button [${button.left}, ${button.right}] outside inspector [${inspector.left}, ${inspector.right}]`);
+    }
   });
   await test('Facts sheet requires its accessible name and a fact action', async () => {
     const result = await page.eval(`(() => {
