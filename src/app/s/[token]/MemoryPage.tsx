@@ -129,6 +129,10 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
       },
       write: upsertStub,
       display: (next) => setOwnedState({ id: next.id, stub: next, incarnation: photoIncarnation }),
+      retireRemovals: (fromIndex) => setPhotoFailures((prev) => prev.filter((failure) =>
+        failure.token !== token || failure.id !== photoId || failure.incarnation !== photoIncarnation ||
+        failure.retry.kind !== "remove" || failure.retry.index < fromIndex
+      )),
       say: (text, ok = false, retry, operation) => {
         if (operation !== undefined) setPhotoFailures((prev) => {
           if (!retry) return prev.filter((failure) => failure.operation !== operation);

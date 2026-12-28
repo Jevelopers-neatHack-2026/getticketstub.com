@@ -13,6 +13,7 @@ type PhotoHost<F> = {
   read: () => { stub: Stub; incarnation: number } | null | undefined;
   write: (stub: Stub) => boolean;
   display: (stub: Stub) => void;
+  retireRemovals?: (fromIndex: number) => void;
   say: (text: string, ok?: boolean, retry?: PhotoRetry, operation?: number) => void;
   addedEvent: (result: "success" | "error", count: number) => void;
   removedEvent: (storage: "ok" | "failed", count: number) => void;
@@ -64,6 +65,7 @@ export function createPhotoActions<F>(host: PhotoHost<F>) {
       host.say(failure(action), false, { kind: "add", results }, operation);
       return;
     }
+    if (photos.length + urls.length > 12) host.retireRemovals?.(0);
     host.display(next);
     host.added();
     const unreadable = results.length - urls.length;
@@ -91,6 +93,7 @@ export function createPhotoActions<F>(host: PhotoHost<F>) {
       host.say(failure(`remove photo ${index + 1}`), false, { kind: "remove", index, expected: photos[index] }, operation);
       return;
     }
+    host.retireRemovals?.(index);
     host.display(next);
     host.say("Photo removed", true, undefined, operation);
   }

@@ -150,6 +150,44 @@ test("owners can retry rejected photo additions and removals on a readable wall"
 });
 
 
+test("successful photo changes retire retries whose positions can now identify another copy", async t => {
+  localStorage.clear();
+  const stub = newStub(structuredClone(PALE_HOURS), "a");
+  stub.photos = ["same.jpg", "same.jpg", "same.jpg"];
+  assert.ok(store.upsertStub(stub));
+  const root = createRoot(document.getElementById("root"));
+  t.after(async () => { await act(() => root.unmount()); });
+  await act(async () => root.render(createElement(MemoryPage, { token: "test", gift: false })));
+  const storage = dom.window.Storage.prototype, setItem = storage.setItem;
+  let full = true;
+  t.mock.method(storage, "setItem", function (key, value) {
+    if (full && key === store.WALL_STORAGE_KEY) throw new dom.window.DOMException("Full", "QuotaExceededError");
+    return setItem.call(this, key, value);
+  });
+  const remove = n => document.querySelector(`[aria-label="Remove photo ${n}"]`).click();
+  const retries = () => Array.from(document.querySelectorAll("button")).filter(b => b.textContent === "Try again");
+  await act(() => remove(1));
+  await act(() => remove(2));
+  assert.equal(retries().length, 2);
+  full = false;
+  await act(() => remove(1));
+  assert.deepEqual(store.getStub("a").photos, ["same.jpg", "same.jpg"]);
+  assert.equal(retries().length, 0);
+
+  // Retention truncation also shifts positions even when every image is identical.
+  assert.ok(store.upsertStub({ ...stub, photos: Array(12).fill("same.jpg") }));
+  await act(async () => root.render(createElement(MemoryPage, { key: "full", token: "test", gift: false })));
+  full = true;
+  await act(() => remove(1));
+  assert.equal(retries().length, 1);
+  full = false;
+  const picker = document.querySelector('input[type="file"]');
+  Object.defineProperty(picker, "files", { value: [new dom.window.File([], "same.jpg")] });
+  await act(async () => picker.dispatchEvent(new dom.window.Event("change", { bubbles: true })));
+  assert.equal(store.getStub("a").photos.length, 12);
+  assert.equal(retries().length, 0);
+});
+
 test("overlapping photo failures keep independent retries after other batches succeed", async t => {
   localStorage.clear();
   const stub = newStub(structuredClone(PALE_HOURS), "a");
