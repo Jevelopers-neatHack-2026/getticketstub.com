@@ -420,6 +420,7 @@ export interface TmFields {
   statusCode?: string;
   price?: TmPrice;
   image?: TmImage;
+  evidence: { classificationIndex?: number; headlinerIndex?: number; priceIndex?: number; timezoneSource?: "dates" | "venue" };
 }
 
 export function extractFields(ev: DiscoveryEvent): TmFields | undefined {
@@ -428,11 +429,16 @@ export function extractFields(ev: DiscoveryEvent): TmFields | undefined {
   const start = ev.dates?.start;
   const venue = ev._embedded?.venues?.[0];
   const attractions = (ev._embedded?.attractions ?? []).map((a) => nonEmpty(a.name)).filter((x): x is string => !!x);
-  const cls = ev.classifications?.find((c) => c.primary) ?? ev.classifications?.[0];
+  const primaryIndex = ev.classifications?.findIndex((c) => c.primary) ?? -1;
+  const classificationIndex = primaryIndex >= 0 ? primaryIndex : ev.classifications?.length ? 0 : undefined;
+  const cls = classificationIndex == null ? undefined : ev.classifications?.[classificationIndex];
+  const headlinerIndex = ev._embedded?.attractions?.findIndex((a) => !!nonEmpty(a.name)) ?? -1;
   const dateMatch = typeof start?.localDate === "string" ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(start.localDate) : null;
   const dateOk = !!dateMatch && isValidCalendarDate(Number(dateMatch[1]), Number(dateMatch[2]), Number(dateMatch[3])) && !start?.dateTBD && !start?.dateTBA;
   const time = localTime(start?.localTime);
-  const pr = ev.priceRanges?.find((p) => num(p.min) != null || num(p.max) != null);
+  const priceIndex = ev.priceRanges?.findIndex((p) => num(p.min) != null || num(p.max) != null) ?? -1;
+  const pr = priceIndex >= 0 ? ev.priceRanges?.[priceIndex] : undefined;
+  const timezoneSource = nonEmpty(ev.dates?.timezone) ? "dates" : nonEmpty(venue?.timezone) ? "venue" : undefined;
   return {
     id: nonEmpty(ev.id),
     name,
@@ -457,6 +463,7 @@ export function extractFields(ev: DiscoveryEvent): TmFields | undefined {
     statusCode: nonEmpty(ev.dates?.status?.code),
     price: pr ? { currency: nonEmpty(pr.currency), min: num(pr.min), max: num(pr.max), type: nonEmpty(pr.type) } : undefined,
     image: pickImage(ev.images),
+    evidence: { classificationIndex, headlinerIndex: headlinerIndex >= 0 ? headlinerIndex : undefined, priceIndex: priceIndex >= 0 ? priceIndex : undefined, timezoneSource },
   };
 }
 
@@ -543,6 +550,8 @@ export interface TmLookupOk {
   /** Raw Discovery response body, for the source content hash in the package. */
   rawText: string;
   matchedBy: "id" | "keyword";
+  /** Confidence passed to the studio mapper for this match. */
+  confidence: number;
   sourceUrl: string;
 }
 export interface TmEventChoice {
@@ -610,6 +619,7 @@ export async function lookupTicketmaster(
         retrievedAt: now().toISOString(),
         rawText: raw.text ?? "",
         matchedBy,
+        confidence,
         sourceUrl: m.event.sourceUrl ?? link.url,
       };
     };

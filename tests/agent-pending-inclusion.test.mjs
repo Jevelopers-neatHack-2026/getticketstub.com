@@ -19,7 +19,7 @@ const { isFactIncluded } = await import("../src/customer/studio/facts/inclusion.
 const { setHidden } = await import("../src/customer/studio/editor/ops.ts");
 const { AgentChat } = await import("../src/customer/studio/agent/AgentChat.tsx");
 const { AgentNotes } = await import("../src/customer/studio/agent/AgentNotes.tsx");
-const { applyToStub, eligibleWeather } = await import("../src/customer/studio/agent/apply.ts");
+const { applyToStub, eligibleWeather, remixResult, resultAnnouncement, resultLabel } = await import("../src/customer/studio/agent/apply.ts");
 const { summarize, parseRequest, AGENT_SCHEMA } = await import("../src/customer/studio/agent/protocol.ts");
 const { planDemo } = await import("../src/customer/studio/agent/planner.ts");
 
@@ -159,4 +159,18 @@ test("a weather command after a venue question needs individual controls for dup
   const collision = applyCorrection(answered, { factId: "teams", value: "Weather" });
   assert.deepEqual(plan(collision, "remove weather", pending).actions, []);
   assert.deepEqual(plan(answered, "Weather Hall", pending).actions, [{ type: "set_fact", field: "venue", value: "Weather Hall" }]);
+});
+
+test("answered weather and correction refusals coexist with remix reporting", () => {
+  const original = makeStub();
+  const weather = applyCorrection(original, { factId: factKey(original.event.facts[1]), value: "Sunny" });
+  assert.equal(eligibleWeather(weather)?.value, "Sunny");
+  const removed = act(weather, "unkeep", "weather");
+  assert.equal(removed.ok, true);
+  const duplicate = { id: "venue", label: "Venue", value: "Other hall", source: "fixture", confidence: 1, provenance: "live", clientEntityKey: "ce_other" };
+  const ambiguous = { ...removed.stub, event: { ...removed.stub.event, facts: [...removed.stub.event.facts, { ...duplicate, value: "Hall", clientEntityKey: "ce_first" }, duplicate] } };
+  assert.deepEqual(applyToStub(ambiguous, { type: "set_fact", field: "venue", value: "Arena" }), { ok: false, code: "not_found" });
+  const remix = remixResult({ started: true, op: { phase: "interrupted", code: "commit_unknown" } });
+  assert.equal(resultLabel(remix), "Outcome unknown");
+  assert.equal(resultAnnouncement([{ action: { type: "remix_art" }, ...remix }]), "0 changes confirmed. Art remix outcome unknown.");
 });
