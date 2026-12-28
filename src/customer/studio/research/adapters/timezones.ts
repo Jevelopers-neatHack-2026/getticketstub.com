@@ -162,6 +162,11 @@ for (const [zone, states] of Object.entries({
   for (const state of states) for (const name of state.split("|")) UNAMBIGUOUS_US_STATES[name] = zone;
 }
 
+export function isUsOrAustralianRegion(region: string): boolean {
+  return Object.hasOwn(US_REGION_TZ, region) || Object.hasOwn(UNAMBIGUOUS_US_STATES, region) ||
+    Object.hasOwn(AU_REGION_TZ, region);
+}
+
 const QUALIFIED_US_CITIES: Record<string, string> = {
   "SEATTLE|WA": "America/Los_Angeles",
   "MILWAUKEE|WI": "America/Chicago",

@@ -761,3 +761,45 @@ test("a generic single performance falls back to the show description for classi
     assert.equal(event.type, expected);
   }
 });
+
+for (const source of ["parent", "sibling"]) {
+  test(`equivalent ${source} and venue zone spellings agree in the prompt and selection`, async () => {
+    const zone = "america/los_angeles";
+    const parent = source === "parent";
+    serveShow({
+      ...midnightShow, location: undefined, timeZone: parent ? zone : undefined,
+      subEvent: [
+        { "@type": "Event", startDate: "2026-06-29", location: civic },
+        { "@type": "Event", startDate: "2026-06-30", timeZone: parent ? undefined : zone },
+        { "@type": "Event", startDate: midnightShow.startDate, location: parent ? civic : undefined },
+      ],
+    });
+    const prompt = await POST(request(civicUrl));
+    assert.equal(prompt.status, 422);
+    assert.deepEqual((await prompt.json()).error.message.match(/\d{4}-\d{2}-\d{2}/g), ["2026-06-29", "2026-06-30", "2026-07-01"]);
+    const selected = await POST(request(`${civicUrl}?date=2026-07-01`));
+    assert.equal(selected.status, 200);
+    const event = await selected.json();
+    assert.equal(event.dateISO, "2026-07-01");
+    assert.equal(event.facts.find(f => f.id === "date").confidence, 0.9);
+  });
+}
+
+test("a single performance at a named host inherits the show's VirtualLocation", async () => {
+  const day = new Date().toISOString().slice(0, 10);
+  const startDate = `${day}T05:00:00Z`;
+  serveShow({
+    ...midnightShow, startDate, location: { "@type": "VirtualLocation", name: "Livestream" },
+    subEvent: { "@type": "Event", startDate, location: civic },
+  });
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; return Response.json({ results: [] }); };
+  const event = await (await POST(request(civicUrl))).json();
+  assert.equal(event.facts.find(f => f.id === "attendance")?.value, "Online");
+  assert.equal(event.dateISO, day);
+  assert.equal(event.facts.find(f => f.id === "date").confidence, 0.5);
+  assert.equal(event.city, undefined);
+  assert.equal(event.venue, undefined);
+  assert.equal(event.facts.some(f => ["city", "venue", "country", "weather"].includes(f.id)), false);
+  assert.equal(calls, 0);
+});

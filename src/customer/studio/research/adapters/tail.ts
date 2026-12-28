@@ -1,8 +1,8 @@
 import type { EventData, EventType, Fact, ReviewAsset } from "../../types";
 import { analyzeJsonLdEvents, decodeHtmlEntities, type JsonLdAnalysis } from "../jsonLd";
-import { guessDateRangeFromText, isValidTimeZone, localCalendarDate } from "../dates";
+import { guessDateRangeFromText, normalizeTimeZone, localCalendarDate } from "../dates";
 import { cleanEventName } from "../names";
-import { resolveEventTimeZone } from "./timezones";
+import { isUsOrAustralianRegion, resolveEventTimeZone } from "./timezones";
 import { shiftCalendarDay } from "./schemaOrg";
 
 export type Json = Record<string, unknown>;
@@ -78,6 +78,10 @@ const CITY_ZONES: Record<string, { countries: string[]; regions: string[]; zone:
   AUSTIN: { countries: US, regions: ["TX", "TEXAS"], zone: "America/Chicago" },
   DENVER: { countries: US, regions: ["CO", "COLORADO"], zone: "America/Denver" },
 };
+const ALBERTA = ["AB", "ALBERTA"];
+// All regions in these tables belong to countries outside SINGLE_ZONE_COUNTRIES.
+const VENUE_REGIONS = new Set([...ALBERTA, ...Object.values(CITY_ZONES).flatMap(city => city.regions)]);
+
 const DISTINCTIVE_CITIES: Record<string, { zone: string; countries: string[] }> = {
   TOKYO: { zone: "Asia/Tokyo", countries: ["JP", "JAPAN"] },
   OSAKA: { zone: "Asia/Tokyo", countries: ["JP", "JAPAN"] },
@@ -100,7 +104,8 @@ export function resolveTailTimeZone(opts: {
   city?: string;
   fallback?: string;
 }): string | undefined {
-  if (opts.explicit && isValidTimeZone(opts.explicit)) return opts.explicit;
+  const explicit = opts.explicit && normalizeTimeZone(opts.explicit);
+  if (explicit) return explicit;
   const country = opts.country?.trim().toUpperCase();
   const region = opts.region?.trim().toUpperCase();
   const city = opts.city?.trim().toUpperCase();
@@ -121,14 +126,17 @@ export function resolveTailTimeZone(opts: {
       ["ACT", "VIC", "VICTORIA", "QLD", "QUEENSLAND", "SA", "TAS"].includes(region)) {
     return resolveEventTimeZone({ country: "AU", region });
   }
-  if (country && CANADA.includes(country) && region && ["AB", "ALBERTA"].includes(region)) {
+  if (country && CANADA.includes(country) && region && ALBERTA.includes(region)) {
     return "America/Edmonton";
   }
-  if (country && SINGLE_ZONE_COUNTRIES[country]) return SINGLE_ZONE_COUNTRIES[country];
+  if (country && SINGLE_ZONE_COUNTRIES[country]) {
+    if (region && (VENUE_REGIONS.has(region) || isUsOrAustralianRegion(region))) return undefined;
+    return SINGLE_ZONE_COUNTRIES[country];
+  }
   if (city && !country && !region) return distinctive?.zone;
   // Currency and site defaults cannot disambiguate an incomplete address.
   if (country || region) return undefined;
-  return opts.fallback && isValidTimeZone(opts.fallback) ? opts.fallback : undefined;
+  return opts.fallback ? normalizeTimeZone(opts.fallback) : undefined;
 }
 
 const cleanStr = (v: unknown): string | undefined =>
@@ -227,6 +235,10 @@ function extractNodeLocation(node: Json): {
     : undefined;
 
   return { online, venue, city, region, country };
+}
+
+export function isTailOnlineEvent(node: Json): boolean {
+  return extractNodeLocation(node).online;
 }
 
 /** Resolves a schema.org Event node's venue timezone using the same location extraction as `mapTailSchemaEvent`. */

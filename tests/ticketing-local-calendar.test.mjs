@@ -148,3 +148,26 @@ test("city evidence beats weak defaults only for consistent addresses", () => {
   assert.equal(resolveTailTimeZone({ city: "Vancouver", fallback }), undefined);
   assert.equal(resolveTailTimeZone({ city: "Auckland", fallback }), "Pacific/Auckland");
 });
+
+test("known foreign regions prevent country-only conversion unless a zone is explicit", () => {
+  const opts = { sourceName: "Synthetic", canonicalUrl: "https://example.com/" };
+  for (const address of [
+    { addressRegion: "California", addressCountry: "JP" },
+    { addressLocality: "Oakland", addressRegion: "CA", addressCountry: "Japan" },
+    { addressRegion: "Ontario", addressCountry: "SG" },
+    { addressRegion: "ACT", addressCountry: "GB" },
+    { addressRegion: "Alberta", addressCountry: "ZA" },
+  ]) {
+    const input = node(address, { startDate: "2026-07-01T16:00:00Z", endDate: "2026-07-03T16:00:00Z" });
+    const event = mapTailSchemaEvent(input, opts);
+    assert.equal(event.dateISO, "2026-07-01");
+    assert.equal(event.facts.find(f => f.id === "date").kept, undefined);
+    for (const id of ["date", "date_range"]) {
+      assert.equal(event.facts.find(f => f.id === id).confidence, 0.5);
+    }
+    const explicit = mapTailSchemaEvent({ ...input, timeZone: "Asia/Tokyo" }, opts);
+    assert.equal(explicit.dateISO, "2026-07-02");
+    assert.equal(explicit.facts.find(f => f.id === "date_range").confidence, 0.9);
+  }
+  assert.equal(resolveTailTimeZone({ country: "JP", region: "Tokyo" }), "Asia/Tokyo");
+});

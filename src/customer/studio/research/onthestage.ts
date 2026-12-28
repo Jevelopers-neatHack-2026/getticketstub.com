@@ -4,6 +4,7 @@ import {
   coercePublicHttpUrl,
   extractTailOpenGraphEvent,
   isOnlineAttendanceMode,
+  isTailOnlineEvent,
   mapTailSchemaEvent,
   tailSchemaEventType,
   resolveTailExplicitTimeZone,
@@ -176,6 +177,9 @@ function resolvePerformances(candidates: Json[], parent?: Json) {
   const showKey = (entry: typeof entries[number]) => parent ?? (entry.title || sharedTitle || entry.node);
   const groups = Map.groupBy(entries, showKey);
   const siblings = new Map([...groups].map(([key, group]) => [key, siblingEvidence(group)]));
+  // A performance can supply a host address even when the show is virtual.
+  const showAttendance = parent?.eventAttendanceMode ??
+    (parent && isTailOnlineEvent(parent) ? "OnlineEventAttendanceMode" : undefined);
   const explicitParentZone = parent && resolveTailExplicitTimeZone(parent);
   const showType = parent && tailSchemaEventType(parent["@type"]) ? parent["@type"] : undefined;
   return entries.map(entry => {
@@ -183,7 +187,7 @@ function resolvePerformances(candidates: Json[], parent?: Json) {
     const group = siblings.get(showKey(entry))!;
     const location = compatible ? mergeVenue(parent?.location, node.location)
       : node.location ?? parent?.location ?? group.location;
-    const eventAttendanceMode = node.eventAttendanceMode ?? parent?.eventAttendanceMode;
+    const eventAttendanceMode = node.eventAttendanceMode ?? showAttendance;
     const venueZone = resolveTailNodeTimeZone({ location, eventAttendanceMode });
     const showZone = !parent?.location || !node.location || compatible ? explicitParentZone : undefined;
     const conflict = !parent?.location && showZone && venueZone && showZone !== venueZone;
