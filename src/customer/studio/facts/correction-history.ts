@@ -56,11 +56,12 @@ export class CorrectionHistory {
   }
 
   /** Reclassify peer undos after a key change without reviving audit entries. */
-  reconcile(c: Correction): Correction | undefined {
+  reconcile(c: Correction, context: "stored" | "merged"): Correction | undefined {
     switch (this.advance(c)) {
       case "apply": return replayCandidate(c);
       case "defer": return deferUndo(c);
-      case "ambiguous": return c.deferredUndo ? deferUndo(c) : undefined;
+      // Older clients saved ambiguous merges without markers. New merges must verify the peer target first.
+      case "ambiguous": return context === "stored" || c.deferredUndo ? deferUndo(c) : undefined;
       case "audit": return c;
       case "invalid": return undefined;
     }
@@ -115,7 +116,7 @@ export function mergeCorrections(winner: Stub, loser: Stub): Correction[] | unde
   }
   const replay = new CorrectionHistory(facts);
   return history.map((c) => {
-    const entry = replay.reconcile(c);
+    const entry = replay.reconcile(c, "merged");
     if (entry) return entry;
     // Retry a valid peer link after temporary ambiguity; collisions stay audit-only.
     // Leave references that were already invalid for server validation.
@@ -166,6 +167,6 @@ export function repairStoredUndos(history: Correction[] | undefined, facts: Fact
   const ordered = orderStoredUndos(normalized, facts);
   const replay = new CorrectionHistory(facts);
   // Preserve invalid stored references for server validation.
-  const result = ordered.map((c) => replay.reconcile(c) ?? c);
+  const result = ordered.map((c) => replay.reconcile(c, "stored") ?? c);
   return result.every((c, i) => c === history[i]) ? history : result;
 }

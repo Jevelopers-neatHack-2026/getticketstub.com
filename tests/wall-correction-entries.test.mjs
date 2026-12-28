@@ -281,13 +281,15 @@ test("both cross-tab choices defer legacy undos made ambiguous by local facts", 
   }
 });
 
-test("a peer undo that was already ambiguous still fails validation after a merge", async () => {
+test("only stored histories can upgrade an already ambiguous undo before sync", async () => {
   const { mergePeerStub } = await import("../src/customer/studio/wall-merge.ts");
-  const { older, newer } = venuePeers();
-  const invalid = { ...older, event: newer.event };
-  const merged = mergePeerStub(newer, invalid);
-  assert.deepEqual(merged.corrections, invalid.corrections);
-  assert.equal((await request({ stubs: [merged], deleted: [] }, await session())).status, 400);
+  const { older, newer, target, undo } = venuePeers();
+  const stored = { ...older, event: newer.event };
+  const cookie = await session();
+  assert.equal((await request({ stubs: [stored], deleted: [] }, cookie)).status, 400);
+  const merged = mergePeerStub(newer, stored);
+  assert.deepEqual(merged.corrections, [target, { ...undo, unresolvedIdentity: true, deferredUndo: true }]);
+  assert.equal((await request({ stubs: [merged], deleted: [] }, cookie)).status, 200);
 });
 
 test("merging a peer cannot hide a missing deferred target from validation", async () => {
