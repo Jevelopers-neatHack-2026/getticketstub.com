@@ -36,7 +36,7 @@ export function uniqueUndoTarget(outstanding: Correction[], matches: (c: Correct
 /** Replay in history order, retaining validated undos while their identity is unavailable. */
 export class CorrectionHistory {
   private readonly outstanding: Correction[] = [];
-  private readonly targets = new Map<string, Correction | null>();
+  private readonly targets: Correction[] = [];
   private readonly facts: Fact[];
 
   constructor(facts: Fact[]) {
@@ -47,13 +47,15 @@ export class CorrectionHistory {
     if (c.kind !== "undo" || !c.undoes || (c.unresolvedIdentity && !c.deferredUndo)) return undefined;
     const match = uniqueUndoTarget(this.outstanding, target => undoMatch(target, c, this.facts) === "match");
     // Only fall back to a historical target for deferred or redundant undos.
-    return match === undefined ? this.targets.get(c.undoes) : match;
+    return match === undefined
+      ? uniqueUndoTarget(this.targets, target => undoMatch(target, c, this.facts) !== "invalid")
+      : match;
   }
 
   private advance(c: Correction): "apply" | "defer" | "ambiguous" | "invalid" | "audit" {
     if (c.unresolvedIdentity && !c.deferredUndo) return "audit";
     if (c.kind !== "undo") {
-      this.targets.set(c.id, this.targets.has(c.id) ? null : c);
+      this.targets.push(c);
       this.outstanding.push(c);
       return "apply";
     }
@@ -133,20 +135,25 @@ export function mergeCorrections(winner: Stub, loser: Stub): Correction[] | unde
   if (!extra.length) return primary;
   const history = [...(primary ?? []), ...extra];
   if (primary?.length) {
-    // Each source is already in replay order. Clamp clock skew to the actual
-    // target and let stable sorting preserve unrelated answers at that time.
+    // Give each source a nondecreasing effective clock, preserving its replay
+    // order even when a device clock runs behind a correction it undoes.
     const times = new Map<Correction, string>();
-    const source = new CorrectionHistory(facts);
-    for (const c of primary) {
-      const target = source.targetFor(c);
-      if (target) times.set(c, target.at);
-      source.accept(c);
-    }
-    for (const [undo, target] of peerTargets) times.set(undo, target.at);
-    const sortTime = (c: Correction) => {
-      const target = times.get(c);
-      return target && target > c.at ? target : c.at;
+    const recordTimes = (entries: Correction[], sourceFacts: Fact[], included: Set<Correction>) => {
+      const source = new CorrectionHistory(sourceFacts);
+      let previous = "";
+      for (const c of entries) {
+        const target = source.targetFor(c);
+        let time = c.at;
+        if (target && target.at > time) time = target.at;
+        if (previous > time) time = previous;
+        if (included.has(c)) times.set(c, time);
+        previous = time;
+        source.accept(c);
+      }
     };
+    recordTimes(primary, facts, new Set(primary));
+    recordTimes(repairedPeer, peerFacts, new Set(extra));
+    const sortTime = (c: Correction) => times.get(c) ?? c.at;
     history.sort((a, b) => {
       const left = sortTime(a), right = sortTime(b);
       return left < right ? -1 : left > right ? 1 : 0;
@@ -176,17 +183,14 @@ export function mergeCorrections(winner: Stub, loser: Stub): Correction[] | unde
 
 /** Older peer merges sorted by device time, sometimes placing undos before their targets. */
 function orderStoredUndos(history: Correction[], facts: Fact[]): Correction[] {
-  const targets = new Map<string, Correction | null>();
-  for (const c of history) {
-    if (!c.unresolvedIdentity && (c.kind === "correct" || c.kind === "confirm")) {
-      targets.set(c.id, targets.has(c.id) ? null : c);
-    }
-  }
+  const targets = history.filter(c => !c.unresolvedIdentity && (c.kind === "correct" || c.kind === "confirm"));
 
   const ordered: Correction[] = [];
   const deferred = new Map<Correction, Correction[]>();
   for (const c of history) {
-    const target = c.kind === "undo" && (!c.unresolvedIdentity || c.deferredUndo) && c.undoes ? targets.get(c.undoes) : undefined;
+    const target = c.kind === "undo" && (!c.unresolvedIdentity || c.deferredUndo) && c.undoes
+      ? uniqueUndoTarget(targets, target => undoMatch(target, c, facts) !== "invalid")
+      : undefined;
     if (target && c.at <= target.at && !ordered.includes(target) && undoMatch(target, c, facts) !== "invalid") {
       const pending = deferred.get(target) ?? [];
       pending.push(c);

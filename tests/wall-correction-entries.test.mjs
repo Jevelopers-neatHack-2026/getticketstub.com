@@ -480,3 +480,59 @@ test("a redundant legacy undo takes over when a keyed undo loses its fact", asyn
   assert.deepEqual(repairStoredUndos(changed, facts), original);
   assert.equal(repairStoredUndos(original, facts), original);
 });
+
+test("concurrent undos remain syncable when another fact shares the target ID", async () => {
+  const base = stub("shared-row-id");
+  const venue = { id: "venue", label: "Venue", value: "Old", source: "ticket", provenance: "live" };
+  base.event.facts = [{ ...venue, clientEntityKey: "ce_A" }, { ...venue, clientEntityKey: "ce_B" }];
+  const target = { ...correction(), clientEntityKey: "ce_A", at: "2026-10-12T12:00:00.000Z" };
+  const other = { ...target, clientEntityKey: "ce_B" };
+  const undo = (id, at) => ({ ...target, id, kind: "undo", undoes: target.id, at });
+  const first = { ...base, updatedAt: 100, corrections: [target, other, undo("u1", "2026-10-12T12:01:00.000Z")] };
+  const second = { ...base, updatedAt: 200, corrections: [target, other, undo("u2", "2026-10-12T12:02:00.000Z")] };
+  for (const copy of await mergeAndResubmit(first, second)) {
+    assert.deepEqual(copy.corrections.map(c => [c.id, c.deferredUndo]), [["c1", undefined], ["c1", undefined], ["u1", undefined], ["u2", true]]);
+  }
+});
+
+test("a slow undo stays before a subsequent venue confirmation during a peer merge", async () => {
+  const { mergePeerStub } = await import("../src/customer/studio/wall-merge.ts");
+  const base = stub("slow-confirm");
+  base.event.facts.push({ id: "venue", value: base.event.venue, label: "Venue", source: "ticket", provenance: "live" });
+  base.event.facts.find(f => f.id === "date").performances = [{ dateISO: "2024-10-11" }, { dateISO: "2024-10-12", venue: base.event.venue }];
+  const at = time => new Date(`2026-10-12T${time}:00.000Z`);
+  const first = applyCorrection(base, { factId: "date", value: "2024-10-11", now: at("11:58") });
+  const second = applyCorrection(first, { factId: "date", value: "2024-10-12", now: at("12:00") });
+  const undone = undoCorrection(second, "date", at("11:59"));
+  const confirmed = applyCorrection(undone, { factId: "venue", value: base.event.venue, now: new Date("2026-10-12T11:59:30.000Z") });
+  assert.deepEqual(requiredBlockers(confirmed), []);
+  const peer = applyCorrection(base, { factId: "weather", value: "Clear", id: "peer", now: at("11:58") });
+  for (const [winner, loser] of [[confirmed, peer], [peer, confirmed]]) {
+    const merged = mergePeerStub({ ...winner, updatedAt: 200 }, { ...loser, updatedAt: 100 });
+    assert.deepEqual(merged.corrections.filter(c => c.id !== "peer").map(c => c.id), confirmed.corrections.map(c => c.id));
+    assert.deepEqual(requiredBlockers(merged), []);
+  }
+});
+
+test("a slow undo precedes reuse of its target ID and the merged wall syncs again", async () => {
+  const base = stub("slow-reuse");
+  base.event.facts = [{ id: "venue", clientEntityKey: "key", label: "Venue", value: "Old", source: "ticket", provenance: "live" }];
+  const target = { ...correction(), at: "2026-10-12T12:00:00.000Z" };
+  const undo = { ...target, id: "undo", kind: "undo", undoes: target.id, at: "2026-10-12T11:59:00.000Z" };
+  const reused = { ...target, at: "2026-10-12T11:59:30.000Z", corrected: { value: "Again", label: "Again" } };
+  const sequential = { ...base, updatedAt: 200, corrections: [target, undo, reused] };
+  const peer = { ...base, updatedAt: 100, corrections: [{ ...target, id: "peer", factId: "weather", at: "2026-10-12T11:58:00.000Z" }] };
+  for (const copy of await mergeAndResubmit(peer, sequential)) {
+    assert.deepEqual(copy.corrections.filter(c => c.id !== "peer").map(c => c.kind), ["correct", "undo", "correct"]);
+  }
+});
+
+test("stored skewed undos find their target when another row shares its ID", async () => {
+  const { repairStoredUndos } = await import("../src/customer/studio/facts/correction-history.ts");
+  const fact = { id: "venue", value: "Old", label: "Venue", source: "ticket", provenance: "live" };
+  const facts = [{ ...fact, clientEntityKey: "ce_A" }, { ...fact, clientEntityKey: "ce_B" }];
+  const target = { ...correction(), clientEntityKey: "ce_A" };
+  const other = { ...target, clientEntityKey: "ce_B" };
+  const undo = { ...target, id: "undo", kind: "undo", undoes: target.id, at: "2026-10-11" };
+  assert.deepEqual(repairStoredUndos([undo, other, target], facts), [other, target, undo]);
+});
