@@ -96,14 +96,14 @@ export function guessDateRangeFromText(text: string): GuessedDateRange | undefin
   }
 
   // 2. Same-month English ranges: "July 13–19, 2026" or "13–19 July 2026"
-  const mdyRange = text.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\s*[–—-]\s*(\d{1,2})(?:st|nd|rd|th)?,?\s+(20\d{2})\b/i);
+  const mdyRange = text.match(/\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?\s*[–—-]\s*(\d{1,2})(?:st|nd|rd|th)?,?\s+(20\d{2})\b/i);
   if (mdyRange) {
     const mo = monthIndex(mdyRange[1]);
     const startISO = formatCalendarDate(Number(mdyRange[4]), mo, Number(mdyRange[2]));
     const endISO = formatCalendarDate(Number(mdyRange[4]), mo, Number(mdyRange[3]));
     if (startISO) return { startISO, endISO: endISO && endISO > startISO ? endISO : undefined };
   }
-  const dmyRange = text.match(/\b(\d{1,2})(?:st|nd|rd|th)?\s*[–—-]\s*(\d{1,2})(?:st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?,?\s+(20\d{2})\b/i);
+  const dmyRange = text.match(/\b(\d{1,2})(?:st|nd|rd|th)?\s*[–—-]\s*(\d{1,2})(?:st|nd|rd|th)?\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?,?\s+(20\d{2})\b/i);
   if (dmyRange) {
     const mo = monthIndex(dmyRange[3]);
     const startISO = formatCalendarDate(Number(dmyRange[4]), mo, Number(dmyRange[1]));
@@ -112,13 +112,13 @@ export function guessDateRangeFromText(text: string): GuessedDateRange | undefin
   }
 
   // 3. Cross-month English ranges: "July 28 – August 2, 2026" or "28 Jul – 2 Aug 2026"
-  const crossMdy = text.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\s*[–—-]\s*(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(20\d{2})\b/i);
+  const crossMdy = text.match(/\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?\s*[–—-]\s*(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(20\d{2})\b/i);
   if (crossMdy) {
     const startISO = formatCalendarDate(Number(crossMdy[5]), monthIndex(crossMdy[1]), Number(crossMdy[2]));
     const endISO = formatCalendarDate(Number(crossMdy[5]), monthIndex(crossMdy[3]), Number(crossMdy[4]));
     if (startISO) return { startISO, endISO: endISO && endISO > startISO ? endISO : undefined };
   }
-  const crossDmy = text.match(/\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s*[–—-]\s*(\d{1,2})(?:st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?,?\s+(20\d{2})\b/i);
+  const crossDmy = text.match(/\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s*[–—-]\s*(\d{1,2})(?:st|nd|rd|th)?\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?,?\s+(20\d{2})\b/i);
   if (crossDmy) {
     const startISO = formatCalendarDate(Number(crossDmy[5]), monthIndex(crossDmy[2]), Number(crossDmy[1]));
     const endISO = formatCalendarDate(Number(crossDmy[5]), monthIndex(crossDmy[4]), Number(crossDmy[3]));
@@ -140,12 +140,12 @@ export function guessDateRangeFromText(text: string): GuessedDateRange | undefin
   }
 
   // 5. Single named-month dates: "15 Oct 2026" / "Oct 15, 2026"
-  const m = text.match(/\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?,?\s+(20\d{2})\b/i);
+  const m = text.match(/\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?,?\s+(20\d{2})\b/i);
   if (m) {
     const startISO = formatCalendarDate(Number(m[3]), monthIndex(m[2]), Number(m[1]));
     if (startISO) return { startISO };
   }
-  const m2 = text.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(20\d{2})\b/i);
+  const m2 = text.match(/\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(20\d{2})\b/i);
   if (m2) {
     const startISO = formatCalendarDate(Number(m2[3]), monthIndex(m2[1]), Number(m2[2]));
     if (startISO) return { startISO };
