@@ -32,6 +32,7 @@ export default function CartClient() {
   const paidRef = useRef(false);
   const { placed, progress, place: placeOrder, retry } = useOrderFlow();
   const [emailError, setEmailError] = useState("");
+  const [removeError, setRemoveError] = useState("");
   const receipt = useReceiptEmail();
 
   const [loaded, setLoaded] = useState(false);
@@ -72,10 +73,13 @@ export default function CartClient() {
 
   function remove(id: string) {
     const gone = items.find((c) => c.id === id);
+    if (!gone) return;
     const next = items.filter((c) => c.id !== id);
-    setItems(next);
-    if (saveCart(next) && gone) {
+    if (saveCart(next)) {
+      setRemoveError("");
       flow("remove_from_cart", { currency: "USD", value: major(gone.unitMinor * billableSeats(gone)), item_id: variantId(gone.material, gone.finish, gone.size), quantity: billableSeats(gone), context: "cart" });
+    } else {
+      setRemoveError("Could not remove this stub. Please try again.");
     }
   }
 
@@ -162,6 +166,7 @@ export default function CartClient() {
               <h1 id="cart-h" className={s.title}>
                 Your cart
               </h1>
+              {removeError ? <p className={ui.err} data-announce>{removeError}</p> : null}
               <ul className={s.list}>
                 {items.map((item) => {
                   const st = stubs[item.stubId];

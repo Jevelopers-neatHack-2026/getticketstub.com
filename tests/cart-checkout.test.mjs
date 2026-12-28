@@ -22,7 +22,7 @@ const item = (id, material = "digital", seats = [seat()]) => ({
   quoteId: `quote-${id}`, addedAt: "2026-10-25T00:00:00Z",
 });
 function host(initialItems, { signedIn = true, mode = "demo", mini = false } = {}) {
-  let stored = initialItems, index = 0, dirty = false, pendingGuest;
+  let stored = initialItems, index = 0, dirty = false, pendingGuest, refuseSave = false;
   const cells = [], effects = [], listeners = new Map(), orders = [], torn = [], events = [], signIns = [], navigations = [];
   const react = {
     useState(initial) {
@@ -45,7 +45,7 @@ function host(initialItems, { signedIn = true, mode = "demo", mini = false } = {
     "next/navigation": { usePathname: () => "/", useRouter: () => ({ push: (path) => navigations.push(path) }) },
     "./cartStore": { useMiniCartOpen: () => true, useCartItems: () => stored, closeMiniCart() {} },
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
-    "@/customer/pages/commerce": { ...commerce, loadCart: () => stored, saveCart: (items) => { stored = items; return true; } },
+    "@/customer/pages/commerce": { ...commerce, loadCart: () => stored, saveCart: (items) => { if (!refuseSave) stored = items; listeners.get(commerce.CART_EVENT)?.(); return !refuseSave; } },
     "@/customer/pages/capabilities": { ...capabilities, runtimeMode: () => mode },
     "@/customer/studio/types": { formatMoney: (minor) => `$${(minor / 100).toFixed(2)}` },
     "@/customer/studio/store": { getStub: (id) => ({ id }), upsertStub: (stub) => torn.push(stub.id) },
@@ -70,6 +70,8 @@ function host(initialItems, { signedIn = true, mode = "demo", mini = false } = {
     return tree;
   }
   return { render, orders, torn, events, signIns, navigations,
+    refuseSave(value) { refuseSave = value; },
+    stored() { return stored; },
     update(items) { stored = items; listeners.get(commerce.CART_EVENT)?.(); return render(); },
     continueAsGuest() { pendingGuest?.(); },
   };
@@ -148,4 +150,56 @@ test("mini cart counts only the valid retained seat in a mixed malformed array",
   const tree = env.render();
   assert.equal(find(tree, "Stamp").props.disabled, false);
   assert.equal(commerce.billableSeats(item("mixed-mini", "digital", [null, seat(), 42, undefined])), 1);
+});
+
+
+test("refused last-line removal preserves the cart and seat decisions until a successful retry", () => {
+  const line = item("last", "digital", [seat(), seat("drop"), seat("gift")]);
+  const env = host([line]);
+  let tree = env.render();
+  env.refuseSave(true);
+  find(tree, "TearLink").props.onClick();
+  tree = env.render();
+  assert.equal(env.stored()[0], line);
+  assert.equal(find(tree, "EmptyState"), undefined);
+  assert.equal(find(tree, "h2").props.children, "last");
+  assert.ok(descendants(tree).some((node) => node.props?.children === "Sent as a gift"));
+  assert.ok(descendants(tree).some((node) => node.props?.children === "Not claimed yet · decide"));
+  assert.equal(find(tree, "Stamp").props.children[1], "$18.00");
+  assert.ok(descendants(tree).some((node) => node.props?.["data-announce"] !== undefined && /try again/i.test(node.props.children)));
+  assert.equal(env.events.filter((e) => e.name === "remove_from_cart").length, 0);
+  env.refuseSave(false);
+  find(tree, "TearLink").props.onClick();
+  tree = env.render();
+  assert.equal(env.stored().length, 0);
+  assert.equal(find(tree, "EmptyState").props.title, "Nothing in your cart yet.");
+  assert.equal(descendants(tree).some((node) => node.props?.["data-announce"] !== undefined && /try again/i.test(node.props.children)), false);
+  const removals = env.events.filter((e) => e.name === "remove_from_cart");
+  assert.equal(removals.length, 1);
+  assert.equal(removals[0].data.value, 18);
+  assert.equal(removals[0].data.quantity, 2);
+});
+
+test("refused removal of the physical line preserves shipping and successful retry updates the summary", () => {
+  const physical = item("physical", "print", [seat(), seat("drop")]);
+  const digital = item("digital");
+  const env = host([physical, digital]);
+  let tree = env.render();
+  const before = commerce.cartTotals([physical, digital]);
+  env.refuseSave(true);
+  find(tree, "TearLink").props.onClick();
+  tree = env.render();
+  assert.equal(env.stored().length, 2);
+  assert.ok(descendants(tree).some((node) => node.type === "dt" && node.props.children === "Shipping"));
+  assert.equal(find(tree, "Stamp").props.children[1], `$${(before.totalMinor / 100).toFixed(2)}`);
+  assert.equal(env.events.filter((e) => e.name === "remove_from_cart").length, 0);
+  env.refuseSave(false);
+  find(tree, "TearLink").props.onClick();
+  tree = env.render();
+  assert.equal(env.stored().length, 1);
+  assert.equal(env.stored()[0], digital);
+  assert.equal(descendants(tree).some((node) => node.type === "dt" && node.props.children === "Shipping"), false);
+  assert.equal(find(tree, "Stamp").props.children[1], "$9.00");
+  assert.equal(descendants(tree).some((node) => node.props?.["data-announce"] !== undefined && /try again/i.test(node.props.children)), false);
+  assert.equal(env.events.filter((e) => e.name === "remove_from_cart").length, 1);
 });
