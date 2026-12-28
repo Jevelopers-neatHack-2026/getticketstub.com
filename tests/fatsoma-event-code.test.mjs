@@ -327,3 +327,38 @@ test("nested IDs and URLs join the selected subject only in its own graph", () =
   }
   assert.equal(fatsomaEvent(graph("urn:a", show) + graph("urn:b", detail), link)?.kind, "ok");
 });
+
+test("checks expanded Schema.org URL nodes for selection and code conflicts", () => {
+  const other = html({ name: "Recommendation", url: "/e/b2he728o" });
+  for (const schema of ["http://schema.org", "https://schema.org"]) {
+    const show = (id) => html({
+      "@context": "https://schema.org", "@type": schema + "/Event",
+      [schema + "/url"]: { "@id": id },
+    });
+    assert.equal(fatsomaEvent(show("https://www.fatsoma.com/e/b2he728o"), link)?.kind, "not_event");
+    assert.equal(fatsomaEvent(other + show(link.url), link)?.event?.title, "Example Show");
+  }
+});
+
+test("counts page matches from separate descriptions using their own bases", () => {
+  const early = { "@type": "Event", name: "Show", startDate: "2026-10-29T18:00", url: [link.url] };
+  const late = { "@type": "Event", name: "Show", startDate: "2026-10-29T21:00", "@id": "urn:show:late" };
+  const graph = (...nodes) => html({ "@type": "WebPage", "@graph": nodes });
+  for (const [code, expected] of [["7724m810", "not_event"], ["b2he728o", "ok"]]) {
+    const detail = { "@id": late["@id"], "@context": { "@base": "/e/" }, url: code + "/original-slug" };
+    for (const page of [graph(early, late, detail), graph(detail, late, early)]) {
+      assert.equal(fatsomaEvent(page, link)?.kind, expected);
+    }
+  }
+});
+
+test("reordered URL collections identify copies but keep different showtimes distinct", () => {
+  const bare = parseFatsomaUrl(link.canonicalUrl);
+  const urls = [bare.url, "/e/7724m810/festival"];
+  for (const wrap of [(values) => values, (values) => ({ "@set": values })]) {
+    const early = html({ url: wrap(urls), startDate: "2026-10-29T18:00" });
+    const copy = (startDate) => html({ url: wrap(urls.toReversed()), startDate });
+    assert.equal(fatsomaEvent(early + copy("2026-10-29T18:00"), bare)?.kind, "ok");
+    assert.equal(fatsomaEvent(early + copy("2026-10-29T21:00"), bare)?.kind, "not_event");
+  }
+});

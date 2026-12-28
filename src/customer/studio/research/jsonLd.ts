@@ -228,23 +228,24 @@ function extractPageIdentityUrls(html: string, pageUrl: string, documentBase: st
   return targets;
 }
 
-type IdentityReference = { raw: string; base: string | undefined };
+type IdentityReference = { raw: string; base: string | undefined; direct: boolean };
 
 // Keep scalar URLs and IDs first for performance deduplication. In local-base
 // mode also follow URL value containers, using the same rules for selection
 // and for checking every reference on the selected subject.
 export function* jsonLdIdentityReferences(parts: Description[], documentBase?: string): Iterable<IdentityReference> {
   const pending: { value: unknown; base: string | undefined }[] = [];
-  for (const key of ["url", "@id"]) {
+  for (const key of ["url", "https://schema.org/url", "http://schema.org/url", "@id"]) {
     for (const { node, base } of parts) {
       if (key in node) pending.push({ value: node[key], base });
     }
   }
-  for (const { value, base } of pending) {
+  const directCount = pending.length;
+  for (const [index, { value, base }] of pending.entries()) {
     if (typeof value === "string") {
       const raw = value.trim();
       // An empty reference identifies the active base unless it was cleared.
-      if (raw || (documentBase !== undefined && base)) yield { raw, base };
+      if (raw || (documentBase !== undefined && base)) yield { raw, base, direct: index < directCount };
       continue;
     }
     if (documentBase === undefined || !value || typeof value !== "object") continue;
@@ -261,16 +262,18 @@ export function* jsonLdIdentityReferences(parts: Description[], documentBase?: s
 }
 
 function eventDistinctKey(node: Json, references: Iterable<IdentityReference>): string {
-  let identity = "";
-  for (const { raw, base } of references) {
+  // Preserve scalar URL/ID precedence. Otherwise compare the complete set
+  // of resolved values so array and @set order cannot split a performance.
+  const identities = new Set<string>();
+  for (const { raw, base, direct } of references) {
     const u = URL.parse(raw, base);
-    identity = u ? `${u.origin.toLowerCase()}${u.pathname.replace(/\/+$/, "") || "/"}${u.hash}` : raw;
-    break;
+    identities.add(u ? `${u.origin.toLowerCase()}${u.pathname.replace(/\/+$/, "") || "/"}${u.hash}` : raw);
+    if (direct) break;
   }
   // A page URL can represent several performances, so it is not sufficient
   // identity on its own. Keep missing details distinct rather than guessing.
   return JSON.stringify([
-    identity,
+    [...identities].sort(),
     typeof node.name === "string" ? node.name.trim() : "",
     typeof node.startDate === "string" ? node.startDate.trim() : "",
   ]);
@@ -344,9 +347,18 @@ export function analyzeJsonLdEvents(
     const requested = normalizePathUrl(options.requestedUrl, pageUrl);
     if (requested) targets.add(requested);
   }
-  const matches = events.filter((group) =>
-    group.some((node) => nodeMatchesTargets(referencesFor(node), targets)),
-  );
+  // Several performances can share a subject. Resolve its descriptions once
+  // while counting each distinct performance that points to the page.
+  const subjectMatches = new Map<Description[], boolean>();
+  const matches = events.filter((group) => group.some((node) => {
+    if (!descriptions) return nodeMatchesTargets(referencesFor(node), targets);
+    const { subject } = descriptions.get(node)!;
+    const cached = subjectMatches.get(subject);
+    if (cached !== undefined) return cached;
+    const match = nodeMatchesTargets(jsonLdIdentityReferences(subject, documentBase), targets);
+    subjectMatches.set(subject, match);
+    return match;
+  }));
   if (matches.length === 1) {
     return selected(matches[0]);
   }
