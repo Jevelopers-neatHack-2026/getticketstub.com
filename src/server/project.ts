@@ -164,7 +164,7 @@ export function publicStub(s: Stub): Stub {
   const baseVersions = limited.map((v) => version(v, publicId));
   const stubSize = publicSize(p?.stubSize);
   const stubStub = { versions: baseVersions, currentVersionId, personal: { stubSize } } as Pick<Stub, "versions" | "currentVersionId" | "personal">;
-  const validTypo = p?.typography !== undefined ? validateTypographySettings(p.typography, stubStub) : null;
+  const validTypo = p?.typography !== undefined ? validateTypographySettings(p.typography, stubStub, { clampSizes: true }) : null;
   const ownAssets = Array.isArray(s.ownAssets)
     ? s.ownAssets.slice(0, 20).map(publicOwnAsset).filter((x): x is OwnAssetRecord => x !== null)
     : [];

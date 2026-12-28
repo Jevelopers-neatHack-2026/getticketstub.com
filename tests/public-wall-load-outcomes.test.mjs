@@ -33,6 +33,7 @@ registerHooks({
 const { decodeStub, readableWall } = await import('../src/customer/studio/store.ts');
 const { validateTypographySettings } = await import('../src/customer/studio/stub/fonts.ts');
 const sizes = await import('../src/customer/studio/stub/sizes.ts');
+const { setFieldFontSize, setStubSize } = await import('../src/customer/studio/editor/ops.ts');
 const { publicStub } = compile('../src/server/project.ts', { 'server-only': {}, '@/customer/studio/stub/fonts': { validateTypographySettings }, '@/customer/studio/stub/sizes': sizes });
 const share = await import('../src/customer/pages/share.ts');
 const result = () => compile('../src/app/u/[token]/wall-result.ts', { '@/customer/studio/stub/sizes': sizes, '@/customer/studio/store': { readableWall }, '@/customer/studio/stub/fonts': { validateTypographySettings } });
@@ -137,6 +138,38 @@ function harness(shareFunctions = { decodeWall: t => t.includes('.') ? [stub()] 
   return { render, nodes, text, requests, events };
 }
 const tick = async () => { await Promise.resolve(); await Promise.resolve(); };
+
+test('resized typography is normalized on encoded and server public walls without changing saved stubs', async () => {
+  let row = setStubSize(stub(), sizes.presetSizeSpec('classic_5_5x2'));
+  row = setFieldFontSize(row, 'title', 30);
+  row = setStubSize(row, sizes.presetSizeSpec('stamp_2x3'));
+  row.personal.typography.defaults = { subtitle: { sizePt: 18 }, facts: { sizePt: 1 } };
+  const other = { ...stub(), id: 'other' };
+  const token = share.encodeWall([row, other]);
+  const h = harness(share);
+  h.render(token);
+  const displayed = h.nodes().filter(n => n.type === 'stub').map(n => n.props.stub);
+  assert.deepEqual(displayed.map(s => s.id), ['s', 'other']);
+  assert.equal(displayed[0].personal.typography.fields.title.sizePt, 24);
+  assert.equal(displayed[0].personal.typography.defaults.subtitle.sizePt, 14);
+  assert.equal(displayed[0].personal.typography.defaults.facts.sizePt, 5);
+  const memories = h.nodes().filter(n => n.props.href?.startsWith('/s/')).map(n => decodeStub(n.props.href.slice(3)));
+  assert.deepEqual(memories.map(s => s.id), ['s', 'other']);
+  assert.equal(memories[0].personal.typography.fields.title.sizePt, 24);
+  assert.equal(row.personal.typography.fields.title.sizePt, 30);
+  const projected = publicStub(row);
+  assert.equal(projected.personal.typography.fields.title.sizePt, 24);
+  const server = harness(share);
+  server.render('shared');
+  server.requests[0].resolve({ stubs: [row, other] });
+  await tick(); server.render();
+  assert.equal(server.nodes().filter(n => n.type === 'stub')[0].props.stub.personal.typography.fields.title.sizePt, 24);
+  for (const bad of [1.5, '30', null]) {
+    const malformed = structuredClone(row);
+    malformed.personal.typography.fields.title.sizePt = bad;
+    assert.equal(result().wallResult({ stubs: [other, malformed] }).status, 'error');
+  }
+});
 
 test('loading, success, empty, retry and stale token results remain distinct', async () => {
   const h=harness(); h.render('first1');

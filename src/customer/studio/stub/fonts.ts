@@ -404,6 +404,7 @@ function sanitizeFieldEntry(
   field: TypographyField,
   bounds: TypographyBounds,
   label: string,
+  clampSizes: boolean,
 ): { ok: true; entry: FieldTypography } | { ok: false; message: string } {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return { ok: false, message: `${label} typography for ${field} must be an object.` };
@@ -424,13 +425,13 @@ function sanitizeFieldEntry(
     if (typeof obj.sizePt !== "number" || !Number.isInteger(obj.sizePt)) {
       return { ok: false, message: `Font size for ${FIELD_LABELS[field]} must be a whole point number.` };
     }
-    if (obj.sizePt < bounds.minPt || obj.sizePt > bounds.maxPt) {
+    if (!clampSizes && (obj.sizePt < bounds.minPt || obj.sizePt > bounds.maxPt)) {
       return {
         ok: false,
         message: `${FIELD_LABELS[field]} size (${obj.sizePt} pt) must stay between ${bounds.minPt} and ${bounds.maxPt} pt.`,
       };
     }
-    out.sizePt = obj.sizePt;
+    out.sizePt = clampSizes ? Math.min(bounds.maxPt, Math.max(bounds.minPt, obj.sizePt)) : obj.sizePt;
   }
   if (obj.fallbackFamilyId !== undefined) {
     if (typeof obj.fallbackFamilyId !== "string") return { ok: false, message: `Fallback font for ${field} must be a string.` };
@@ -445,6 +446,7 @@ function sanitizeFieldEntry(
 export function validateTypographySettings(
   raw: unknown,
   stub: Pick<Stub, "versions" | "currentVersionId" | "personal">,
+  options: { clampSizes?: boolean } = {},
 ): TypographyValidationResult {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return { ok: false, message: "Typography settings must be an object." };
@@ -467,7 +469,7 @@ export function validateTypographySettings(
       }
       const field = key as TypographyField;
       if (g[field] === undefined) continue;
-      const checked = sanitizeFieldEntry(g[field], field, typographyBoundsFor(stub, field), name);
+      const checked = sanitizeFieldEntry(g[field], field, typographyBoundsFor(stub, field), name, options.clampSizes === true);
       if (!checked.ok) return checked;
       if (Object.keys(checked.entry).length > 0) map[field] = checked.entry;
     }
