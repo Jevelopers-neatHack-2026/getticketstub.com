@@ -172,6 +172,11 @@ const ZONE_COUNTRIES: Record<string, string[]> = {
   "Asia/Dubai": ["AE", "ARE", "UAE", "UNITED ARAB EMIRATES"],
 };
 
+export function isUSCountry(value: string): boolean {
+  const country = value.trim().toUpperCase();
+  return country === "US" || country === "USA" || country === "UNITED STATES" || country === "UNITED STATES OF AMERICA";
+}
+
 /** Resolve an IANA timezone from explicit tz, PostalAddress country/region/city, or undefined if ambiguous. */
 export function resolveEventTimeZone(opts: {
   explicit?: string;
@@ -190,7 +195,7 @@ export function resolveEventTimeZone(opts: {
     return !region && !opts.city && city ? CITY_TZ[city] : undefined;
   }
 
-  if (country === "US" || country === "USA" || country === "UNITED STATES" || country === "UNITED STATES OF AMERICA") {
+  if (isUSCountry(country)) {
     if (!region) return undefined;
     // A city in a split or unknown state needs a match within that state.
     if (region === "TN" || region === "TENNESSEE") return city ? TENNESSEE_CITY_TZ[city] : undefined;

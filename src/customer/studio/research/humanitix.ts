@@ -1,6 +1,6 @@
 import type { EventData } from "../types";
 import { analyzeJsonLdEvents } from "./jsonLd";
-import { cleanStr, extractMetaTag, mapSchemaOrgEvent, type Json } from "./adapters/schemaOrg";
+import { cleanStr, extractMetaTag, mapSchemaOrgEvent, physicalLocation, type Json } from "./adapters/schemaOrg";
 import { resolveEventTimeZone } from "./adapters/timezones";
 
 const EVENT_HOST = "events.humanitix.com";
@@ -70,18 +70,11 @@ export function parseHumanitixUrl(input: string | URL): HumanitixUrlMatch | unde
 }
 
 function resolveHumanitixTimeZone(node: Json, html: string): string | undefined {
-  const loc = Array.isArray(node.location) ? node.location[0] : node.location;
-  const addr = loc && typeof loc === "object" ? (loc as Json).address : undefined;
-  const addrObj = addr && typeof addr === "object" ? (addr as Json) : undefined;
   const tzMatch = /\b((?:Australia|Pacific|America|Europe|Asia)\/[A-Za-z_]+)\b/.exec(html);
 
   return resolveEventTimeZone({
+    ...physicalLocation(node).address,
     explicit: cleanStr(node.timeZone) ?? tzMatch?.[1],
-    country: addrObj
-      ? cleanStr(typeof addrObj.addressCountry === "object" && addrObj.addressCountry ? (addrObj.addressCountry as Json).name : addrObj.addressCountry)
-      : undefined,
-    region: addrObj ? cleanStr(addrObj.addressRegion) : undefined,
-    city: addrObj ? cleanStr(addrObj.addressLocality) : undefined,
   });
 }
 

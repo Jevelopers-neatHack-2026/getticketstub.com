@@ -1,6 +1,6 @@
 import type { EventData } from "../types";
 import { analyzeJsonLdEvents } from "./jsonLd";
-import { cleanStr, extractMetaTag, extractTitleTag, mapSchemaOrgEvent, type Json } from "./adapters/schemaOrg";
+import { cleanStr, extractMetaTag, extractTitleTag, mapSchemaOrgEvent, physicalLocation, type Json } from "./adapters/schemaOrg";
 import { resolveEventTimeZone } from "./adapters/timezones";
 
 const PARTIFUL_HOSTS = new Set(["partiful.com", "www.partiful.com"]);
@@ -53,16 +53,9 @@ export function parsePartifulUrl(input: string | URL): PartifulUrlMatch | undefi
 }
 
 function resolvePartifulTimeZone(node: Json): string | undefined {
-  const loc = Array.isArray(node.location) ? node.location[0] : node.location;
-  const addr = loc && typeof loc === "object" ? (loc as Json).address : undefined;
-  const addrObj = addr && typeof addr === "object" ? (addr as Json) : undefined;
   return resolveEventTimeZone({
+    ...physicalLocation(node).address,
     explicit: cleanStr(node.timeZone),
-    region: addrObj ? cleanStr(addrObj.addressRegion) : undefined,
-    city: addrObj ? cleanStr(addrObj.addressLocality) : undefined,
-    country: addrObj
-      ? cleanStr(typeof addrObj.addressCountry === "object" && addrObj.addressCountry ? (addrObj.addressCountry as Json).name : addrObj.addressCountry)
-      : undefined,
   });
 }
 

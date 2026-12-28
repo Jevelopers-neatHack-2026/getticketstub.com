@@ -185,3 +185,33 @@ test("Fatsoma uses the venue address before a GBP offer", () => {
   assert.equal(uk.facts.find((f) => f.id === "date").confidence, 0.9);
   assert.equal(parse({}).facts.find((f) => f.id === "date").confidence, 0.9);
 });
+
+test("Fatsoma only interprets a title abbreviation as a state with US country evidence", () => {
+  const link = parseFatsomaUrl("https://www.fatsoma.com/e/b2he728o");
+  const dateFor = (titlePlace, address) => {
+    const node = {
+      "@type": "Event", name: `Summer Show in ${titlePlace}`, startDate: "2026-07-18T05:30:00Z",
+      location: { "@type": "Place", name: "Example Hall", address },
+      offers: { "@type": "Offer", priceCurrency: "GBP" },
+    };
+    const result = fatsomaEvent(`<script type="application/ld+json">${JSON.stringify(node)}</script>`, link);
+    assert.equal(result?.kind, "ok");
+    return result.event.facts.find((f) => f.id === "date");
+  };
+  for (const date of [
+    dateFor("Toronto, CA", { addressLocality: "Toronto" }),
+    dateFor("Perth, WA", { addressLocality: "Perth", addressRegion: "WA" }),
+    dateFor("Casablanca, MA", {}),
+  ]) {
+    assert.equal(date.value, "2026-07-18");
+    assert.equal(date.confidence, 0.5);
+    assert.notEqual(date.kept, true);
+    assert.deepEqual(date.alternatives, ["2026-07-17", "2026-07-18", "2026-07-19"]);
+  }
+  const california = dateFor("Oakland, CA", { addressLocality: "Oakland", addressCountry: { name: "USA" } });
+  assert.equal(california.value, "2026-07-17");
+  assert.equal(california.kept, true);
+  const canada = dateFor("Toronto, CA", { addressLocality: "Toronto", addressCountry: "CA" });
+  assert.equal(canada.value, "2026-07-18");
+  assert.equal(canada.kept, true);
+});

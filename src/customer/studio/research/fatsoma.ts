@@ -1,7 +1,7 @@
 import type { EventData } from "../types";
 import { analyzeJsonLdEvents } from "./jsonLd";
-import { cleanStr, coerceHttpUrl, countryName, firstItem, mapSchemaOrgEvent, type Json } from "./adapters/schemaOrg";
-import { resolveEventTimeZone } from "./adapters/timezones";
+import { cleanStr, coerceHttpUrl, mapSchemaOrgEvent, physicalLocation, type Json } from "./adapters/schemaOrg";
+import { isUSCountry, resolveEventTimeZone } from "./adapters/timezones";
 
 const FATSOMA_HOSTS = new Set(["fatsoma.com", "www.fatsoma.com"]);
 const CODE_RE = /^[a-z0-9]{8}$/i;
@@ -68,20 +68,13 @@ function cleanFatsomaTitle(raw: string): string {
 }
 
 function inferFatsomaTimeZone(node: Json): string | undefined {
-  const loc = firstItem(node.location) as Json | undefined;
-  const addr = loc?.address as Json | undefined;
-  const country = countryName(addr?.addressCountry);
-  const region = cleanStr(addr?.addressRegion);
-  const city = cleanStr(addr?.addressLocality);
-  const resolved = resolveEventTimeZone({ country, region, city });
-  if (resolved) return resolved;
-
+  const { country, region, city } = physicalLocation(node).address;
   const title = cleanStr(node.name) ?? "";
   const stateMatch = /,\s*(NJ|NY|MA|PA|CT|CA|TX|FL|IL|WA)\b/i.exec(title);
-  if (stateMatch && (!region || region.toUpperCase() === stateMatch[1].toUpperCase())) {
-    const usTz = resolveEventTimeZone({ country: country ?? "US", region: stateMatch[1] });
-    if (usTz) return usTz;
-  }
+  // A title like "Toronto, CA" can end in a country code. Only fill a missing US state.
+  const titleState = country && isUSCountry(country) ? stateMatch?.[1] : undefined;
+  const resolved = resolveEventTimeZone({ country, region: region ?? titleState, city });
+  if (resolved) return resolved;
 
   // Fatsoma sometimes puts the UK country name in addressRegion.
   if (country?.toUpperCase() === "GBR" || (!country && region?.toUpperCase() === "UNITED KINGDOM")) {

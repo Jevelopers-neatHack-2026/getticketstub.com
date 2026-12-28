@@ -190,3 +190,35 @@ for (const [provider, url] of [
     assert.equal(weather.confidence, 0.6);
   });
 }
+
+for (const [provider, url, extractDoors] of [
+  ["Songkick", "https://www.songkick.com/concerts/12345-summit", true],
+  ["Fatsoma", "https://www.fatsoma.com/e/b2he728o", true],
+  ["Weezevent", "https://my.weezevent.com/summit-show", true],
+  ["Humanitix", "https://events.humanitix.com/summit-show", false],
+  ["Partiful", "https://partiful.com/e/summit1234", false],
+]) {
+  test(`${provider} uses the physical venue for local times when a virtual location comes first`, async () => {
+    const node = {
+      "@type": "MusicEvent", name: "Summer Show", startDate: "2026-07-18T02:30:00Z",
+      doorTime: "2026-07-18T02:00:00Z",
+      location: [
+        { "@type": "VirtualLocation" },
+        {
+          "@type": "Place", name: "Example Hall",
+          address: { addressLocality: "Summit", addressRegion: "NJ", addressCountry: "US" },
+        },
+      ],
+      offers: { "@type": "Offer", priceCurrency: "GBP" },
+    };
+    setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(node)}</script>`));
+    const res = await POST(request(url));
+    assert.equal(res.status, 200);
+    const event = await res.json();
+    assert.equal(event.venue, "Example Hall");
+    assert.equal(event.city, "Summit");
+    assert.equal(event.dateISO, "2026-07-17");
+    assert.equal(event.facts.find((f) => f.id === "date").kept, true);
+    if (extractDoors) assert.equal(event.facts.find((f) => f.id === "doors").label, "Doors 22:00");
+  });
+}

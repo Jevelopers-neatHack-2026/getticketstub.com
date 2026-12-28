@@ -3,11 +3,9 @@ import { analyzeJsonLdEvents } from "./jsonLd";
 import {
   coerceHttpUrl,
   cleanStr,
-  countryName,
   extractSupportedTicketerHandoff,
   mapSchemaOrgEvent,
-  schemaTypesOf,
-  type Json,
+  physicalLocation,
 } from "./adapters/schemaOrg";
 import { resolveEventTimeZone } from "./adapters/timezones";
 
@@ -106,15 +104,9 @@ export function songkickEvent(html: string, link: SongkickEventLink): SongkickEx
   }
   if (analysis.kind !== "event") return undefined;
 
-  const locations = Array.isArray(analysis.node.location) ? analysis.node.location : [analysis.node.location];
-  const location = locations.find((loc) => typeof loc === "string" || (loc && typeof loc === "object" && !schemaTypesOf(loc as Json).includes("VirtualLocation")));
-  const address = location && typeof location === "object" ? (location as Json).address : undefined;
-  const addressObj = address && typeof address === "object" ? address as Json : undefined;
   const timeZone = resolveEventTimeZone({
+    ...physicalLocation(analysis.node).address,
     explicit: cleanStr(analysis.node.timeZone),
-    country: countryName(addressObj?.addressCountry),
-    region: cleanStr(addressObj?.addressRegion),
-    city: cleanStr(addressObj?.addressLocality),
   });
 
   const event = mapSchemaOrgEvent(analysis.node, {

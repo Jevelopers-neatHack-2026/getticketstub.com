@@ -143,6 +143,27 @@ export function schemaTypesOf(node: Json): string[] {
     .map((t) => t.replace(/^https?:\/\/schema\.org\//, ""));
 }
 
+/** Keep venue time zone evidence tied to the location displayed on the stub. */
+export function physicalLocation(node: Json) {
+  const locations = Array.isArray(node.location) ? node.location : [node.location];
+  const location = locations.find((loc) =>
+    typeof loc === "string" || (loc && typeof loc === "object" && !schemaTypesOf(loc as Json).includes("VirtualLocation"))
+  );
+  const place = location && typeof location === "object" ? location as Json : undefined;
+  const raw = place?.address;
+  const address = raw && typeof raw === "object" ? raw as Json : undefined;
+  return {
+    name: cleanStr(typeof location === "string" ? location : place?.name),
+    addressText: cleanStr(raw),
+    streetAddress: cleanStr(address?.streetAddress),
+    address: {
+      city: cleanStr(address?.addressLocality),
+      region: cleanStr(address?.addressRegion),
+      country: countryName(address?.addressCountry),
+    },
+  };
+}
+
 export function inferEventType(schemaTypes: string[], text: string): EventType {
   if (schemaTypes.some((t) => /MusicEvent|Festival/.test(t))) return "concert";
   if (schemaTypes.some((t) => /SportsEvent/.test(t))) return "game";
@@ -347,15 +368,7 @@ export function mapSchemaOrgEvent(node: Json, opts: SchemaOrgMapOptions): EventD
     opts.uncertainUtcDateAlternatives && !opts.timeZone && typeof value === "string" && UTC_SUFFIX_RE.test(value.trim());
   const needsUtcConfirm = unresolvedUtc(node.startDate);
 
-  const locs = Array.isArray(node.location) ? node.location : node.location ? [node.location] : [];
-  const physicalLoc = locs.find((l) => typeof l === "string" || (l && typeof l === "object" && !schemaTypesOf(l as Json).includes("VirtualLocation")));
-  const locObj = physicalLoc && typeof physicalLoc === "object" ? (physicalLoc as Json) : undefined;
-  const rawVenue = typeof physicalLoc === "string" ? cleanStr(physicalLoc) : cleanStr(locObj?.name);
-  const addrRaw = locObj?.address;
-  const addrObj = addrRaw && typeof addrRaw === "object" ? (addrRaw as Json) : undefined;
-  const addrStr = typeof addrRaw === "string" ? cleanStr(addrRaw) : undefined;
-  const streetAddr = addrObj ? cleanStr(addrObj.streetAddress) : undefined;
-
+  const { name: rawVenue, address, addressText: addrStr, streetAddress: streetAddr } = physicalLocation(node);
   const attendance = detectAttendance(node, rawVenue, addrStr);
   const hiddenVenue = !!(opts.hiddenVenuePattern && rawVenue && opts.hiddenVenuePattern.test(rawVenue));
   const venueLooksStreet = !!(
@@ -371,14 +384,12 @@ export function mapSchemaOrgEvent(node: Json, opts: SchemaOrgMapOptions): EventD
 
   if (attendance !== "online" && !hiddenVenue) {
     venue = rawVenue && rawVenue.toLowerCase() !== "online" && !venueLooksStreet ? rawVenue : undefined;
-    const rawCity = addrObj
-      ? cleanStr(addrObj.addressLocality)
-      : !opts.redactStreetAddress && addrStr && addrStr.toLowerCase() !== "online"
-        ? cleanStr(addrStr.split(",").slice(-2, -1)[0] ?? addrStr)
-        : undefined;
+    const rawCity = !opts.redactStreetAddress && addrStr && addrStr.toLowerCase() !== "online"
+      ? cleanStr(addrStr.split(",").slice(-2, -1)[0] ?? addrStr)
+      : address.city;
     if (rawCity && rawCity.toLowerCase() !== "online") city = rawCity;
-    region = addrObj ? cleanStr(addrObj.addressRegion) : undefined;
-    country = countryName(addrObj?.addressCountry);
+    region = address.region;
+    country = address.country;
   }
 
   const schemaTypes = schemaTypesOf(node);

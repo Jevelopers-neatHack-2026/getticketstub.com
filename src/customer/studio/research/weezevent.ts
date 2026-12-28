@@ -1,6 +1,6 @@
 import type { EventData } from "../types";
 import { analyzeJsonLdEvents } from "./jsonLd";
-import { cleanStr, coerceHttpUrl, countryName, firstItem, mapSchemaOrgEvent, type Json } from "./adapters/schemaOrg";
+import { cleanStr, coerceHttpUrl, mapSchemaOrgEvent, physicalLocation, type Json } from "./adapters/schemaOrg";
 import { resolveEventTimeZone } from "./adapters/timezones";
 
 const MINISITE_HOST = "my.weezevent.com";
@@ -84,18 +84,10 @@ export function weezeventEvent(html: string, link: WeezeventLink): WeezeventExtr
   }
   if (analysis.kind !== "event") return undefined;
 
-  const loc = firstItem(analysis.node.location) as Json | undefined;
-  const addr = loc?.address as Json | undefined;
-  const locality = cleanStr(addr?.addressLocality);
-  const postalCity = locality ? undefined : extractPostalCity(analysis.node);
-  const city = locality ?? postalCity;
-  const country = countryName(addr?.addressCountry);
-  const timeZone = resolveEventTimeZone({
-    country,
-    region: cleanStr(addr?.addressRegion),
-    city: locality,
-    postalCity,
-  });
+  const address = physicalLocation(analysis.node).address;
+  const postalCity = address.city ? undefined : extractPostalCity(analysis.node);
+  const city = address.city ?? postalCity;
+  const timeZone = resolveEventTimeZone({ ...address, postalCity });
 
   const event = mapSchemaOrgEvent(analysis.node, {
     sourceName: "Weezevent",
