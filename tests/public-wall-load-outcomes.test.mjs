@@ -35,7 +35,7 @@ const { validateTypographySettings } = await import('../src/customer/studio/stub
 const sizes = await import('../src/customer/studio/stub/sizes.ts');
 const { publicStub } = compile('../src/server/project.ts', { 'server-only': {}, '@/customer/studio/stub/fonts': { validateTypographySettings }, '@/customer/studio/stub/sizes': sizes });
 const share = await import('../src/customer/pages/share.ts');
-const result = () => compile('../src/app/u/[token]/wall-result.ts', { '@/customer/studio/store': { readableWall }, '@/customer/studio/stub/fonts': { validateTypographySettings } });
+const result = () => compile('../src/app/u/[token]/wall-result.ts', { '@/customer/studio/stub/sizes': sizes, '@/customer/studio/store': { readableWall }, '@/customer/studio/stub/fonts': { validateTypographySettings } });
 const stub = () => ({ id: 's', event: { title: 'Concert', facts: [], city: 'Paris' }, personal: { hiddenFields: [], friends: [] }, versions: [{ id: 'v', edition: 'classic', createdAt: '', art: { seed: 1, kind: 'procedural', provenance: 'simulated' } }], currentVersionId: 'v', finish: 'matte' });
 
 test('projected researched stubs keep wide title bounds without exposing extra size fields', () => {
@@ -256,5 +256,53 @@ test('unknown event types are rejected and server replies can be retried', async
     retry.props.onClick(); h.render(); assert.match(h.text(), /loading/i);
     h.requests[1].resolve({ stubs: [withType('show')] }); await tick(); h.render();
     assert.match(h.text(), /A TicketStub wall/);
+  }
+});
+
+async function checkWallRecovery(row) {
+  const encoded = harness(share);
+  encoded.render(share.encodeWall([row]));
+  assert.match(encoded.text(), /ask for the link again/i);
+  assert.equal(encoded.events.at(-1).data.result, 'invalid');
+
+  const server = harness();
+  server.render('server');
+  server.requests[0].resolve({ stubs: [row] });
+  await tick();
+  server.render();
+  assert.match(server.text(), /try again/i);
+  server.nodes().find(n => n.type === 'button').props.onClick();
+  server.render();
+  server.requests[1].resolve({ stubs: [stub()] });
+  await tick();
+  server.render();
+  assert.match(server.text(), /A TicketStub wall/);
+}
+
+test('malformed correction histories trigger wall recovery', async () => {
+  for (const corrections of [{}, [null], [{}]]) {
+    await checkWallRecovery({ ...stub(), corrections });
+  }
+});
+
+test('wall placement accepts only omitted or finite coordinates and angles', async () => {
+  const { wallResult } = result();
+  const placed = { ...stub(), wallX: 0, wallY: -12, wallAngle: 1.5 };
+  assert.equal(wallResult({ stubs: [placed] }).status, 'success');
+  for (const field of ['wallAngle', 'wallX', 'wallY']) {
+    await checkWallRecovery({ ...placed, [field]: { toString: null } });
+    for (const value of [null, '1', Infinity, NaN]) {
+      assert.equal(wallResult({ stubs: [{ ...placed, [field]: value }] }).status, 'error');
+    }
+  }
+});
+
+test('unreadable values used in stub styles and labels trigger wall recovery', async () => {
+  const bad = { toString: null };
+  const size = sizes.presetSizeSpec('classic_5_5x2');
+  await checkWallRecovery({ ...stub(), finish: bad });
+  for (const personal of [{ titleColor: bad }, { titleFont: bad },
+    ...['widthIn', 'heightIn', 'templateId', 'perforation'].map(key => ({ stubSize: { ...size, [key]: bad } }))]) {
+    await checkWallRecovery({ ...stub(), personal: { ...stub().personal, ...personal } });
   }
 });
