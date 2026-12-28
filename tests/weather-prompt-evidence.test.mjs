@@ -31,10 +31,37 @@ test('negation does not assert the negated condition or conflict with positive e
 });
 
 test('comma-separated negated weather lists do not assert later items', () => {
-  for (const text of ['No rain, snow, or hail', 'no rain, heavy snow, or hail', 'no rain, snow, showers', 'without snow, rain or sunshine']) {
+  for (const text of ['No rain, snow, or hail', 'no rain, heavy snow, or hail', 'no rain, snow, showers', 'without snow, rain or sunshine',
+    'No snow, sleet, or freezing rain', 'No rain, sleet, or blowing snow']) {
     assert.equal(prompt([fact(text)]), prompt([]), text);
   }
   assert.match(prompt([fact('no rain, 25°C')]), /warm /);
+});
+
+test('contrasting phrases keep affirmative rain separate from denied snow', () => {
+  for (const text of ['Rain but no snow', 'No snow, but rain', 'Rain without snow', 'Rain and no snow']) {
+    const mixed = fact(text);
+    const clear = fact('clear');
+    assert.equal(prompt([mixed]), prompt([fact('rain')]), text);
+    for (const rows of [[mixed, clear], [clear, mixed]]) assert.equal(prompt(rows), prompt([]), text);
+  }
+});
+
+test('rainstorms imply rain and conflict with sunny reports in either order', () => {
+  for (const text of ['rainstorm', 'rainstorms']) {
+    const storm = fact(text);
+    const sunny = fact('sunny');
+    assert.match(prompt([storm]), /rainy, wet reflective streets/, text);
+    for (const rows of [[storm, sunny], [sunny, storm]]) assert.equal(prompt(rows), prompt([]), text);
+  }
+});
+
+test('Open-Meteo place names contribute no weather evidence', () => {
+  const source = 'Open-Meteo.com · place: GeoNames';
+  const wet = fact('17°C max, 4 mm rain in Sunshine Coast', { label: '17°C · rain', source });
+  const dry = fact('24.5°C max, 0 mm precipitation in Snow Hill (forecast)', { label: '25°C · dry', source });
+  assert.equal(prompt([wet]), prompt([fact('rain')]));
+  assert.equal(prompt([dry]), prompt([fact('25°C · dry')]));
 });
 
 test('warm weather does not exclude disputed snow in either order', () => {

@@ -5,6 +5,10 @@ import type { EventData } from "../types";
 
 const ORANGE = "Ticket Orange #E4572E";
 
+const NEGATION = /\b(?:no|not|without|never|neither)\b|\b[a-z]+-free\b/;
+const CLAUSE_BREAK = new RegExp(`,|(?=${NEGATION.source})`);
+const WEATHER_LIST_ITEM = /^\s*(?:(?:and|or|nor)\s+)?(?:(?:light|heavy|scattered|occasional|freezing|blowing|drifting|patchy|moderate|intermittent|persistent|torrential)\s+)*(?:snow\w*|rain\w*|showers?\b|drizzle\b|hail\b|sleet\b|dry\b|clear\b|sun\w*)/;
+
 function weatherClause(event: EventData): { weather: string; negatives: string[] } {
   // Treat each recognizable condition as evidence, not a vote: duplicates cannot
   // settle a disagreement, and a pending row is not an observation.
@@ -17,20 +21,23 @@ function weatherClause(event: EventData): { weather: string; negatives: string[]
     const value = typeof fact.value === "string" ? fact.value.trim() : "";
     if (!value || /^(?:not known yet|unknown|pending|n\/a)$/i.test(value)) continue;
     const label = typeof fact.label === "string" ? fact.label : "";
-    const text = `${label}; ${value}`.toLowerCase();
-    // Carry negation across comma-separated weather list items, but not across
-    // independent clauses such as a following temperature.
-    for (const sentence of text.split(/[;:·]|(?<!\d)\.|\.(?!\d)/)) {
+    // Open-Meteo appends the place name and optional forecast tag after the measurement.
+    const observation = value.replace(/^(-?\d+(?:\.\d+)?°C max, \d+(?:\.\d+)? mm (?:rain|precipitation)) in .+$/i, "$1");
+    const text = `${label}; ${observation}`.toLowerCase();
+    // Contrast starts a new assertion. A denial also leaves earlier observations intact.
+    const phrases = text.split(/[;:·]|(?<!\d)\.|\.(?!\d)|\b(?:but|yet|however|although|though)\b/);
+    for (const phrase of phrases) {
+      // Carry negation through weather lists, stopping at independent data such as a temperature.
       let negatedList = false;
-      for (const clause of sentence.split(",")) {
-        const explicitNegation = /\b(?:no|not|without|never|neither)\b|\b[a-z]+-free\b/.test(clause);
-        const listItem = /^\s*(?:(?:and|or|nor)\s+)?(?:(?:light|heavy|scattered|occasional)\s+)*(?:snow\w*|rain\w*|showers?\b|drizzle\b|hail\b|sleet\b|dry\b|clear\b|sun\w*)/.test(clause);
+      for (const clause of phrase.split(CLAUSE_BREAK)) {
+        const explicitNegation = NEGATION.test(clause);
+        const listItem = WEATHER_LIST_ITEM.test(clause);
         const negated: boolean = explicitNegation || (negatedList && listItem);
         negatedList = negated;
         const target = negated ? denied : conditions;
         if (/\bsnow(?:y|fall|ing|storms?)?\b/.test(clause)) target.add("snow");
         const withoutSnowShowers = clause.replace(/\bsnow\s+showers?\b/g, "snow");
-        if (/\b(?:rain(?:y|fall|ing)?|drizzle|showers?)\b/.test(withoutSnowShowers)) target.add("rain");
+        if (/\b(?:rain(?:y|fall|ing|storms?)?|drizzle|showers?)\b/.test(withoutSnowShowers)) target.add("rain");
         if (/\b(?:dry|clear|sun(?:ny|shine)?)\b/.test(clause)) target.add("clear");
         if (!negated) {
           for (const match of clause.matchAll(/(-?\d+(?:\.\d+)?)\s*°\s*c\b/g)) {
