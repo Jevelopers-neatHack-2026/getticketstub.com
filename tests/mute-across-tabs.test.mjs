@@ -836,6 +836,63 @@ for (const firstRead of ["before", "during", "after"]) {
   });
 }
 
+for (const [firstRead, key, value] of [
+  ["before", "ticketstub.muted", "0:external"],
+  ["during", "ticketstub.muted", "0:external"],
+  ["after", "ticketstub.muted", "0:external"],
+  ["during", "ticketstub.muted", "0"],
+  ["during", "ticketstub.muted", null],
+  ["during", null, null],
+]) {
+  test(`remote unmute (${key}, ${value}) supersedes a failed mute with the first read ${firstRead} event delivery`, async () => {
+    const originalGet = storage.getItem;
+    const originalSet = storage.setItem;
+    const handler = handlers.get("storage");
+    const audioContext = FakeAudioContext.last;
+    const before = writes;
+    const stale = queueChange("ticketstub.muted", "0:older");
+    values.set("ticketstub.muted", "1");
+    storage.getItem = storage.setItem = () => { throw new Error("blocked"); };
+    notifications = [];
+    sources = [];
+    try {
+      const recovering = await import(`../src/customer/studio/feedback.ts?remote-unmute-${firstRead}-${key}-${value}`);
+      const [, setMuted] = recovering.useMuted();
+      setMuted(true);
+      storage.setItem = originalSet;
+      const deliver = queueChange(key, value);
+      if (firstRead === "before") {
+        // An older event requests a retry, but its revision no longer matches.
+        stale();
+        storage.getItem = originalGet;
+        recovering.play("tap");
+        await resume();
+        assert.equal(recovering.isMuted(), true);
+        assert.equal(sources.some((s) => s.started), false);
+      }
+      if (firstRead !== "after") storage.getItem = originalGet;
+      deliver();
+      assert.deepEqual(notifications, firstRead === "after" ? [true] : [true, false]);
+
+      storage.getItem = originalGet;
+      recovering.play("tap");
+      await resume();
+      assert.equal(recovering.isMuted(), false);
+      assert.deepEqual(notifications, [true, false]);
+      assert.equal(sources.some((s) => s.started), true);
+      assert.equal(writes, before);
+    } finally {
+      storage.getItem = originalGet;
+      storage.setItem = originalSet;
+      await resume();
+      unsubscribe();
+      handlers.set("storage", handler);
+      FakeAudioContext.last = audioContext;
+      event("ticketstub.muted", "0");
+    }
+  });
+}
+
 for (const when of ["request", "resume"]) {
   test(`a mute observed at ${when} blocks later cues while reads fail`, async () => {
     const original = storage.getItem;

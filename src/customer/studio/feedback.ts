@@ -78,15 +78,16 @@ const initialPreference = readPreference(localStorageArea());
 let muted = initialPreference === "1";
 let retryPreference = initialPreference === undefined;
 // A failed write can leave a stale value behind. A baseline learned only
-// after the write may already include a remote mute whose event is queued.
-let failedWrite: { local: string; unknownAtWrite: boolean } | undefined;
+// after the write may already include a remote change whose event is queued.
+let failedWrite: { local: string; unknownAtWrite: boolean; pendingUnmute?: string | null } | undefined;
 function readEffectivePreference(storage: Storage | undefined): string | null | undefined {
   const baseline = lastStored;
   const stored = readPreference(storage);
   if (stored === undefined) return undefined;
   if (failedWrite) {
-    const confirmedMute = failedWrite.unknownAtWrite && unresolvedMute && stored === "1";
-    if (!confirmedMute && (baseline === undefined || stored === baseline)) return failedWrite.local;
+    const confirmedChange = failedWrite.unknownAtWrite &&
+      (stored === "1" ? unresolvedMute : stored === failedWrite.pendingUnmute);
+    if (!confirmedChange && (baseline === undefined || stored === baseline)) return failedWrite.local;
     failedWrite = undefined;
   }
   return stored;
@@ -146,8 +147,12 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
     // A blocked getter still lets us identify events from a previously used area.
     if (!event.storageArea || event.storageArea !== (storage ?? knownStorage)) return;
     const queuedMute = event.key === MUTE_KEY && event.newValue === "1";
-    // A queued unmute can reveal a cycle back to "1" after a failed local
-    // unmute. For a failed mute, only a changed baseline ends the override.
+    // With no baseline, keep the event value for comparison even if the read
+    // must wait until playback. Storage recovery alone cannot undo a local mute.
+    if (failedWrite?.unknownAtWrite && failedWrite.local === "1" && !queuedMute) {
+      failedWrite.pendingUnmute = event.newValue;
+    }
+    // A queued unmute can reveal a cycle back to "1" after a failed local unmute.
     if (
       failedWrite && lastStored !== undefined && failedWrite.local !== "1" &&
       !isUnmuteRevision(lastStored) && event.newValue !== lastStored
