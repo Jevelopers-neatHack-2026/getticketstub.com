@@ -57,10 +57,17 @@ export const NAV_FREE = ["/", "/parts", "/stub-lab"];
 /** The most recent stubs the Wall group lists before "All stubs". */
 export const WALL_LIST = 4;
 
+function decodeSegment(segment: string): string | undefined {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return undefined;
+  }
+}
+
 /** Where the path sits: the keys from the root down to the page. Empty for a route we don't know. */
 export function locate(path: string, stubs: StubRow[], shareStubId?: string): string[] {
   const seg = path.split("/").filter(Boolean);
-  const id = seg[1] ? decodeURIComponent(seg[1]) : "";
   switch (seg[0]) {
     case "make":
       return ["make"];
@@ -70,12 +77,14 @@ export function locate(path: string, stubs: StubRow[], shareStubId?: string): st
       return ["make", "new"];
     case "wallet":
       if (seg[1] === "h") return ["wall", "wallet"];
-      return id ? ["wall", `stub:${id}`, `${seg[0]}:${id}`] : ["wall"];
+      // Fall through to the stub routes after checking the handoff path.
     case "studio":
     case "checkout":
     case "friends":
-    case "gift":
+    case "gift": {
+      const id = seg[1] ? decodeSegment(seg[1]) : undefined;
       return id ? ["wall", `stub:${id}`, `${seg[0]}:${id}`] : ["wall"];
+    }
     case "s":
       return shareStubId ? ["wall", `stub:${shareStubId}`, `share:${shareStubId}`] : ["wall", "share"];
     case "claim":
@@ -124,9 +133,9 @@ export function buildTree({ keys, stubs, cartCount, path, unsaved, staff }: Tree
   const stubNode = (id: string, title: string): RouteNode => ({
     key: `stub:${id}`,
     label: title,
-    href: `/studio/${id}`,
+    href: `/studio/${encodeURIComponent(id)}`,
     children: [
-      ...STUB_PLACES.map((p) => ({ key: `${p.seg}:${id}`, label: p.label, href: p.path(id) })),
+      ...STUB_PLACES.map((p) => ({ key: `${p.seg}:${id}`, label: p.label, href: p.path(encodeURIComponent(id)) })),
       { key: `share:${id}`, label: "Share page", href: "" },
     ],
   });
@@ -205,7 +214,8 @@ export function useLocation(path: string): { keys: string[]; stubs: StubRow[] } 
   const stubs = useStubRows(path);
   let shareId: string | undefined;
   if (path.startsWith("/s/")) {
-    const id = decodeStub(decodeURIComponent(path.slice(3)))?.id;
+    const token = decodeSegment(path.slice(3));
+    const id = token === undefined ? undefined : decodeStub(token)?.id;
     if (id && stubs.some((s) => s.id === id)) shareId = id;
   }
   return { keys: locate(path, stubs, shareId), stubs };
