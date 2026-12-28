@@ -358,3 +358,29 @@ test("split locations ignore nested key order but preserve values and array orde
   assert.equal(select([place, "B"], ["B", same])?.dateISO, "2028-11-02");
   assert.equal(select(place, { ...same, name: "B" })?.dateISO, "2028-11-02");
 });
+
+test("unidentified list recommendations never enter fallback, but identified entries remain searchable", () => {
+  const related = node(undefined, "2028-10-01", "Related");
+  const list = { "@type": "ItemList", itemListElement: [{ "@type": "ListItem", item: related }] };
+  const concert = node(undefined, "2028-10-02", "Concert");
+  assert.equal(eplusEvent(html(list), link()), undefined);
+  const result = eplusEvent(html(list, concert), link());
+  assert.equal(result?.event.title, "Concert");
+  assert.equal(result.event.dateISO, "2028-10-02");
+  assert.equal(result.event.facts.find((f) => f.id === "date").alternatives, undefined);
+  related.url = path("P0030001");
+  assert.equal(eplusEvent(html(list), link())?.event.title, "Related");
+});
+
+test("empty IDs join definitions at the effective base without identifying recommendations", () => {
+  const parent = { ...node(undefined, "2028-11-01", "Wrong"), "@id": link().url };
+  const conflict = { "@id": "", url: path("P0030002") };
+  const child = node(path("P0030001P021001"), "2028-11-02", "Child");
+  for (const pair of [[parent, conflict], [conflict, parent]]) {
+    const result = eplusEvent(html(...pair, child), link());
+    assert.equal(result?.event.title, "Child");
+    assert.equal(result.event.dateISO, "2028-11-02");
+  }
+  const recommendation = { ...node(undefined, "2028-11-03", "Recommendation"), "@id": "" };
+  assert.equal(eplusEvent(html(recommendation, child), link())?.event.title, "Child");
+});

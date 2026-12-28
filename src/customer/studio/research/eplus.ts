@@ -199,16 +199,17 @@ export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.ur
   // Keep the full resolved ID (including its fragment) as the identity key.
   const identity = (node: Json) => {
     const id = node["@id"];
-    if (typeof id !== "string" || !id.trim()) return node;
+    if (typeof id !== "string") return node;
     return resolveReference(id.trim(), bases.get(node))?.href ?? node;
   };
   // Discover events throughout the active JSON-LD tree, including mainEntity.
   // Keep document order for selection and collect untyped split definitions too.
   const allNodes: Json[] = [];
   const treeNodes: Json[] = [];
-  const pending = blocks.reverse().map((value) => ({ value, base: baseUrl as string | undefined }));
+  const fallbackNodes = new Set<Json>();
+  const pending = blocks.reverse().map((value) => ({ value, base: baseUrl as string | undefined, inList: false }));
   while (pending.length) {
-    const { value, base } = pending.pop()!;
+    const { value, base, inList } = pending.pop()!;
     if (!value || typeof value !== "object") continue;
     let effectiveBase = base;
     if (!Array.isArray(value)) {
@@ -216,12 +217,13 @@ export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.ur
       effectiveBase = localBase(node["@context"], base, baseUrl);
       bases.set(node, effectiveBase);
       treeNodes.push(node);
+      if (!inList) fallbackNodes.add(node);
       if (isJsonLdEvent(node)) allNodes.push(node);
     }
     const children = Object.entries(value);
     for (let i = children.length - 1; i >= 0; i--) {
       const [key, child] = children[i];
-      if (key !== "@context" && child && typeof child === "object") pending.push({ value: child, base: effectiveBase });
+      if (key !== "@context" && child && typeof child === "object") pending.push({ value: child, base: effectiveBase, inList: inList || key === "itemListElement" });
     }
   }
   if (!allNodes.length) return undefined;
@@ -296,9 +298,12 @@ export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.ur
   const grouped: Json[] = [];
   const combinedNodes: Json[] = [];
   for (const [key, nodes] of definitions) {
+    if (nodes.some((node) => fallbackNodes.has(node) && isJsonLdEvent(node))) {
+      const fallback = combineDetails(nodes.filter((node) => fallbackNodes.has(node)));
+      if (fallback) combinedNodes.push(fallback);
+    }
     const combined = combineDetails(nodes);
     if (!combined) continue;
-    combinedNodes.push(combined);
     const rank = ranks.get(key);
     if (rank === "exact") matches.push(combined);
     if (rank === "grouped") grouped.push(combined);
