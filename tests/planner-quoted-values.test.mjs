@@ -294,3 +294,50 @@ test("a trailing question preserves a complete leading quoted date and the next 
     assert.deepEqual(planDemo({ state, pending, message }), plan(message));
   }
 });
+
+test("a field mention cannot take the next instruction's value", () => {
+  for (const tail of ['set subtitle to "Encore!"', 'subtitle is "Encore!"', "set subtitle to Encore"]) {
+    assert.deepEqual(plan("keep the title and " + tail).actions, [
+      { type: "set_text", field: "subtitle", value: tail.includes('"') ? "Encore!" : "Encore" },
+    ]);
+  }
+  for (const field of ["venue", "date"]) {
+    assert.deepEqual(plan(`keep the ${field} and set title to "Encore!"`).actions, [{ type: "set_text", field: "title", value: "Encore!" }]);
+  }
+  assert.deepEqual(plan("keep the title and flip to the back").actions, [{ type: "show_back" }]);
+});
+
+test("pending dates count standalone literals anywhere but skip field values", () => {
+  const pending = { field: "date", question: "Which date?" };
+  for (const message of ['"2024-10-12" and "2024-10-13"', '2024-10-12, “October 13”']) {
+    assert.deepEqual(planDemo({ state, pending, message }).actions, [{ type: "ask_user", ...pending }]);
+  }
+  const title = { type: "set_text", field: "title", value: "2024-10-14" };
+  const message = 'title: "2024-10-14" and "2024-10-12"';
+  assert.deepEqual(planDemo({ state, pending, message }).actions, [
+    { type: "set_fact", field: "date", value: "2024-10-12" }, title,
+  ]);
+  assert.deepEqual(planDemo({ state, pending, message: message + ' and "2024-10-13"' }).actions, [title, { type: "ask_user", ...pending }]);
+});
+
+test("bare field statements separate quoted edits and flag unquoted boundaries", () => {
+  for (const connector of ["is", "was", "should be", "to", "of the stub is"]) {
+    const tail = ` and venue ${connector} "Hall"`;
+    assert.deepEqual(plan("set title to Encore" + tail).actions.map(({ type, field }) => [type, field]), [["ask_user", "title"]]);
+    assert.deepEqual(plan('set title to "Encore"' + tail).actions, [
+      { type: "set_fact", field: "venue", value: "Hall" },
+      { type: "set_text", field: "title", value: "Encore" },
+    ]);
+  }
+});
+
+test("unquoted colon values stay out of command matching and ask before a suffix", () => {
+  const message = 'set title to "Encore" and set subtitle: Foil and show the back';
+  assert.deepEqual(plan(message).actions.map(({ type, field }) => [type, field]), [["ask_user", "subtitle"]]);
+  const pending = { field: "title", question: "What title?" };
+  assert.deepEqual(planDemo({ state, pending, message: '"Encore" and subtitle: Foil' }).actions, [
+    { type: "set_text", field: "title", value: "Encore" },
+    { type: "set_text", field: "subtitle", value: "Foil" },
+  ]);
+  assert.deepEqual(plan("venue:Digital Neon").actions, [{ type: "set_fact", field: "venue", value: "Digital Neon" }]);
+});
