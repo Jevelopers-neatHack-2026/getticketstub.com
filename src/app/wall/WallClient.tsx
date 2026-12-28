@@ -265,8 +265,8 @@ export default function WallClient({ emailSent, pinnedId, liftId }: { emailSent:
       });
   }
 
-  /** Let go of a stub drag in progress (a second finger landed: that is a pinch, not a move). */
-  const cancelDrag = useCallback(() => {
+  /** Restore a stub when its drag gives way to a pinch or is interrupted. */
+  const cancelDrag = useCallback((interrupted = false) => {
     const d = drag.current;
     drag.current = null;
     if (!d) return;
@@ -274,6 +274,13 @@ export default function WallClient({ emailSent, pinnedId, liftId }: { emailSent:
     li?.style.setProperty("--x", `${d.ox}px`);
     li?.style.setProperty("--y", `${d.oy}px`);
     if (li) delete li.dataset.drag;
+    if (interrupted) {
+      try {
+        d.el.releasePointerCapture(d.pid);
+      } catch {
+        /* already released */
+      }
+    }
   }, []);
 
   function stubDown(e: React.PointerEvent<HTMLButtonElement>, st: PlacedStub) {
@@ -509,7 +516,7 @@ export default function WallClient({ emailSent, pinnedId, liftId }: { emailSent:
                   onPointerDown={(e) => stubDown(e, st)}
                   onPointerMove={stubMove}
                   onPointerUp={(e) => stubUp(e, st)}
-                  onPointerCancel={cancelDrag}
+                  onPointerCancel={() => cancelDrag(true)}
                   onClick={(e) => {
                     // a click with no pointer detail came from the keyboard (Enter or Space)
                     if (!suppressClick.current) openLift(st.id, e.detail === 0 ? "keyboard" : "pointer");

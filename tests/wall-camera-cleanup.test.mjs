@@ -8,7 +8,7 @@ const source = ts.transpileModule(readFileSync(new URL("../src/app/wall/useBoard
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
 
-function board(grabStubs) {
+function board(grabStubs, cancelGesture = () => {}) {
   const effects = [];
   const react = {
     useRef: (current) => ({ current }),
@@ -51,11 +51,74 @@ function board(grabStubs) {
     requestAnimationFrame: (fn) => (rafs.push(fn), rafs.length), cancelAnimationFrame() {} };
   vm.runInNewContext(source, sandbox);
   let cancels = 0;
-  const camera = sandbox.exports.useBoardCamera({ areaRef: { current: area }, grabStubs, onCancelGesture: () => cancels++ });
+  const camera = sandbox.exports.useBoardCamera({ areaRef: { current: area }, grabStubs, onCancelGesture: (interrupted) => { if (!interrupted) cancels++; cancelGesture(interrupted); } });
   const cleanups = effects.map((fn) => fn()).filter(Boolean);
   const pointer = (type, id, x, y, pointerType = "touch", target = area) => area.send(type, { pointerId: id, pointerType, button: 0, clientX: x, clientY: y, target });
   const paint = () => { while (rafs.length) rafs.shift()(100); return world.style.transform; };
   return { area, win, body, link, captures, camera, pointer, paint, cancels: () => cancels, cleanup: () => cleanups.reverse().forEach((fn) => fn()) };
+}
+
+
+// Exercise the actual personal stub handlers alongside the camera's native listeners.
+function personalGestures() {
+  const text = readFileSync(new URL("../src/app/wall/WallClient.tsx", import.meta.url), "utf8");
+  const file = ts.createSourceFile("WallClient.tsx", text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  let component;
+  function visit(node) {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === "WallClient") component = node;
+    ts.forEachChild(node, visit);
+  }
+  visit(file);
+  const statements = component.body.statements;
+  const cancel = statements.find((node) => ts.isVariableStatement(node) && node.declarationList.declarations.some((d) => d.name.getText(file) === "cancelDrag"));
+  const handlers = statements.filter((node) => ts.isFunctionDeclaration(node) && ["stubDown", "stubMove"].includes(node.name?.text));
+  const snippet = `function make() { ${cancel.getText(file)} ${handlers.map((n) => n.getText(file)).join("\n")} return { cancelDrag, stubDown, stubMove }; }`;
+  const compiled = ts.transpileModule(snippet, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const drag = { current: null };
+  const context = { drag, canvasApi: { current: { panning: { current: false }, scale: () => 1 } }, useCallback: (fn) => fn, play() {}, haptic() {} };
+  vm.runInNewContext(compiled, context);
+  return context.make();
+}
+
+for (const [reason, pointerType] of [["lostpointercapture", "touch"], ["blur", "touch"], ["pointercancel", "touch"], ["lostpointercapture", "mouse"], ["pointercancel", "mouse"]]) {
+  test(`personal ${pointerType} stub drag recovers after ${reason}`, () => {
+    const gesture = personalGestures();
+    const b = board(false, gesture.cancelDrag);
+    const makeStub = () => {
+      const values = {};
+      const li = { dataset: {}, style: { setProperty: (key, value) => { values[key] = value; } } };
+      const captured = new Set();
+      const el = {
+        closest: (selector) => selector === "[data-stub-area]" ? li : null,
+        setPointerCapture: (id) => captured.add(id),
+        releasePointerCapture: (id) => captured.delete(id),
+      };
+      return { li, el, values, captured };
+    };
+    const first = makeStub();
+    const event = (stub, id, x) => ({ currentTarget: stub.el, pointerId: id, clientX: x, clientY: 0, button: 0 });
+    b.pointer("pointerdown", 1, 0, 0, pointerType, first.el);
+    gesture.stubDown(event(first, 1, 0), { id: "first", wallX: 10, wallY: 20 });
+    gesture.stubMove(event(first, 1, 15));
+    assert.equal(first.values["--x"], "25px");
+    assert.equal(first.li.dataset.drag, "true");
+    if (reason === "blur") b.win.send("blur");
+    else {
+      if (reason === "lostpointercapture") first.captured.delete(1);
+      b.pointer(reason, 1, 15, 0, pointerType, first.el);
+    }
+    assert.equal(first.values["--x"], "10px");
+    assert.equal(first.values["--y"], "20px");
+    assert.equal(first.li.dataset.drag, undefined);
+    assert.equal(first.captured.size, 0);
+    const second = makeStub();
+    b.pointer("pointerdown", 2, 0, 0, "touch", second.el);
+    gesture.stubDown(event(second, 2, 0), { id: "second", wallX: 30, wallY: 40 });
+    gesture.stubMove(event(second, 2, 12));
+    assert.equal(second.values["--x"], "42px");
+    assert.equal(second.li.dataset.drag, "true");
+    b.cleanup();
+  });
 }
 
 test("Space-drag pans over a personal stub after focus returns without pointer re-entry", () => {

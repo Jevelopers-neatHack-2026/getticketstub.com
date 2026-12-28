@@ -27,8 +27,8 @@ interface Props {
   fitKey?: string;
   /** Read-only boards let a drag that starts on a stub pan the board. */
   panOverStubs?: boolean;
-  /** A second finger landed: a stub drag must let go. */
-  onCancelGesture?: () => void;
+  /** A stub drag must give way to a pinch or interrupted input. */
+  onCancelGesture?: (interrupted?: boolean) => void;
   onFullscreen?: (on: boolean) => void;
   apiRef?: RefObject<CanvasApi | null>;
   /** Rendered inside the stage, over the board (the lamp). */
@@ -71,7 +71,7 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
     cancelRef.current = onCancelGesture;
     notifyRef.current = onFullscreen;
   });
-  const cam = useBoardCamera({ areaRef, grabStubs: panOverStubs, onCancelGesture: () => cancelRef.current?.() });
+  const cam = useBoardCamera({ areaRef, grabStubs: panOverStubs, onCancelGesture: (interrupted) => cancelRef.current?.(interrupted) });
 
   useEffect(() => {
     if (!apiRef) return;

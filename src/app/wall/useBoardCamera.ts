@@ -68,8 +68,8 @@ interface Opts {
   areaRef: RefObject<HTMLElement | null>;
   /** The public wall has nothing to drag, so a drag that starts on a stub pans instead. */
   grabStubs: boolean;
-  /** Another gesture (a stub drag) must give way, as a second finger landed. */
-  onCancelGesture: () => void;
+  /** Another gesture must give way to a pinch or an interrupted input. */
+  onCancelGesture: (interrupted?: boolean) => void;
 }
 
 export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): BoardCamera {
@@ -334,6 +334,7 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
     let hover = false;
     const drag = { id: -1, x: 0, y: 0, moved: 0 };
     const touchPts = new Map<number, { x: number; y: number }>();
+    const stubPointers = new Set<number>();
     const captures = new Set<number>();
     let pinch: { d: number; s: number; wx: number; wy: number } | null = null;
     const setMode = () => {
@@ -366,6 +367,7 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
         if (area.hasPointerCapture(id)) captures.add(id);
       }
       touchPts.clear();
+      stubPointers.clear();
       pinch = null;
       drag.id = -1;
       drag.moved = 0;
@@ -373,10 +375,12 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
       setMode();
       stop();
       for (const id of captures) release(id);
+      cancelRef.current(true);
     };
     const onDown = (e: PointerEvent) => {
       if (drag.id === -1 && !pinch) drag.moved = 0;
       if (onUi(e.target)) return;
+      if (!grabRef.current && onStub(e.target)) stubPointers.add(e.pointerId);
       if (e.pointerType === "touch") {
         touchPts.set(e.pointerId, { x: e.clientX, y: e.clientY });
         if (touchPts.size === 2) {
@@ -441,6 +445,7 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
     };
     const onUp = (e: PointerEvent) => {
       touchPts.delete(e.pointerId);
+      stubPointers.delete(e.pointerId);
       release(e.pointerId);
       if (pinch && touchPts.size < 2) {
         pinch = null;
@@ -461,11 +466,11 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
       stop();
     };
     const onCancel = (e: PointerEvent) => {
-      if (e.pointerId === drag.id || touchPts.has(e.pointerId) || captures.has(e.pointerId)) interrupt();
+      if (e.pointerId === drag.id || touchPts.has(e.pointerId) || stubPointers.has(e.pointerId) || captures.has(e.pointerId)) interrupt();
     };
     const onLostCapture = (e: PointerEvent) => {
       // A stub's loss bubbles here while the board takes capture after a pinch.
-      if ((captures.has(e.pointerId) || touchPts.has(e.pointerId)) && !area.hasPointerCapture(e.pointerId)) interrupt();
+      if ((captures.has(e.pointerId) || touchPts.has(e.pointerId) || stubPointers.has(e.pointerId)) && !area.hasPointerCapture(e.pointerId)) interrupt();
     };
     // a drag that moved is not a click
     const onClickCap = (e: MouseEvent) => {
