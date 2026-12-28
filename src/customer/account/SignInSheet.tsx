@@ -90,25 +90,23 @@ function Form({ request }: { request: SignInRequest }) {
     }
     setError("");
     // a link sent is not a sign-in: the session only exists once the emailed link is opened
-    const res = await progress.run(() =>
-      api.link(to, request.reason, request.returnTo).then(
-        (r) => {
-          if (!r || r.ok !== true || (r.sandbox !== undefined && r.sandbox !== true) ||
-              (r.devLink !== undefined && !isConfirmationLink(r.devLink)) ||
-              (r.sandbox === true && !r.devLink)) {
-            throw { code: "unavailable" };
-          }
-          return r;
-        },
-        (e: unknown) => {
-          flow("sign_in_link", { reason: request.reason, result: "error", error_code: errorCode(e) });
-          throw e;
-        },
-      ),
-    );
+    const res = await progress.run(async () => {
+      try {
+        const r = await api.link(to, request.reason, request.returnTo);
+        if (!r || r.ok !== true || (r.sandbox !== undefined && r.sandbox !== true) ||
+            (r.devLink !== undefined && !isConfirmationLink(r.devLink)) ||
+            (r.sandbox === true && !r.devLink)) {
+          throw { code: "unavailable" };
+        }
+        flow("sign_in_link", { reason: request.reason, result: r.sandbox || r.devLink ? "sandbox" : "sent" });
+        return r;
+      } catch (e: unknown) {
+        flow("sign_in_link", { reason: request.reason, result: "error", error_code: errorCode(e) });
+        throw e;
+      }
+    });
     if (res) {
       if (updateSignIn({ sent: { email: to, devLink: res.devLink } }, request.instance)) {
-        flow("sign_in_link", { reason: request.reason, result: res.sandbox || res.devLink ? "sandbox" : "sent" });
         play("success", { emphasis: "subtle" });
         progress.reset();
       }

@@ -17,7 +17,7 @@ registerHooks({
     if (spec === "@/customer/pages/ui") return stub("export const LeavesMark=()=>null;");
     if (spec === "@/customer/a11y/announce") return stub("export const useAnnounce=()=>{};");
     if (spec === "@/customer/studio/feedback") return stub("export const play=()=>{};");
-    if (spec === "@/customer/flows/events") return stub("export const flow=()=>{}; export const errorCode=()=> 'unavailable';");
+    if (spec === "@/customer/flows/events") return stub("export const flow=(...args)=>globalThis.flowCalls.push(args); export const errorCode=()=> 'unavailable';");
     if (spec === "./saving") return stub("export const useSavingOff=()=>false; export const SAVING_OFF_LINE='Saving off';");
     if (spec === "./api") return stub("export const EMAIL_RE=/^\\S+@\\S+\\.\\S+$/; export const api={link:(...args)=>globalThis.link(...args)};");
     if (spec === "./messages") return stub("export const codeOf = e => e?.code; export const messageFor = () => ({message: \"Please try again\", action: {action: \"retry\", label: \"Try again\"}});");
@@ -33,6 +33,7 @@ registerHooks({
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 globalThis.window = { location: new URL("https://studio.example.test/wall"), event: undefined, document: { activeElement: null }, HTMLIFrameElement: class {} };
+globalThis.flowCalls = [];
 let captures = [];
 const components = new Map();
 globalThis.capture = (name) => {
@@ -52,6 +53,7 @@ const button = (label) => captures.findLast((x) => ["TearLink", "Stamp"].include
 const roots = [];
 async function mount(req = { reason: "save" }) {
   captures = [];
+  globalThis.flowCalls = [];
   const container = { nodeType: 1, namespaceURI: "http://www.w3.org/1999/xhtml", tagName: "DIV", ownerDocument: { nodeType: 9, addEventListener() {}, removeEventListener() {} }, addEventListener() {}, removeEventListener() {}, appendChild() {}, removeChild() {} };
   const root = createRoot(container); roots.push(root);
   function App() { return h(SignInSheet, { request: store.useSignInRequest() }); }
@@ -89,6 +91,7 @@ test("sandbox announces no email and offers the returned link and guest continua
 
 test("malformed responses remain recoverable", async () => {
   const d = await start(); await change(async () => { d.resolve({}); await d.promise; });
+  assert.deepEqual(globalThis.flowCalls.filter(([name]) => name === "sign_in_link"), [["sign_in_link", { reason: "save", result: "error", error_code: "unavailable" }]]);
   assert.ok(last("form")); assert.ok(last("Field"));
   assert.ok(all("div").some((x) => x.props["data-failure"] !== undefined));
   const retry = button("Try again"); const next = deferred(); globalThis.link = () => next.promise;
@@ -128,4 +131,17 @@ test("a delayed response cannot update a replacement with identical routing", as
   await act(async () => { d.resolve({ ok: true }); await d.promise; });
   assert.equal(last("PaperSheet")?.title, "Replacement");
   assert.equal(last("Field")?.value, "");
+});
+
+
+test("guest continuation still records a late delivery without updating the sheet", async () => {
+  let guests = 0;
+  const d = await start({ reason: "checkout", onGuest: () => guests++ });
+  const guest = button("Continue as guest");
+  await change(() => guest.onClick());
+  assert.equal(guests, 1);
+  assert.equal(last("PaperSheet").open, false);
+  await act(async () => { d.resolve({ ok: true }); await d.promise; });
+  assert.equal(last("PaperSheet").open, false);
+  assert.deepEqual(globalThis.flowCalls.filter(([name]) => name === "sign_in_link"), [["sign_in_link", { reason: "checkout", result: "sent" }]]);
 });
