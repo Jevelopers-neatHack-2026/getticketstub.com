@@ -1,13 +1,19 @@
 import type { Stub } from "@/customer/studio/types";
 
+export type PhotoRetry =
+  | { kind: "add"; results: (string | null)[] }
+  | { kind: "remove"; index: number; expected: string };
+
+let nextOperation = 0;
+
 type PhotoHost<F> = {
   id: string;
   incarnation: number;
   isActive: () => boolean;
-  read: () => { stub: Stub; incarnation: number } | undefined;
+  read: () => { stub: Stub; incarnation: number } | null | undefined;
   write: (stub: Stub) => boolean;
   display: (stub: Stub) => void;
-  say: (text: string, ok?: boolean, retry?: () => void, operation?: number) => void;
+  say: (text: string, ok?: boolean, retry?: PhotoRetry, operation?: number) => void;
   addedEvent: (result: "success" | "error", count: number) => void;
   removedEvent: (storage: "ok" | "failed", count: number) => void;
   added: () => void;
@@ -16,7 +22,6 @@ type PhotoHost<F> = {
 
 export function createPhotoActions<F>(host: PhotoHost<F>) {
   let revision = 0;
-  let nextOperation = 0;
   const failure = (action: string) => `We couldn't ${action} on this device. Free up storage or check browser settings, then try again.`;
 
   async function add(files: F[]) {
@@ -35,7 +40,10 @@ export function createPhotoActions<F>(host: PhotoHost<F>) {
   function saveAddition(results: (string | null)[], operation: number) {
     if (!host.isActive()) return;
     const row = host.read();
-    if (!row) { host.say(failure("save your photos"), false, undefined, operation); return; }
+    if (!row) {
+      host.say(failure("save your photos"), false, row === null ? { kind: "add", results } : undefined, operation);
+      return;
+    }
     if (row.stub.id !== host.id || row.incarnation !== host.incarnation) {
       host.say("This memory changed. Reopen it and try again.", false, undefined, operation);
       return;
@@ -53,7 +61,7 @@ export function createPhotoActions<F>(host: PhotoHost<F>) {
     host.addedEvent(saved ? "success" : "error", saved ? next.photos.length : photos.length);
     if (!saved) {
       const action = `add ${urls.length} ${urls.length === 1 ? "photo" : "photos"}`;
-      host.say(failure(action), false, () => saveAddition(results, operation), operation);
+      host.say(failure(action), false, { kind: "add", results }, operation);
       return;
     }
     host.display(next);
@@ -66,6 +74,10 @@ export function createPhotoActions<F>(host: PhotoHost<F>) {
     if (!host.isActive()) return;
     revision++;
     const row = host.read();
+    if (row === null && expected !== undefined) {
+      host.say(failure(`remove photo ${index + 1}`), false, { kind: "remove", index, expected }, operation);
+      return;
+    }
     const current = row?.stub;
     const photos = current?.photos ?? [];
     if (!current || current.id !== host.id || row.incarnation !== host.incarnation || index < 0 || index >= photos.length || (expected !== undefined && photos[index] !== expected)) {
@@ -76,11 +88,15 @@ export function createPhotoActions<F>(host: PhotoHost<F>) {
     const saved = host.write(next);
     host.removedEvent(saved ? "ok" : "failed", saved ? next.photos.length : photos.length);
     if (!saved) {
-      host.say(failure(`remove photo ${index + 1}`), false, () => remove(index, photos[index], operation), operation);
+      host.say(failure(`remove photo ${index + 1}`), false, { kind: "remove", index, expected: photos[index] }, operation);
       return;
     }
     host.display(next);
     host.say("Photo removed", true, undefined, operation);
   }
-  return { add, remove };
+  function retry(action: PhotoRetry, operation: number) {
+    if (action.kind === "add") saveAddition(action.results, operation);
+    else remove(action.index, action.expected, operation);
+  }
+  return { add, remove, retry };
 }

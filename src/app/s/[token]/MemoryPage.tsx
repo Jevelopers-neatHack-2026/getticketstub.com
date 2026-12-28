@@ -20,7 +20,7 @@ import { DownloadStub } from "@/customer/studio/download/DownloadStub";
 import { renderStoryPng, downloadBlob, photoToDataUrl } from "@/customer/pages/storyImage";
 import { useMounted } from "@/customer/pages/useMounted";
 import { EventContent, Facts } from "./EventContent";
-import { createPhotoActions } from "./memory-photos";
+import { createPhotoActions, type PhotoRetry } from "./memory-photos";
 import s from "./memory.module.css";
 
 /** What printing costs: the stock plus the finish add-on, the same sum checkout shows. */
@@ -97,16 +97,22 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
   useDialogFocus(giftRef, wrapped, "button");
   const [opening, setOpening] = useState(false);
   const [leaving, setLeaving] = useState(false);
-  const [status, setStatus] = useState<{ text: string; ok?: boolean }>({ text: "" });
+  const [status, setStatus] = useState<{ text: string; ok?: boolean; photo?: { token: string; id: string; incarnation: number } }>({ text: "" });
   const [stampKey, setStampKey] = useState(0);
   const [busy, setBusy] = useState(false);
   const [confirmStop, setConfirmStop] = useState(false);
   const [stopped, setStopped] = useState(false);
 
-  const [photoFailures, setPhotoFailures] = useState<{ operation: number; text: string; retry: () => void }[]>([]);
+  const [photoFailures, setPhotoFailures] = useState<{ operation: number; text: string; retry: PhotoRetry; token: string; id: string; incarnation: number }[]>([]);
   const photoScope = useRef<ReturnType<typeof createPhotoActions<File>> | null>(null);
   const photoId = decoded && owned?.id === decoded.id && remote?.token === token && remote.stub ? owned.id : undefined;
   const photoIncarnation = ownedState?.incarnation;
+  const belongsToScope = (failure: { token: string; id: string; incarnation: number }) =>
+    failure.token === token && (!photoId || photoIncarnation === undefined || (failure.id === photoId && failure.incarnation === photoIncarnation));
+  if (photoFailures.some((failure) => !belongsToScope(failure))) {
+    setPhotoFailures(photoFailures.filter(belongsToScope));
+  }
+  if (status.photo && !belongsToScope(status.photo)) setStatus({ text: "" });
   useLayoutEffect(() => {
     if (!photoId || photoIncarnation === undefined) return;
     let active = true;
@@ -118,7 +124,7 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
         const row = readPhotoRow(photoId);
         if (row === null) {
           setOwnedState((prev) => ({ id: photoId, stub: prev?.stub }));
-          return undefined;
+          return null;
         }
         return row;
       },
@@ -128,10 +134,10 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
         if (operation !== undefined) setPhotoFailures((prev) => {
           if (!retry) return prev.filter((failure) => failure.operation !== operation);
           const index = prev.findIndex((failure) => failure.operation === operation);
-          const failure = { operation, text, retry };
+          const failure = { operation, text, retry, token, id: photoId, incarnation: photoIncarnation };
           return index === -1 ? [...prev, failure] : prev.with(index, failure);
         });
-        setStatus(retry ? { text: "" } : { text, ok });
+        setStatus(retry ? { text: "" } : { text, ok, photo: { token, id: photoId, incarnation: photoIncarnation } });
         setStampKey((k) => k + 1);
       },
       addedEvent: (result, photo_count) => flow("photo_add", { via: "memory_page", result, photo_count }),
@@ -139,7 +145,7 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
       added: () => play("drop"),
       decode: photoToDataUrl,
     });
-    return () => { active = false; photoScope.current = null; setPhotoFailures([]); };
+    return () => { active = false; photoScope.current = null; };
   }, [token, photoId, photoIncarnation]);
 
   // The landing, once the link is read (server snapshot, encoded stub, or nothing): once per link, never its contents.
@@ -247,6 +253,7 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
     }, 650);
   }
 
+  const visibleStatus = status.photo && (status.photo.token !== token || status.photo.id !== photoId || status.photo.incarnation !== photoIncarnation) ? { text: "" } : status;
   const photos = stub.photos ?? [];
   const noPhotos = photos.length === 0;
   const canEditPhotos = isOwner && photoIncarnation !== undefined;
@@ -292,7 +299,7 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
               </div>
             ) : null}
             <div className={`${ui.status} ${s.status}`} data-announce>
-              {status.ok ? <Stamped key={stampKey}>{status.text}</Stamped> : status.text}
+              {visibleStatus.ok ? <Stamped key={stampKey}>{visibleStatus.text}</Stamped> : visibleStatus.text}
             </div>
           </div>
 
@@ -401,10 +408,10 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
                     <p className={ui.muted}>
                       {noPhotos ? "Add the photos from that night. They'll sit beside the stub." : "Photos stay on this device. They aren't in the share link."}
                     </p>
-                    {photoFailures.map(({ operation, text, retry }) => (
+                    {photoFailures.filter((failure) => failure.token === token && failure.id === photoId && failure.incarnation === photoIncarnation).map(({ operation, text, retry }) => (
                       <div key={operation} className={ui.status} data-announce>
                         <p>{text}</p>
-                        <PaperButton type="button" onClick={retry}>Try again</PaperButton>{" "}
+                        <PaperButton type="button" onClick={() => photoScope.current?.retry(retry, operation)}>Try again</PaperButton>{" "}
                         <PaperButton type="button" onClick={() => setPhotoFailures((prev) => prev.filter((failure) => failure.operation !== operation))}>Cancel</PaperButton>
                       </div>
                     ))}

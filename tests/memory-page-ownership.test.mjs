@@ -201,3 +201,95 @@ test("overlapping photo failures keep independent retries after other batches su
   await act(() => buttons("Try again")[0].click());
   assert.deepEqual(store.getStub("a").photos, ["large.jpg", "second.jpg"]);
 });
+
+test("temporary unreadable wall preserves failed decoded batches for the same memory", async t => {
+  localStorage.clear();
+  const stub = newStub(structuredClone(PALE_HOURS), "a");
+  stub.photos = [];
+  assert.ok(store.upsertStub(stub));
+  const root = createRoot(document.getElementById("root"));
+  t.after(async () => { delete globalThis.decodePhoto; await act(() => root.unmount()); });
+  await act(async () => root.render(createElement(MemoryPage, { token: "test", gift: false })));
+  const pending = new Map();
+  globalThis.decodePhoto = file => new Promise(resolve => pending.set(file.name, resolve));
+  const storage = dom.window.Storage.prototype, setItem = storage.setItem;
+  let full = true;
+  t.mock.method(storage, "setItem", function (key, value) {
+    if (full && key === store.WALL_STORAGE_KEY) throw new dom.window.DOMException("Full", "QuotaExceededError");
+    return setItem.call(this, key, value);
+  });
+  const picker = document.querySelector('input[type="file"]');
+  const select = async name => {
+    Object.defineProperty(picker, "files", { configurable: true, value: [new dom.window.File([], name)] });
+    await act(async () => picker.dispatchEvent(new dom.window.Event("change", { bubbles: true })));
+  };
+  const retries = () => Array.from(document.querySelectorAll("button")).filter(b => b.textContent === "Try again");
+  await select("a.jpg");
+  await select("b.jpg");
+  await act(async () => pending.get("a.jpg")("a.jpg"));
+  assert.equal(retries().length, 1);
+  localStorage.setItem(store.WALL_MUTATION_KEY, "pending");
+  await act(async () => pending.get("b.jpg")("b.jpg"));
+  assert.equal(document.querySelector('input[type="file"]'), null);
+  localStorage.removeItem(store.WALL_MUTATION_KEY);
+  full = false;
+  await act(() => retries()[0].click());
+  assert.ok(document.querySelector('input[type="file"]'));
+  assert.equal(retries().length, 2);
+  await act(() => retries()[0].click());
+  await act(() => retries()[0].click());
+  assert.deepEqual(store.getStub("a").photos, ["a.jpg", "b.jpg"]);
+});
+
+test("photo progress and results do not follow navigation to another token", async t => {
+  localStorage.clear();
+  const stub = newStub(structuredClone(PALE_HOURS), "a");
+  stub.photos = ["old.jpg"];
+  assert.ok(store.upsertStub(stub));
+  const root = createRoot(document.getElementById("root"));
+  t.after(async () => { delete globalThis.decodePhoto; await act(() => root.unmount()); });
+  const render = token => act(async () => root.render(createElement(MemoryPage, { token, gift: false })));
+  await render("test");
+  let resolve;
+  globalThis.decodePhoto = () => new Promise(r => { resolve = r; });
+  const picker = document.querySelector('input[type="file"]');
+  Object.defineProperty(picker, "files", { value: [new dom.window.File([], "late.jpg")] });
+  await act(async () => picker.dispatchEvent(new dom.window.Event("change", { bubbles: true })));
+  assert.match(document.body.textContent, /Adding photos…/);
+  await render("another-token");
+  assert.doesNotMatch(document.body.textContent, /Adding photos…/);
+  await act(async () => resolve("late.jpg"));
+  assert.doesNotMatch(document.body.textContent, /Adding photos…/);
+  await act(() => document.querySelector('[aria-label="Remove photo 1"]').click());
+  assert.match(document.body.textContent, /Photo removed/);
+  await render("third-token");
+  assert.doesNotMatch(document.body.textContent, /Photo removed/);
+});
+
+test("recovery discards retries when the saved memory has been replaced", async t => {
+  localStorage.clear();
+  const stub = newStub(structuredClone(PALE_HOURS), "a");
+  stub.photos = ["old.jpg"];
+  assert.ok(store.upsertStub(stub));
+  const root = createRoot(document.getElementById("root"));
+  t.after(async () => { delete globalThis.decodePhoto; await act(() => root.unmount()); });
+  await act(async () => root.render(createElement(MemoryPage, { token: "test", gift: false })));
+  const storage = dom.window.Storage.prototype, setItem = storage.setItem;
+  let full = true;
+  t.mock.method(storage, "setItem", function (key, value) {
+    if (full && key === store.WALL_STORAGE_KEY) throw new dom.window.DOMException("Full", "QuotaExceededError");
+    return setItem.call(this, key, value);
+  });
+  const retries = () => Array.from(document.querySelectorAll("button")).filter(b => b.textContent === "Try again");
+  await act(() => document.querySelector('[aria-label="Remove photo 1"]').click());
+  assert.equal(retries().length, 1);
+  localStorage.setItem(store.WALL_MUTATION_KEY, "pending");
+  await act(() => retries()[0].click());
+  localStorage.removeItem(store.WALL_MUTATION_KEY);
+  full = false;
+  const meta = store.readWallSyncSnapshot().meta;
+  localStorage.setItem(store.WALL_META_KEY, JSON.stringify({ ...meta, incarnations: { ...meta.incarnations, a: (meta.incarnations.a ?? 1) + 1 } }));
+  await act(() => retries()[0].click());
+  assert.equal(retries().length, 0);
+  assert.deepEqual(store.getStub("a").photos, ["old.jpg"]);
+});
