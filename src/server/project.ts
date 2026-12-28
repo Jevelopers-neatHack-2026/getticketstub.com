@@ -1,4 +1,5 @@
 import "server-only";
+import { publicVersionHistory } from "@/customer/studio/versions/public-history";
 import { validateTypographySettings } from "@/customer/studio/stub/fonts";
 import { isValidStubSizeSpec, presetSizeSpec, validateCustomSize } from "@/customer/studio/stub/sizes";
 import type { DesignVersion, EventData, Fact, OwnAssetRecord, Stub } from "@/customer/studio/types";
@@ -70,13 +71,13 @@ function event(e: EventData): EventData {
   return out;
 }
 
-function version(v: DesignVersion, publicId: (id: string) => string): DesignVersion {
+function version(v: DesignVersion): DesignVersion {
   const a = v.art;
   // Art is a stored file, a bundled image or a procedural seed. Never an inline data URL.
   const src = typeof a.src === "string" && /^(\/api\/files\/|\/brand\/|https:\/\/)/.test(a.src) ? a.src : undefined;
   return {
-    id: publicId(v.id),
-    ...(typeof v.parentId === "string" ? { parentId: publicId(v.parentId) } : {}),
+    id: v.id,
+    ...(typeof v.parentId === "string" ? { parentId: v.parentId } : {}),
     edition: v.edition,
     art: {
       kind: src ? a.kind : "procedural",
@@ -135,33 +136,15 @@ function publicSize(size: unknown) {
 /** The part of a stub a link holder may see. No friends, note, photos or claim set. */
 export function publicStub(s: Stub): Stub {
   const p = s.personal;
-  // Assign each distinct history ID once, including references outside the retained slice.
-  const ids = new Map<string, string>();
-  const used = new Set<string>();
-  function publicId(id: string): string {
-    if (typeof id !== "string") return "";
-    const existing = ids.get(id);
-    if (existing !== undefined) return existing;
-    const prefix = id.slice(0, 128);
-    let candidate = prefix.trim() ? prefix : id.trimStart().slice(0, 128);
-    for (let n = 1; used.has(candidate); n++) {
-      const suffix = `-${n}`;
-      candidate = prefix.slice(0, 128 - suffix.length) + suffix;
-    }
-    ids.set(id, candidate);
-    used.add(candidate);
-    return candidate;
-  }
   const versions = (Array.isArray(s.versions) ? s.versions : []).filter(
-    (v): v is DesignVersion => !!v && typeof v === "object" && typeof v.id === "string" && !!v.id.trim()
+    (v): v is DesignVersion => !!v && typeof v === "object" && typeof v.id === "string" && v.id.length > 0
       && !!v.art && typeof v.art === "object",
   );
   // Legacy sync accepts stale selections. Match the studio's first-design fallback before remapping IDs.
   const selected = versions.find((v) => v.id === s.currentVersionId) ?? versions[0];
-  const currentVersionId = publicId(selected?.id ?? "");
   const limited = versions.slice(0, 50);
   if (selected && !limited.includes(selected)) limited[limited.length - 1] = selected;
-  const baseVersions = limited.map((v) => version(v, publicId));
+  const { versions: baseVersions, currentVersionId } = publicVersionHistory(limited.map(version), selected?.id ?? "");
   const stubSize = publicSize(p?.stubSize);
   const stubStub = { versions: baseVersions, currentVersionId, personal: { stubSize } } as Pick<Stub, "versions" | "currentVersionId" | "personal">;
   const validTypo = p?.typography !== undefined ? validateTypographySettings(p.typography, stubStub, { clampSizes: true }) : null;

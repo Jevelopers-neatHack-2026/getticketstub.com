@@ -1,4 +1,6 @@
 "use client";
+import { readableGenerationHistory } from "@/customer/studio/generation/readable-history";
+import { publicVersionHistory } from "@/customer/studio/versions/public-history";
 import { decodeStub, encodeStub } from "@/customer/studio/store";
 import { currentVersion, type Stub } from "@/customer/studio/types";
 import { flow, type EventParams } from "@/customer/flows/events";
@@ -96,7 +98,12 @@ export function decodeWall(token: string): Stub[] {
   for (const segment of token.split(".")) {
     const stub = decodeStub(segment);
     if (!stub || typeof stub !== "object" || !stub.event) return [];
-    stubs.push(stub);
+    // Older links can carry the original whitespace IDs, without a server projection.
+    if (readableGenerationHistory(stub) && stub.versions.some((v) => !v.id.trim() || (v.parentId && !v.parentId.trim()))) {
+      stubs.push({ ...stub, ...publicVersionHistory(stub.versions, stub.currentVersionId) });
+    } else {
+      stubs.push(stub);
+    }
   }
   return stubs;
 }

@@ -15,6 +15,7 @@ const compile = (path, imports) => {
 };
 registerHooks({
   resolve(specifier, context, next) {
+    if (specifier === 'server-only') return { url: 'data:text/javascript,export{}', shortCircuit: true };
     if (specifier.startsWith('@/')) {
       const path = fileURLToPath(new URL(`../src/${specifier.slice(2)}.ts`, import.meta.url));
       if (existsSync(path)) return { url: pathToFileURL(path).href, shortCircuit: true };
@@ -30,11 +31,13 @@ registerHooks({
     return next(url, context);
   },
 });
+const { currentVersion } = await import('../src/customer/studio/types.ts');
+const { readableGenerationHistory } = await import('../src/customer/studio/generation/readable-history.ts');
 const { decodeStub, readableWall } = await import('../src/customer/studio/store.ts');
 const { validateTypographySettings } = await import('../src/customer/studio/stub/fonts.ts');
 const sizes = await import('../src/customer/studio/stub/sizes.ts');
 const { setFieldFontSize, setStubSize } = await import('../src/customer/studio/editor/ops.ts');
-const { publicStub } = compile('../src/server/project.ts', { 'server-only': {}, '@/customer/studio/stub/fonts': { validateTypographySettings }, '@/customer/studio/stub/sizes': sizes });
+const { publicStub } = await import('../src/server/project.ts');
 const share = await import('../src/customer/pages/share.ts');
 const result = () => compile('../src/app/u/[token]/wall-result.ts', { '@/customer/studio/stub/sizes': sizes, '@/customer/studio/store': { readableWall }, '@/customer/studio/stub/fonts': { validateTypographySettings } });
 const stub = () => ({ id: 's', event: { title: 'Concert', facts: [], city: 'Paris' }, personal: { hiddenFields: [], friends: [] }, versions: [{ id: 'v', edition: 'classic', createdAt: '', art: { seed: 1, kind: 'procedural', provenance: 'simulated' } }], currentVersionId: 'v', finish: 'matte' });
@@ -89,6 +92,42 @@ test('colliding public version IDs keep the selection and parent on a mixed wall
   assert.equal(projected.currentVersionId, b.id);
   assert.equal(b.parentId, a.id);
   assert.equal(c.parentId, b.id);
+});
+
+test('public projection preserves selected artwork and parent links for distinct whitespace IDs', () => {
+  const row = { ...stub(), torn: true, currentVersionId: ' ' };
+  const first = row.versions[0];
+  row.versions.push(
+    { ...first, id: ' ', parentId: first.id, art: { ...first.art, seed: 42 } },
+    { ...first, id: '\t', parentId: ' ' },
+    { ...first, id: 'version', parentId: '\t' },
+  );
+  assert.ok(readableGenerationHistory(row));
+  const projected = publicStub(row);
+  assert.equal(currentVersion(projected).art.seed, 42);
+  assert.equal(projected.versions.length, 4);
+  assert.ok(readableWall([projected]));
+  for (const [index, version] of projected.versions.entries()) {
+    assert.ok(version.id.trim() && version.id.length <= 128);
+    if (index) assert.equal(version.parentId, projected.versions[index - 1].id);
+  }
+  assert.equal(projected.currentVersionId, projected.versions[1].id);
+  assert.equal(row.versions[1].id, ' ');
+});
+
+for (const kind of ['server', 'encoded']) test(`a lone space ID keeps both stubs readable on a mixed ${kind} wall`, () => {
+  const row = { ...stub(), torn: true, id: 'legacy', currentVersionId: ' ' };
+  row.versions[0].id = ' ';
+  row.versions[0].parentId = '  ';
+  const stubs = kind === 'server' ? [publicStub(row), stub()] : share.decodeWall(share.encodeWall([row, stub()]));
+  const wall = result().wallResult({ stubs });
+  assert.equal(wall.status, 'success');
+  assert.deepEqual(wall.stubs.map(s => s.id), ['legacy', 's']);
+  const memory = decodeStub(share.memoryPath(wall.stubs[0]).slice(3));
+  assert.ok(readableWall([memory]));
+  const selected = currentVersion(memory);
+  assert.ok(selected.parentId.trim());
+  assert.notEqual(selected.parentId, selected.id);
 });
 
 test('public history keeps the selected version beyond the 50-version limit', () => {
