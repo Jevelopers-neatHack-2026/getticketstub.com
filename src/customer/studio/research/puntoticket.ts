@@ -153,7 +153,7 @@ function hasCategoryCanonical(html: string, documentUrl: string): boolean {
     const rel = node.attrs.find((attr) => attr.name === "rel")?.value;
     if (!rel?.split(/[\t\n\f\r ]+/).some((token) => token.toLowerCase() === "canonical")) continue;
     const href = node.attrs.find((attr) => attr.name === "href")?.value;
-    if (href) canonicals.push(href);
+    if (href !== undefined) canonicals.push(href);
   }
   for (const href of canonicals) {
     try {

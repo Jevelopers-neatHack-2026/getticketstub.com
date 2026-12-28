@@ -151,6 +151,8 @@ test("category words in event slugs remain valid with source attribution", async
 test("canonical URLs use the first active base and preserve event attribution", async () => {
   const url = "https://www.puntoticket.com/featured-concert";
   for (const [tags, status] of [
+    ['<base href="/todos"><link rel="canonical">', 200],
+    ['<base href="/todos"><link rel="canonical" href="">', 422],
     ['<base href="/todos"><link rel="canonical" href="?direct=true">', 422],
     ['<base href="https://other.example/"><link rel="canonical" href="/teatro">', 200],
     ['<link rel="canonical" href="?direct=true"><base href="/todos"><base href="/concert">', 422],
