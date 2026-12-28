@@ -80,6 +80,22 @@ test('constrains to visible viewport and clipped stage, preserving arrow alignme
   h.cleanup();
 });
 
+test('keeps a phone toolbar inside the offset stage while using viewport height', () => {
+  const h = setup();
+  h.viewport.width = 390;
+  h.setBox({ left: 56, top: 200, right: 390, bottom: 400, width: 334, height: 200 });
+  h.setTarget({ left: 170, top: 210, bottom: 240, width: 20 });
+  h.dock.offsetWidth = 318;
+  h.listeners.get('resize')();
+  const p = position(h);
+  assert.equal(p.style.maxWidth, 318);
+  assert.equal(p.style.left - 318 / 2 + 56, 64);
+  assert.equal(p.style.maxHeight, 584);
+  assert.equal(p['data-dock'], 'above');
+  assert.deepEqual(edges(p, 100), [-100, 0]);
+  h.cleanup();
+});
+
 test('hides a missing selection, recovers on mutation, and cleans up observers and listeners', () => {
   const h = setup();
   assert.equal(position(h).style.visibility, 'visible');
