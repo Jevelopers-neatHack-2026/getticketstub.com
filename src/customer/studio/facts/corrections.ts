@@ -50,7 +50,19 @@ export function activeCorrection(stub: History, factId: string): Correction | un
 function latestActive(history: Correction[]): Correction | undefined {
   // A peer's clock can put an undo before the entry it cancels.
   const undone = new Set(history.filter(c => c.kind === "undo").map(c => c.undoes));
-  return history.findLast(c => c.kind !== "undo" && !undone.has(c.id));
+  const active = history.filter(c => c.kind !== "undo" && !undone.has(c.id));
+  // Keep merge order for independent answers, but never prefer an ancestor
+  // over its replacement, even if a peer undid an intermediate edit.
+  const byId = new Map(history.map(c => [c.id, c]));
+  const replaced = new Set<string>();
+  for (const edit of active) {
+    let previous = edit.previousEditId;
+    while (previous && !replaced.has(previous)) {
+      replaced.add(previous);
+      previous = byId.get(previous)?.previousEditId;
+    }
+  }
+  return active.findLast(c => !replaced.has(c.id));
 }
 
 /** Device clocks can reorder edits and undos. Only the first edit on each
@@ -65,7 +77,7 @@ export function researchOrigin(history: Correction[]): Correction | undefined {
   if (!first) return undefined;
   const original = first.original;
   return roots.every(c => c.createdFact === first.createdFact &&
-    matchesResearch(c.original, original) && c.original.kept === original.kept)
+    matchesResearch(c.original, original))
     ? first : undefined;
 }
 
@@ -267,12 +279,15 @@ export function applyCorrection(stub: Stub, input: CorrectionInput): Stub {
       ? { id: "title", label: stub.event.title, value: stub.event.title, source: "your ticket", confidence: 0, provenance: "pending" }
       : { id: input.factId, label: originalValue ? labelFor(input.factId, originalValue) : input.factId, value: originalValue, source: originalValue ? "current stub" : "not found", confidence: 0, provenance: "pending" })])[0];
   const label = labelFor(sourceId, value);
+  const history = existing ? entries(stub, factKey(existing)) : [];
+  const previous = latestActive(history);
   const entry: Correction = {
     id: input.id ?? entryId(stub, now),
     factId: base.id,
     clientEntityKey: base.clientEntityKey,
     kind: value === base.value && !isMissingValue(base) ? "confirm" : "correct",
-    researchStart: !existing || entries(stub, factKey(existing)).length === 0,
+    researchStart: history.length === 0,
+    ...(previous ? { previousEditId: previous.id } : {}),
     ...(!existing ? { createdFact: true as const } : {}),
     original: { value: base.value, label: base.label, source: base.source, provenance: base.provenance, confidence: base.confidence, kept: base.kept },
     corrected: { value, label },
@@ -291,7 +306,10 @@ export function undoCorrection(stub: Stub, factId: string, now = new Date()): St
   // A peer sort may have separated this entry from the answer it replaced.
   const history = entries(stub, factId);
   const still = latestActive(history.filter(c => c !== active));
-  const back = still ? { ...still.corrected, confidence: 1, kept: true }
+  // Restore this edit's print preference separately from shared evidence.
+  // An independent peer answer was itself marked kept when applied.
+  const kept = still && still.id !== active.previousEditId ? true : active.original.kept;
+  const back = still ? { ...still.corrected, confidence: 1 }
     : researchOrigin(history)?.original ?? active.original;
   const entry: Correction = {
     id: entryId(stub, now),
@@ -305,7 +323,7 @@ export function undoCorrection(stub: Stub, factId: string, now = new Date()): St
     undoes: active.id,
   };
   const restored = { ...stub, corrections: [...(stub.corrections ?? []), entry] };
-  return withValue(restored, f, back.value, back.label, back.confidence, back.kept);
+  return withValue(restored, f, back.value, back.label, back.confidence, kept);
 }
 
 /** Whether recording this answer would change what is printed on the stub (shown as "This changes the printed stub"). */

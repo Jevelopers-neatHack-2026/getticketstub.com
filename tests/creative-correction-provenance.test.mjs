@@ -4,7 +4,8 @@ import "./analytics-hooks.mjs";
 
 const { newStub, PALE_HOURS } = await import("../src/customer/studio/fixtures.ts");
 const { eventFromManual } = await import("../src/customer/studio/research/manual.ts");
-const { applyCorrection, groupFacts, openQuestions, originalOf, undoCorrection } = await import("../src/customer/studio/facts/corrections.ts");
+const { toggleKept } = await import("../src/customer/studio/editor/ops.ts");
+const { activeCorrection, applyCorrection, groupFacts, openQuestions, originalOf, undoCorrection } = await import("../src/customer/studio/facts/corrections.ts");
 const { mergePeerStub } = await import("../src/customer/studio/wall-merge.ts");
 const { toCreativeBrief, toBriefCreatePayload } = await import("../src/customer/studio/creative/adapter.ts");
 const scope = { tenantId: "tenant", projectId: "project", correlationId: "correlation", actor: { actorId: "actor" }, now: () => "2026-01-01T00:00:00.000Z", newId: (kind) => kind };
@@ -189,6 +190,36 @@ test("clock skew between successive edits cannot turn an intermediate answer int
   assert.deepEqual(unresolved(brief(merged), "run").candidate_values, ["Night 2 of 3"]);
 });
 
+test("different print preferences preserve shared research across peer edits and undo", () => {
+  const initial = newStub(structuredClone(PALE_HOURS), "preferences");
+  const original = has(brief(initial), "run");
+  const hidden = toggleKept(initial, "run");
+  const first = applyCorrection(hidden, { factId: "run", value: "Mine", now: new Date("2026-01-01") });
+  const second = applyCorrection(initial, { factId: "run", value: "Theirs", now: new Date("2026-01-02") });
+  let s = mergePeerStub(second, first);
+  for (const value of ["Theirs", "Mine"]) {
+    assert.equal(s.event.facts.find(f => f.id === "run").value, value);
+    const row = unresolved(brief(s), "run");
+    assert.deepEqual(row.candidate_values, [original.value]);
+    assert.deepEqual(row.provenance_refs, ["setlist-fm"]);
+    s = undoCorrection(s, "run");
+  }
+  const run = s.event.facts.find(f => f.id === "run");
+  assert.equal(run.kept, false);
+  assert.ok(groupFacts([run], s).source.includes(run));
+  assert.deepEqual(has(brief(s), "run"), original);
+});
+
+test("undo restores the print preference immediately before each edit", () => {
+  const initial = newStub(structuredClone(PALE_HOURS), "toggle");
+  const first = answer(initial, "run", "First", "first");
+  const second = answer(toggleKept(first, "run"), "run", "Second", "second");
+  const back = undoCorrection(second, "run");
+  assert.equal(back.event.facts.find(f => f.id === "run").kept, false);
+  const restored = undoCorrection(back, "run");
+  assert.equal(restored.event.facts.find(f => f.id === "run").kept, true);
+});
+
 test("conflicting starting values leave the research candidate unknown", () => {
   const initial = newStub(structuredClone(PALE_HOURS), "ambiguous");
   const peer = structuredClone(initial);
@@ -221,6 +252,13 @@ test("a slower edit sorted before confirmation cannot raise restored date confid
   const edited = applyCorrection(confirmed, { factId: "date", value: "2024-10-14", now: new Date("2026-01-02") });
   const peer = answer(initial, "weather", "Sunny", "weather");
   const merge = s => mergePeerStub({ ...s, updatedAt: 2 }, { ...peer, updatedAt: 1 });
+  const merged = merge(edited);
+  assert.equal(activeCorrection(merged, "date").id, edited.corrections.at(-1).id);
+  const back = undoCorrection(merged, "date");
+  assert.equal(back.corrections.at(-1).undoes, edited.corrections.at(-1).id);
+  assert.equal(back.event.dateISO, "2024-10-12");
+  assert.equal(back.event.facts.find(f => f.id === "date").value, "2024-10-12");
+  assert.deepEqual(activeCorrection(back, "date"), confirmed.corrections[0]);
   const undoBoth = s => undoCorrection(undoCorrection(s, "date"), "date");
   for (const s of [merge(undoBoth(edited)), undoBoth(merge(edited))]) {
     const date = s.event.facts.find(f => f.id === "date");
