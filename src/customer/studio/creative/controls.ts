@@ -481,7 +481,7 @@ function validateControlDefinition(c: Control): ControlCheck {
     for (const o of c.options) {
       if (!isPlainRecord(o)) return fail("validation", `Control "${c.id}" has a malformed option.`);
       const extra = hasOnlyKeys(o, ["value", "label"]);
-      if (extra) return fail("validation", `Control "${c.id}" option has unknown field "${extra}".`);
+      if (extra !== undefined) return fail("validation", `Control "${c.id}" option has unknown field "${extra}".`);
       if (!isSafeControlText(o.label, 120) || !o.label.trim()) return fail("validation", `Control "${c.id}" has an unsafe option label.`);
       if (isSelect && c.value_type === "integer") {
         if (typeof o.value !== "number" || !Number.isInteger(o.value)) return fail("validation", `Control "${c.id}" option value must be an integer.`);

@@ -57,7 +57,7 @@ function setup(version) {
 
 for (const version of ["creative-controls/1.0", "creative-controls/1.1"]) {
   test(`${version}: malformed non-select options reject at every boundary without mutation`, async () => {
-    const malformed = [ null, {}, "bad", [null], ["bad"], [{ value: "x", label: null }], [{ value: "x", label: "<script>" }], [{ value: {}, label: "Bad" }] ];
+    const malformed = [ null, {}, "bad", [null], ["bad"], [{ value: "x", label: null }], [{ value: "x", label: "<script>" }], [{ value: {}, label: "Bad" }], [{ value: "x", label: "X", "": true }], [{ value: "x", label: "X", "": true, unexpected: true }] ];
     for (const id of ["art_seed", "foil_title", "note"]) {
       for (const options of malformed) {
         const { stub, schema, draft } = setup(version);
