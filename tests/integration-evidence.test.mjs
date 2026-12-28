@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { IntegrationEvidence, INTEGRATION_PLAN, approvalBindsSnapshot, approvalConsumerRequest, isStaleApprovalRejection, nativeFileBindsAction, integrationFetchProbe, evidenceIsSafe, sha256 } from "../scripts/lib/integration-evidence.mjs";
+import { IntegrationEvidence, INTEGRATION_PLAN, approvalBindsSnapshot, approvalConsumerRequest, isStaleApprovalRejection, nativeFileBindsAction, integrationFetchProbe, evidenceIsSafe, sha256, retentionSnapshot, retentionComparison } from "../scripts/lib/integration-evidence.mjs";
 
 const stub = (id = "fixture-project") => ({ id, currentVersionId: "v2", versions: [{ id: "v1", art: { kind: "procedural", seed: 1 } }, { id: "v2", parentId: "v1", art: { kind: "procedural", seed: 2 } }], event: { facts: [] }, personal: { hiddenFields: [] }, material: "digital", finish: "matte", corrections: [] });
 const passing = (ledger, id) => { ledger.begin(id); ledger.assert(id, "observed", true); ledger.finish(id); };
@@ -58,6 +58,37 @@ test("snapshots retain a single real project and selected version, and reject am
     assert.throws(() => new IntegrationEvidence().snapshot("invalid", bad), /invalid_project/);
   }
 });
+test("sync and recovery compare independent retained content, including normalized inline art", () => {
+  const original = stub();
+  const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1]);
+  original.versions[1].art = { src: `data:image/png;base64,${bytes.toString("base64")}` };
+  original.corrections = [{ id: "c1", factId: "date", value: "reviewed" }];
+  original.event = { title: "private event", facts: [{ id: "date", value: "reviewed" }] };
+  const expected = retentionSnapshot(original);
+  const server = structuredClone(original);
+  server.versions[1].art.src = `/api/files/${sha256(bytes)}.png`;
+  assert.equal(retentionComparison(expected, server).ok, true);
+  original.versions[0].parentId = "later_mutation";
+  assert.equal(retentionComparison(expected, server).ok, true, "snapshot is independent");
+  for (const mutate of [
+    (s) => { s.versions[1].parentId = "other"; },
+    (s) => { s.versions[0] = { id: "replacement", art: { kind: "procedural", seed: 1 } }; },
+    (s) => { s.corrections[0].value = "different"; },
+    (s) => { s.currentVersionId = "v1"; },
+    (s) => { s.event.facts[0].value = "different"; },
+    (s) => { s.versions[1].art.src = `/api/files/${"0".repeat(64)}.png`; },
+  ]) {
+    const changed = structuredClone(server); mutate(changed);
+    const comparison = retentionComparison(expected, changed);
+    assert.equal(comparison.ok, false);
+    const ledger = new IntegrationEvidence(["boundary"]); ledger.begin("boundary");
+    ledger.assert("boundary", "retained", comparison.ok, comparison.evidence); ledger.finish("boundary");
+    assert.equal(ledger.result({ complete: true }).passed, false);
+  }
+  assert.equal(evidenceIsSafe(retentionComparison(expected, server).evidence), true);
+  assert.doesNotMatch(JSON.stringify(expected), /private event|reviewed|data:image/);
+});
+
 test("approval identity must match the held project/version and independently computed inputs", () => {
   const snapshot = { projectId: "project", selectedVersionId: "v2" };
   const binding = { versionId: "v2", factsHash: "a".repeat(64) };
