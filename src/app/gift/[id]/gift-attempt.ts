@@ -1,7 +1,6 @@
 export type GiftInput = { recipient: string; message: string; wrap: boolean; delivery: "link" | "print" };
 export type PreparedGift = { link: string; token: string | null };
 type Dependencies<T extends PreparedGift> = {
-  check: () => void;
   prepare: (input: GiftInput) => Promise<T>;
   print: (prepared: T) => boolean;
   seat: () => boolean;
@@ -20,7 +19,6 @@ export class GiftAttempt<T extends PreparedGift> {
 
   async run(input: GiftInput, deps: Dependencies<T>): Promise<(T & { failed: "print" | "seat" | null; newlyPrepared: boolean }) | undefined> {
     const generation = ++this.generation;
-    deps.check();
     const key = JSON.stringify(input);
     let saved = this.saved?.key === key ? this.saved : undefined;
     const newlyPrepared = !saved;

@@ -77,11 +77,10 @@ export default function GiftClient({ id, forName, cartItem, seatIndex }: { id: s
       return;
     }
     const input: GiftInput = { recipient: to, message, wrap, delivery };
-    // Match addOrderStored's live-mode eligibility check before making a share.
+    // Match addOrderStored's eligibility check in both modes before making a share.
     if (delivery === "print") {
-      const mode = runtimeMode();
-      const gate = orderGate(variantFor("print", "classic", stub.finish), mode);
-      if (mode === "live" && !gate.ok) {
+      const gate = orderGate(variantFor("print", "classic", stub.finish), runtimeMode());
+      if (!gate.ok) {
         attempt.current.invalidate();
         flow("gift_prepare", { ...chosen, result: "blocked", error_code: "variant_not_orderable" });
         setError("Printed gifts aren't orderable yet. Send it as a link instead.");
@@ -89,7 +88,6 @@ export default function GiftClient({ id, forName, cartItem, seatIndex }: { id: s
       }
     }
     const made = await progress.run(() => attempt.current.run(input, {
-      check: () => {},
       prepare: async (values) => {
         const gift: Stub = { ...stub, id: `${stub.id}-g${randomId(4)}`, setId: stub.setId ?? stub.id, photos: [] };
         try {
