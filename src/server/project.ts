@@ -146,21 +146,30 @@ function publicOwnAsset(a: OwnAssetRecord): OwnAssetRecord | null {
   };
 }
 
+function assetPath(src: unknown) {
+  return typeof src === "string" ? src.split(/[?#]/, 1)[0] : undefined;
+}
+
 /** The part of a stub a link holder may see. No friends, note, photos or claim set. */
 export function publicStub(s: Stub): Stub {
   const p = s.personal;
   const requestedId = versionId(s.currentVersionId);
   const source = Array.isArray(s.versions) ? s.versions : [];
-  const inactiveAssets = Array.isArray(s.ownAssets)
-    ? s.ownAssets.filter((a) => a && (a.status === "removed" || a.status === "revoked"))
-    : [];
+  const assets = Array.isArray(s.ownAssets) ? s.ownAssets : [];
+  const inactiveAssets = assets.filter((a) => a && (a.status === "removed" || a.status === "revoked"));
   const records = source
     .filter((v) => !!v && typeof v === "object" && !Array.isArray(v)
       && !!v.art && typeof v.art === "object" && !Array.isArray(v.art))
-    .filter((v) => !inactiveAssets.some((a) =>
-      (typeof v.art.assetId === "string" && v.art.assetId === a.id)
-      || (typeof v.art.src === "string" && typeof a.src === "string"
-        && v.art.src.split(/[?#]/, 1)[0] === a.src.split(/[?#]/, 1)[0])))
+    .filter(({ art }) => {
+      const { assetId, assetVersion } = art;
+      if (typeof assetId === "string" && inactiveAssets.some((a) => a.id === assetId)) return false;
+      const path = assetPath(art.src);
+      if (path === undefined || !inactiveAssets.some((a) => assetPath(a.src) === path)) return true;
+      // Reuploading identical bytes reuses the file path but creates a new asset ID.
+      return typeof assetId === "string" && assetId.length > 0 && num(assetVersion) !== undefined
+        && assets.some((a) => a?.status === "active" && a.id === assetId
+          && a.version === assetVersion && assetPath(a.src) === path);
+    })
     // Keep the original ID and seed presence until selection, before defaults and truncation.
     .map((v) => ({ id: v.id, hasSeed: num(v.art.seed) !== undefined, projected: version(v) }));
   const available = records.filter((v) => !v.projected.art.unavailable);
@@ -191,9 +200,7 @@ export function publicStub(s: Stub): Stub {
   }
   const stubStub = { versions: baseVersions, currentVersionId, personal: { stubSize: p?.stubSize } } as Pick<Stub, "versions" | "currentVersionId" | "personal">;
   const validTypo = p?.typography !== undefined ? validateTypographySettings(p.typography, stubStub) : null;
-  const ownAssets = Array.isArray(s.ownAssets)
-    ? s.ownAssets.slice(0, 20).map(publicOwnAsset).filter((x): x is OwnAssetRecord => x !== null)
-    : [];
+  const ownAssets = assets.slice(0, 20).map(publicOwnAsset).filter((x): x is OwnAssetRecord => x !== null);
   const overlay = p?.assetOverlay && ownAssets.some((a) => a.id === p.assetOverlay?.assetId) ? p.assetOverlay : undefined;
   return {
     id: s.id,

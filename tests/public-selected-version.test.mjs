@@ -521,16 +521,50 @@ test("a malformed-only or genuinely empty history renders after two projections"
   }
 });
 
+function uploadedArtwork() {
+  const name = `${"cd".repeat(32)}.png`;
+  const path = `/api/files/${name}`;
+  return { id: "asset-1", version: 1, assetHash: "hash", name: "upload", mime: "image/png", width: 100, height: 100, bytes: 100, hasTransparency: false, src: path, origin: "user_provided", usagePermission: { granted: true, ownerDeclaredRights: true, scope: "personal_stub", recordedAt: "2026-01-01", generativeRefAllowed: false }, lowPrintRes: false, status: "active", createdAt: "2026-01-01" };
+}
+
 for (const action of ["removeOwnAsset", "revokeOwnAsset"]) {
+  test(`${action} allows a new upload of the same file only for a matching active link`, async () => {
+    const assets = await import("../src/customer/studio/assets/assets.ts");
+    const first = uploadedArtwork();
+    const second = { ...first, id: "asset-2" };
+    const base = makeStub();
+    base.versions.length = 1;
+    const inactive = assets[action](assets.applyOwnAsset(base, first, "artwork"), first.id);
+    const stub = assets.applyOwnAsset(inactive, second, "artwork");
+    const written = publicStub(stub);
+    const read = publicStub(written);
+    assert.deepEqual(read, written);
+    assert.deepEqual(read.versions.map(v => v.id), [base.currentVersionId, stub.currentVersionId]);
+    assert.equal(currentVersion(read).art.assetId, second.id);
+    assert.ok((await renderShare(read)).includes(`src="${second.src}"`));
+
+    const art = currentVersion(stub).art;
+    art.src += "?preview#art";
+    assert.equal(currentVersion(publicStub(stub)).art.assetId, second.id);
+    for (const patch of [{ assetId: undefined }, { assetId: "unknown" }, { assetVersion: 2 }, { assetVersion: undefined }]) {
+      const invalid = structuredClone(stub);
+      Object.assign(currentVersion(invalid).art, patch);
+      assert.equal(publicStub(invalid).versions.length, 1);
+    }
+    stub.ownAssets[1].src = `/api/files/${"ab".repeat(32)}.png`;
+    assert.equal(publicStub(stub).versions.length, 1);
+    stub.ownAssets.push(first);
+    assert.equal(publicStub(stub).versions.length, 1);
+  });
+
   test(`${action} excludes linked artwork from public projections and anonymous file access`, async (t) => {
     const { applyOwnAsset, removeOwnAsset, revokeOwnAsset } = await import("../src/customer/studio/assets/assets.ts");
     const { openDatabase, SqliteStorage } = await import("../src/server/sqlite.ts");
     const db = openDatabase(":memory:");
     t.after(() => db.close());
     const storage = new SqliteStorage(db);
-    const name = `${"cd".repeat(32)}.png`;
-    const path = `/api/files/${name}`;
-    const asset = { id: "asset-1", version: 1, assetHash: "hash", name: "upload", mime: "image/png", width: 100, height: 100, bytes: 100, hasTransparency: false, src: path, origin: "user_provided", usagePermission: { granted: true, ownerDeclaredRights: true, scope: "personal_stub", recordedAt: "2026-01-01", generativeRefAllowed: false }, lowPrintRes: false, status: "active", createdAt: "2026-01-01" };
+    const asset = uploadedArtwork();
+    const name = asset.src.split("/").at(-1);
     const base = makeStub();
     base.versions.length = 50;
     const applied = applyOwnAsset(base, asset, "artwork");
