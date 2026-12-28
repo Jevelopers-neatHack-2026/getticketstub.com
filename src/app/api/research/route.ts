@@ -7,7 +7,7 @@ import type { EventData, EventType, Fact } from "@/customer/studio/types";
 import { uniqueFacts } from "@/customer/studio/facts/identity";
 import { isFrontGateHost, isFrontGateServiceHost, isFrontGateShortHost, isTicketWebHost, isTicketWebNonEvent, isUniverseHost, lookupTicketmaster, MALFORMED_EVENT_SLUG, parseTicketmasterUrlResult, stripTrackingParams, type TicketmasterUrl, type TmLookupMiss, type TmLookupOk } from "@/customer/studio/research/ticketmaster";
 import { buildEventIntelligencePackage } from "@/customer/studio/research/ticketmasterPackage";
-import { BlockedDestinationError, fetchPublic, INTAKE_LIMITS, PageTooLargeError, parseIntakeUrl, readCapped, UNSUPPORTED_FIELDS, type IntakeRejection } from "@/server/intake-url";
+import { BlockedDestinationError, fetchPublic, INTAKE_LIMITS, PageTooLargeError, parseIntakeUrl, readCappedBody, UNSUPPORTED_FIELDS, type IntakeRejection } from "@/server/intake-url";
 import { annotate, fetchFailure, observeRoute, providerObserver, recordParse, sourceTimer, type SourceName, type SourceOutcome } from "@/server/observability/measure";
 import { AccessRestrictedError, isAccessChallenge, isRestrictedEvent, isWaitingRoomHost, manualFallback, providerForUrl, restrictedMessageFor, restrictedNonEventRefusal } from "@/customer/studio/research/access";
 import { eventFromManual, readManualDetails } from "@/customer/studio/research/manual";
@@ -155,21 +155,21 @@ async function fetchPage(url: string, adapter?: MatchedEventAdapter): Promise<{ 
       if (adapter) throw new AdapterHttpStatusError(res.status, adapter.sourceName);
       throw new Error(`HTTP ${res.status}`);
     }
-    let text: string;
+    let page;
     try {
-      text = await readCapped(res, INTAKE_LIMITS.pageBytes, { throwOnExceed: res.ok && Boolean(adapter?.failOnOversize) });
+      page = await readCappedBody(res, INTAKE_LIMITS.pageBytes, { checkOverflow: res.ok && Boolean(adapter?.failOnOversize) });
     } catch (error) {
-      if (error instanceof PageTooLargeError) {
-        done("http_error", res.status);
-        throw error;
-      }
       done(fetchFailure(error));
       if (attempt === 0 && !restrictedHost && fetchFailure(error) === "network_error") continue;
       throw error;
     }
-    if (isAccessChallenge(res.status, res.headers, text)) {
+    if (isAccessChallenge(res.status, res.headers, page.text)) {
       done("access_restricted", res.status);
       throw new AccessRestrictedError();
+    }
+    if (page.exceeded) {
+      done("http_error", res.status);
+      throw new PageTooLargeError(INTAKE_LIMITS.pageBytes);
     }
     if (!res.ok) {
       done("http_error", res.status);
@@ -177,7 +177,7 @@ async function fetchPage(url: string, adapter?: MatchedEventAdapter): Promise<{ 
       throw new Error(`HTTP ${res.status}`);
     }
     done("ok", res.status);
-    return { html: text, documentUrl };
+    return { html: page.text, documentUrl };
   }
   throw new Error("Event page request did not complete.");
 }

@@ -50,7 +50,8 @@ delete process.env.TICKETMASTER_API_KEY;
 const { parseWeezeventUrl, weezeventEvent } = await import("../src/customer/studio/research/weezevent.ts");
 const { parseBatchPaste } = await import("../src/customer/start/make.ts");
 const { POST } = await import("../src/app/api/research/route.ts");
-const { setTransport } = await import("../src/server/intake-url.ts");
+const { getStorage } = await import("../src/server/index.ts");
+const { INTAKE_LIMITS, setTransport } = await import("../src/server/intake-url.ts");
 
 const fixture = (name) => readFileSync(new URL(`../fixtures/research/weezevent/${name}`, import.meta.url), "utf8");
 const request = (url) =>
@@ -285,6 +286,31 @@ test("rejects oversized Weezevent pages with a manual fallback", async () => {
   assert.equal(body.fallback?.provider, "weezevent");
   assert.equal(body.fallback?.url, url);
   assert.equal(pageCalls.length, 1);
+});
+
+test("an oversized Weezevent HTTP 200 challenge is reported and recorded as access restricted", async () => {
+  const fixtures = JSON.parse(readFileSync(new URL("../fixtures/research/access-challenges.json", import.meta.url), "utf8"));
+  const challenge = fixtures.cases.find((item) => item.name === "challenge served as 200");
+  setTransport(async (url) => {
+    pageCalls.push(url.href);
+    return new Response(challenge.body + " ".repeat(INTAKE_LIMITS.pageBytes), {
+      status: challenge.status, headers: challenge.headers,
+    });
+  });
+  const url = "https://my.weezevent.com/REIMS2026";
+  const req = request(url);
+  const requestId = "weezevent-oversized-challenge";
+  req.headers.set("x-request-id", requestId);
+  const res = await POST(req);
+  assert.equal(res.status, 422);
+  const body = await res.json();
+  assert.equal(body.error.code, "access_restricted");
+  assert.equal(body.fallback.kind, "manual_event");
+  assert.equal(body.fallback.provider, "weezevent");
+  assert.deepEqual(pageCalls, [url]);
+  const events = await getStorage().listEvents({ limit: 20 });
+  const refusals = events.filter((event) => event.requestId === requestId && event.type === "intake_rejected");
+  assert.deepEqual(refusals.map((event) => event.fields.code), ["access_restricted"]);
 });
 
 test("preserves Weezevent error statuses for oversized bodies", async () => {
