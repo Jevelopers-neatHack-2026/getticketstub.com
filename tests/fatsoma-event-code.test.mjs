@@ -64,6 +64,26 @@ test("refuses conflicting URL nodes and mixed URL arrays", () => {
   }
 });
 
+for (const url of [
+    { "@set": [{ "@id": "/e/7724m810" }, { "@id": "/e/b2he728o" }] },
+    { "@value": "https://www.fatsoma.com/e/b2he728o", "@type": "http://www.w3.org/2001/XMLSchema#anyURI" },
+    [{ "@set": [{ "@set": ["/e/7724m810", { "@value": "/e/b2he728o" }] }] }],
+]) {
+  test(`refuses conflicting URL set or value: ${JSON.stringify(url)}`, () => {
+    assert.equal(fatsomaEvent(html({ url }), link)?.kind, "not_event", JSON.stringify(url));
+  });
+}
+
+test("accepts matching URL sets and value objects", () => {
+  for (const url of [
+    { "@set": [{ "@id": "/e/7724m810" }, { "@id": "/e/7724M810#event" }] },
+    { "@value": "https://www.fatsoma.com/e/7724m810", "@type": "http://www.w3.org/2001/XMLSchema#anyURI" },
+    { "@set": [{ "@set": [{ "@value": "/e/7724m810" }, "https://example.com/e/b2he728o"] }] },
+  ]) {
+    assert.equal(fatsomaEvent(html({ url }), link)?.kind, "ok", JSON.stringify(url));
+  }
+});
+
 test("accepts same code across relative links, aliases, slugs and fragments", () => {
   for (const fields of [
     { url: "/e/7724m810/changed-slug#details", "@id": "https://fatsoma.com/e/7724M810#event" },

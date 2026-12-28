@@ -102,13 +102,23 @@ export function fatsomaEvent(html: string, link: FatsomaEventLink, pageUrl = lin
   }
   if (analysis.kind !== "event") return undefined;
 
-  const { url } = analysis.node;
-  const urls = Array.isArray(url) ? url : [url];
-  for (const value of [...urls, analysis.node["@id"]]) {
-    const reference = value && typeof value === "object" ? (value as Json)["@id"] : value;
-    if (typeof reference !== "string" || !reference.trim()) continue;
+  const references: unknown[] = [analysis.node.url, analysis.node["@id"]];
+  while (references.length) {
+    const value = references.pop();
+    if (Array.isArray(value)) {
+      references.push(...value);
+      continue;
+    }
+    if (value && typeof value === "object") {
+      const node = value as Json;
+      references.push(node["@set"]);
+      if (typeof node["@id"] === "string") references.push(node["@id"]);
+      if (typeof node["@value"] === "string") references.push(node["@value"]);
+      continue;
+    }
+    if (typeof value !== "string" || !value.trim()) continue;
     try {
-      const identity = parseFatsomaUrl(new URL(reference.trim(), pageUrl));
+      const identity = parseFatsomaUrl(new URL(value.trim(), pageUrl));
       if (identity?.kind === "event" && identity.code !== link.code) {
         return { kind: "not_event", message: FATSOMA_NOT_EVENT_MESSAGE };
       }
