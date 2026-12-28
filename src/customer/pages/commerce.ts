@@ -233,7 +233,37 @@ export function updateSeat(itemId: string, seatIndex: number, patch: Partial<Car
   if (!Array.isArray(cart) || !Number.isSafeInteger(seatIndex) || seatIndex < 0) return false;
   const item = cart.find((c) => c?.id === itemId);
   if (!item || !Array.isArray(item.seats) || !item.seats[seatIndex] || typeof item.seats[seatIndex] !== "object") return false;
+  return saveSeat(cart, item, seatIndex, patch);
+}
+
+function saveSeat(cart: CartItem[], item: CartItem, seatIndex: number, patch: Partial<CartSeat>) {
   return saveCart(cart.map((c) => (c === item ? { ...c, seats: c.seats.map((x, i) => (i === seatIndex ? { ...x, ...patch } : x)) } : c)));
+}
+
+export type GiftSeat = { item: CartItem; index: number };
+
+export function reviewGiftSeat(itemId: string, stubId: string, index: number): GiftSeat | null {
+  return findGiftSeat(tryLoadCart(), itemId, stubId, index);
+}
+
+function findGiftSeat(cart: CartItem[] | null, itemId: string, stubId: string, index: number): GiftSeat | null {
+  if (!Array.isArray(cart) || !Number.isSafeInteger(index) || index < 0) return null;
+  const matches = cart.filter(line => line?.id === itemId);
+  const item = matches[0];
+  if (matches.length !== 1 || item.stubId !== stubId || !Array.isArray(item.seats)) return null;
+  const seat = item.seats[index];
+  if (!seat || Array.isArray(seat) || typeof seat.name !== "string" || seat.claimed !== false ||
+      seat.decision !== undefined || (seat.seat !== undefined && typeof seat.seat !== "string")) return null;
+  return { item, index };
+}
+
+/** Check and patch the same cart snapshot, preserving changes to unrelated lines. */
+export function saveGiftSeat(reviewed: GiftSeat, name: string): boolean | "conflict" {
+  const cart = tryLoadCart();
+  if (cart === null) return false;
+  const current = findGiftSeat(cart, reviewed.item.id, reviewed.item.stubId, reviewed.index);
+  if (!current || JSON.stringify(current.item) !== JSON.stringify(reviewed.item)) return "conflict";
+  return saveSeat(cart, current.item, current.index, { decision: "gift", name });
 }
 
 const storeOf = (key: string) => (key === CART_KEY ? "cart" : "orders");

@@ -10,9 +10,9 @@ import { sharePath } from "@/customer/account/share";
 import { getStub } from "@/customer/studio/store";
 import { formatMoney, type Stub } from "@/customer/studio/types";
 import { PageShell, CopyField, EmptyState, OnDesk, PaperLink, StampLink, TearAnchor, ui } from "@/customer/pages/ui";
-import { SANDBOX_LABEL, addOrderStored, materialPrice, updateSeat } from "@/customer/pages/commerce";
+import { SANDBOX_LABEL, addOrderStored, materialPrice, reviewGiftSeat, saveGiftSeat, type GiftSeat } from "@/customer/pages/commerce";
 import { orderGate, runtimeMode, variantFor } from "@/customer/pages/capabilities";
-import { GiftAttempt, prepareGift, type GiftInput } from "./gift-attempt";
+import { GiftAttempt, prepareGift, type GiftFailure, type GiftInput } from "./gift-attempt";
 import { reportOrder } from "@/customer/account/orders";
 import { errorCode, flow } from "@/customer/flows/events";
 import { useMounted, randomId } from "@/customer/pages/useMounted";
@@ -35,7 +35,8 @@ export default function GiftClient({ id, forName, cartItem, seatIndex }: { id: s
   const progress = useProgress();
   const attempt = useRef(new GiftAttempt<{ link: string; token: string | null; gift: Stub }>());
   const [submitted, setSubmitted] = useState<GiftInput | null>(null);
-  const [localFailure, setLocalFailure] = useState<"print" | "seat" | null>(null);
+  const [localFailure, setLocalFailure] = useState<GiftFailure>(null);
+  const [reviewed, setReviewed] = useState<GiftSeat | null>(null);
   useEffect(() => {
     const current = attempt.current;
     return () => current.invalidate();
@@ -46,7 +47,10 @@ export default function GiftClient({ id, forName, cartItem, seatIndex }: { id: s
     progress.reset();
   }
 
-  if (mounted && stub === undefined) setStub(getStub(id) ?? null);
+  if (mounted && stub === undefined) {
+    setStub(getStub(id) ?? null);
+    if (cartItem && seatIndex !== undefined) setReviewed(reviewGiftSeat(cartItem, id, seatIndex));
+  }
 
   if (!mounted || stub === undefined) return <PageShell back={{ href: "/wall", label: "Wall" }}>{null}</PageShell>;
   if (stub === null) {
@@ -113,8 +117,9 @@ export default function GiftClient({ id, forName, cartItem, seatIndex }: { id: s
       },
       seat: () => {
         if (!cartItem || seatIndex === undefined) return true;
-        const stored = updateSeat(cartItem, seatIndex, { decision: "gift", name: to });
-        if (stored) flow("seat_decision", { decision: "gift" });
+        if (!reviewed || reviewed.item.id !== cartItem || reviewed.item.stubId !== id || reviewed.index !== seatIndex) return "conflict";
+        const stored = saveGiftSeat(reviewed, to);
+        if (stored === true) flow("seat_decision", { decision: "gift" });
         return stored;
       },
     }));
@@ -157,7 +162,11 @@ export default function GiftClient({ id, forName, cartItem, seatIndex }: { id: s
               {submitted?.wrap ? "They tear it open to see the stub." : "They'll see the stub as soon as they open it."}
               {submitted?.delivery === "print" && localFailure !== "print" ? " The print ships in the sandbox; no real order was placed." : ""}
             </p>
-            {localFailure && !revoked ? (
+            {localFailure === "conflict" && !revoked ? (
+              <p className={ui.status} role="alert">
+                The cart seat changed or is no longer available. Your gift link is ready. Return to your cart to review the seat.
+              </p>
+            ) : localFailure && !revoked ? (
               <div className={ui.status} role="alert">
                 <p>{localFailure === "print" ? "The sandbox print could not be saved on this device." : "The cart seat could not be saved on this device."} Your gift link is ready. Try saving again.</p>
                 <TearLink type="button" onClick={() => void send()} disabled={progress.busy}>Try saving again</TearLink>

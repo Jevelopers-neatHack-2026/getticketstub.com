@@ -1,9 +1,10 @@
 export type GiftInput = { recipient: string; message: string; wrap: boolean; delivery: "link" | "print" };
 export type PreparedGift = { link: string; token: string | null };
+export type GiftFailure = "print" | "seat" | "conflict" | null;
 type Dependencies<T extends PreparedGift> = {
   prepare: (input: GiftInput) => Promise<T>;
   print: (prepared: T) => boolean;
-  seat: () => boolean;
+  seat: () => boolean | "conflict";
 };
 type Saved<T> = { key: string; prepared: T; printSaved: boolean; seatSaved: boolean };
 
@@ -17,7 +18,7 @@ export class GiftAttempt<T extends PreparedGift> {
     this.saved = undefined;
   }
 
-  async run(input: GiftInput, deps: Dependencies<T>): Promise<(T & { failed: "print" | "seat" | null; newlyPrepared: boolean }) | undefined> {
+  async run(input: GiftInput, deps: Dependencies<T>): Promise<(T & { failed: GiftFailure; newlyPrepared: boolean }) | undefined> {
     const generation = ++this.generation;
     const key = JSON.stringify(input);
     let saved = this.saved?.key === key ? this.saved : undefined;
@@ -35,7 +36,8 @@ export class GiftAttempt<T extends PreparedGift> {
       saved.printSaved = true;
     }
     if (!saved.seatSaved) {
-      if (!deps.seat()) return { ...saved.prepared, failed: "seat", newlyPrepared };
+      const result = deps.seat();
+      if (result !== true) return { ...saved.prepared, failed: result === "conflict" ? result : "seat", newlyPrepared };
       saved.seatSaved = true;
     }
     return { ...saved.prepared, failed: null, newlyPrepared };
