@@ -53,6 +53,19 @@ test("overview and handoff detect same-version content drift without exposing or
           {}, true,
         ]),
         ["invalid guest name", { ...stub, personal: { ...stub.personal, guestName: 42 } }, {}, true],
+        ...[
+          ["object hidden fields", {}],
+          ["null hidden fields", null],
+          ["non-string hidden field", ["venue", 42]],
+        ].map(([description, hiddenFields]) => [description, { ...stub, personal: { ...stub.personal, hiddenFields } }, {}, true]),
+        ...[
+          ["null version before current", [null, ...stub.versions]],
+          ["primitive version", [42, ...stub.versions]],
+          ["invalid version id", [{ id: 42 }, ...stub.versions]],
+          ["invalid version edition", [{ ...stub.versions[0], edition: 42 }]],
+          ["invalid version artwork", [{ ...stub.versions[0], art: { kind: "image", src: 42 } }]],
+          ["non-array versions", {}],
+        ].map(([description, versions]) => [description, { ...stub, versions }, {}, true]),
         ...["guestName", "titleColor"].map((field) => [`null ${field}`, { ...stub, personal: { ...stub.personal, [field]: null } }, {}, true]),
         ...[
           ["numeric venue fact", [{ id: "venue", label: "Venue", value: 42 }]],

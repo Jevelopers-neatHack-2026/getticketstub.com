@@ -56,6 +56,13 @@ export interface WalletOverview {
 // from those records: their issued content cannot be compared reliably.
 function hasComparableWalletFields(stub: Stub): boolean {
   const optionalText = (value: unknown) => value === undefined || typeof value === "string";
+  const hiddenFields = stub.personal.hiddenFields;
+  if (hiddenFields !== undefined && (!Array.isArray(hiddenFields) || !hiddenFields.every((field) => typeof field === "string"))) return false;
+  if (!Array.isArray(stub.versions) || !stub.versions.every((version) =>
+    version !== null && typeof version === "object" && typeof version.id === "string"
+    && optionalText(version.edition)
+    && (version.art == null || (typeof version.art === "object" && optionalText(version.art.src)))
+  )) return false;
   const facts = stub.event.facts;
   if (facts !== undefined && (!Array.isArray(facts) || !facts.every((fact) =>
     fact !== null && typeof fact === "object" && typeof fact.id === "string"
