@@ -234,3 +234,36 @@ test("matches relative canonical links against the HTML base across copies", () 
     assert.equal(fatsomaEvent(head + other + copies, link)?.event?.title, "Example Show");
   }
 });
+
+test("redirects keep both selection targets and refuse ambiguous performances", () => {
+  const bare = parseFatsomaUrl(link.canonicalUrl);
+  const original = html({ url: bare.url });
+  const final = html({ url: "original-slug", startDate: "2026-10-30" });
+  const other = html({ name: "Recommendation", url: "/e/b2he728o" });
+  for (const show of [original, final]) {
+    assert.equal(fatsomaEvent(other + show, bare, link.url)?.event?.title, "Example Show");
+  }
+  assert.equal(fatsomaEvent(original + final, bare, link.url)?.kind, "not_event");
+});
+
+test("checks untyped descriptions of the same graph subject in either order", () => {
+  const show = { "@type": "Event", name: "Show", "@id": "urn:example:show", url: link.url };
+  const conflict = { "@id": show["@id"], url: "/e/b2he728o" };
+  for (const nodes of [[show, conflict], [conflict, show]]) {
+    assert.equal(fatsomaEvent(html({ "@type": "WebPage", "@graph": nodes }), link)?.kind, "not_event");
+  }
+});
+
+test("joins exact resolved IDs within a graph and checks each description's own base", () => {
+  const show = { "@type": "Event", name: "Show", "@id": "#show", url: link.url };
+  const detail = {
+    "@context": { "@base": "/e/" }, "@id": "7724m810/original-slug#show", url: { "@list": ["b2he728o"] },
+  };
+  const graph = (id, ...nodes) => html({ "@type": "WebPage", "@id": id, "@graph": nodes });
+  assert.equal(fatsomaEvent(graph("urn:a", show, detail), link)?.kind, "not_event");
+  assert.equal(fatsomaEvent(graph("urn:a", show, { mainEntity: detail }), link)?.kind, "not_event");
+  assert.equal(fatsomaEvent(graph("urn:a", show) + graph("urn:b", detail), link)?.kind, "ok");
+  for (const id of ["#show", "7724m810/original-slug#other", "7724m810/original-slug?q#show"]) {
+    assert.equal(fatsomaEvent(graph("urn:a", show, { ...detail, "@id": id }), link)?.kind, "ok");
+  }
+});

@@ -96,7 +96,7 @@ function inferFatsomaTimeZone(node: Json): string | undefined {
  * so converting `Z` into UK (`Europe/London`) or US (`America/New_York`) prevents off-by-one UTC day bugs.
  */
 export function fatsomaEvent(html: string, link: FatsomaEventLink, pageUrl = link.url): FatsomaExtractResult {
-  const analysis = analyzeJsonLdEvents(html, pageUrl, { resolveLocalBases: true });
+  const analysis = analyzeJsonLdEvents(html, pageUrl, { resolveLocalBases: true, requestedUrl: link.url });
   if (analysis.kind === "multi_event") {
     return { kind: "not_event", message: FATSOMA_NOT_EVENT_MESSAGE };
   }

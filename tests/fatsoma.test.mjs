@@ -147,20 +147,24 @@ test("refuses Fatsoma home and /discover pre-fetch and rejects home HTML without
   assert.equal(pageCalls.length, 1);
 });
 
-test("resolves relative event links against the final same-code redirect", async () => {
+test("selects the original or final event after a same-code redirect with recommendations", async () => {
   const bare = "https://www.fatsoma.com/e/7724m810";
   const final = bare + "/festival";
-  setTransport(async (url) => {
-    pageCalls.push(url.href);
-    if (url.href === bare) return Response.redirect(final);
-    return new Response(`<script type="application/ld+json">
-      {"@type":"Event","name":"Festival Show","startDate":"2026-10-29","url":"festival"}
-    </script>`);
-  });
-  const response = await POST(request(bare));
-  assert.deepEqual(pageCalls, [bare, final]);
-  assert.equal(response.status, 200);
-  assert.equal((await response.json()).title, "Festival Show");
+  for (const eventUrl of [bare, "festival"]) {
+    pageCalls = [];
+    setTransport(async (url) => {
+      pageCalls.push(url.href);
+      if (url.href === bare) return Response.redirect(final);
+      return new Response(`<script type="application/ld+json">[
+        {"@type":"Event","name":"Recommendation","url":"/e/b2he728o"},
+        {"@type":"Event","name":"Festival Show","startDate":"2026-10-29","url":"${eventUrl}"}
+      ]</script>`);
+    });
+    const response = await POST(request(bare));
+    assert.deepEqual(pageCalls, [bare, final]);
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).title, "Festival Show");
+  }
 });
 
 test("keeps timezone-free UTC dates uncertain across year and leap-day boundaries", () => {

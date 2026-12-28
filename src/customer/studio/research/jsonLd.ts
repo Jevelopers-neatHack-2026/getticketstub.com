@@ -55,11 +55,55 @@ export function jsonLdBase(context: unknown, inherited: string | undefined, docu
   return base;
 }
 
-type BaseScope = { documentBase: string; base: string | undefined; bases: Map<Json, string | undefined> };
+// Index descriptions independently of standalone Event selection. Nested objects
+// can supply URLs for the same subject without being candidates themselves.
+function indexDescriptions(blocks: unknown[], documentBase: string) {
+  type Graph = Map<string, Json[]>;
+  type Entry = { value: unknown; base: string | undefined; graph: Graph; root: boolean };
+  const defaultGraph: Graph = new Map();
+  const namedGraphs = new Map<string, Graph>();
+  const descriptions = new Map<Json, { base: string | undefined; subject?: Json[] }>();
+  const pending: Entry[] = blocks.map((value) => ({ value, base: documentBase, graph: defaultGraph, root: true }));
+  while (pending.length) {
+    const entry = pending.pop()!;
+    const { value, graph } = entry;
+    if (Array.isArray(value)) {
+      for (const item of value) pending.push({ ...entry, value: item });
+      continue;
+    }
+    if (!value || typeof value !== "object") continue;
+    const node = value as Json;
+    const base = jsonLdBase(node["@context"], entry.base, documentBase);
+    const raw = node["@id"];
+    // Preserve fragments and queries, unlike page matching. Blank node labels
+    // are already identifiers and must never resolve against a URL.
+    const id = typeof raw === "string" ? (raw.startsWith("_:") ? raw : URL.parse(raw, base)?.href) : undefined;
+    const subject = id ? graph.get(id) ?? [] : undefined;
+    if (id && subject) {
+      subject.push(node);
+      graph.set(id, subject);
+    }
+    descriptions.set(node, { base, subject });
+    for (const [key, child] of Object.entries(node)) {
+      if (!child || typeof child !== "object" || key === "@context" || key === "@value") continue;
+      let childGraph = graph;
+      if (key === "@graph") {
+        if (id) {
+          childGraph = namedGraphs.get(id) ?? new Map();
+          namedGraphs.set(id, childGraph);
+        } else if (!entry.root || raw !== undefined) {
+          childGraph = new Map();
+        }
+      }
+      pending.push({ value: child, base, graph: childGraph, root: false });
+    }
+  }
+  return descriptions;
+}
 
-function collectNodes(value: unknown, out: Json[], itemListOut?: Json[], scope?: BaseScope): void {
+function collectNodes(value: unknown, out: Json[], itemListOut?: Json[]): void {
   if (Array.isArray(value)) {
-    value.forEach((item) => collectNodes(item, out, itemListOut, scope));
+    value.forEach((item) => collectNodes(item, out, itemListOut));
     return;
   }
   if (!value || typeof value !== "object") return;
@@ -69,13 +113,8 @@ function collectNodes(value: unknown, out: Json[], itemListOut?: Json[], scope?:
     return;
   }
   out.push(node);
-  if (scope) {
-    const base = jsonLdBase(node["@context"], scope.base, scope.documentBase);
-    scope.bases.set(node, base);
-    scope = { ...scope, base };
-  }
-  if (node["@graph"]) collectNodes(node["@graph"], out, itemListOut, scope);
-  if (node.subEvent) collectNodes(node.subEvent, out, itemListOut, scope);
+  if (node["@graph"]) collectNodes(node["@graph"], out, itemListOut);
+  if (node.subEvent) collectNodes(node.subEvent, out, itemListOut);
 }
 
 function collectItemListEvents(value: unknown, out: Json[]): void {
@@ -214,25 +253,29 @@ export type JsonLdAnalysis<T = Partial<EventBases>> =
  * - Rejects multi-event pages and ItemList event listings unless exactly one standalone
  *   Event matches the page URL / canonical URL / @id.
  */
-export function analyzeJsonLdEvents(html: string, pageUrl: string, options: { resolveLocalBases: true }): JsonLdAnalysis<EventBases>;
-export function analyzeJsonLdEvents(html: string, pageUrl: string, options?: { resolveLocalBases: boolean }): JsonLdAnalysis;
+export function analyzeJsonLdEvents(html: string, pageUrl: string, options: { resolveLocalBases: true; requestedUrl?: string }): JsonLdAnalysis<EventBases>;
+export function analyzeJsonLdEvents(html: string, pageUrl: string, options?: { resolveLocalBases: boolean; requestedUrl?: string }): JsonLdAnalysis;
 export function analyzeJsonLdEvents(
   html: string,
   pageUrl: string,
-  options?: { resolveLocalBases: boolean },
+  options?: { resolveLocalBases: boolean; requestedUrl?: string },
 ): JsonLdAnalysis {
   const standalone: Json[] = [];
   const itemListEvents: Json[] = [];
   const documentBase = options?.resolveLocalBases ? htmlDocumentBase(html, pageUrl) : pageUrl;
-  const scope = options?.resolveLocalBases
-    ? { bases: new Map<Json, string | undefined>(), documentBase, base: documentBase }
-    : undefined;
-  for (const block of parseJsonLdBlocks(html)) collectNodes(block, standalone, itemListEvents, scope);
-  const baseFor = (node: Json) => scope ? scope.bases.get(node) : pageUrl;
+  const blocks = parseJsonLdBlocks(html);
+  for (const block of blocks) collectNodes(block, standalone, itemListEvents);
+  const descriptions = options?.resolveLocalBases ? indexDescriptions(blocks, documentBase) : undefined;
+  const baseFor = (node: Json) => descriptions ? descriptions.get(node)?.base : pageUrl;
   const selected = (group: Json[]): JsonLdAnalysis => {
     const node = group[0];
-    if (!scope) return { kind: "event", node };
-    const copies = group.map((copy) => ({ node: copy, base: baseFor(copy) }));
+    if (!descriptions) return { kind: "event", node };
+    const evidence = new Set<Json>();
+    for (const copy of group) {
+      if (evidence.has(copy)) continue;
+      for (const description of descriptions.get(copy)?.subject ?? [copy]) evidence.add(description);
+    }
+    const copies = Array.from(evidence, (copy) => ({ node: copy, base: baseFor(copy) }));
     return { kind: "event", node, documentBase, copies };
   };
 
@@ -243,7 +286,7 @@ export function analyzeJsonLdEvents(
     const key = eventDistinctKey(node, baseFor(node));
     const group = distinct.get(key);
     if (!group) distinct.set(key, [node]);
-    else if (scope) group.push(node);
+    else if (descriptions) group.push(node);
   }
   const events = [...distinct.values()];
 
@@ -254,6 +297,10 @@ export function analyzeJsonLdEvents(
     return selected(events[0]);
   }
   const targets = extractPageIdentityUrls(html, pageUrl, documentBase);
+  if (options?.requestedUrl) {
+    const requested = normalizePathUrl(options.requestedUrl, pageUrl);
+    if (requested) targets.add(requested);
+  }
   const matches = events.filter((group) =>
     group.some((node) => nodeMatchesTargets(node, baseFor(node), targets)),
   );
