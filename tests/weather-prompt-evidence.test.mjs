@@ -276,3 +276,37 @@ for (const [label, value, condition] of [
     for (const rows of [[denial, compatible], [compatible, denial]]) assert.equal(prompt(rows), prompt([compatible]));
   });
 }
+
+test('or and nor keep shared forecast predicates under negation', () => {
+  for (const text of ['No rain, sleet, or snow expected', 'No rain, sleet, nor snow is expected']) {
+    const denial = fact(text, { label: 'Weather' });
+    const snow = fact('snow');
+    const clear = fact('clear');
+    assert.equal(prompt([denial]), prompt([]), text);
+    for (const rows of [[denial, snow], [snow, denial]]) assert.equal(prompt(rows), prompt([]), text);
+    for (const rows of [[denial, clear], [clear, denial]]) assert.equal(prompt(rows), prompt([clear]), text);
+  }
+});
+
+test('weather confirmation preserves the summary through remix and undo', async t => {
+  const { applyCorrection, undoCorrection } = await import('../src/customer/studio/facts/corrections.ts');
+  const { remixArtNoted } = await import('../src/customer/studio/research/client.ts');
+  const measurement = '24.5°C max, 0 mm precipitation in Snow Hill (forecast)';
+  const weather = fact(measurement, { label: '25°C · dry', source: 'Open-Meteo.com', clientEntityKey: 'ce_weather' });
+  const stub = { event: { type: 'game', facts: [weather] }, versions: [] };
+  let rows;
+  t.mock.method(globalThis, 'fetch', async (_, request) => {
+    rows = JSON.parse(request.body).event.facts;
+    return Response.json({ kind: 'procedural', provenance: 'simulated' });
+  });
+  const expected = prompt([weather]);
+  assert.match(expected, /warm dry, clear air/);
+  const confirmed = applyCorrection(stub, { factId: 'ce_weather', value: measurement });
+  assert.equal(confirmed.event.facts[0].label, weather.label);
+  await remixArtNoted(confirmed);
+  assert.equal(prompt(rows), expected);
+  await remixArtNoted(undoCorrection(confirmed, 'ce_weather'));
+  assert.equal(prompt(rows), expected);
+  assert.equal(rows[0].label, weather.label);
+  assert.equal(prompt([fact(measurement, { label: measurement })]), prompt([fact('24.5°C max, 0 mm precipitation')]));
+});

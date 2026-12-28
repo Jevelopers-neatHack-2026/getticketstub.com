@@ -31,9 +31,10 @@ function weatherClause(event: EventData): { weather: string; negatives: string[]
     if (!fact || fact.id !== "weather" || fact.provenance === "pending") continue;
     const value = typeof fact.value === "string" ? fact.value.trim() : "";
     if (!value || /^(?:not known yet|unknown|pending|n\/a)$/i.test(value)) continue;
-    const label = typeof fact.label === "string" ? fact.label : "";
     // Open-Meteo appends the place name and optional forecast tag after the measurement.
-    const observation = value.replace(/^(-?\d+(?:\.\d+)?°C max, \d+(?:\.\d+)? mm (?:rain|precipitation)) in .+$/i, "$1");
+    const stripPlace = (text: string) => text.replace(/^(-?\d+(?:\.\d+)?°C max, \d+(?:\.\d+)? mm (?:rain|precipitation)) in .+$/i, "$1");
+    const label = stripPlace(typeof fact.label === "string" ? fact.label : "");
+    const observation = stripPlace(value);
     const answer = observation.replace(/^(no|none|yes)\s*[.!?…]+$/i, "$1");
     const text = (/^(?:(?:no|none|yes)$|not\b|never\b)/i.test(answer) ? `${label}: ${answer}` : `${label}; ${observation}`).toLowerCase()
       // Treat showers as part of their condition before moving denials ahead of it.
@@ -55,7 +56,7 @@ function weatherClause(event: EventData): { weather: string; negatives: string[]
       for (const clause of phrase.split(CLAUSE_BREAK)) {
         const explicitNegation = NEGATION.test(clause);
         const listItem = WEATHER_LIST_ITEM.exec(clause);
-        const independent = listItem && AFFIRMATIVE_PREDICATE.test(clause.slice(listItem[0].length));
+        const independent = listItem && !/^\s*(?:or|nor)\b/.test(clause) && AFFIRMATIVE_PREDICATE.test(clause.slice(listItem[0].length));
         const negated: boolean = explicitNegation || (negatedList && !!listItem && !independent);
         negatedList = negated;
         const target = negated ? denied : conditions;
