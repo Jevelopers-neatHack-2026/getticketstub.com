@@ -9,6 +9,7 @@ import type { Order } from "@/customer/pages/commerce";
 import { PaperLink } from "@/customer/pages/ui";
 import { loadWall } from "@/customer/studio/store";
 import s from "./account.module.css";
+import { isProjectEventsReply, projectReference } from "./project-history-reply";
 
 interface ProjectOption {
   selector: string;
@@ -156,8 +157,15 @@ export function ProjectHistory({ orders, initialProject }: { orders: Order[] | n
     const key = `${activeSelector}#${refreshTick}`;
     api
       .projectEvents(activeSelector)
-      .then((reply) => {
-        if (live) setResult({ key, value: { status: "ready", reply } });
+      .then(async (reply) => {
+        const project = await projectReference(activeSelector);
+        if (!live) return;
+        setResult({
+          key,
+          value: project && isProjectEventsReply(reply, project)
+            ? { status: "ready", reply }
+            : { status: "error", code: "unavailable" },
+        });
       })
       .catch((e) => {
         if (!live) return;
