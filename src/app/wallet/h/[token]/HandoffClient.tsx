@@ -16,6 +16,10 @@ const PROVIDERS = [
 const KEEPSAKE_NOTICE = "Commemorative keepsake — not valid for admission.";
 
 export default function HandoffClient({ token }: { token: string }) {
+  return <HandoffSession key={token} token={token} />;
+}
+
+function HandoffSession({ token }: { token: string }) {
   const [state, setState] = useState<{ status: "loading" } | { status: "ready"; data: WalletHandoffResolveReply } | { status: "error"; code: string; message: string }>({
     status: "loading",
   });
@@ -28,7 +32,7 @@ export default function HandoffClient({ token }: { token: string }) {
       .resolveWalletHandoff(token)
       .then((data) => {
         if (!alive) return;
-        if (data.provider === "apple" || data.provider === "google") setProvider(data.provider);
+        setProvider(data.provider === "google" ? "google" : "apple");
         setState({ status: "ready", data });
       })
       .catch((err) => {
@@ -42,7 +46,9 @@ export default function HandoffClient({ token }: { token: string }) {
   }, [token]);
 
   if (state.status === "loading") {
-    return <PageShell back={{ href: "/wall", label: "Wall" }}>{null}</PageShell>;
+    return <PageShell back={{ href: "/wall", label: "Wall" }}>
+        <p role="status">Loading your phone handoff…</p>
+      </PageShell>;
   }
 
   if (state.status === "error") {
@@ -115,7 +121,10 @@ export default function HandoffClient({ token }: { token: string }) {
               options={PROVIDERS}
               value={provider}
               onChange={(v) => {
-                if (v !== provider) flow("wallet_option", { provider: v });
+                if (v !== provider) {
+                  flow("wallet_option", { provider: v });
+                  setSimulated(null);
+                }
                 setProvider(v);
               }}
             />
