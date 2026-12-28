@@ -21,6 +21,7 @@ import {
   groupFacts,
   isPrinted,
   openQuestions,
+  matchesResearch,
   originalOf,
   reviewAssets,
   undoCorrection,
@@ -173,6 +174,7 @@ function FactRow({ stub, f, group, onChange, onToggleFact, onAsk }: { stub: Stub
   const id = useId();
   const active = activeCorrection(stub, factKey(f));
   const original = originalOf(stub, f);
+  const stale = !active && !matchesResearch(f, original);
   const history = entries(stub, factKey(f));
   const printed = isPrinted(f);
   return (
@@ -181,16 +183,18 @@ function FactRow({ stub, f, group, onChange, onToggleFact, onAsk }: { stub: Stub
         <div className={styles.factText}>
           <span className={styles.factLabel}>
             {group === "corrected" ? active?.corrected.label || f.label : f.label}
-            {group === "corrected" ? null : <SourceMark p={f.provenance} />}
+            {group === "corrected" || stale ? null : <SourceMark p={f.provenance} />}
           </span>
           {group === "corrected" && active ? (
             <span className={styles.source}>{active.kind === "confirm" ? "You confirmed this" : "Your correction"}, {whenLabel(active.at)}</span>
+          ) : stale ? (
+            <span className={styles.source}>Check this answer against the original source.</span>
           ) : group === "missing" ? (
             <span className={styles.source}>Not found{f.source ? ` on ${f.source}` : ""}</span>
           ) : (
             <SourceLine f={f} />
           )}
-          {group === "unsure" && <span className={styles.source}>Confidence {Number.isFinite(f.confidence) ? `${Math.round(f.confidence * 100)}%` : "unknown"}</span>}
+          {group === "unsure" && !stale && <span className={styles.source}>Confidence {Number.isFinite(f.confidence) ? `${Math.round(f.confidence * 100)}%` : "unknown"}</span>}
           {group === "corrected" && active && printed && <span className={styles.notice}>This changes the printed stub.</span>}
         </div>
         <Tags>
@@ -222,10 +226,10 @@ function FactRow({ stub, f, group, onChange, onToggleFact, onAsk }: { stub: Stub
           </TearLink>
           {showOriginal && (
             <div id={id} className={styles.originalBody}>
-              <p className={styles.entryBody}>
+              {original && <p className={styles.entryBody}>
                 Original: &ldquo;{altLabel(original.value)}&rdquo; from {original.source}
                 {original.provenance === "pending" ? ", not known yet" : `, ${Math.round(original.confidence * 100)}% sure`}.
-              </p>
+              </p>}
               <ol className={styles.history} aria-label="Correction history">
                 {history.map((c) => (
                   <History key={c.id} c={c} />

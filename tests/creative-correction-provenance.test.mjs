@@ -4,7 +4,7 @@ import "./analytics-hooks.mjs";
 
 const { newStub, PALE_HOURS } = await import("../src/customer/studio/fixtures.ts");
 const { eventFromManual } = await import("../src/customer/studio/research/manual.ts");
-const { applyCorrection, undoCorrection } = await import("../src/customer/studio/facts/corrections.ts");
+const { applyCorrection, groupFacts, openQuestions, originalOf, undoCorrection } = await import("../src/customer/studio/facts/corrections.ts");
 const { mergePeerStub } = await import("../src/customer/studio/wall-merge.ts");
 const { toCreativeBrief, toBriefCreatePayload } = await import("../src/customer/studio/creative/adapter.ts");
 const scope = { tenantId: "tenant", projectId: "project", correlationId: "correlation", actor: { actorId: "actor" }, now: () => "2026-01-01T00:00:00.000Z", newId: (kind) => kind };
@@ -159,6 +159,9 @@ test("an early peer undo resolves its edit by ID regardless of the winning copy"
     const undone = undoCorrection(edited, field, new Date("2026-01-01"));
     const merged = mergePeerStub({ ...edited, updatedAt: 2 }, { ...undone, updatedAt: 1 });
     assert.equal(merged.corrections[0].kind, "undo");
+    const row = merged.event.facts.find(f => f.id === field);
+    assert.ok(groupFacts(merged.event.facts, merged).unsure.includes(row));
+    assert.ok(openQuestions(merged).some(q => q.factId === field));
     const result = brief(merged);
     assert.equal(has(result, id), undefined);
     assert.deepEqual(unresolved(result, id).candidate_values, [original.value]);
@@ -196,4 +199,52 @@ test("conflicting starting values leave the research candidate unknown", () => {
   assert.equal(has(result, "run"), undefined);
   assert.equal(unresolved(result, "run").candidate_values, undefined);
   assert.deepEqual(unresolved(result, "run").provenance_refs, []);
+});
+
+test("typing the researched run again preserves its citation through both undos", () => {
+  const initial = newStub(structuredClone(PALE_HOURS), "cycle");
+  const original = has(brief(initial), "run");
+  let s = answer(initial, "run", "Night 1 of 3", "one");
+  s = answer(s, "run", original.value, "two");
+  for (const value of [original.value, "Night 1 of 3"]) {
+    assert.equal(s.event.facts.find(f => f.id === "run").value, value);
+    assert.equal(has(brief(s), "run"), undefined);
+    assert.deepEqual(unresolved(brief(s), "run").candidate_values, [original.value]);
+    s = undoCorrection(s, "run");
+  }
+  assert.deepEqual(has(brief(s), "run"), original);
+});
+
+test("a slower edit sorted before confirmation cannot raise restored date confidence", () => {
+  const initial = newStub(structuredClone(PALE_HOURS), "confirmation");
+  const confirmed = applyCorrection(initial, { factId: "date", value: "2024-10-12", now: new Date("2026-01-03") });
+  const edited = applyCorrection(confirmed, { factId: "date", value: "2024-10-14", now: new Date("2026-01-02") });
+  const peer = answer(initial, "weather", "Sunny", "weather");
+  const merge = s => mergePeerStub({ ...s, updatedAt: 2 }, { ...peer, updatedAt: 1 });
+  const undoBoth = s => undoCorrection(undoCorrection(s, "date"), "date");
+  for (const s of [merge(undoBoth(edited)), undoBoth(merge(edited))]) {
+    const date = s.event.facts.find(f => f.id === "date");
+    assert.equal(s.corrections.find(c => c.factId === "date").kind, "correct");
+    for (const id of ["date", "event_date"]) {
+      assert.equal(has(brief(s), id), undefined);
+      assert.deepEqual(unresolved(brief(s), id), unresolved(brief(initial), id));
+    }
+    assert.equal(originalOf(s, date).confidence, 0.62);
+    assert.equal(date.confidence, 0.62);
+    assert.ok(groupFacts([date], s).unsure.includes(date));
+  }
+  const legacy = merge(undoBoth(edited));
+  for (const c of legacy.corrections) delete c.researchStart;
+  for (const id of ["date", "event_date"]) assert.equal(has(brief(legacy), id), undefined);
+});
+
+test("an undone confirmation retained by a peer cannot lend confidence to the displayed date", () => {
+  const initial = newStub(structuredClone(PALE_HOURS), "stale-confirmation");
+  const confirmed = answer(initial, "date", "2024-10-12", "confirm");
+  const merged = mergePeerStub({ ...confirmed, updatedAt: 2 }, { ...undoCorrection(confirmed, "date"), updatedAt: 1 });
+  const date = merged.event.facts.find(f => f.id === "date");
+  assert.equal(date.confidence, 1);
+  assert.ok(groupFacts([date], merged).unsure.includes(date));
+  assert.ok(openQuestions(merged).some(q => q.factId === "date"));
+  for (const id of ["date", "event_date"]) assert.equal(has(brief(merged), id), undefined);
 });
