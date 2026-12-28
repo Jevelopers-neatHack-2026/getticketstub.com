@@ -8,7 +8,7 @@ import d from "@/customer/desk/Desk.module.css";
 import { LeavesMark } from "@/customer/pages/ui";
 import { ProgressNote, useProgress } from "@/customer/feedback-messages/progress";
 import { play } from "@/customer/studio/feedback";
-import { EMAIL_RE, api, type LinkReason } from "./api";
+import { ApiError, EMAIL_RE, api, type LinkReason } from "./api";
 import { SAVING_OFF_LINE, useSavingOff } from "./saving";
 import { closeSignIn, updateSignIn, type SignInRequest } from "./signin";
 import { errorCode, flow } from "@/customer/flows/events";
@@ -96,13 +96,17 @@ function Form({ request }: { request: SignInRequest }) {
         if (!r || r.ok !== true || (r.sandbox !== undefined && r.sandbox !== true) ||
             (r.devLink !== undefined && !isConfirmationLink(r.devLink)) ||
             (r.sandbox === true && !r.devLink)) {
-          throw { code: "unavailable" };
+          throw { code: "signin_link_unconfirmed" };
         }
         flow("sign_in_link", { reason: request.reason, result: r.sandbox || r.devLink ? "sandbox" : "sent" });
         return r;
       } catch (e: unknown) {
-        flow("sign_in_link", { reason: request.reason, result: "error", error_code: errorCode(e) });
-        throw e;
+        // The client rejects unreadable or non-object bodies before we can validate them.
+        const failure = e instanceof ApiError && e.status >= 200 && e.status < 300
+          ? { code: "signin_link_unconfirmed" }
+          : e;
+        flow("sign_in_link", { reason: request.reason, result: "error", error_code: errorCode(failure) });
+        throw failure;
       }
     });
     if (res) {
