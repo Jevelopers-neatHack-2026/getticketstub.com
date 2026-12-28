@@ -1,0 +1,76 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import "./analytics-hooks.mjs";
+
+const { newStub } = await import("../src/customer/studio/fixtures.ts");
+const { factKey } = await import("../src/customer/studio/facts/identity.ts");
+const { applyCorrection, undoCorrection } = await import("../src/customer/studio/facts/corrections.ts");
+const { isFactIncluded, includedExtraFacts } = await import("../src/customer/studio/facts/inclusion.ts");
+const { planBackFacts } = await import("../src/customer/studio/facts/fit.ts");
+const { toggleKept, setHidden } = await import("../src/customer/studio/editor/ops.ts");
+
+const pending = (value = "Pending") => ({ id: "note", label: "Note", value, source: "fixture", confidence: 0, provenance: "pending", kept: true });
+const makeStub = (facts) => newStub({ type: "generic", title: "Fixture", venue: "Hall", dateISO: "2026-10-10", facts }, "fixture");
+const keys = (facts) => facts.map(factKey);
+function expectSelected(stub, expected) {
+  assert.deepEqual(keys(includedExtraFacts(stub)), expected);
+  assert.deepEqual(keys(planBackFacts(stub).listed), expected);
+  assert.deepEqual(planBackFacts(stub).excluded, []);
+}
+
+test("answer, remove, re-add, hide and undo preserve provenance and correction history", () => {
+  const original = makeStub([pending()]);
+  const key = factKey(original.event.facts[0]);
+  expectSelected(original, []);
+  assert.equal(toggleKept(original, key), original);
+  const answered = applyCorrection(original, { factId: key, value: "Balcony" });
+  assert.equal(answered.event.facts[0].provenance, "pending");
+  assert.equal(answered.corrections[0].original.value, "Pending");
+  assert.equal(isFactIncluded(answered, answered.event.facts[0]), true);
+  expectSelected(answered, [key]);
+  const removed = toggleKept(answered, key);
+  assert.equal(removed.event.facts[0].kept, false);
+  expectSelected(removed, []);
+  const added = toggleKept(removed, key);
+  expectSelected(added, [key]);
+  assert.deepEqual(added.corrections, answered.corrections);
+  const hidden = setHidden(added, key, true);
+  expectSelected(hidden, []);
+  const unhidden = toggleKept(hidden, key);
+  expectSelected(unhidden, [key]);
+  assert.equal(unhidden.personal.hiddenFields.includes(key), false);
+  const undone = undoCorrection(unhidden, key);
+  assert.equal(undone.event.facts[0].provenance, "pending");
+  assert.equal(undone.event.facts[0].value, "Pending");
+  assert.equal(undone.corrections.length, 2);
+  expectSelected(undone, []);
+  assert.equal(toggleKept(undone, key), undone);
+});
+
+test("placeholder answers and pending rows without matching active history remain ineligible", () => {
+  for (const value of ["", "   ", "pending", " Not Known Yet "]) {
+    const original = makeStub([pending()]);
+    const key = factKey(original.event.facts[0]);
+    const answered = applyCorrection(original, { factId: key, value });
+    expectSelected(answered, []);
+    assert.equal(toggleKept(answered, key), answered);
+  }
+  const original = makeStub([pending("A value without history")]);
+  expectSelected(original, []);
+  assert.equal(toggleKept(original, factKey(original.event.facts[0])), original);
+});
+
+test("correction belongs to one row even when source IDs match and rows reorder", () => {
+  const original = makeStub([pending(), pending()]);
+  const [a, b] = keys(original.event.facts);
+  const answered = applyCorrection(original, { factId: b, value: "Second row" });
+  const reordered = { ...answered, event: { ...answered.event, facts: [...answered.event.facts].reverse() } };
+  expectSelected(reordered, [b]);
+  assert.equal(toggleKept(reordered, a), reordered);
+  assert.equal(toggleKept(reordered, "note"), reordered);
+  const removed = toggleKept(reordered, b);
+  expectSelected(removed, []);
+  expectSelected(toggleKept(removed, b), [b]);
+  const undone = undoCorrection(reordered, b);
+  expectSelected(undone, []);
+});
