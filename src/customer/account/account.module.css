@@ -206,5 +206,14 @@
   border: 2px solid currentColor;
   overflow-wrap: anywhere;
 }
+/* Fixed panels would otherwise cover the mobile drawer while their controls are inert. */
+[inert] .recovery:not(.recoveryUnknown) { display: none; }
+.recoveryUnknown {
+  position: static;
+  transform: none;
+  max-height: none;
+  margin: calc(88px + env(safe-area-inset-top, 0px)) auto 12px;
+}
 .recovery p { margin: 0 0 12px; }
 .recovery label { display: block; margin-bottom: 12px; }
+.recoveryActions { display: flex; flex-wrap: wrap; gap: 16px; }
