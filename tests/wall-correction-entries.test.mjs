@@ -162,3 +162,49 @@ test("legacy and keyed references can undo one another only for an unambiguous f
   const ambiguous = await request({ stubs: [{ ...base, corrections }], deleted: [] }, cookie);
   assert.equal(ambiguous.status, 400);
 });
+
+test("client and SQLite preserve concurrent undos and the merged wall syncs again", async () => {
+  const { foldWall } = await import("../src/customer/account/sync.ts");
+  const cookie = await session();
+  const base = stub("shared");
+  base.event.facts = [{ id: "venue", label: "Venue", value: "Old", source: "ticket", provenance: "live" }];
+  const fixed = applyCorrection(base, { factId: "venue", value: "New", now: new Date(1000) });
+  const first = undoCorrection(fixed, "venue", new Date(2000));
+  const second = undoCorrection(fixed, "venue", new Date(3000));
+  const seed = await request({ stubs: [first, stub("edited"), stub("removed")], deleted: [] }, cookie);
+  assert.equal(seed.status, 200);
+  const before = await seed.json();
+  const client = foldWall([second], before.stubs, [], Date.now()).find((s) => s.id === "shared");
+  const response = await request({ stubs: [second], deleted: [], expectedRevision: before.revision }, cookie);
+  assert.equal(response.status, 200);
+  const merged = await response.json();
+  const shared = merged.stubs.find((s) => s.id === "shared");
+  const edited = merged.stubs.find((s) => s.id === "edited");
+  const retry = await request({
+    stubs: [shared, { ...edited, updatedAt: (edited.updatedAt ?? 0) + 1, wallAngle: 3 }],
+    deleted: ["removed"], expectedRevision: merged.revision,
+  }, cookie);
+  assert.equal(retry.status, 200);
+  const saved = await retry.json();
+  assert.equal(saved.revision, merged.revision + 1);
+  assert.ok(saved.deleted.includes("removed"));
+  assert.equal(saved.stubs.find((s) => s.id === "edited").wallAngle, 3);
+  assert.equal(second.corrections.at(-1).unresolvedIdentity, undefined);
+  const expected = JSON.parse(JSON.stringify([...first.corrections, { ...second.corrections.at(-1), unresolvedIdentity: true }]));
+  for (const copy of [client, shared, saved.stubs.find((s) => s.id === "shared")]) {
+    assert.deepEqual(JSON.parse(JSON.stringify(copy.corrections)), expected);
+    assert.equal(activeCorrection(copy, "venue"), undefined);
+  }
+});
+
+test("a peer clock behind the correction cannot move its undo ahead of the target", async () => {
+  const { mergePeerStub } = await import("../src/customer/studio/wall-merge.ts");
+  const base = stub("skew");
+  const target = { ...correction(), kind: "confirm" };
+  const undo = { ...target, kind: "undo", id: "u", undoes: target.id, at: "2026-10-11" };
+  const audit = { ...undo, id: "audit", unresolvedIdentity: true };
+  const merged = mergePeerStub({ ...base, corrections: [target, audit, undo] },
+    { ...base, corrections: [target, { ...undo, id: "later", at: "2026-10-13" }] });
+  assert.deepEqual(merged.corrections.filter((c) => !c.unresolvedIdentity), [target, undo]);
+  assert.equal(merged.corrections.length, 4);
+});
