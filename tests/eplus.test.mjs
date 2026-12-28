@@ -215,6 +215,19 @@ test("show redirects resolve parent-relative event URLs against the final page",
   }
 });
 
+test("a parent-relative event ID on a redirected show cannot identify another show", async () => {
+  const base = "https://eplus.jp/sf/detail/1234567890";
+  const event = {
+    "@type": "Event", name: "Other show", startDate: "2028-03-01",
+    url: "/sf/detail/1234567890-P0030001", "@id": "../9999999999-P0030001",
+  };
+  setTransport(async (u) => u.href === base
+    ? new Response(null, { status: 302, headers: { location: base + "/" } })
+    : new Response(`<script type="application/ld+json">${JSON.stringify(event)}</script>`));
+  const res = await POST(request(base));
+  assert.equal(res.status, 422);
+});
+
 test("performance redirects cannot make a query-only URL identify the requested performance", async () => {
   const requested = "https://eplus.jp/sf/detail/1234567890-P0030001";
   const page = `<script type="application/ld+json">${JSON.stringify({

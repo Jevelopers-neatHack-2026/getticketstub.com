@@ -7,7 +7,7 @@ import type { EventData, EventType, Fact } from "@/customer/studio/types";
 import { uniqueFacts } from "@/customer/studio/facts/identity";
 import { isFrontGateHost, isFrontGateServiceHost, isFrontGateShortHost, isTicketWebHost, isTicketWebNonEvent, isUniverseHost, lookupTicketmaster, MALFORMED_EVENT_SLUG, parseTicketmasterUrlResult, stripTrackingParams, type TicketmasterUrl, type TmLookupMiss, type TmLookupOk } from "@/customer/studio/research/ticketmaster";
 import { buildEventIntelligencePackage } from "@/customer/studio/research/ticketmasterPackage";
-import { BlockedDestinationError, fetchPublic, INTAKE_LIMITS, PageTooLargeError, parseIntakeUrl, readCapped, UNSUPPORTED_FIELDS, type IntakeRejection } from "@/server/intake-url";
+import { BlockedDestinationError, fetchPublic, INTAKE_LIMITS, PageTooLargeError, parseIntakeUrl, readCappedBody, UNSUPPORTED_FIELDS, type IntakeRejection } from "@/server/intake-url";
 import { annotate, fetchFailure, observeRoute, providerObserver, recordParse, sourceTimer, type SourceName, type SourceOutcome } from "@/server/observability/measure";
 import { AccessRestrictedError, isAccessChallenge, isRestrictedEvent, isWaitingRoomHost, manualFallback, providerForUrl, restrictedMessageFor, restrictedNonEventRefusal } from "@/customer/studio/research/access";
 import { eventFromManual, readManualDetails } from "@/customer/studio/research/manual";
@@ -93,7 +93,7 @@ class AdapterHttpStatusError extends Error {
   }
 }
 
-async function fetchPage(url: string, adapter?: MatchedEventAdapter): Promise<{ html: string; url: string }> {
+async function fetchPage(url: string, adapter?: MatchedEventAdapter): Promise<{ html: string; documentUrl: string }> {
   const providerSpec = providerForUrl(new URL(url));
   const restrictedHost = Boolean(providerSpec && !providerSpec.attributionOnly);
   const destinationAllowed = adapter
@@ -108,8 +108,8 @@ async function fetchPage(url: string, adapter?: MatchedEventAdapter): Promise<{ 
   for (let attempt = 0; attempt < 2; attempt++) {
     const done = sourceTimer(adapter?.id === "luma" ? "luma" : "event_page");
     let waitingRoomRedirect = false;
+    let documentUrl = url;
     let res: Response;
-    let pageUrl = url;
     try {
       // The only page fetch for user links: each hop is checked and the socket is pinned to a validated address.
       res = await fetchPublic(url, {
@@ -125,7 +125,7 @@ async function fetchPage(url: string, adapter?: MatchedEventAdapter): Promise<{ 
         if (isRestrictedEvent(destination)) throw new RestrictedRedirectError(destination);
         const refusal = restrictedNonEventRefusal(destination);
         if (refusal) throw new AdapterRedirectNotEventError(refusal);
-        pageUrl = destination.toString();
+        documentUrl = destination.href;
         return true;
       });
     } catch (error) {
@@ -155,21 +155,21 @@ async function fetchPage(url: string, adapter?: MatchedEventAdapter): Promise<{ 
       if (adapter) throw new AdapterHttpStatusError(res.status, adapter.sourceName);
       throw new Error(`HTTP ${res.status}`);
     }
-    let text: string;
+    let page;
     try {
-      text = await readCapped(res, INTAKE_LIMITS.pageBytes, { throwOnExceed: Boolean(adapter?.failOnOversize) });
+      page = await readCappedBody(res, INTAKE_LIMITS.pageBytes, { checkOverflow: res.ok && Boolean(adapter?.failOnOversize) });
     } catch (error) {
-      if (error instanceof PageTooLargeError) {
-        done("http_error", res.status);
-        throw error;
-      }
       done(fetchFailure(error));
       if (attempt === 0 && !restrictedHost && fetchFailure(error) === "network_error") continue;
       throw error;
     }
-    if (isAccessChallenge(res.status, res.headers, text)) {
+    if (isAccessChallenge(res.status, res.headers, page.text)) {
       done("access_restricted", res.status);
       throw new AccessRestrictedError();
+    }
+    if (page.exceeded) {
+      done("http_error", res.status);
+      throw new PageTooLargeError(INTAKE_LIMITS.pageBytes);
     }
     if (!res.ok) {
       done("http_error", res.status);
@@ -177,7 +177,7 @@ async function fetchPage(url: string, adapter?: MatchedEventAdapter): Promise<{ 
       throw new Error(`HTTP ${res.status}`);
     }
     done("ok", res.status);
-    return { html: text, url: pageUrl };
+    return { html: page.text, documentUrl };
   }
   throw new Error("Event page request did not complete.");
 }
@@ -267,10 +267,10 @@ type ExtractResult =
   | { kind: "multi_event" }
   | undefined;
 
-function extract(html: string, url: string, adapter?: MatchedEventAdapter, pageUrl = url): ExtractResult {
+function extract(html: string, url: string, adapter?: MatchedEventAdapter, documentUrl?: string): ExtractResult {
   const text = pageText(html);
   if (adapter) {
-    const res = adapter.extract(html, pageUrl);
+    const res = adapter.extract(html, url, documentUrl);
     if (!res) return undefined;
     if (res.kind === "not_event") return { kind: "not_event", message: res.message };
     if (res.kind === "private_manual") return { kind: "private_manual", message: res.message };
@@ -780,8 +780,8 @@ export const POST = route(observeRoute("research", async (req: Request) => {
     });
   }
   try {
-    const { html, url: pageUrl } = await fetchPage(url.toString(), adapter);
-    const ex = extract(html, url.toString(), adapter, pageUrl);
+    const { html, documentUrl } = await fetchPage(url.toString(), adapter);
+    const ex = extract(html, url.toString(), adapter, documentUrl);
     if (ex?.kind === "not_event") {
       recordParse({ parser: "none", facts: 0, date: false });
       return intakeRefusal(req, 422, "unsupported_url", ex.message);
