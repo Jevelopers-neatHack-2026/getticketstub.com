@@ -113,11 +113,15 @@ export function readWallMeta(): WallMetaRead {
     return { status: "unknown" };
   }
 }
-/** Fields used by identity, review text, and alternative choices must be safe to consume. */
+/** Fields used by identity, review, and alternative choices must be safe to consume. */
 const factProvenances: readonly Provenance[] = ["live", "sandbox", "simulated", "estimated", "pending", "customer"];
 function readableFact(value: unknown): boolean {
   return record(value) && typeof value.id === "string" && typeof value.label === "string"
     && typeof value.value === "string" && typeof value.source === "string"
+    && (value.retrievedAt === undefined || typeof value.retrievedAt === "string")
+    && (value.sourceUrl === undefined || typeof value.sourceUrl === "string")
+    && (value.confidence == null || typeof value.confidence === "number"
+      && Number.isFinite(value.confidence) && value.confidence >= 0 && value.confidence <= 1)
     && (factProvenances as readonly unknown[]).includes(value.provenance)
     && (value.clientEntityKey === undefined || typeof value.clientEntityKey === "string")
     && (value.alternatives === undefined || Array.isArray(value.alternatives)
