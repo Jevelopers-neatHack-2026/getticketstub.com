@@ -25,6 +25,14 @@
   flex-direction: column;
   gap: 12px;
 }
+.artName {
+  overflow-wrap: anywhere;
+}
+.artVersion {
+  font: var(--type-label);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 .rowBetween {
   display: flex;
   align-items: center;
