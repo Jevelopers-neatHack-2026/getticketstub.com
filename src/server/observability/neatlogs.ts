@@ -298,7 +298,9 @@ function exactSafeCount(source: string): boolean {
   const digits = (match[2] + (match[3] ?? "")).replace(/^0+/, "");
   if (!digits) return true;
   if (match[1]) return false;
-  const significant = digits.replace(/0+$/, "");
+  let end = digits.length;
+  while (digits[end - 1] === "0") end--;
+  const significant = digits.slice(0, end);
   const scale = Number(match[4] ?? 0) - (match[3]?.length ?? 0) + digits.length - significant.length;
   if (!Number.isSafeInteger(scale) || scale < 0 || significant.length + scale > 16) return false;
   return BigInt(significant + "0".repeat(scale)) <= BigInt(Number.MAX_SAFE_INTEGER);
@@ -363,6 +365,10 @@ export function rejectedSpans(body: Uint8Array, contentType: string): number {
           if (rejected !== undefined && rejected !== Number(value)) return false;
           rejected = Number(value);
         }
+      } else if (wire === 1 || wire === 5) {
+        const width = wire === 1 ? 8 : 4;
+        if (buf.length - i < width) return false;
+        i += width;
       } else if (wire === 2) {
         const length = varint();
         if (length === undefined || length > buf.length - i) return false;

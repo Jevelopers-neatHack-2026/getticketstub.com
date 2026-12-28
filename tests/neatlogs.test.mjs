@@ -269,6 +269,39 @@ test("fractional raw numeric counts cannot round into integers", () => {
   }
 });
 
+test("long fractional counts are rejected without quadratic scanning", () => {
+  const zeros = "0".repeat(100_000);
+  const read = (suffix) => rejectedSpans(Buffer.from(`{"partialSuccess":{"rejectedSpans":1.${zeros}${suffix}}}`), "application/json");
+  const start = process.cpuUsage();
+  assert.equal(read("1"), -1);
+  assert.equal(read(""), 1);
+  // Allow ample CPU time for linear parsing without counting time waiting for a CI worker.
+  assert.ok(process.cpuUsage(start).user < 2_000_000, "fraction parsing used over two CPU seconds");
+});
+
+test("protobuf skips complete unknown fixed-width fields within message bounds", () => {
+  const read = (...bytes) => rejectedSpans(Uint8Array.from(bytes), "application/x-protobuf");
+  const partial = (...bytes) => [10, bytes.length, ...bytes];
+  const count = partial(8, 2);
+  for (const [wire, width] of [[5, 4], [1, 8]]) {
+    const payload = Array(width).fill(0);
+    const field = [24 + wire, ...payload];
+    const short = field.slice(0, -1);
+    for (const extra of [field, partial(...field)]) {
+      assert.equal(read(...extra, ...count), 2);
+      assert.equal(read(...count, ...extra), 2);
+    }
+    assert.equal(read(...partial(...field, 8, 2)), 2);
+    assert.equal(read(...partial(8, 2, ...field)), 2);
+    assert.equal(read(...partial(...short), ...count), -1);
+    assert.equal(read(...count, ...partial(...short)), -1);
+    assert.equal(read(...count, ...short), -1);
+    assert.equal(read(8 + wire, ...payload), -1);
+    assert.equal(read(...partial(8 + wire, ...payload)), -1);
+    assert.equal(read(...partial(16 + wire, ...payload)), -1);
+  }
+});
+
 test("protobuf error message must be length-delimited", () => {
   assert.equal(rejectedSpans(Uint8Array.from([10, 2, 16, 1]), "application/x-protobuf"), -1);
 });
