@@ -50,9 +50,18 @@ export function DownloadStub({ stub, context, children, hint = true }: Props) {
     setDone("");
     const startedAt = Date.now();
     const delivery = await run(async () => {
-      let blob: Blob;
+      let method: Delivery;
       try {
-        blob = await renderStubPng(stub, side);
+        const blob = await renderStubPng(stub, side);
+        if (!current()) return undefined;
+        deliveryOpen.current = true;
+        setDelivering(true);
+        try {
+          method = await deliverPng(blob, stubFileName(stub, side));
+        } finally {
+          deliveryOpen.current = false;
+          if (current()) setDelivering(false);
+        }
       } catch (e) {
         if (!current()) throw e;
         const code = errorCode(e);
@@ -61,16 +70,6 @@ export function DownloadStub({ stub, context, children, hint = true }: Props) {
           reportEvent("artifact_downloaded", { side, context, method: "failed", code, durationMs: Math.max(0, Date.now() - startedAt) }, stub.id);
         }
         throw e;
-      }
-      if (!current()) return undefined;
-      deliveryOpen.current = true;
-      setDelivering(true);
-      let method: Delivery;
-      try {
-        method = await deliverPng(blob, stubFileName(stub, side));
-      } finally {
-        deliveryOpen.current = false;
-        if (current()) setDelivering(false);
       }
       if (!current()) return undefined;
       flow("stub_download", { side, context, method, result: "generated" });
