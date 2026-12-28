@@ -78,6 +78,8 @@ const CITY_ZONES: Record<string, { countries: string[]; regions: string[]; zone:
   AUSTIN: { countries: US, regions: ["TX", "TEXAS"], zone: "America/Chicago" },
   DENVER: { countries: US, regions: ["CO", "COLORADO"], zone: "America/Denver" },
 };
+// These US city names also occur in other US time zones.
+const US_CITIES_REQUIRING_REGION = new Set(["NEW YORK", "BROOKLYN", "SEATTLE", "CHICAGO", "AUSTIN", "DENVER"]);
 const ALBERTA = ["AB", "ALBERTA"];
 // All regions in these tables belong to countries outside SINGLE_ZONE_COUNTRIES.
 const VENUE_REGIONS = new Set([...ALBERTA, ...Object.values(CITY_ZONES).flatMap(city => city.regions)]);
@@ -117,6 +119,7 @@ export function resolveTailTimeZone(opts: {
   if (distinctive && country && !distinctive.countries.includes(country)) return undefined;
   if (match && (!country || match.countries.includes(country))) {
     if (region && !match.regions.includes(region)) return undefined;
+    if (country && !region && city && US_CITIES_REQUIRING_REGION.has(city)) return undefined;
     if (country || region || match.standalone) return match.zone;
   }
   if (region && country && US.includes(country) && US_REGIONS.has(region)) {

@@ -79,10 +79,10 @@ export function parseOnTheStageUrl(input: string | URL): OnTheStageUrlMatch | un
   return { kind: "not_event", message: ONTHESTAGE_NOT_EVENT_MESSAGE };
 }
 
-function datedChildren(node: Json): Json[] {
+function scheduleChildren(node: Json): Json[] {
   const children = Array.isArray(node.subEvent) ? node.subEvent : [node.subEvent];
   return children.filter((child): child is Json =>
-    !!child && typeof child === "object" && !!localCalendarDate(child.startDate));
+    !!child && typeof child === "object" && !Array.isArray(child));
 }
 
 // Compare the fields actually supplied by each venue; a shared country alone does not
@@ -195,7 +195,7 @@ function resolvePerformances(candidates: Json[], parent?: Json) {
     const timeZone = resolveTailExplicitTimeZone(node) ?? (conflict ? undefined :
       showZone ?? (node.location || parent?.location ? venueZone : undefined) ??
       (!node.location ? group.agreedZone(eventAttendanceMode) : undefined));
-    const effective = {
+    const effective: Json = {
       ...node,
       "@type": showType ?? node["@type"],
       name: parent?.name ?? (title || sharedTitle),
@@ -223,24 +223,36 @@ export function onTheStageEvent(html: string, link: OnTheStageShowLink): TailExt
   if (analysis.kind === "multi_event" || analysis.kind === "event") {
     const multi = analysis.kind === "multi_event";
     const records = multi ? findJsonLdEvents(html) : [analysis.node];
-    // Flattening keeps the original child objects. Group them with their
-    // show exactly once so separate records cannot inherit its metadata.
-    const schedules = new Map<Json, Json[]>();
+    // Walk each schedule once from its root, carrying inherited show details
+    // through undated and dated groupings alike.
     const nested = new Set<Json>();
-    for (const node of records) {
-      const children = datedChildren(node);
-      if (!children.length) continue;
-      schedules.set(node, children);
-      for (const child of children) nested.add(child);
-    }
-    const separate = records.filter(node => !schedules.has(node) && !nested.has(node));
-    const performances = [...schedules].flatMap(([parent, children]) => resolvePerformances(children, parent));
+    const collectNested = (node: Json) => {
+      for (const child of scheduleChildren(node)) {
+        if (!nested.has(child)) {
+          nested.add(child);
+          collectNested(child);
+        }
+      }
+    };
+    for (const node of records) collectNested(node);
+    const roots = records.filter(node => !nested.has(node));
+    const scheduleRoots = roots.filter(node => scheduleChildren(node).length > 0);
+    const separate = roots.filter(node => !scheduleChildren(node).length);
+    const walk = (parent: Json): ReturnType<typeof resolvePerformances> => {
+      const children = scheduleChildren(parent);
+      const resolved = resolvePerformances(children, parent);
+      return resolved.flatMap(performance => {
+        const descendants = walk(performance.node);
+        return descendants.length ? descendants : localCalendarDate(performance.node.startDate) ? [performance] : [];
+      });
+    };
+    const performances = scheduleRoots.flatMap(walk);
     performances.push(...resolvePerformances(separate));
-    const singleShow = schedules.size === 1 && separate.length === 0;
+    const singleShow = scheduleRoots.length === 1 && separate.length === 0;
     const dates = [...new Set(performances.map(p => p.date).filter((d): d is string => !!d))];
     const opts = { sourceName: "On The Stage", canonicalUrl: link.canonicalUrl, defaultType: "show" } as const;
     const selectedDate = link.selectedDate ?? (singleShow && dates.length === 1 ? dates[0] : undefined);
-    if (selectedDate && (schedules.size || multi)) {
+    if (selectedDate && (scheduleRoots.length || multi)) {
       const picked = performances.find(p => p.date === selectedDate);
       const event = picked && mapTailSchemaEvent(picked.node, { ...opts, timeZoneOverride: picked.timeZone ?? null });
       if (event) return { kind: "ok", event };
@@ -251,7 +263,7 @@ export function onTheStageEvent(html: string, link: OnTheStageShowLink): TailExt
         message: `This On The Stage show has multiple performances (${dates.slice(0, 4).join(", ")}). Pick the performance you attended or enter that date manually.`,
       };
     }
-    if (multi || schedules.size) return { kind: "not_event", message: ONTHESTAGE_NOT_EVENT_MESSAGE };
+    if (multi || scheduleRoots.length) return { kind: "not_event", message: ONTHESTAGE_NOT_EVENT_MESSAGE };
     const event = mapTailSchemaEvent(analysis.node, opts);
     if (event) return { kind: "ok", event };
   }

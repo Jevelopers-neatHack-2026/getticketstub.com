@@ -171,3 +171,19 @@ test("known foreign regions prevent country-only conversion unless a zone is exp
   }
   assert.equal(resolveTailTimeZone({ country: "JP", region: "Tokyo" }), "Asia/Tokyo");
 });
+
+test("US city namesakes require a matching region before keeping UTC dates", () => {
+  const opts = { sourceName: "Synthetic", canonicalUrl: "https://example.com/" };
+  for (const city of ["Denver", "Austin", "Chicago", "Seattle", "Brooklyn", "New York"]) {
+    const address = { addressLocality: city, addressCountry: "US" };
+    const event = mapTailSchemaEvent(node(address), opts);
+    assert.equal(resolveTailNodeTimeZone(node(address)), undefined, city);
+    assert.equal(event.facts.find(f => f.id === "date").confidence, 0.5, city);
+    assert.equal(event.facts.find(f => f.id === "date").kept, undefined, city);
+  }
+  const denver = node({ addressLocality: "Denver", addressRegion: "CO", addressCountry: "US" });
+  assert.equal(resolveTailNodeTimeZone(denver), "America/Denver");
+  const event = mapTailSchemaEvent(denver, opts);
+  assert.equal(event.dateISO, "2026-07-01");
+  assert.equal(event.facts.find(f => f.id === "date").confidence, 0.9);
+});

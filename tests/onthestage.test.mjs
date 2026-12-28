@@ -803,3 +803,29 @@ test("a single performance at a named host inherits the show's VirtualLocation",
   assert.equal(event.facts.some(f => ["city", "venue", "country", "weather"].includes(f.id)), false);
   assert.equal(calls, 0);
 });
+
+test("nested dated and undated groups offer only performances with outer show details", () => {
+  const url = "https://www.onthestage.com/show/civic-theatre/nested";
+  const html = `<script type="application/ld+json">${JSON.stringify({
+    "@type": "Event", name: "Outer Show", location: civic, timeZone: "America/Los_Angeles",
+    subEvent: { "@type": "Event", startDate: "2026-07-02", subEvent: {
+      "@type": "Event", subEvent: ["04", "05"].map(day => ({
+        "@type": "Event", startDate: `2026-07-${day}T05:00:00Z`,
+      })),
+    } },
+  })}</script>`;
+  const result = date => onTheStageEvent(html, parseOnTheStageUrl(`${url}${date ? `?date=${date}` : ""}`));
+  const prompt = result();
+  assert.equal(prompt.kind, "not_event");
+  assert.deepEqual(prompt.message.match(/\d{4}-\d{2}-\d{2}/g), ["2026-07-03", "2026-07-04"]);
+  assert.equal(result("2026-07-02").kind, "not_event");
+  for (const date of ["2026-07-03", "2026-07-04"]) {
+    const selected = result(date);
+    assert.equal(selected.kind, "ok");
+    assert.equal(selected.event.title, "Outer Show");
+    assert.equal(selected.event.venue, "Civic");
+    assert.equal(selected.event.city, "Oakland");
+    assert.equal(selected.event.dateISO, date);
+    assert.equal(selected.event.facts.find(f => f.id === "date").confidence, 0.9);
+  }
+});
