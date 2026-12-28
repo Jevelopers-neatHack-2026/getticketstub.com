@@ -152,6 +152,10 @@ export function measureFactFit(
 
   return requested.map((fact) => {
     const id = factKey(fact);
+    const exclusion = face === "back" ? excludedById.get(id) : undefined;
+    if (exclusion) {
+      return { id, label: fact.label, state: "excluded", visibleOn: "none", reasons: [exclusion.reason] };
+    }
     const visible = copies.some((el) => el.dataset.factId === id && isElementVisibleInAncestors(el, root));
     if (isFromOpenMeteo(opts.stub)(fact) && creditClipped && copies.some((el) => el.dataset.factId === id)) {
       return { id, label: fact.label, state: "blocked", visibleOn: "none", reasons: ["weather_credit_overflow"] };
@@ -160,10 +164,6 @@ export function measureFactFit(
       return { id, label: fact.label, state: "visible", visibleOn: face, reasons: [] };
     }
     if (face === "back") {
-      const ex = excludedById.get(id);
-      if (ex) {
-        return { id, label: fact.label, state: "excluded", visibleOn: "none", reasons: [ex.reason] };
-      }
       return { id, label: fact.label, state: "blocked", visibleOn: "none", reasons: ["back_overflow"] };
     }
     return { id, label: fact.label, state: "blocked", visibleOn: "none", reasons: ["front_overflow"] };

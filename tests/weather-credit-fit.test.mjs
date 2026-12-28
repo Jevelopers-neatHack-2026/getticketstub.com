@@ -26,9 +26,15 @@ function face(stub, side, creditRects) {
   const bounds = rect(0, 0, 100, 100);
   const root = { parentElement: null, dataset: {}, style: {}, getBoundingClientRect: () => bounds, hasAttribute: () => false };
   const element = (dataset, fragments, parent = root) => ({ dataset, parentElement: parent, style: { display: "inline" }, textContent: "Weather data by Open-Meteo.com", fragments, getClientRects: () => fragments, getBoundingClientRect: () => fragments[0], hasAttribute: () => false });
-  const ids = [...segment.matchAll(/data-fact-id="([^"]+)"/g)].map((m) => m[1]);
-  const copies = ids.map((id) => element({ factId: id }, [rect(5, 5, 25, 15)]));
-  const credits = [...segment.matchAll(/data-clip-guard="weather_credit"/g)].map(() => element({ clipGuard: "weather_credit" }, creditRects));
+  const copies = [];
+  const credits = [];
+  for (const faceSide of ["front", "back"]) {
+    const content = html.split(`class="face ${faceSide}"`)[1].split(faceSide === "front" ? 'class="face back"' : "</figure>")[0];
+    const parent = { ...root, parentElement: root, style: { display: faceSide === side ? "block" : "none" } };
+    for (const match of content.matchAll(/data-fact-id="([^"]+)"/g)) copies.push(element({ factId: match[1] }, [rect(5, 5, 25, 15)], parent));
+    const creditCount = [...content.matchAll(/data-clip-guard="weather_credit"/g)].length;
+    for (let i = 0; i < creditCount; i++) credits.push(element({ clipGuard: "weather_credit" }, creditRects, parent));
+  }
   root.querySelectorAll = (selector) => selector === "[data-fact-id]" ? copies : selector === "[data-clip-guard]" ? credits : [];
   root.querySelector = () => null;
   return { root, segment };
@@ -74,6 +80,25 @@ test("back row reservation remains in effect and the credit is measured", () => 
   assert.equal(result.plan.excluded[0].reason, "open_meteo_credit");
   assert.equal(result.fit[0].state, "blocked");
   assert.match(result.summary.blockingMessage, /weather credit/i);
+});
+
+test("a clipped back credit does not block weather excluded from that face", () => {
+  const others = Array.from({ length: 7 }, (_, i) => ({ ...weather, id: `extra-${i}`, label: `Fact ${i}`, source: "fixture", provenance: "simulated" }));
+  const ninth = { ...weather, label: "20°C", value: "20°C" };
+  const stub = makeStub([weather, ...others, ninth]);
+  const firstId = factKey(stub.event.facts[0]);
+  const ninthId = factKey(stub.event.facts[8]);
+  const result = proof(stub, fits, clipped);
+  const firstFit = result.fit.find((f) => f.id === firstId);
+  const ninthFit = result.fit.find((f) => f.id === ninthId);
+  assert.equal(result.plan.orientation, "portrait");
+  assert.equal(result.plan.excluded.find((e) => e.id === ninthId).reason, "open_meteo_credit");
+  assert.equal(firstFit.state, "blocked");
+  assert.ok(firstFit.reasons.includes("weather_credit_overflow"));
+  assert.equal(ninthFit.state, "visible");
+  assert.equal(ninthFit.visibleOn, "front");
+  assert.deepEqual(ninthFit.reasons, ["open_meteo_credit"]);
+  assert.doesNotMatch(result.summary.blockingMessage, /20°C/);
 });
 
 test("simulated, removed and corrected weather do not add a credit warning", () => {
