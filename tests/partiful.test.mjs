@@ -48,7 +48,7 @@ delete process.env.ANTHROPIC_API_KEY;
 delete process.env.OPENAI_API_KEY;
 delete process.env.TICKETMASTER_API_KEY;
 
-const { parsePartifulUrl } = await import("../src/customer/studio/research/partiful.ts");
+const { parsePartifulUrl, partifulEvent } = await import("../src/customer/studio/research/partiful.ts");
 const { parseBatchPaste } = await import("../src/customer/start/make.ts");
 const { POST } = await import("../src/app/api/research/route.ts");
 const { setTransport } = await import("../src/server/intake-url.ts");
@@ -162,4 +162,20 @@ test("returns Partiful-specific private message + manual fallback on both 404 an
   assert.equal(rProf.status, 422);
   assert.equal((await rProf.json()).error.code, "unsupported_url");
   assert.equal(pageCalls.length, 0);
+});
+
+
+test("full US country name converts Los Angeles UTC dates", () => {
+  const link = parsePartifulUrl("https://partiful.com/e/sunset1234");
+  const html = `<script type="application/ld+json">${JSON.stringify({
+    "@context": "https://schema.org", "@type": "Event", name: "Synthetic Celebration",
+    startDate: "2026-07-18T02:00:00Z",
+    location: { "@type": "Place", name: "The Hall", address: {
+      "@type": "PostalAddress", addressCountry: "United States of America", addressLocality: "Los Angeles",
+    } },
+  })}</script>`;
+  const result = partifulEvent(html, link);
+  assert.equal(result?.kind, "ok");
+  assert.equal(result.event.dateISO, "2026-07-17");
+  assert.equal(result.event.facts.find((fact) => fact.id === "date").confidence, 0.9);
 });

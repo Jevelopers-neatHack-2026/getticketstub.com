@@ -224,3 +224,24 @@ test("country evidence constrains title and currency time zone fallbacks", () =>
     assert.deepEqual(date.alternatives, ["2026-07-17", "2026-07-18", "2026-07-19"]);
   }
 });
+
+
+test("unsupported Brazilian cities leave UTC dates uncertain", () => {
+  const link = parseFatsomaUrl("https://www.fatsoma.com/e/1234abcd/synthetic");
+  for (const country of ["Brazil", "BR"]) {
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@context": "https://schema.org", "@type": "Event", name: "Synthetic Celebration",
+      startDate: "2026-07-18T03:30:00Z",
+      location: { "@type": "Place", name: "The Hall", address: {
+        "@type": "PostalAddress", addressCountry: country, addressLocality: "Manaus",
+      } },
+    })}</script>`;
+    const result = fatsomaEvent(html, link);
+    assert.equal(result?.kind, "ok");
+    assert.equal(result.event.dateISO, "2026-07-18");
+    const date = result.event.facts.find((fact) => fact.id === "date");
+    assert.equal(date.confidence, 0.5);
+    assert.notEqual(date.kept, true);
+    assert.deepEqual(date.alternatives, ["2026-07-17", "2026-07-18", "2026-07-19"]);
+  }
+});
