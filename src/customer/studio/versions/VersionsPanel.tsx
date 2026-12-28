@@ -47,7 +47,7 @@ import styles from "./Versions.module.css";
 
 interface Props {
   stub: Stub;
-  onChange: (s: Stub) => void;
+  onChange: (s: Stub, opts?: { intent?: "selection" }) => void;
   /** "side" shows two compared versions next to each other (desktop); "switch" shows one at a time with a switch (phone). */
   layout: "side" | "switch";
   /** Optional page size override for history pagination (defaults to DEFAULT_VERSION_PAGE_SIZE). */
@@ -389,7 +389,7 @@ export function VersionsPanel({ stub, onChange, layout, pageSize = DEFAULT_VERSI
                 onClick={() => {
                   const next = adoptCrossTabSelection(stub, conflict);
                   setConflict(null);
-                  onChange(next);
+                  onChange(next, { intent: "selection" });
                   setSaid(`Switched to #${conflict.remoteHash ?? "the other tab's version"} and kept every version from both tabs.`);
                 }}
               >

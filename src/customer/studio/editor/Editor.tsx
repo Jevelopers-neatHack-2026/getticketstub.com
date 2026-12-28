@@ -185,7 +185,7 @@ function EditorLoaded({ id }: { id: string }) {
   const revisionRef = useRef(0);
   /** Unique per editor mount so revision-scoped idempotency keys never collide across revisits. */
   const [visitId] = useState(() => Math.random().toString(36).slice(2, 10));
-  const update = useCallback((s: Stub, opts?: { persist?: boolean }): boolean => {
+  const update = useCallback((s: Stub, opts?: { persist?: boolean; intent?: "selection" }): boolean => {
     const prev = stubRef.current;
     stubRef.current = s;
     revisionRef.current++;
@@ -220,7 +220,7 @@ function EditorLoaded({ id }: { id: string }) {
           });
         }
       }
-      reportVersionChange(prev, s, visitId, revisionRef.current, reportEvent);
+      reportVersionChange(prev, s, visitId, revisionRef.current, reportEvent, opts?.intent);
     }
     return stored;
   }, [visitId]);

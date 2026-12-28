@@ -60,7 +60,7 @@ export function DeskPanel({ title, meta, defaultOpen = true, children }: { title
 interface Props {
   stub: Stub;
   selected: Selectable | null;
-  onChange: (s: Stub) => void;
+  onChange: (s: Stub, opts?: { intent?: "selection" }) => void;
   onToggleFact: (projectId: string, factId: string) => void;
   onDeselect: () => void;
   onRemix: () => void;

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import "./analytics-hooks.mjs";
@@ -11,6 +12,7 @@ registerHooks({ load(url, context, next) {
 const { RemixPanel } = await import("../src/customer/studio/editor/RemixSheet.tsx");
 const { setEdition, addArtVersion } = await import("../src/customer/studio/editor/ops.ts");
 const { reportVersionChange } = await import("../src/customer/studio/editor/version-events.ts");
+const { detectCrossTabSelectionConflict, adoptCrossTabSelection } = await import("../src/customer/studio/versions/versions.ts");
 const art = { kind: "procedural", seed: 1, vibe: "photo", unavailable: true };
 const current = { id: "current", edition: "classic", art, createdAt: "2026-01-01T00:00:00.000Z" };
 const stub = { id: "project", versions: [current], currentVersionId: current.id, material: "card", finish: "matte", event: { title: "Show", dateISO: "2026-01-01", venue: "Hall", facts: [] }, personal: { titleFont: 0, titleColor: "", foilTitle: false, hiddenFields: [] } };
@@ -39,4 +41,27 @@ test("a style change with unavailable art emits a version selection; new art sti
   events.length = 0;
   reportVersionChange(stub, stub, "visit", 3, report);
   assert.equal(events.length, 0);
+});
+
+test("adopting a serialized cross-tab style selection reports selection even when artwork is unavailable", () => {
+  const remote = setEdition(stub, "minimal");
+  const conflict = detectCrossTabSelectionConflict(stub, JSON.stringify([remote]));
+  assert.ok(conflict);
+  const adopted = adoptCrossTabSelection(stub, conflict);
+  assert.equal(adopted.currentVersionId, remote.currentVersionId);
+  assert.equal(adopted.versions.length, 2);
+  assert.notEqual(adopted.versions[1].art, art);
+  const events = [];
+  reportVersionChange(stub, adopted, "visit", 1, (...args) => events.push(args), "selection");
+  assert.deepEqual(events, [["version_selected", { version: adopted.currentVersionId, versions: 2 }, "project", { idempotencyKey: `vs:project:${adopted.currentVersionId}:visit:1` }]]);
+
+  // Both panel placements must carry the intent all the way to event reporting.
+  const panel = readFileSync(new URL("../src/customer/studio/versions/VersionsPanel.tsx", import.meta.url), "utf8");
+  const editor = readFileSync(new URL("../src/customer/studio/editor/Editor.tsx", import.meta.url), "utf8");
+  const inspector = readFileSync(new URL("../src/customer/studio/editor/Inspector.tsx", import.meta.url), "utf8");
+  assert.match(panel, /onChange\(next, \{ intent: "selection" \}\)/);
+  assert.match(editor, /reportVersionChange\(prev, s, visitId, revisionRef\.current, reportEvent, opts\?\.intent\)/);
+  assert.match(editor, /<VersionsPanel stub=\{stub\} onChange=\{update\}/);
+  assert.match(editor, /<Inspector stub=\{stub\} selected=\{selected\} onChange=\{update\}/);
+  assert.match(inspector, /<VersionsPanel stub=\{stub\} onChange=\{onChange\}/);
 });
