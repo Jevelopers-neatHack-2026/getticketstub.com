@@ -19,6 +19,7 @@ export interface Fact {
   source: string; // e.g. "setlist.fm", "Open-Meteo", "event page (schema.org)"
   sourceUrl?: string;
   confidence: number; // 0..1; under 0.8 renders as a pulsing chip
+  performances?: { dateISO: string; venue?: string }[]; // card evidence for related date and venue choices
   alternatives?: string[]; // top guesses for an unsure fact
   provenance: Provenance;
   kept?: boolean; // studio-only: user tapped "Keep on stub"

@@ -190,6 +190,9 @@ export function ticketpiaEvent(html: string, link: TicketPiaEventLink): TicketPi
     {
       ...fact("date", shortDate(primary.dateISO), primary.dateISO, dateConfidence, !multiDay),
       ...(multiDay ? { alternatives: uniqueDates } : {}),
+      ...(multiDay && venueUncertain && venues.length
+        ? { performances: perfs.map(({ dateISO, venue }) => ({ dateISO, venue })) }
+        : {}),
     },
   ];
   if (multiDay) {

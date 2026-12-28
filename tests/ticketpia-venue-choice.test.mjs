@@ -22,7 +22,7 @@ registerHooks({
 });
 
 const { ticketpiaEvent, parseTicketPiaUrl } = await import("../src/customer/studio/research/ticketpia.ts");
-const { factGroup, openQuestions } = await import("../src/customer/studio/facts/corrections.ts");
+const { applyCorrection, factGroup, openQuestions, requiredBlockers, undoCorrection } = await import("../src/customer/studio/facts/corrections.ts");
 const link = parseTicketPiaUrl("https://t.pia.jp/en/pia/event/event.do?eventBundleCd=b2451557");
 const extract = (html) => {
   const result = ticketpiaEvent(html, link);
@@ -97,4 +97,34 @@ test("same-day different venues still require a choice; shared region stays conf
   assert.equal(fact(event, "date").confidence, 0.9);
   assert.equal(fact(event, "date_range"), undefined);
   assert.equal(event.city, "東京都");
+});
+
+test("confirming incompatible tour answers leaves a blocking choice until either answer matches", () => {
+  const event = extract(readFileSync(new URL("../fixtures/research/ticketpia/bundle-b2451557.html", import.meta.url), "utf8"));
+  const dated = applyCorrection({ event }, { factId: "date", value: "2027-01-24" });
+  const conflict = applyCorrection(dated, { factId: "venue", value: "宇都宮市文化会館 大ホール" });
+  const blockers = requiredBlockers(conflict);
+  assert.deepEqual(blockers.map(q => [q.factId, q.alternatives]), [
+    ["date", ["2027-01-30"]], ["venue", ["Ｊ：ＣＯＭホール八王子"]],
+  ]);
+  assert.match(blockers[0].text, /doesn't list/);
+  for (const q of blockers) {
+    const fixed = applyCorrection(conflict, { factId: q.clientEntityKey, value: q.alternatives[0] });
+    assert.deepEqual(requiredBlockers(fixed), []);
+    assert.equal(openQuestions(fixed).some(q => q.required), false);
+    assert.equal(requiredBlockers(undoCorrection(fixed, q.clientEntityKey)).length, 2);
+  }
+});
+
+test("venue-first review preserves repeated stops, missing locations and manual answers", () => {
+  const event = extract(page(card("2027-01-01"), card("2027-01-03", "A"), card("2027-01-02", "A"),
+    card("2027-01-02", "A"), card("2027-01-02", "B"), card("2027-01-04", "C")));
+  const chosen = applyCorrection({ event }, { factId: "venue", value: "A" });
+  assert.deepEqual(requiredBlockers(chosen)[0]?.alternatives, ["2027-01-02", "2027-01-03"]);
+  const wrong = applyCorrection(chosen, { factId: "date", value: "2027-01-04" });
+  assert.deepEqual(requiredBlockers(wrong)[1]?.alternatives, ["C"]);
+  const right = applyCorrection(chosen, { factId: "date", value: "2027-01-02" });
+  for (const value of ["A", "B", "Manual venue"]) {
+    assert.deepEqual(requiredBlockers(applyCorrection(right, { factId: "venue", value })), []);
+  }
 });

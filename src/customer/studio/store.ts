@@ -125,6 +125,9 @@ function readableFact(value: unknown): boolean {
       && Number.isFinite(value.confidence) && value.confidence >= 0 && value.confidence <= 1)
     && (factProvenances as readonly unknown[]).includes(value.provenance)
     && (value.clientEntityKey === undefined || typeof value.clientEntityKey === "string")
+    && (value.performances === undefined || Array.isArray(value.performances)
+      && Array.from(value.performances).every(p => record(p) && typeof p.dateISO === "string"
+        && (p.venue === undefined || typeof p.venue === "string")))
     && (value.alternatives === undefined || Array.isArray(value.alternatives)
       && Array.from(value.alternatives).every(alt => typeof alt === "string"));
 }
