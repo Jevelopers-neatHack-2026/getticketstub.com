@@ -239,7 +239,7 @@ function FactRow({ stub, f, group, onChange, onToggleFact, onAsk }: { stub: Stub
   );
 }
 
-/** The whole review: open questions, then the facts in four groups, then any images we can't use. */
+/** The whole review: open questions, facts in four groups, then image permission evidence. */
 export function FactsReview({ stub, onChange, onToggleFact }: { stub: Stub; onChange: (s: Stub) => void; onToggleFact: (projectId: string, factId: string) => void }) {
   const [asking, setAsking] = useState<string | null>(null);
   const questions = openQuestions(stub);
@@ -290,7 +290,7 @@ export function FactsReview({ stub, onChange, onToggleFact }: { stub: Stub; onCh
         ) : null,
       )}
       {assets.length > 0 && (
-        <section className={styles.group} aria-label="Images we can't use">
+        <section className={styles.group} aria-label="Images">
           <h3 className={styles.groupHead}>
             <span className="desk-label">Images</span>
             <span className={styles.count}>{assets.length}</span>
