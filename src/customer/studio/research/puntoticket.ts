@@ -125,21 +125,39 @@ export type PuntoTicketExtractResult =
   | { kind: "not_event"; message: string }
   | undefined;
 
-function hasCategoryCanonical(html: string, pageUrl: string): boolean {
+function hasCategoryCanonical(html: string, documentUrl: string): boolean {
   const pending: DefaultTreeAdapterTypes.Node[] = [parse(html)];
+  const canonicals: string[] = [];
+  let baseUrl = documentUrl;
+  let foundBase = false;
   while (pending.length) {
     const node = pending.pop()!;
     // Follow only document children. parse5 keeps template content in a separate fragment.
     if ("childNodes" in node) {
-      for (const child of node.childNodes) pending.push(child);
+      for (let i = node.childNodes.length - 1; i >= 0; i--) pending.push(node.childNodes[i]);
     }
-    if (!("tagName" in node) || node.tagName !== "link" || node.namespaceURI !== "http://www.w3.org/1999/xhtml") continue;
+    if (!("tagName" in node) || node.namespaceURI !== "http://www.w3.org/1999/xhtml") continue;
+    if (node.tagName === "base" && !foundBase) {
+      const href = node.attrs.find((attr) => attr.name === "href")?.value;
+      if (href !== undefined) {
+        foundBase = true;
+        try {
+          const base = new URL(href, documentUrl);
+          if (base.protocol !== "data:" && base.protocol !== "javascript:") baseUrl = base.href;
+        } catch {
+          // An invalid first base falls back to the document URL.
+        }
+      }
+    }
+    if (node.tagName !== "link") continue;
     const rel = node.attrs.find((attr) => attr.name === "rel")?.value;
     if (!rel?.split(/[\t\n\f\r ]+/).some((token) => token.toLowerCase() === "canonical")) continue;
     const href = node.attrs.find((attr) => attr.name === "href")?.value;
-    if (!href) continue;
+    if (href) canonicals.push(href);
+  }
+  for (const href of canonicals) {
     try {
-      const canonical = new URL(href, pageUrl);
+      const canonical = new URL(href, baseUrl);
       const segments = canonical.pathname.split("/").filter(Boolean);
       if (segments.length === 1 && RESERVED_SEGMENTS.has(decodeURIComponent(segments[0]).toLowerCase()) &&
           parsePuntoticketUrl(canonical)?.kind === "not_event") return true;
@@ -151,8 +169,8 @@ function hasCategoryCanonical(html: string, pageUrl: string): boolean {
 }
 
 /** Extract a Punto Ticket event from schema.org Event JSON-LD. Pages without an Event node never become title stubs. */
-export function puntoticketEvent(html: string, link: PuntoTicketEventLink): PuntoTicketExtractResult {
-  if (hasCategoryCanonical(html, link.url)) {
+export function puntoticketEvent(html: string, link: PuntoTicketEventLink, documentUrl = link.url): PuntoTicketExtractResult {
+  if (hasCategoryCanonical(html, documentUrl)) {
     return { kind: "not_event", message: PUNTOTICKET_NOT_EVENT_MESSAGE };
   }
   const analysis = analyzeJsonLdEvents(html, link.url);

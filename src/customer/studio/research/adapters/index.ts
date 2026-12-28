@@ -662,7 +662,7 @@ const puntoticketAdapter: ResearchAdapter = {
           const next = parsePuntoticketUrl(destination);
           return next?.kind === "not_event" ? next.message : undefined;
         },
-        extract: (html) => puntoticketEvent(html, parsed),
+        extract: (html, _url, documentUrl) => puntoticketEvent(html, parsed, documentUrl),
       },
     };
   },

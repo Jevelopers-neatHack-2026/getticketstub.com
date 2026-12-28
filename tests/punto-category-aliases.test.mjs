@@ -147,3 +147,46 @@ test("category words in event slugs remain valid with source attribution", async
   }
   assert.deepEqual(pageCalls, tags.map(() => url));
 });
+
+test("canonical URLs use the first active base and preserve event attribution", async () => {
+  const url = "https://www.puntoticket.com/featured-concert";
+  for (const [tags, status] of [
+    ['<base href="/todos"><link rel="canonical" href="?direct=true">', 422],
+    ['<base href="https://other.example/"><link rel="canonical" href="/teatro">', 200],
+    ['<link rel="canonical" href="?direct=true"><base href="/todos"><base href="/concert">', 422],
+    ['<template><base href="/todos"></template><base href="https://other.example/"><link rel=canonical href=/teatro>', 200],
+    ['<base href="http://["><base href="/todos"><link rel=canonical href="?x">', 200],
+    ['<base href="javascript:alert(1)"><base href="/todos"><link rel=canonical href="?x">', 200],
+  ]) {
+    setTransport(async () => new Response(`${tags}${concert}`));
+    const res = await POST(request(url));
+    assert.equal(res.status, status, tags);
+    const body = await res.json();
+    if (status === 422) assert.equal(body.error.code, "unsupported_url", tags);
+    else {
+      assert.equal(body.sourceUrl, url, tags);
+      assert.ok(body.facts.filter((f) => f.id !== "weather").every((f) => f.sourceUrl === url), tags);
+    }
+  }
+});
+
+test("relative canonical and base URLs use the final redirect URL", async () => {
+  const url = "https://www.puntoticket.com/featured-concert";
+  for (const tags of [
+    '<link rel=canonical href=todos>',
+    '<base href="."><link rel=canonical href=todos>',
+  ]) {
+    const calls = [];
+    setTransport(async (u) => {
+      calls.push(u.href);
+      if (u.href === url) return new Response(null, { status: 302, headers: { location: "/featured-concert/" } });
+      return new Response(`${tags}${concert}`);
+    });
+    const res = await POST(request(url));
+    assert.equal(res.status, 200, tags);
+    const body = await res.json();
+    assert.equal(body.sourceUrl, url, tags);
+    assert.ok(body.facts.filter((f) => f.id !== "weather").every((f) => f.sourceUrl === url), tags);
+    assert.deepEqual(calls, [url, `${url}/`]);
+  }
+});
