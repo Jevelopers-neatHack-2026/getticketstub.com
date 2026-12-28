@@ -253,6 +253,9 @@ const site = "https://www.oztix.com.au/";
 const shows = { "@id": "site:events/", "@prefix": true };
 const vocabUrl = { "@vocab": "https://schema.org/", url: { "@type": "@vocab" } };
 const indexedUrl = { "@vocab": "https://schema.org/", url: { "@container": "@index", "@type": "@id" } };
+const graphUrl = { "@id": "https://schema.org/url", "@container": "@graph" };
+const pageId = { "@id": "https://schema.org/url", "@type": "@id" };
+const reversePage = { "@reverse": "https://schema.org/url", "@type": "@id" };
 const scopedEvent = {
   Event: { "@id": "https://schema.org/Event", "@context": { page: "https://schema.org/url", ref: "@id" } },
 };
@@ -264,6 +267,9 @@ const customVocabulary = {
 };
 for (const [label, requested, identity, status, context, markup = ""] of [
   ["nested URL", desired, { "@id": "#event", "@nest": { url: "/events/other-show" } }, 422],
+  ["double reverse URL pointing to another event", desired, {
+    "@reverse": { events: other },
+  }, 422, { events: reversePage }],
   ["matching nested URL", desired, { "@id": "#event", "@nest": { url: desired } }, 200],
   ["nested array alias", desired, {
     details: [{ url: desired }, { details: { page: other } }],
@@ -296,6 +302,16 @@ for (const [label, requested, identity, status, context, markup = ""] of [
   ["URL naming an anonymous indexed graph", desired, { url: { primary: { "@id": other } } }, 200, {
     url: { "@id": "https://schema.org/url", "@container": ["@graph", "@index"] },
   }],
+  ["URL pointing to an anonymous graph", desired, { url: { "@id": other } }, 200, { url: graphUrl }],
+  ["URL pointing to an anonymous graph set", desired, { url: [{ "@id": desired }, { "@id": other }] }, 200, {
+    url: { ...graphUrl, "@container": ["@set", "@graph"] },
+  }],
+  ["coerced URL inside an anonymous graph", desired, { url: other }, 200, {
+    url: { ...graphUrl, "@type": "@id" },
+  }],
+  ["second event description inside an anonymous graph", desired, {
+    "@id": "#event", url: { "@id": "#event", "https://schema.org/url": other },
+  }, 422, { url: graphUrl }],
   ["nested ID overriding a map key", desired, { url: { [other]: { "@nest": { "@id": desired } } } }, 200, {
     url: { "@id": "https://schema.org/url", "@container": "@id" },
   }],
@@ -421,6 +437,37 @@ for (const [label, description, status] of [
   ["a conflicting reverse URL", { "@id": "/events/other-show", "@reverse": { "s:url": { "@id": "#event" } } }, 422],
   ["a matching reverse URL", { "@id": "/events/desired-show", "@reverse": { "s:url": [{ "@id": "#event" }] } }, 200],
   ["a reverse URL for another subject", { "@id": other, "@reverse": { "s:url": { "@id": "#venue" } } }, 200],
+  ["a conflicting reverse URL with a coerced ID", {
+    "@context": { page: pageId }, "@id": "/events/other-show", "@reverse": { page: "#event" },
+  }, 422],
+  ["a matching reverse URL with a coerced ID", {
+    "@context": { page: pageId }, "@id": desired, "@reverse": { page: "#event" },
+  }, 200],
+  ["a reverse URL with a different reference base", {
+    "@context": { page: { ...pageId, "@context": { "@base": other } } },
+    "@id": other, "@reverse": { page: "#event" },
+  }, 200],
+  ["a reverse URL with an uncoerced string", {
+    "@id": other, "@reverse": { "s:url": "#event" },
+  }, 200],
+  ["a reverse URL with a vocabulary reference", {
+    "@context": { page: { "@id": "s:url", "@type": "@vocab" }, show: desired + "#event" },
+    "@id": other, "@reverse": { page: "show" },
+  }, 422],
+  ["a reverse URL term with a set of coerced IDs", {
+    "@context": { events: reversePage },
+    "@id": other, events: { "@set": ["#venue", "#event"] },
+  }, 422],
+  ["a double reverse URL from another subject", {
+    "@context": { events: reversePage }, "@id": other, "@reverse": { events: "#event" },
+  }, 200],
+  ["a reverse URL pointing to an anonymous graph", {
+    "@context": { page: graphUrl }, "@id": other, "@reverse": { page: { "@id": "#event" } },
+  }, 200],
+  ["a reverse URL pointing to a named graph", {
+    "@context": { page: { ...graphUrl, "@container": ["@graph", "@id"] } },
+    "@id": other, "@reverse": { page: { "#event": { "@id": "#venue" } } },
+  }, 422],
   ["a conflicting reverse URL term", {
     "@context": { events: { "@reverse": "s:url" }, ref: "@id" },
     "@id": other, events: [{ ref: "#event" }],

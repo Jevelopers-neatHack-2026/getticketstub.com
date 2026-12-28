@@ -264,7 +264,7 @@ function typeContext(entry: Json, local: IdentityContext, documentBase: string, 
 }
 
 interface IdentityProperty {
-  useVocab?: boolean;
+  coercion?: "@id" | "@vocab";
   reverse?: boolean;
   name: string;
   value: unknown;
@@ -276,6 +276,7 @@ interface PendingDescription {
   context: IdentityContext;
   nodeContext?: IdentityContext;
   nest?: IdentityProperty[];
+  reverse?: boolean;
   mapId?: string;
   mapType?: string;
 }
@@ -284,25 +285,30 @@ interface PendingDescription {
 // Only ID and type maps give the label a role in describing the child.
 function queueValues(task: PendingDescription, container: unknown, pending: PendingDescription[]): unknown {
   const { value, context } = task;
-  if (!value || typeof value !== "object") return value;
   const containers = Array.isArray(container) ? container : [container];
+  const graph = containers.includes("@graph");
   const map = containers.find((kind) => ["@index", "@language", "@id", "@type"].includes(kind));
-  if (!map || Array.isArray(value)) {
-    pending.push(task);
-    return value;
+  if (!map || !value || typeof value !== "object" || Array.isArray(value)) {
+    // Index members independently. An anonymous graph has no ID of its own.
+    if (value && typeof value === "object") pending.push(task);
+    return graph ? undefined : value;
   }
   const values: unknown[] = [];
   for (const [key, item] of Object.entries(value)) {
     const label = property(key, context) === "@none" ? undefined : key;
     // A graph map names the graph itself, not the nodes it contains.
-    if (containers.includes("@graph")) {
-      if (map === "@id" && label !== undefined) values.push(label);
+    if (graph) {
+      if (map === "@id" && label !== undefined) {
+        const reference = { "@id": label };
+        values.push(reference);
+        pending.push({ value: reference, context });
+      }
     } else values.push(item);
     if (!item || typeof item !== "object") continue;
     pending.push({
       ...task,
       value: item,
-      mapId: map === "@id" && !containers.includes("@graph") ? label : undefined,
+      mapId: map === "@id" && !graph ? label : undefined,
       mapType: map === "@type" ? label : undefined,
     });
   }
@@ -317,7 +323,7 @@ function isValueOrReference(entry: Json, context: IdentityContext): boolean {
 }
 
 // Keep the selector's original objects as keys. Each description collects its
-// own properties and those of any @nest objects, including their local contexts.
+// own properties and those of @nest and @reverse maps in their local contexts.
 function indexDescriptions(blocks: unknown[], documentBase: string): Map<Json, IdentityProperty[]> {
   const initial: IdentityContext = { base: documentBase, definitions: new Map(), terms: new Map(), prefixes: new Map() };
   const descriptions = new Map<Json, IdentityProperty[]>();
@@ -325,7 +331,7 @@ function indexDescriptions(blocks: unknown[], documentBase: string): Map<Json, I
   const pending: PendingDescription[] = blocks.map((value) => ({ value, context: initial }));
   while (pending.length) {
     const task = pending.pop()!;
-    const { value, context, nodeContext, nest } = task;
+    const { value, context, nodeContext, nest, reverse = false } = task;
     if (!value || typeof value !== "object") continue;
     if (Array.isArray(value)) {
       for (const item of value) pending.push({ ...task, value: item });
@@ -344,15 +350,24 @@ function indexDescriptions(blocks: unknown[], documentBase: string): Map<Json, I
       if (name === null || name === "@context" || definition?.["@type"] === "@json") continue;
       const childScope = definition?.["@context"];
       const childContext = localContext(childScope, active, documentBase);
-      const child = name === "@value" ? raw : queueValues({
+      const child = {
         value: raw,
         context: childContext,
         nodeContext: active === descendants ? undefined : localContext(childScope, descendants, documentBase),
-        nest: name === "@nest" ? properties : undefined,
-      }, definition?.["@container"], pending);
-      if (name !== "@nest") {
-        properties.push({ name, value: child, context: childContext, useVocab: definition?.["@type"] === "@vocab", reverse: typeof definition?.["@reverse"] === "string" });
+      };
+      if (name === "@nest" || name === "@reverse") {
+        pending.push({ ...child, nest: properties, reverse: name === "@reverse" ? !reverse : reverse });
+        continue;
       }
+      const type = definition?.["@type"];
+      properties.push({
+        name,
+        value: name === "@value" ? raw : queueValues(child, definition?.["@container"], pending),
+        context: childContext,
+        coercion: type === "@id" || type === "@vocab" ? type : undefined,
+        // A reverse term inside an @reverse map restores the forward direction.
+        reverse: reverse !== (typeof definition?.["@reverse"] === "string"),
+      });
     }
     if (task.mapId !== undefined) defaultIds.set(properties, { name: "@id", value: task.mapId, context });
   }
@@ -399,31 +414,31 @@ function hasConflictingIdentity(node: Json, link: OztixEventLink, documentBase: 
   if (!event) return true;
   const selected = subject(event);
   const isUrl = (name: string) => name === "url" || /^https?:\/\/schema\.org\/url$/.test(name);
-  function referencesSelected(raw: unknown): boolean {
+  function referencesSelected(raw: unknown, context: IdentityContext, coercion: IdentityProperty["coercion"]): boolean {
     if (!selected) return false;
-    if (Array.isArray(raw)) return raw.some(referencesSelected);
+    if (Array.isArray(raw)) return raw.some((item) => referencesSelected(item, context, coercion));
+    if (typeof raw === "string") {
+      return !!coercion && resolveIdentity(raw, context, coercion === "@vocab") === selected;
+    }
     if (!raw || typeof raw !== "object") return false;
     const properties = descriptions.get(raw as Json);
     return !!properties && (subject(properties) === selected ||
-      properties.some(({ name, value }) => name === "@set" && referencesSelected(value)));
+      properties.some(({ name, value, context }) => name === "@set" && referencesSelected(value, context, coercion)));
   }
   // Reverse URL statements make the referenced node the subject and this
   // description's ID the URL, regardless of the order of descriptions.
   for (const properties of descriptions.values()) {
     const source = subject(properties);
     if (!source || !conflicts(source, { base: documentBase, definitions: new Map(), terms: new Map(), prefixes: new Map() })) continue;
-    for (const { name, value, reverse } of properties) {
-      if (reverse && isUrl(name) && referencesSelected(value)) return true;
-      if (name !== "@reverse" || !value || typeof value !== "object" || Array.isArray(value)) continue;
-      const reversed = descriptions.get(value as Json);
-      if (reversed?.some((item) => isUrl(item.name) && referencesSelected(item.value))) return true;
+    for (const { name, value, context, coercion, reverse } of properties) {
+      if (reverse && isUrl(name) && referencesSelected(value, context, coercion)) return true;
     }
   }
   for (const properties of descriptions.values()) {
     if (properties !== event && (!selected || subject(properties) !== selected)) continue;
-    for (const { name, value, context, useVocab, reverse } of properties) {
+    for (const { name, value, context, coercion, reverse } of properties) {
       if (!reverse && (name === "@id" || isUrl(name)) &&
-        conflicts(value, context, name !== "@id" && useVocab)) {
+        conflicts(value, context, name !== "@id" && coercion === "@vocab")) {
         return true;
       }
     }
