@@ -47,7 +47,7 @@ function setup(onCancel = () => {}) {
   const context = { exports: {}, require: () => react, window: win, document: { body: new Element(), querySelector: () => null }, navigator: { platform: '' }, performance: { now: () => 2000 }, Event: class {}, ResizeObserver: class { constructor(fn) { this.fn = fn; } observe() { this.fn(); } disconnect() {} }, requestAnimationFrame: fn => { frames.set(++nextFrame, fn); return nextFrame; }, cancelAnimationFrame: id => frames.delete(id) };
   vm.runInNewContext(source, context);
   let cancels = 0;
-  const api = context.exports.useCamera({ enabled: true, matRef: { current: mat }, areaRef: { current: area }, layoutKey: '', inchesWide: () => 2, numClass: '', onCancelGesture: () => { cancels++; onCancel(); } });
+  const api = context.exports.useCamera({ enabled: true, matRef: { current: mat }, areaRef: { current: area }, layoutKey: '', inchesWide: () => 2, numClass: '', onCancelGesture: id => { cancels++; onCancel(id); } });
   const cleanups = effects.map(fn => fn()).filter(Boolean);
   const flush = () => { const work = [...frames.values()]; frames.clear(); work.forEach(fn => fn(2016)); };
   return { area, mini, win, world, api, flush, cancels: () => cancels, cleanup: () => cleanups.reverse().forEach(fn => fn()) };
@@ -237,6 +237,37 @@ test('middle-button drag over a minimap child pans the area', () => {
   h.cleanup();
 });
 
+// Run the stage handlers and their camera callback together, with native listeners first.
+const editor = readFileSync(new URL('../src/customer/studio/editor/Editor.tsx', import.meta.url), 'utf8');
+const gestures = editor.slice(editor.indexOf('const g = useRef('), editor.indexOf('const frameCam = camera.frame'));
+const stageSource = ts.transpileModule(gestures + '\nstageHandlers;', {
+  compilerOptions: { target: ts.ScriptTarget.ES2022 },
+}).outputText;
+
+function startSwipe(type) {
+  let cancelGesture;
+  const h = setup(id => cancelGesture(id));
+  const stub = new Element();
+  stub.parent = h.area;
+  stub.closest = selector => selector === '[data-stub-area]' ? stub : null;
+  const handlers = vm.runInNewContext(stageSource, {
+    window: h.win, areaRef: { current: h.area }, dragRef: { current: stub },
+    useRef: current => ({ current }), setPressing() {}, LONG_PRESS_MS: 450,
+    pinch: { active: { current: false } }, desktop: true, matRef: {}, stub: null,
+    inchesWide: () => 2, styles: {},
+    useCamera(options) { cancelGesture = options.onCancelGesture; return h.api; },
+  });
+  for (const name of ['Down', 'Move', 'Up', 'Cancel']) {
+    h.area.addEventListener('pointer' + name.toLowerCase(), handlers['onPointer' + name]);
+  }
+  stub.emit('pointerdown', pointer(1, 100, 100, type));
+  stub.emit('pointermove', pointer(1, 120, 100, type));
+  assert.equal(h.area.hasPointerCapture(1), true);
+  if (type === 'touch') stub.emit('lostpointercapture', pointer(1, 120, 100, type));
+  assert.match(stub.style.transform, /^translateX\(20px\)/);
+  return { ...h, stub };
+}
+
 for (const interruption of ['pointercancel', 'lostpointercapture']) {
   for (const finger of [1, 2]) {
     test(`pinch finger ${finger} ${interruption} leaves a held mouse pan active`, () => {
@@ -285,20 +316,44 @@ for (const interruption of ['pointercancel', 'lostpointercapture']) {
     h.cleanup();
   });
 
+  test(`toolbar touch ${interruption} preserves a mouse swipe`, () => {
+    const h = startSwipe('mouse');
+    const toolbar = new Element();
+    toolbar.parent = h.area;
+    toolbar.closest = selector => selector.includes("[role='toolbar']") ? toolbar : null;
+    const touch = pointer(2, 200, 100, 'touch');
+    toolbar.emit('pointerdown', touch);
+    toolbar.emit(interruption, touch);
+    assert.equal(h.stub.dataset.dragging, 'true');
+    h.area.emit('pointermove', pointer(1, 140, 100));
+    assert.match(h.stub.style.transform, /^translateX\(40px\)/);
+    h.area.emit('pointercancel', pointer(1, 140, 100));
+    assert.equal(h.stub.style.transform, '');
+    h.cleanup();
+  });
+
   test(`mouse ${interruption} preserves a transferred touch swipe`, () => {
-    const h = setup();
+    const h = startSwipe('touch');
     h.area.emit('pointerdown', { ...pointer(10, 50, 50), button: 1 });
-    const stub = new Element(); stub.parent = h.area;
-    stub.closest = selector => selector === '[data-stub-area]' ? stub : null;
-    stub.emit('pointerdown', pointer(1, 100, 100, 'touch'));
-    h.area.setPointerCapture(1);
+    assert.equal(h.api.panning.current, true);
     h.area.emit(interruption, pointer(10, 50, 50));
-    assert.equal(h.cancels(), 0);
+    assert.equal(h.api.panning.current, false);
     assert.equal(h.area.hasPointerCapture(1), true);
-    h.area.emit('pointerdown', pointer(2, 200, 100, 'touch'));
-    assert.equal(h.cancels(), 1);
-    h.area.emit('pointermove', pointer(2, 250, 100, 'touch'));
+    h.area.emit('pointermove', pointer(1, 140, 100, 'touch'));
+    assert.match(h.stub.style.transform, /^translateX\(40px\)/);
+    h.area.emit('pointerdown', pointer(2, 240, 100, 'touch'));
+    assert.equal(h.stub.style.transform, '');
+    h.area.emit('pointermove', pointer(2, 290, 100, 'touch'));
     assert.equal(h.api.read().s, 1.5);
+    h.cleanup();
+  });
+
+  test(`own touch ${interruption} resets a transferred swipe`, () => {
+    const h = startSwipe('touch');
+    h.area.emit(interruption, pointer(1, 120, 100, 'touch'));
+    assert.equal(h.stub.dataset.dragging, undefined);
+    h.area.emit('pointermove', pointer(1, 140, 100, 'touch'));
+    assert.equal(h.stub.style.transform, '');
     h.cleanup();
   });
 

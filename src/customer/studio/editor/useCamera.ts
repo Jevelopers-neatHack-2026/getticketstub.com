@@ -90,8 +90,8 @@ interface Opts {
   /** The stub's printed width in inches for an edition. */
   inchesWide: (edition: string) => number;
   numClass: string;
-  /** Another gesture (a stub swipe) must give way, as a second finger landed. */
-  onCancelGesture: () => void;
+  /** Cancel only the interrupted pointer, or any swipe on pinch start or global reset. */
+  onCancelGesture: (pointerId?: number) => void;
 }
 
 export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, numClass, onCancelGesture }: Opts): CameraApi {
@@ -810,7 +810,7 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
         releaseCapture(id);
       } else if (touches.delete(id)) {
         // A transferred swipe can end while another pointer keeps panning.
-        cancelRef.current();
+        cancelRef.current(id);
         releaseCapture(id);
       }
     };

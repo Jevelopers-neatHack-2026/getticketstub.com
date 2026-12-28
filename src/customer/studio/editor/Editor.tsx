@@ -504,8 +504,9 @@ function EditorLoaded({ id }: { id: string }) {
       node.style.transform = "";
     }
   };
-  const onPointerCancel = () => {
+  const cancelGesture = (pointerId?: number) => {
     const s = g.current;
+    if (pointerId !== undefined && pointerId !== s.id) return;
     s.id = -1;
     clearPress();
     if (s.dragging && dragRef.current) {
@@ -528,7 +529,7 @@ function EditorLoaded({ id }: { id: string }) {
     onPointerDown,
     onPointerMove,
     onPointerUp,
-    onPointerCancel,
+    onPointerCancel: (e: React.PointerEvent) => cancelGesture(e.pointerId),
     onClickCapture,
     onClick: onStageClick,
     onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
@@ -543,7 +544,7 @@ function EditorLoaded({ id }: { id: string }) {
     layoutKey: `${stub?.currentVersionId}|${stub?.material}`,
     inchesWide,
     numClass: styles.num,
-    onCancelGesture: () => onPointerCancel(),
+    onCancelGesture: cancelGesture,
   });
 
   const frameCam = camera.frame;
@@ -569,7 +570,7 @@ function EditorLoaded({ id }: { id: string }) {
   }, [desktop, readCam]);
 
   // Phone: pinch the stub to look closer; it springs back on release.
-  const pinch = usePinchLook({ enabled: !desktop, areaRef, onStart: () => onPointerCancel() });
+  const pinch = usePinchLook({ enabled: !desktop, areaRef, onStart: () => cancelGesture() });
 
   const shareToken = useMemo(() => (stub ? encodeStub(stub) : ""), [stub]);
 
