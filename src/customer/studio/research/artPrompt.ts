@@ -1,42 +1,63 @@
-import type { EventData, Fact } from "../types";
+import type { EventData } from "../types";
 
 // Brand art prompt (brand-kit/docs/imagery.md): text-free painterly scene, research facts as
 // constraints with their opposites as negatives, one Ticket Orange accent, empty dark top third.
 
 const ORANGE = "Ticket Orange #E4572E";
 
-function factText(event: EventData, id: string): string | undefined {
-  // API callers can have older or partially saved event records without a facts array.
-  const facts = Array.isArray(event?.facts) ? event.facts : [];
-  const f: Fact | undefined = facts.find((x) => x && typeof x === "object" && x.id === id);
-  if (!f) return undefined;
-  const label = typeof f.label === "string" ? f.label : "";
-  const value = typeof f.value === "string" ? f.value : "";
-  return `${label} ${value}`.toLowerCase();
-}
-
 function weatherClause(event: EventData): { weather: string; negatives: string[] } {
-  const w = factText(event, "weather");
-  if (!w) return { weather: "", negatives: [] };
+  // Treat each recognizable condition as evidence, not a vote: duplicates cannot
+  // settle a disagreement, and a pending row is not an observation.
+  const conditions = new Set<string>();
+  const denied = new Set<string>();
+  const temperatures = new Set<string>();
+  const facts = Array.isArray(event?.facts) ? event.facts : [];
+  for (const fact of facts) {
+    if (!fact || fact.id !== "weather" || fact.provenance === "pending") continue;
+    const value = typeof fact.value === "string" ? fact.value.trim() : "";
+    if (!value || /^(?:not known yet|unknown|pending|n\/a)$/i.test(value)) continue;
+    const label = typeof fact.label === "string" ? fact.label : "";
+    const text = `${label}; ${value}`.toLowerCase();
+    // Split clauses so a negation cannot accidentally assert its weather term.
+    for (const clause of text.split(/[,;:·]|(?<!\d)\.|\.(?!\d)/)) {
+      const negated = /\b(?:no|not|without|never|neither)\b|\b[a-z]+-free\b/.test(clause);
+      const target = negated ? denied : conditions;
+      if (/\bsnow(?:y|fall|ing)?\b/.test(clause)) target.add("snow");
+      if (/\b(?:rain(?:y|fall|ing)?|drizzle|showers?)\b/.test(clause)) target.add("rain");
+      if (/\b(?:dry|clear|sun(?:ny|shine)?)\b/.test(clause)) target.add("clear");
+      if (!negated) {
+        for (const match of clause.matchAll(/(-?\d+(?:\.\d+)?)\s*°\s*c\b/g)) {
+          const c = Number(match[1]);
+          if (c <= 5) temperatures.add("cold");
+          else if (c >= 22) temperatures.add("warm");
+        }
+      }
+    }
+  }
+
+  // Different reported conditions, or an explicit denial of the reported
+  // condition, are unresolved. Do not emit either side's opposite list.
+  const condition = conditions.size === 1 ? [...conditions][0] : undefined;
+  const supported = condition && !denied.has(condition) ? condition : undefined;
   const negatives: string[] = [];
   let weather = "";
-  if (/snow/.test(w)) {
+  if (supported === "snow") {
     weather = "snowy";
     negatives.push("rain", "summer heat", "green leaves");
-  } else if (/rain|drizzle|shower/.test(w)) {
+  } else if (supported === "rain") {
     weather = "rainy, wet reflective streets,";
     negatives.push("snow", "clear blue sky", "harsh sunshine", "dry dusty ground");
-  } else if (/dry|clear|sun/.test(w)) {
+  } else if (supported === "clear") {
     weather = "dry, clear air,";
     negatives.push("rain", "puddles", "umbrellas open against rain", "snow");
   }
-  const t = w.match(/(-?\d+)\s*°c/);
-  if (t) {
-    const c = Number(t[1]);
-    if (c <= 5) {
+  // A warm temperature and snow would otherwise produce both snowy and
+  // "avoid snow". Leave temperature unspecified in that case.
+  if (temperatures.size === 1 && conditions.size <= 1 && !(supported === "snow" && temperatures.has("warm"))) {
+    if (temperatures.has("cold")) {
       weather = `cold ${weather}`;
       negatives.push("summer clothing", "bare arms");
-    } else if (c >= 22) {
+    } else {
       weather = `warm ${weather}`;
       negatives.push("winter coats", "snow", "frost");
     }

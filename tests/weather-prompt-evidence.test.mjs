@@ -1,0 +1,49 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { registerHooks } from 'node:module';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
+
+registerHooks({ load(url, context, next) {
+  if (url.endsWith('.ts')) return { format: 'module', shortCircuit: true, source: ts.transpileModule(readFileSync(fileURLToPath(url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText };
+  return next(url, context);
+} });
+const { buildArtPrompt } = await import('../src/customer/studio/research/artPrompt.ts');
+const fact = (value, extra = {}) => ({ id: 'weather', label: value, value, provenance: 'live', ...extra });
+const prompt = (facts, vibe) => buildArtPrompt({ type: 'game', city: 'Leeds', venue: 'Ground', dateISO: '2026-03-01', facts }, vibe);
+const weatherWords = /\b(?:rainy|snowy|dry, clear air|cold |warm |puddles|bare arms|winter coats)\b/i;
+
+test('conflicts are unresolved in either order, including duplicates', () => {
+  const rain = fact('rain'); const clear = fact('clear');
+  for (const rows of [[rain, clear], [clear, rain], [rain, rain, clear]]) assert.equal(prompt(rows), prompt([]));
+});
+
+test('compatible repetitions and clear single sources retain their constraints', () => {
+  assert.match(prompt([fact('rain'), fact('rain')]), /rainy, wet reflective streets/);
+  assert.match(prompt([fact('snow, 2°C')]), /cold snowy/);
+  assert.match(prompt([fact('sunny, 25°C')]), /warm dry, clear air/);
+});
+
+test('negation does not assert the negated condition or conflict with positive evidence', () => {
+  for (const text of ['no rain', 'without snow', 'not sunny', 'rain-free', 'no rain or snow']) assert.equal(prompt([fact(text)]), prompt([]));
+  for (const rows of [[fact('rain'), fact('no rain')], [fact('snow'), fact('no snow')]]) assert.equal(prompt(rows), prompt([]));
+});
+
+test('pending and uninformative rows do not mask usable evidence', () => {
+  const pending = fact('rain', { provenance: 'pending' });
+  assert.doesNotMatch(prompt([pending]), weatherWords);
+  assert.match(prompt([pending, fact('clear')]), /dry, clear air/);
+  assert.doesNotMatch(prompt([fact('Not known yet')]), weatherWords);
+});
+
+test('contradictory temperatures and weather do not create opposite instructions', () => {
+  assert.doesNotMatch(prompt([fact('rain, 2°C'), fact('rain, 25°C')]), /cold |warm |winter coats|bare arms/);
+  const result = prompt([fact('snow, 25°C')]);
+  assert.ok(!(result.includes('snowy') && result.includes('winter coats, snow')));
+});
+
+test('scene styling, season, location and user mood remain intact', () => {
+  const result = prompt([], 'moodier');
+  for (const text of ['spring evening in Leeds', 'football ground', 'Ground', 'Ticket Orange #E4572E scarf', 'painterly vintage travel-poster', 'Mood: moodier.']) assert.ok(result.includes(text), text);
+});
