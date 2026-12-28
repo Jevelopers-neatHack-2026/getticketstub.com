@@ -5,7 +5,6 @@ import Link from "next/link";
 import { useSyncExternalStore } from "react";
 import { loadWall } from "@/customer/studio/store";
 import { useSavingOff } from "./saving";
-import { openSignIn } from "./signin";
 import { useAccount } from "./useAccount";
 import s from "./account.module.css";
 
@@ -14,7 +13,7 @@ function subscribeStorage(cb: () => void) {
   return () => window.removeEventListener("storage", cb);
 }
 
-export function AccountLine() {
+export function AccountLine({ onSave }: { onSave: () => void }) {
   const { status, account, signOut } = useAccount();
   const off = useSavingOff();
   const stubCount = useSyncExternalStore(subscribeStorage, () => loadWall().length, () => 0);
@@ -46,7 +45,7 @@ export function AccountLine() {
   if (stubCount === 0) return null;
   return (
     <div className={s.nav}>
-      <button type="button" className={s.navLink} onClick={() => openSignIn({ reason: "save" })}>
+      <button type="button" className={s.navLink} onClick={onSave}>
         Save your wall
       </button>
     </div>
