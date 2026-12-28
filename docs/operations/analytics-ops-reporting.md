@@ -64,7 +64,13 @@ traffic are never pooled, even without `--environment`/`--mode` filters.
   coverage, and how often the returned model differed from the configured one.
 - **Source fetches** per environment/mode × source (page, Ticketmaster, geocoder, forecast, archive): outcome, upstream status,
   latency. These are data-source calls and have no tokens or cost.
-- **Page parses** per environment/mode × parser: count, facts produced, how many found a date.
+- **Agent steps** per environment/mode × step: emitted event count, outcomes, action and source breakdowns,
+  safely bucketed codes, and duration n/p50/p95/max when reported. `count_sum` (JSON `count.sum`) is the sum of
+  the optional `count` fields, with the number of reporting events; it is not the number of emitted events.
+  Missing counts are unknown (JSON `null`), while reported zeros and zero durations are included. Missing optional
+  labels do not appear in breakdowns; a missing step has a `null` row label.
+- **Page parses** per environment/mode × parser: count, facts produced, how many found a date. Only `source_parse`
+  events contribute to this table.
 
 Percentiles are nearest-rank over the integer milliseconds in the events (p95 of fewer than 20 samples is the
 maximum or close to it; read it as "slowest seen", not a stable tail).
@@ -177,7 +183,8 @@ Establish a baseline over at least two weeks of production `live` traffic before
 ## 5. Verification
 
 ```sh
-node --test tests/ops-telemetry-summary.test.mjs
+node --test --test-concurrency=1 tests/ops-telemetry-summary.test.mjs
+node --test --test-concurrency=1 tests/ops-agent-summary.test.mjs
 ```
 
 The tests run the script as a separate process on synthetic records only. They cover percentiles, outcome/status

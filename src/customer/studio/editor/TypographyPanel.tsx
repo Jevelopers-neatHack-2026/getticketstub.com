@@ -14,7 +14,7 @@ import {
   typographyBoundsFor,
   type FontCategory,
 } from "../stub/fonts";
-import { useTypographyFit } from "../facts/fitProof";
+import { useTypographyProof } from "../facts/fitProof";
 import {
   approveFieldFallback,
   resetAllTypography,
@@ -63,7 +63,8 @@ export function TypographyPanel({ stub, onChange, field: controlledField, onFiel
   const readOnly = locked && !onToggleLock;
 
   const fonts = useMemo(() => searchCuratedFonts(query, category), [query, category]);
-  const typoFit = useTypographyFit(stub);
+  const typoProof = useTypographyProof(stub);
+  const typoFit = typoProof.status === "ready" ? typoProof.result : null;
   const effectiveSizePt = resolved.sizePt ?? bounds.defaultPt;
   const defaultFallbackId = resolved.font?.fallbackId ?? CURATED_FONTS[0].id;
   const defaultFallback = curatedFontById(defaultFallbackId);
@@ -222,7 +223,12 @@ export function TypographyPanel({ stub, onChange, field: controlledField, onFiel
         </TearLink>
       </div>
 
-      {!hideProof && typoFit && (typoFit.findings.length > 0 || typoFit.recordedFallbacks.length > 0) ? (
+      {!hideProof && typoProof.status === "failed" ? (
+        <div className={styles.findings} role="status">
+          <p>Could not check typography locally. Try the check again.</p>
+          <button type="button" onClick={typoProof.retry}>Retry typography check</button>
+        </div>
+      ) : !hideProof && typoFit && (typoFit.findings.length > 0 || typoFit.recordedFallbacks.length > 0) ? (
         <div className={styles.findings} role="status">
           {typoFit.recordedFallbacks.map((fb) => (
             <p key={`${fb.field}-${fb.fallbackId}`}>

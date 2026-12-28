@@ -4,7 +4,7 @@ import "./analytics-hooks.mjs";
 
 const {
   addToCart, billableSeats, CART_KEY, cartTotals, loadCart, restoreCartItem,
-  saveCart, SHIPPING_ESTIMATE_MINOR, updateSeat,
+  saveCart, SHIPPING_ESTIMATE_MINOR, tryLoadCart, updateSeat,
 } = await import("../src/customer/pages/commerce.ts");
 
 const originalStorage = globalThis.localStorage;
@@ -111,4 +111,18 @@ test("reloading and undoing removal of a fully dropped line never revives its ch
   assert.deepEqual(cartTotals(loadCart()), { itemsMinor: 900, shippingMinor: 0, totalMinor: 900 });
   assert.equal(updateSeat("file", 0, { decision: "drop" }), true);
   assert.deepEqual(cartTotals(loadCart()), { itemsMinor: 0, shippingMinor: 0, totalMinor: 0 });
+});
+
+test("cart reads distinguish inaccessible storage from an empty cart", () => {
+  memoryStorage();
+  assert.deepEqual(tryLoadCart(), []);
+  assert.equal(saveCart([item("first", "digital", retained(1))]), true);
+  assert.equal(tryLoadCart()[0].id, "first");
+  globalThis.localStorage = {
+    getItem() { throw new Error("read denied"); },
+    setItem() { throw new Error("write denied"); },
+  };
+  assert.equal(saveCart([]), false);
+  assert.equal(tryLoadCart(), null);
+  assert.deepEqual(loadCart(), []);
 });

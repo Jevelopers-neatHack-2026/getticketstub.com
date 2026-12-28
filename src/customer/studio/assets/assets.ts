@@ -383,7 +383,7 @@ export function revokeOwnAsset(stub: Stub, assetId: string): Stub {
 
 export interface OwnAssetOutputIssue {
   assetId: string;
-  code: "asset_missing" | "asset_removed" | "asset_revoked" | "asset_unpermitted" | "low_print_resolution";
+  code: "asset_missing" | "asset_removed" | "asset_revoked" | "asset_unpermitted" | "asset_stale" | "low_print_resolution";
   severity: "error" | "warn";
   message: string;
   suggestion: string;
@@ -397,13 +397,14 @@ export function validateOwnAssetsForOutput(stub: Stub): {
   const blocked: OwnAssetOutputIssue[] = [];
   const warnings: OwnAssetOutputIssue[] = [];
   const curVersion = currentVersion(stub);
-  const refs: { assetId: string; assetVersion?: number }[] = [];
+  const refs: ({ assetId: string; assetVersion?: number } &
+    ({ kind: "placement"; assetHash: string } | { kind: "artwork" }))[] = [];
 
   if (stub.personal.assetOverlay) {
-    refs.push({ assetId: stub.personal.assetOverlay.assetId, assetVersion: stub.personal.assetOverlay.assetVersion });
+    refs.push({ kind: "placement", assetId: stub.personal.assetOverlay.assetId, assetVersion: stub.personal.assetOverlay.assetVersion, assetHash: stub.personal.assetOverlay.assetHash });
   }
-  if (curVersion?.art.assetId && !refs.some((r) => r.assetId === curVersion.art.assetId)) {
-    refs.push({ assetId: curVersion.art.assetId, assetVersion: curVersion.art.assetVersion });
+  if (curVersion?.art.assetId) {
+    refs.push({ kind: "artwork", assetId: curVersion.art.assetId, assetVersion: curVersion.art.assetVersion });
   }
 
   for (const ref of refs) {
@@ -448,7 +449,20 @@ export function validateOwnAssetsForOutput(stub: Stub): {
       });
       continue;
     }
-    if (rec.lowPrintRes) {
+    if (
+      (ref.kind === "placement" && (ref.assetVersion !== rec.version || ref.assetHash !== rec.assetHash)) ||
+      (ref.kind === "artwork" && ref.assetVersion !== rec.version)
+    ) {
+      blocked.push({
+        assetId: rec.id,
+        code: "asset_stale",
+        severity: "error",
+        message: `Asset "${rec.name}" in the selected design no longer matches the current asset.`,
+        suggestion: "Reselect the current artwork or replace the placement before approving or exporting.",
+      });
+      continue;
+    }
+    if (rec.lowPrintRes && !warnings.some((warning) => warning.assetId === rec.id)) {
       warnings.push({
         assetId: rec.id,
         code: "low_print_resolution",
@@ -459,7 +473,10 @@ export function validateOwnAssetsForOutput(stub: Stub): {
     }
   }
 
-  return { ok: blocked.length === 0, blocked, warnings };
+  const uniqueBlocked = blocked.filter((issue, index) =>
+    blocked.findIndex((other) => other.assetId === issue.assetId && other.code === issue.code) === index,
+  );
+  return { ok: uniqueBlocked.length === 0, blocked: uniqueBlocked, warnings };
 }
 
 export interface BatchAssetIssue extends OwnAssetOutputIssue {
