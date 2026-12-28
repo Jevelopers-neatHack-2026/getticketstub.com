@@ -1,0 +1,60 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { registerHooks } from "node:module";
+import { existsSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.startsWith(".") && context.parentURL) {
+      for (const suffix of [".ts", "/index.ts", ""]) {
+        const url = new URL(`${specifier}${suffix}`, context.parentURL);
+        if (existsSync(fileURLToPath(url))) return { url: url.href, shortCircuit: true };
+      }
+    }
+    return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (url.endsWith(".ts")) return {
+      format: "module", shortCircuit: true,
+      source: ts.transpileModule(readFileSync(fileURLToPath(url), "utf8"), {
+        compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+      }).outputText,
+    };
+    return nextLoad(url, context);
+  },
+});
+
+const { parseWeezeventUrl, weezeventEvent } = await import("../src/customer/studio/research/weezevent.ts");
+const link = parseWeezeventUrl("https://my.weezevent.com/REIMS2026");
+const event = `<script type="application/ld+json">${JSON.stringify({
+  "@type": "Event", name: "A dated event", startDate: "2026-09-27T09:00:00+02:00",
+  organizer: { "@type": "Organization", url: "https://weezevent.com/fr/" },
+})}</script>`;
+const check = (hints) => weezeventEvent(`${hints}${event}`, link)?.kind;
+
+test("refuses every contradictory active Weezevent page declaration", () => {
+  for (const hints of [
+    '<link rel="canonical" href="https://weezevent.com/fr/">',
+    '<meta property="og:url" content="https://www.weezevent.com/">',
+    '<link href="/_static/app.css" rel="canonical">',
+    '<meta content="/other-event?utm_source=mail" property="og:url">',
+    '<link rel="canonical" href="/REIMS2026"><meta property="og:url" content="/other-event">',
+    '<meta property="og:url" content="/REIMS2026"><meta property="og:url" content="/other-event">',
+    '<link rel="alternate canonical" href="//app.weezevent.com/login">',
+  ]) assert.equal(check(hints), "not_event", hints);
+});
+
+test("accepts matching, absent, commented and unrelated hints and organizer links", () => {
+  for (const hints of [
+    '',
+    '<link href="/reims2026/?utm_source=mail&amp;ref=x#details" rel="canonical">',
+    '<meta content="https://MY.WEEZEVENT.COM/ReImS2026?ref=mail" property="og:url">',
+    '<!-- <link rel="canonical" href="/other-event"> --><link rel="canonical" href="/REIMS2026">',
+    '<a href="https://weezevent.com/">Organizer</a>',
+    '<link rel="alternate" href="/other-event"><meta name="description" content="/other-event">',
+    '<link rel="canonical" href="https://example.org/organizer">',
+    '<script>const sample = \'<link rel="canonical" href="/other-event">\';</script>',
+  ]) assert.equal(check(hints), "ok", hints);
+});

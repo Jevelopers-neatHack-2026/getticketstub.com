@@ -1,5 +1,5 @@
 import type { EventData } from "../types";
-import { analyzeJsonLdEvents } from "./jsonLd";
+import { analyzeJsonLdEvents, decodeHtmlEntities } from "./jsonLd";
 import { cleanStr, coerceHttpUrl, firstItem, mapSchemaOrgEvent, type Json } from "./adapters/schemaOrg";
 import { resolveEventTimeZone } from "./adapters/timezones";
 
@@ -72,12 +72,40 @@ function extractPostalCity(node: Json): string | undefined {
   return raw === raw.toUpperCase() ? raw.charAt(0).toUpperCase() + raw.slice(1).toLowerCase() : raw;
 }
 
+function hasContradictoryPageIdentity(html: string, link: WeezeventLink): boolean {
+  // Ignore comments and raw text: markup inside scripts is not a page declaration.
+  const tags = /<!--[\s\S]*?(?:-->|$)|<(script|style|textarea|template)\b[^>]*>[\s\S]*?<\/\1\s*>|<(link|meta)\b((?:[^>"']|"[^"]*"|'[^']*')*)>/gi;
+  for (const match of html.matchAll(tags)) {
+    if (!match[2]) continue;
+    const attrs = new Map<string, string>();
+    for (const attr of match[3].matchAll(/([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
+      const name = attr[1].toLowerCase();
+      if (!attrs.has(name)) attrs.set(name, decodeHtmlEntities(attr[2] ?? attr[3] ?? attr[4] ?? ""));
+    }
+    const isCanonical = match[2].toLowerCase() === "link" &&
+      (attrs.get("rel") ?? "").toLowerCase().split(/\s+/).includes("canonical");
+    const isOgUrl = match[2].toLowerCase() === "meta" && attrs.get("property")?.toLowerCase() === "og:url";
+    const value = attrs.get(isCanonical ? "href" : isOgUrl ? "content" : "");
+    if (!value) continue;
+    try {
+      const declared = parseWeezeventUrl(new URL(value, link.url));
+      if (declared && (declared.kind !== "event" || declared.canonicalId !== link.canonicalId)) return true;
+    } catch {
+      // An invalid URL does not declare a recognizable Weezevent destination.
+    }
+  }
+  return false;
+}
+
 /**
  * Parses Weezevent Schema.org Event JSON-LD (#193).
  * Live capture 2026-12-24 (`my.weezevent.com/REIMS2026`): `+00:00` matches true UTC (`07:00+00:00` = `9h CEST`),
  * entities decode cleanly, and FR/CA postal city is backfilled when `addressLocality` is empty.
  */
 export function weezeventEvent(html: string, link: WeezeventLink): WeezeventExtractResult {
+  if (hasContradictoryPageIdentity(html, link)) {
+    return { kind: "not_event", message: WEEZEVENT_NOT_EVENT_MESSAGE };
+  }
   const analysis = analyzeJsonLdEvents(html, link.url);
   if (analysis.kind === "multi_event") {
     return { kind: "not_event", message: WEEZEVENT_NOT_EVENT_MESSAGE };
