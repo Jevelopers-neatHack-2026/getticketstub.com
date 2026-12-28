@@ -7,7 +7,7 @@ export default function GlobalError({ retry }: { error: Error & { digest?: strin
       <body style={{ margin: 0, minHeight: "100dvh", display: "grid", placeItems: "center", background: "#F4ECDD", color: "#17140F", font: "400 1rem/1.5 system-ui, sans-serif", padding: 24 }}>
         <div role="alert" style={{ maxWidth: 420 }}>
           <h1 style={{ font: "560 1.563rem/1.15 Georgia, serif", margin: "0 0 8px" }}>The press jammed.</h1>
-          <p style={{ margin: "0 0 16px" }}>Something broke on our side. Your stubs are safe on this device.</p>
+          <p style={{ margin: "0 0 16px" }}>Something went wrong. Recent changes may not have been saved. Try again or check your wall.</p>
           <button type="button" onClick={() => retry()} style={{ font: "inherit", padding: "12px 20px", border: "1px solid #17140F", borderRadius: 12, background: "#E4572E", color: "#17140F", cursor: "pointer" }}>
             Try again
           </button>{" "}

@@ -281,10 +281,26 @@ export function extractOfferSummary(node: Json): { label: string; value: string;
   return { label: combined, value: combined, soldOut: allSoldOut };
 }
 
-function extractTimeHHMM(value: unknown): string | undefined {
+function extractTimeHHMM(value: unknown, timeZone?: string): string | undefined {
   if (typeof value !== "string") return undefined;
-  const m = /T([01]\d|2[0-3]):([0-5]\d)/.exec(value.trim());
-  return m ? `${m[1]}:${m[2]}` : undefined;
+  const raw = value.trim();
+  const m = /^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):([0-5]\d)(?::[0-5]\d(?:\.\d+)?)?(Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?$/.exec(raw);
+  if (!m || !localCalendarDate(raw)) return undefined;
+  const offset = m[3];
+  if (timeZone && offset && UTC_SUFFIX_RE.test(offset)) {
+    const normalized = `${raw.slice(0, -offset.length)}Z`;
+    try {
+      const parts = new Intl.DateTimeFormat("en-GB", {
+        timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+      }).formatToParts(new Date(normalized));
+      const hour = parts.find((part) => part.type === "hour")?.value;
+      const minute = parts.find((part) => part.type === "minute")?.value;
+      if (hour && minute) return `${hour}:${minute}`;
+    } catch {
+      // Match localCalendarDate's fallback when the time zone is invalid.
+    }
+  }
+  return `${m[1]}:${m[2]}`;
 }
 
 function extractImages(node: Json, sourceName: string): ReviewAsset[] | undefined {
@@ -400,7 +416,7 @@ export function mapSchemaOrgEvent(node: Json, opts: SchemaOrgMapOptions): EventD
   }
 
   if (opts.extractDoors) {
-    const doors = extractTimeHHMM(node.doorTime) ?? extractTimeHHMM(node.startDate);
+    const doors = extractTimeHHMM(node.doorTime, opts.timeZone) ?? extractTimeHHMM(node.startDate, opts.timeZone);
     if (doors) facts.push(makeFact("doors", `Doors ${doors}`, doors));
   }
 
