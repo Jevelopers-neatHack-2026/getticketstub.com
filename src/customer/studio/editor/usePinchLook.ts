@@ -90,6 +90,8 @@ export function usePinchLook({ enabled, areaRef, onStart }: Opts): { active: Ref
         el.style.transition = "none";
         el.style.transform = "";
         el.style.transformOrigin = "";
+        // Apply the reset before restoring the stylesheet transition, cancelling any running spring.
+        void window.getComputedStyle(el).transform;
         el.style.transition = "";
       }
     };
@@ -117,6 +119,10 @@ export function usePinchLook({ enabled, areaRef, onStart }: Opts): { active: Ref
       if (pinch?.ids.includes(e.pointerId) || returning) interrupt();
       else touches.delete(e.pointerId);
     };
+    const onLostCapture = (e: PointerEvent) => {
+      // A child can lose capture when the stage takes it over for a drag.
+      if (!area.hasPointerCapture(e.pointerId)) onCancel(e);
+    };
     // the lifting fingers must not count as a tap on a field
     const onClick = (e: MouseEvent) => {
       if (e.detail !== 0 && (pinch || (lastEnd && performance.now() - lastEnd < 400))) {
@@ -133,7 +139,7 @@ export function usePinchLook({ enabled, areaRef, onStart }: Opts): { active: Ref
     area.addEventListener("pointermove", onMove);
     area.addEventListener("pointerup", onUp);
     area.addEventListener("pointercancel", onCancel);
-    area.addEventListener("lostpointercapture", onCancel);
+    area.addEventListener("lostpointercapture", onLostCapture);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onCancel);
     window.addEventListener("blur", interrupt);
@@ -144,7 +150,7 @@ export function usePinchLook({ enabled, areaRef, onStart }: Opts): { active: Ref
       area.removeEventListener("pointermove", onMove);
       area.removeEventListener("pointerup", onUp);
       area.removeEventListener("pointercancel", onCancel);
-      area.removeEventListener("lostpointercapture", onCancel);
+      area.removeEventListener("lostpointercapture", onLostCapture);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onCancel);
       window.removeEventListener("blur", interrupt);

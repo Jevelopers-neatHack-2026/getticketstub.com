@@ -18,10 +18,11 @@ function harness(reduced = false) {
     };
   };
   const deck = { style: { transition: '', transform: '', transformOrigin: '' }, getBoundingClientRect: () => ({ left: 0, top: 0 }) };
-  const area = { ...target(), querySelector: () => deck };
+  const captured = new Set();
+  const area = { ...target(), querySelector: () => deck, hasPointerCapture: id => captured.has(id) };
   let now = 1000, nextTimer = 1, starts = 0;
   const timers = new Map();
-  const window = { ...target(), matchMedia: () => ({ matches: reduced }),
+  const window = { ...target(), getComputedStyle: el => ({ transform: el.style.transform }), matchMedia: () => ({ matches: reduced }),
     setTimeout(fn) { const id = nextTimer++; timers.set(id, fn); return id; },
     clearTimeout(id) { timers.delete(id); } };
   const effects = [], refs = [];
@@ -42,7 +43,7 @@ function harness(reduced = false) {
   function pointer(type, id, x = 0, y = 0, destination = area) { destination.dispatch(type, { pointerType: 'touch', pointerId: id, clientX: x, clientY: y }); }
   function pinch() { pointer('pointerdown', 1, 0); pointer('pointerdown', 2, 100); pointer('pointermove', 2, 200); }
   function click(detail) { const e = { detail, prevented: false, stopped: false, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } }; area.dispatch('click', e); return e; }
-  return { area, deck, window, pointer, pinch, click, render, get active() { return active.current; }, get starts() { return starts; },
+  return { area, deck, window, captured, pointer, pinch, click, render, get active() { return active.current; }, get starts() { return starts; },
     disable() { active = render(false); }, unmount() { cleanup(); }, tick() { now += 1000; for (const fn of [...timers.values()]) fn(); timers.clear(); }, get timers() { return timers.size; } };
 }
 function restored(h) { assert.equal(h.active, false); assert.equal(h.deck.style.transform, ''); assert.equal(h.deck.style.transformOrigin, ''); assert.equal(h.deck.style.transition, ''); assert.equal(h.timers, 0); }
@@ -89,4 +90,18 @@ test('normal return and click suppression preserve keyboard activation', () => {
 test('reduced motion returns immediately without a timer', () => {
   const h = harness(true); h.pinch(); h.pointer('pointerup', 1); restored(h);
   assert.equal(h.click(1).prevented, true); assert.equal(h.click(0).prevented, false);
+});
+
+
+test('child capture transfer keeps the first touch, but genuine capture loss removes it', () => {
+  const h = harness();
+  h.pointer('pointerdown', 1);
+  h.captured.add(1);
+  h.pointer('lostpointercapture', 1);
+  h.pointer('pointerdown', 2, 100);
+  assert.equal(h.active, true);
+  assert.equal(h.starts, 1);
+  h.captured.delete(1);
+  h.pointer('lostpointercapture', 1);
+  restored(h);
 });
