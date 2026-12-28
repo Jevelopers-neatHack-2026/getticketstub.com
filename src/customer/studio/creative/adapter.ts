@@ -1,10 +1,10 @@
 import { factKey, requireSourceIdentity, sourceReference, sourceHiddenFields } from "../facts/identity";
-import { activeCorrection, entries, factGroup, originalOf } from "../facts/corrections";
+import { activeCorrection, entries, factGroup } from "../facts/corrections";
 // Pure mapping between the studio's types/edits and creative-engine v1.0 contracts. No I/O, no runtime calls.
 // Swapping /api/art to creative-engine later means /api/art/route.ts calls toArtEditRequest() and fromDesignVersion().
 // Anything the engine needs that we cannot supply yet is a PENDING_ placeholder (see contracts.ts), never a fake value.
 import { currentVersion } from "../types";
-import type { ArtLayer, DesignVersion as StudioVersion, Edition, Finish, Material, Provenance, Stub } from "../types";
+import type { ArtLayer, Correction, DesignVersion as StudioVersion, Edition, Finish, Material, Provenance, Stub } from "../types";
 import { studioControls, validateControl } from "./controls";
 import { pending } from "./contracts";
 import type {
@@ -102,6 +102,21 @@ function sourcesOf(stub: Stub): { rows: SourceRow[]; factIds: string[] } {
 
 const sourceRefsOf = (stub: Stub) => sourcesOf(stub).rows.map((s) => `source:${s.source_id}`);
 
+// Peer merges sort by device clocks. Undo snapshots contain customer answers,
+// and a later edit can also start from an earlier answer.
+function researchOrigin(history: Correction[]): Correction | undefined {
+  const edits = history.filter(c => c.kind !== "undo");
+  const ids = new Set(edits.map(c => c.id));
+  if (history.some(c => c.kind === "undo" && (!c.undoes || !ids.has(c.undoes)))) return undefined;
+
+  const created = edits.filter(c => c.createdFact);
+  const replacements = new Set(edits.filter(c => c.original.value !== c.corrected.value).map(c => c.corrected.value));
+  const roots = created.length ? created : edits.filter(c => !replacements.has(c.original.value));
+  const [first] = roots;
+  if (!first || roots.some(c => c.original.value !== first.original.value)) return undefined;
+  return first;
+}
+
 export function toCreativeBrief(stub: Stub, scope: CreativeScope): CreativeBrief {
   requireSourceIdentity(stub);
   const verified: CreativeBrief["facts"]["verified"] = [];
@@ -110,7 +125,7 @@ export function toCreativeBrief(stub: Stub, scope: CreativeScope): CreativeBrief
   const manual = stub.event.facts.some((f) => f.provenance === "customer");
   const coreValue = (id: string) => id === "title" ? stub.event.title : id === "date" ? stub.event.dateISO : id === "venue" ? stub.event.venue : undefined;
   const absent = (f: Stub["event"]["facts"][number]) => {
-    const first = entries(stub, factKey(f))[0];
+    const first = researchOrigin(entries(stub, factKey(f)));
     return first?.createdFact === true && !activeCorrection(stub, factKey(f)) &&
       f.value === first.original.value && coreValue(f.id) === first.original.value;
   };
@@ -120,9 +135,13 @@ export function toCreativeBrief(stub: Stub, scope: CreativeScope): CreativeBrief
   const research = (f: Stub["event"]["facts"][number], index: number) => {
     const history = entries(stub, factKey(f));
     const corrected = !!activeCorrection(stub, factKey(f));
-    const original = originalOf(stub, f);
+    const origin = researchOrigin(history);
+    if (history.length && !origin) {
+      return { supported: false, status: "unknown" as const, candidates: [], refs: [] };
+    }
+    const original = origin?.original ?? f;
     const inconsistent = history.length > 0 && f.value !== original.value;
-    const synthetic = history[0]?.createdFact === true;
+    const synthetic = origin?.createdFact === true;
     const fallback = synthetic && !!original.value && !!stub.event.sourceUrl && !manual;
     const customer = original.provenance === "customer" || original.provenance === "pending";
     const supported = !synthetic && !customer && !corrected && !inconsistent && factGroup(stub, { ...f, ...original }) === "source";

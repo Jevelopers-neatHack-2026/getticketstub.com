@@ -44,14 +44,10 @@ export function entries(stub: History, factId?: string): Correction[] {
 
 /** The entry that currently decides a fact: corrections and confirmations not yet undone, latest first. Undefined when there is none. */
 export function activeCorrection(stub: History, factId: string): Correction | undefined {
-  const stack: Correction[] = [];
-  for (const c of entries(stub, factId)) {
-    if (c.kind === "undo") {
-      const i = stack.findIndex((s) => s.id === c.undoes);
-      if (i >= 0) stack.splice(i, 1);
-    } else stack.push(c);
-  }
-  return stack[stack.length - 1];
+  // A peer's clock can put an undo before the entry it cancels.
+  const history = entries(stub, factId);
+  const undone = new Set(history.filter(c => c.kind === "undo").map(c => c.undoes));
+  return history.findLast(c => c.kind !== "undo" && !undone.has(c.id));
 }
 
 /** The original researched value of a fact: the first thing the history recorded about it, or the fact as it stands. */

@@ -150,3 +150,50 @@ test("Ticketmaster venue has one classification through correction and undo", as
   assert.equal(entries(brief(s), "city").length, 1);
   assert.equal(entries(brief(s), "city")[0].value, "London, UK");
 });
+
+test("an early peer undo resolves its edit by ID regardless of the winning copy", () => {
+  for (const [field, id] of [["run", "run"], ["title", "event_name"], ["venue", "venue"]]) {
+    const initial = newStub({ ...structuredClone(PALE_HOURS), sourceUrl: "https://example.org/event" }, field);
+    const original = has(brief(initial), id);
+    const edited = applyCorrection(initial, { factId: field, value: "Customer answer", now: new Date("2026-01-02") });
+    const undone = undoCorrection(edited, field, new Date("2026-01-01"));
+    const merged = mergePeerStub({ ...edited, updatedAt: 2 }, { ...undone, updatedAt: 1 });
+    assert.equal(merged.corrections[0].kind, "undo");
+    const result = brief(merged);
+    assert.equal(has(result, id), undefined);
+    assert.deepEqual(unresolved(result, id).candidate_values, [original.value]);
+    assert.ok(!JSON.stringify(result.facts).includes("Customer answer"));
+    const peer = answer(edited, "weather", "Different weather", "weather-edit");
+    const restored = mergePeerStub({ ...undone, updatedAt: 3 }, { ...peer, updatedAt: 2 });
+    assert.deepEqual(has(brief(restored), id), original);
+  }
+});
+
+test("a missing undo target cannot supply evidence", () => {
+  const edited = answer(newStub(structuredClone(PALE_HOURS), "orphan"), "run", "Customer answer", "edit");
+  const undone = undoCorrection(edited, "run");
+  const result = brief({ ...edited, corrections: undone.corrections.slice(1) });
+  assert.equal(has(result, "run"), undefined);
+  assert.equal(unresolved(result, "run").candidate_values, undefined);
+  assert.deepEqual(unresolved(result, "run").provenance_refs, []);
+});
+
+test("clock skew between successive edits cannot turn an intermediate answer into research", () => {
+  const initial = newStub(structuredClone(PALE_HOURS), "successive");
+  const first = applyCorrection(initial, { factId: "run", value: "First answer", now: new Date("2026-01-03") });
+  const second = applyCorrection(first, { factId: "run", value: "Second answer", now: new Date("2026-01-02") });
+  const merged = mergePeerStub({ ...first, updatedAt: 2 }, { ...second, updatedAt: 1 });
+  assert.deepEqual(unresolved(brief(merged), "run").candidate_values, ["Night 2 of 3"]);
+});
+
+test("conflicting starting values leave the research candidate unknown", () => {
+  const initial = newStub(structuredClone(PALE_HOURS), "ambiguous");
+  const peer = structuredClone(initial);
+  peer.event.facts.find(f => f.id === "run").value = "Different starting value";
+  const mine = answer(initial, "run", "First answer", "mine");
+  const theirs = answer(peer, "run", "Second answer", "theirs");
+  const result = brief(mergePeerStub(mine, theirs));
+  assert.equal(has(result, "run"), undefined);
+  assert.equal(unresolved(result, "run").candidate_values, undefined);
+  assert.deepEqual(unresolved(result, "run").provenance_refs, []);
+});
