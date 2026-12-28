@@ -13,12 +13,14 @@ export function factsSheetOpen(doc) {
   });
 }
 
-export function factsActionInSheet(doc, element) {
-  const dialog = element.closest('[role="dialog"]:not([inert]):not([aria-hidden="true"])');
-  if (!dialog || !dialog.contains(doc.activeElement)) return false;
-  const ids = (dialog.getAttribute('aria-labelledby') || '').trim().split(/\s+/).filter(Boolean);
-  const name = ids.map((id) => doc.getElementById(id)?.textContent?.trim() || '').join(' ').trim();
-  return name === 'Facts' && element.tagName === 'BUTTON' && /^(Fix |Add |Remove from stub:)/.test(element.getAttribute('aria-label') || '');
+export function factsActionInRegion(doc, region, element) {
+  if (!region?.contains(element) || element !== doc.activeElement) return false;
+  if (!element.matches('button:enabled') || element.closest('[aria-disabled="true"]')) return false;
+  if (!/^(Fix |Add |Remove from stub:)/.test(element.getAttribute('aria-label') || '')) return false;
+  if (region.matches('[role="region"][aria-label="Facts"]')) return true;
+  if (element.closest('[role="dialog"]') !== region || region.closest('[inert], [hidden], [aria-hidden="true"]')) return false;
+  const ids = (region.getAttribute('aria-labelledby') || '').trim().split(/\s+/).filter(Boolean);
+  return ids.map((id) => doc.getElementById(id)?.textContent?.trim() || '').join(' ').trim() === 'Facts';
 }
 
 export function factsDismissed(doc, trigger, region, desktop) {
@@ -57,7 +59,7 @@ export async function continueAfterFacts(page) {
       if (!e.closest('figure[data-edition], [aria-label="Inspector"], [aria-label="Print your stub"]')) return null;
       const r = e.getBoundingClientRect();
       if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight &&
-          r.right > 0 && r.left < innerWidth && getComputedStyle(e).visibility !== 'hidden') return true;
+          r.right > 0 && r.left < innerWidth && e.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return true;
       return null;
     })()`);
     if (result !== null) return result;

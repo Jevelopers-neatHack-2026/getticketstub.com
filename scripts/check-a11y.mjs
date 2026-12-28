@@ -13,7 +13,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { launchBrowser, chromePath } from "./lib/cdp.mjs";
 import { contrastRows } from "./lib/contrast.mjs";
-import { sameEditorSurface, factsSheetOpen, factsActionInSheet, factsDismissed, factsFocusReturned, continueAfterFacts } from "./lib/orientation-facts.mjs";
+import { sameEditorSurface, factsSheetOpen, factsActionInRegion, factsDismissed, factsFocusReturned, continueAfterFacts } from "./lib/orientation-facts.mjs";
 
 const base = (process.argv[2] ?? "http://127.0.0.1:3000").replace(/\/$/, "");
 const evidenceDir = process.argv[3] ? resolve(process.argv[3]) : null;
@@ -188,11 +188,12 @@ try {
       let opened = false, control = false, dismissed = false, returned = false;
       if (reached) {
         await page.eval(`window.__factsTrigger = document.activeElement; window.__factsRegion = document.getElementById(window.__factsTrigger.getAttribute("aria-controls")); 0`);
+        const factAction = `(${factsActionInRegion.toString()})(document, window.__factsRegion, e)`;
         if (state.desktop) {
           const expanded = await page.eval(`document.activeElement.getAttribute("aria-expanded") === "true"`);
           if (!expanded) await page.key("Enter");
           opened = await page.waitFor(`document.activeElement === window.__factsTrigger && window.__factsTrigger.getAttribute("aria-expanded") === "true" && window.__factsRegion?.getAttribute("role") === "region" && window.__factsRegion?.getAttribute("aria-label") === "Facts"`, 3000);
-          control = await tabTo(`!!window.__factsRegion && window.__factsRegion.contains(e) && e.tagName === "BUTTON"`);
+          control = opened && await tabTo(factAction);
           if (await tabTo(`e === window.__factsTrigger`)) {
             await page.key("Enter");
             dismissed = await page.waitFor(`(${factsDismissed.toString()})(document, window.__factsTrigger, window.__factsRegion, true)`, 3000);
@@ -202,13 +203,13 @@ try {
           await page.key("Enter");
           opened = await page.waitFor(`(${factsSheetOpen.toString()})(document)`, 3000);
           if (opened) await page.eval(`window.__factsRegion = document.activeElement.closest('[role="dialog"]'); 0`);
-          control = await tabTo(`(${factsActionInSheet.toString()})(document, e)`);
+          control = opened && await tabTo(factAction);
           await page.key("Escape");
           dismissed = await page.waitFor(`(${factsDismissed.toString()})(document, window.__factsTrigger, window.__factsRegion, false)`, 3000);
           returned = await page.eval(`(${factsFocusReturned.toString()})(document, window.__factsTrigger)`);
         }
       }
-      check(`orientation ${label}: Facts ${state.desktop ? "panel" : "sheet"} and a control are keyboard reachable`, reached && opened && control, JSON.stringify({ reached, opened, control }));
+      check(`orientation ${label}: Facts ${state.desktop ? "panel" : "sheet"} and a fact action are keyboard reachable`, reached && opened && control, JSON.stringify({ reached, opened, control }));
       check(`orientation ${label}: Facts can be dismissed and focus returns to its entry`, dismissed && returned, JSON.stringify({ dismissed, returned }));
       const continued = reached && await continueAfterFacts(page);
       check(`orientation ${label}: keyboard focus continues to a visible editor control`, continued);

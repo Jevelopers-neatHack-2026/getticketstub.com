@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { launchBrowser } from '../scripts/lib/cdp.mjs';
-import { sameEditorSurface, factsSheetOpen, factsActionInSheet, factsDismissed, factsFocusReturned, continueAfterFacts } from '../scripts/lib/orientation-facts.mjs';
+import { sameEditorSurface, factsSheetOpen, factsActionInRegion, factsDismissed, factsFocusReturned, continueAfterFacts } from '../scripts/lib/orientation-facts.mjs';
 
 const browser = await launchBrowser();
 try {
@@ -53,14 +53,48 @@ try {
     const result = await page.eval(`(() => {
       document.body.innerHTML = '<section role="dialog" aria-labelledby="title"><h2 id="title">Versions</h2><button aria-label="Version one">Version</button></section>';
       const dialog = document.querySelector('section'), button = dialog.querySelector('button'); button.focus();
-      const open = ${factsSheetOpen.toString()}, action = ${factsActionInSheet.toString()};
-      const wrong = [open(document), action(document, button)];
+      const open = ${factsSheetOpen.toString()}, action = ${factsActionInRegion.toString()};
+      const wrong = [open(document), action(document, dialog, button)];
       document.querySelector('#title').textContent = 'Facts';
-      const other = [open(document), action(document, button)];
+      const other = [open(document), action(document, dialog, button)];
       button.setAttribute('aria-label', 'Fix Date');
-      return {wrong, other, fact: action(document, button)};
+      return {wrong, other, fact: action(document, dialog, button)};
     })()`);
     assert.deepEqual(result, { wrong: [false, false], other: [true, false], fact: true });
+  });
+  await test('only an enabled fact action inside the saved panel counts', async () => {
+    await page.eval(`
+      document.body.innerHTML = '<section role="region" aria-label="Facts"><button aria-label="Help">Help</button></section><button aria-label="Fix Date">Fix</button>';
+      window.__factsRegion = document.querySelector('section');
+      window.__factsRegion.firstElementChild.focus();
+    `);
+    const action = () => page.eval(`(${factsActionInRegion.toString()})(document, window.__factsRegion, document.activeElement)`);
+    assert.equal(await action(), false);
+    await page.key('Tab');
+    assert.equal(await action(), false);
+    await page.eval(`
+      window.__factsRegion.append(document.activeElement);
+      window.__factsRegion.lastElementChild.focus();
+      document.activeElement.setAttribute('aria-disabled', 'true');
+    `);
+    assert.equal(await action(), false);
+    await page.eval("document.activeElement.removeAttribute('aria-disabled')");
+    assert.equal(await action(), true);
+  });
+  await test('continuation skips transparent trays and buttons', async () => {
+    await page.eval(`
+      document.body.innerHTML = '<aside aria-label="Inspector"><button>Facts</button><section inert></section><div><button>Versions</button></div><button>Print</button></aside>';
+      window.__factsRegion = document.querySelector('section');
+    `);
+    for (const [tray, button, expected] of [[0, 1, 'Print'], [1, 0, 'Print'], [1, 1, 'Versions']]) {
+      await page.eval(`
+        document.querySelector('div').style.opacity = ${tray};
+        document.querySelector('div button').style.opacity = ${button};
+        document.querySelector('button').focus();
+      `);
+      assert.equal(await continueAfterFacts(page), true);
+      assert.equal(await page.eval('document.activeElement.textContent'), expected);
+    }
   });
   await test('Facts panel dismissal requires its controlled region to be inert or hidden', async () => {
     const result = await page.eval(`(() => {
