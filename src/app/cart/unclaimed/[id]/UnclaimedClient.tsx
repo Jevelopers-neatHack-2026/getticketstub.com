@@ -22,6 +22,18 @@ function isOpenSeat(seat: CartSeat | null | undefined): seat is CartSeat {
   return seat !== null && typeof seat === "object" && !Array.isArray(seat) && !seat.claimed && !seat.decision;
 }
 
+function findCartLine(id: string, allowStubId = false): CartItem | null {
+  try {
+    const cart: unknown = loadCart();
+    if (!Array.isArray(cart) || cart.some((line) => !line || typeof line !== "object" || Array.isArray(line) || typeof line.id !== "string" || !line.id.trim())) return null;
+    const matches: CartItem[] = cart.filter((line) => line.id === id || (allowStubId && line.stubId === id));
+    if (matches.length !== 1 || cart.filter((line) => line.id === matches[0].id).length !== 1) return null;
+    return matches[0];
+  } catch {
+    return null;
+  }
+}
+
 export default function UnclaimedClient({ id, seatIndex }: { id: string; seatIndex?: number | null }) {
   const router = useRouter();
   const mounted = useMounted();
@@ -30,7 +42,7 @@ export default function UnclaimedClient({ id, seatIndex }: { id: string; seatInd
   const [stale, setStale] = useState(false);
   const [saveError, setSaveError] = useState(false);
 
-  if (mounted && item === undefined) setItem(loadCart().find((c) => c.id === id || c.stubId === id) ?? null);
+  if (mounted && item === undefined) setItem(findCartLine(id, true));
 
   if (!mounted || item === undefined) return <PageShell back={{ href: "/cart", label: "Cart" }}>{null}</PageShell>;
 
@@ -59,7 +71,7 @@ export default function UnclaimedClient({ id, seatIndex }: { id: string; seatInd
 
   function confirm() {
     // Compare the complete reviewed line, including the seat and refund amount, with current storage.
-    const current = loadCart().find((c) => c.id === item!.id);
+    const current = findCartLine(item!.id);
     if (!current || JSON.stringify(current) !== JSON.stringify(item) ||
         !isOpenSeat(current.seats?.[idx!])) {
       setStale(true);

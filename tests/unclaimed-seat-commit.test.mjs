@@ -12,12 +12,19 @@ const base = () => ({ id: 'cart-1', stubId: 'stub-1', title: 'Show', unitMinor: 
 function host(index) {
   let stored = [base()], fail = false, dirty = false, cursor = 0;
   const cells = [], paths = [], events = [], sounds = [], writes = [];
+  const commerce = {};
+  const localStorage = {
+    getItem: () => JSON.stringify(stored),
+    setItem: (_key, value) => { if (fail) throw new Error('storage unavailable'); stored = JSON.parse(value); },
+  };
+  const commerceDependencies = new Proxy({}, { get: (_, name) => name === 'sizeLabel' ? () => '' : name === 'storageFailure' ? () => {} : {} });
+  vm.runInNewContext(compile('../src/customer/pages/commerce.ts'), { exports: commerce, localStorage, require: () => commerceDependencies });
   const modules = {
     react: { useState(init) { const i = cursor++; if (!(i in cells)) cells[i] = init; return [cells[i], (v) => { cells[i] = v; dirty = true; }]; } },
     'react/jsx-runtime': { jsx, jsxs: jsx },
     'next/navigation': { useRouter: () => ({ push: (p) => paths.push(p) }) },
     '@/customer/pages/useMounted': { useMounted: () => true },
-    '@/customer/pages/commerce': { loadCart: () => structuredClone(stored), updateSeat: (id, idx, patch) => { writes.push({ id, idx, patch }); if (fail) return false; stored.find((x) => x.id === id).seats[idx] = { ...stored.find((x) => x.id === id).seats[idx], ...patch }; return true; } },
+    '@/customer/pages/commerce': { loadCart: commerce.loadCart, updateSeat: (id, idx, patch) => { writes.push({ id, idx, patch }); return commerce.updateSeat(id, idx, patch); } },
     '@/customer/studio/feedback': { play: (s) => sounds.push(s) },
     '@/customer/studio/types': { formatMoney: (n) => `$${n / 100}` },
     '@/customer/flows/events': { flow: (...x) => events.push(x) },
@@ -26,7 +33,7 @@ function host(index) {
   const exports = {};
   vm.runInNewContext(compile('../src/app/cart/unclaimed/[id]/UnclaimedClient.tsx'), { exports, require: (n) => modules[n] ?? (n.endsWith('.css') ? { default: {} } : primitives) });
   function render() { let tree; do { dirty = false; cursor = 0; tree = exports.default({ id: 'cart-1', seatIndex: index }); } while (dirty); return tree; }
-  return { render, paths, events, sounds, writes, change: (fn) => fn(stored), fail: (v) => { fail = v; }, stored: () => stored };
+  return { render, paths, events, sounds, writes, change: (fn) => fn(stored), replace: (value) => { stored = value; }, fail: (v) => { fail = v; }, stored: () => stored };
 }
 const clickChoice = (h, value) => nodes(h.render()).find((x) => x.props?.role === 'radio' && x.props.children?.some?.((y) => y?.props?.children === value)).props.onClick();
 const confirm = (h) => find(h.render(), 'Stamp').props.onClick();
@@ -77,5 +84,46 @@ test('an explicit malformed seat cannot be confirmed or replaced', () => {
     assert.ok(find(tree, 'EmptyState'));
     assert.equal(find(tree, 'Stamp'), undefined);
     assert.equal(h.writes.length, 0);
+  }
+});
+
+test('a duplicate ID added after review cannot change either line', () => {
+  const h = host(0);
+  clickChoice(h, 'Drop it and get a refund');
+  h.change(s => { const duplicate = base(); duplicate.seats[0].claimed = true; s.push(duplicate); });
+  const before = structuredClone(h.stored());
+  confirm(h);
+  assert.deepEqual(h.stored(), before);
+  assert.equal(h.writes.length, 0);
+  assert.equal(h.paths.length, 0);
+  assert.equal(h.events.length, 0);
+  assert.ok(find(h.render(), 'EmptyState'));
+});
+
+test('malformed carts are unavailable at initial load', () => {
+  for (const value of [[null], [42], [[]], [{}], [{ id: '' }], {}, null]) {
+    const initial = host(0);
+    initial.replace(value);
+    assert.ok(find(initial.render(), 'EmptyState'));
+  }
+});
+
+test('a malformed cart introduced after review is unavailable', () => {
+  for (const value of [[null], [42], [[]], [{}], [{ id: '' }], {}, null]) {
+    const changed = host(0);
+    changed.render();
+    changed.replace(value);
+    confirm(changed);
+    assert.ok(find(changed.render(), 'EmptyState'));
+    assert.equal(changed.writes.length, 0);
+    assert.equal(changed.paths.length, 0);
+  }
+});
+
+test('duplicate and invalid IDs are unavailable at initial load', () => {
+  for (const lines of [[base(), base()], [{ ...base(), id: '' }], [{ ...base(), id: null }]]) {
+    const h = host(0);
+    h.replace(lines);
+    assert.ok(find(h.render(), 'EmptyState'));
   }
 });
