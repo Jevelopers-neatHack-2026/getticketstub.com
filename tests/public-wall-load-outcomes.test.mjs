@@ -31,7 +31,7 @@ registerHooks({
     return next(url, context);
   },
 });
-const { currentVersion } = await import('../src/customer/studio/types.ts');
+const { currentVersion, EDITIONS } = await import('../src/customer/studio/types.ts');
 const { readableGenerationHistory } = await import('../src/customer/studio/generation/readable-history.ts');
 const { decodeStub, readableWall } = await import('../src/customer/studio/store.ts');
 const { validateTypographySettings } = await import('../src/customer/studio/stub/fonts.ts');
@@ -39,7 +39,7 @@ const sizes = await import('../src/customer/studio/stub/sizes.ts');
 const { setFieldFontSize, setStubSize } = await import('../src/customer/studio/editor/ops.ts');
 const { publicStub } = await import('../src/server/project.ts');
 const share = await import('../src/customer/pages/share.ts');
-const result = () => compile('../src/app/u/[token]/wall-result.ts', { '@/customer/studio/stub/sizes': sizes, '@/customer/studio/store': { readableWall }, '@/customer/studio/stub/fonts': { validateTypographySettings } });
+const result = () => compile('../src/app/u/[token]/wall-result.ts', { '@/customer/studio/types': { currentVersion, EDITIONS }, '@/customer/studio/stub/sizes': sizes, '@/customer/studio/store': { readableWall }, '@/customer/studio/stub/fonts': { validateTypographySettings } });
 const stub = () => ({ id: 's', event: { title: 'Concert', facts: [], city: 'Paris' }, personal: { hiddenFields: [], friends: [] }, versions: [{ id: 'v', edition: 'classic', createdAt: '', art: { seed: 1, kind: 'procedural', provenance: 'simulated' } }], currentVersionId: 'v', finish: 'matte' });
 
 test('legacy facts cannot make a mixed public wall unreadable or print unsupported claims', async () => {
@@ -426,5 +426,45 @@ test('unreadable values used in stub styles and labels trigger wall recovery', a
   for (const personal of [{ titleColor: bad }, { titleFont: bad },
     ...['widthIn', 'heightIn', 'templateId', 'perforation'].map(key => ({ stubSize: { ...size, [key]: bad } }))]) {
     await checkWallRecovery({ ...stub(), personal: { ...stub().personal, ...personal } });
+  }
+});
+
+test('mixed encoded walls open both memories and keep unsupported facts off the stub', async () => {
+  const { includedExtraFacts } = await import('../src/customer/studio/facts/inclusion.ts');
+  const row = { ...stub(), id: 'legacy' };
+  row.event.facts = [
+    { id: 'opener', label: 'Opening act', value: 'Band', source: 'archive' },
+    { id: 'unknown', label: 'Unknown', value: 'Claim', source: '', provenance: 'old', kept: true, confidence: -1 },
+    { id: 'known', label: 'Known', value: 'Supported', source: '', provenance: 'live', kept: true, confidence: 0.9 },
+  ];
+  const h = harness(share);
+  h.render(share.encodeWall([row, stub()]));
+  const shown = h.nodes().filter(n => n.type === 'stub').map(n => n.props.stub);
+  const memories = h.nodes().filter(n => n.props.href?.startsWith('/s/')).map(n => decodeStub(n.props.href.slice(3)));
+  for (const rows of [shown, memories]) {
+    assert.deepEqual(rows.map(s => s.id), ['legacy', 's']);
+    assert.ok(readableWall(rows));
+    assert.deepEqual(rows[0].event.facts.map(f => [f.provenance, f.confidence]), [['pending', 0], ['pending', 0], ['live', 0.9]]);
+    assert.deepEqual(includedExtraFacts(rows[0]).map(f => f.id), ['known']);
+  }
+});
+
+test('public walls omit inactive unknown editions but reject an unknown selection', () => {
+  const row = { ...stub(), torn: true, id: 'mixed' };
+  row.versions.unshift({ ...row.versions[0], id: 'old', edition: 'legacy' });
+  assert.ok(readableGenerationHistory(row));
+  const projected = publicStub(row);
+  assert.deepEqual(projected.versions.map(v => v.id), ['v']);
+  const { wallResult } = result();
+  for (const copy of [projected, share.decodeWall(share.memoryPath(row).slice(3))[0]]) {
+    const wall = wallResult({ stubs: [copy, publicStub(stub())] });
+    assert.equal(wall.status, 'success');
+    assert.deepEqual(wall.stubs.map(s => s.id), ['mixed', 's']);
+    assert.deepEqual(wall.stubs[0].versions.map(v => v.edition), ['classic']);
+  }
+  assert.equal(row.versions.length, 2);
+  for (const currentVersionId of ['old', 'stale']) {
+    const selected = publicStub({ ...row, currentVersionId });
+    assert.equal(wallResult({ stubs: [selected, publicStub(stub())] }).status, 'error');
   }
 });

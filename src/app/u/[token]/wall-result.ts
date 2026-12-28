@@ -1,7 +1,7 @@
 import { readableWall } from "@/customer/studio/store";
 import { validateTypographySettings } from "@/customer/studio/stub/fonts";
 import { isValidStubSizeSpec } from "@/customer/studio/stub/sizes";
-import type { Stub } from "@/customer/studio/types";
+import { currentVersion, EDITIONS, type Stub } from "@/customer/studio/types";
 
 type WallResult = { status: "success"; stubs: Stub[] } | { status: "error" } | { status: "missing" };
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -31,7 +31,7 @@ export function wallResult(reply: unknown): WallResult {
       && (overlay === undefined || record(overlay) && typeof overlay.assetId === "string" && ["artwork", "background", "overlay"].includes(overlay.role as string)
         && [overlay.xPct, overlay.yPct, overlay.scalePct].every(finite) && record(overlay.crop)
         && ["contain", "cover", "crop"].includes(overlay.crop.mode as string) && [overlay.crop.x, overlay.crop.y, overlay.crop.zoom].every(finite))
-      && s.versions.every((v) => ["researched", "letterpress", "risograph", "minimal", "classic"].includes(v.edition))
+      && EDITIONS.includes(currentVersion(s).edition)
       && (s.personal.stubSize === undefined || isValidStubSizeSpec(s.personal.stubSize))
       && (s.personal.typography === undefined || validateTypographySettings(s.personal.typography, s, { clampSizes: true }).ok)
       && (e.type === undefined || ["concert", "game", "show", "generic"].includes(e.type))
@@ -46,7 +46,8 @@ export function wallResult(reply: unknown): WallResult {
       && (e.score === undefined || record(e.score) && finite(e.score.homeScore) && finite(e.score.awayScore) && Array.isArray(e.score.moments) && e.score.moments.every((x) => record(x) && typeof x.minute === "string" && typeof x.text === "string"));
   });
   if (!safe) return { status: "error" };
-  const stubs = reply.stubs.map((s) => {
+  const stubs = reply.stubs.map((row) => {
+    const s = { ...row, versions: row.versions.filter((v) => EDITIONS.includes(v.edition)) };
     if (s.personal.typography === undefined) return s;
     const typography = validateTypographySettings(s.personal.typography, s, { clampSizes: true });
     return typography.ok ? { ...s, personal: { ...s.personal, typography: typography.typography } } : s;

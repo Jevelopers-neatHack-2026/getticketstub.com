@@ -1,4 +1,6 @@
 import "server-only";
+import { publicFactDefaults } from "@/customer/studio/facts/public";
+import { EDITIONS } from "@/customer/studio/types";
 import { publicVersionHistory } from "@/customer/studio/versions/public-history";
 import { validateTypographySettings } from "@/customer/studio/stub/fonts";
 import { isValidStubSizeSpec, presetSizeSpec, validateCustomSize } from "@/customer/studio/stub/sizes";
@@ -14,8 +16,6 @@ const num = (v: unknown): number | undefined => (typeof v === "number" && Number
 const strs = (v: unknown, max = 100): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").slice(0, max).map((x) => x.slice(0, 200)) : []);
 
 function fact(f: Fact): Fact {
-  const confidence = num(f.confidence);
-  const provenance = (["live", "sandbox", "simulated", "estimated", "pending", "customer"] as const).find((p) => p === f.provenance) ?? "pending";
   return {
     id: String(f.id).slice(0, 128),
     // App-owned share DTO retains display identity, never a canonical fact ID.
@@ -24,9 +24,8 @@ function fact(f: Fact): Fact {
     value: String(f.value ?? "").slice(0, 500),
     source: String(f.source ?? "").slice(0, 200),
     ...(str(f.sourceUrl) ? { sourceUrl: str(f.sourceUrl) } : {}),
-    confidence: confidence !== undefined && confidence >= 0 && confidence <= 1 ? confidence : 0,
+    ...publicFactDefaults(f),
     ...(Array.isArray(f.alternatives) ? { alternatives: strs(f.alternatives, 10) } : {}),
-    provenance,
     ...(f.kept ? { kept: true } : {}),
   };
 }
@@ -144,7 +143,7 @@ export function publicStub(s: Stub): Stub {
   );
   // Legacy sync accepts stale selections. Match the studio's first-design fallback before remapping IDs.
   const selected = versions.find((v) => v.id === s.currentVersionId) ?? versions[0];
-  const limited = versions.slice(0, 50);
+  const limited = versions.filter((v) => v === selected || EDITIONS.includes(v.edition)).slice(0, 50);
   if (selected && !limited.includes(selected)) limited[limited.length - 1] = selected;
   const { versions: baseVersions, currentVersionId } = publicVersionHistory(limited.map(version), selected?.id ?? "");
   const stubSize = publicSize(p?.stubSize);
