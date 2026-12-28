@@ -1,6 +1,7 @@
 "use client";
 import { decodeStub, encodeStub } from "@/customer/studio/store";
 import type { Stub } from "@/customer/studio/types";
+import { publicLinkStub } from "./public-link";
 import { flow, type EventParams } from "@/customer/flows/events";
 
 /** Where a share started (the screen), and what was shared: both bounded, never the link itself. */
@@ -67,18 +68,13 @@ export async function shareLink(data: ShareData & { url: string }, context: Shar
   return (await copyLink(data.url, context, content)) ? "copied" : "failed";
 }
 
-export const memoryPath = (stub: Stub) => `/s/${encodeStub(stub)}`;
-
-/** Lean copy for list tokens: only the current design version travels. */
-function lean(stub: Stub): Stub {
-  return { ...stub, photos: [], versions: stub.versions.filter((v) => v.id === stub.currentVersionId).slice(0, 1) };
-}
+export const memoryPath = (stub: Stub) => `/s/${encodeStub(publicLinkStub(stub))}`;
 
 export const WALL_TOKEN_MAX = 6;
 
 /** Public wall token: up to 6 encoded stubs joined by "." (base64url never contains "."). */
 export function encodeWall(stubs: Stub[]): string {
-  return stubs.slice(0, WALL_TOKEN_MAX).map((s) => encodeStub(lean(s))).join(".");
+  return stubs.slice(0, WALL_TOKEN_MAX).map((s) => encodeStub(publicLinkStub(s))).join(".");
 }
 
 export function decodeWall(token: string): Stub[] {
