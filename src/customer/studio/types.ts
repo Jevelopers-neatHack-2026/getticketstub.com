@@ -42,6 +42,8 @@ export interface Correction {
   factId: string; // original source identity
   clientEntityKey?: string; // local target, absent on legacy history
   kind: "correct" | "confirm" | "undo";
+  /** This entry created a placeholder because no fact row existed. */
+  createdFact?: true;
   /** The fact as it was before this entry. */
   original: { value: string; label: string; source: string; provenance: Provenance; confidence: number; kept?: boolean };
   /** The fact after this entry. */

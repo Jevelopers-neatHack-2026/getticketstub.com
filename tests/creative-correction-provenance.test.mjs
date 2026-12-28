@@ -80,3 +80,43 @@ test("core projections use corresponding review state including city", () => {
   assert.ok(!JSON.stringify(brief(edited).facts).includes("Other city"));
   assert.ok(unresolved(brief(undoCorrection(edited, "city")), "city"));
 });
+
+test("fully undone synthetic core rows restore the source fallback without hiding real pending rows", () => {
+  let s = newStub({ ...structuredClone(PALE_HOURS), sourceUrl: "https://example.org/event" }, "synthetic");
+  const original = brief(s);
+  for (const [field, id] of [["title", "event_name"], ["venue", "venue"]]) {
+    s = answer(s, field, "First replacement", `${field}-one`);
+    s = answer(s, field, "Second replacement", `${field}-two`);
+    s = undoCorrection(s, field);
+    assert.equal(has(brief(s), id), undefined);
+    s = undoCorrection(s, field);
+    assert.deepEqual(has(brief(s), id), has(original, id));
+    assert.equal(unresolved(brief(s), id), undefined);
+  }
+  const event = { ...structuredClone(PALE_HOURS), sourceUrl: "https://example.org/event" };
+  event.facts.push({ id: "venue", label: "Pending", value: "Not known yet", source: "not found", confidence: 0, provenance: "pending" });
+  let pendingStub = newStub(event, "pending");
+  pendingStub = answer(pendingStub, "venue", "Answer", "pending-edit");
+  pendingStub = undoCorrection(pendingStub, "venue");
+  assert.equal(has(brief(pendingStub), "venue"), undefined);
+  assert.ok(unresolved(brief(pendingStub), "venue"));
+});
+
+test("Ticketmaster venue has one classification through correction and undo", async () => {
+  const { mapDiscoveryEvent } = await import("../src/customer/studio/research/ticketmaster.ts");
+  const mapped = mapDiscoveryEvent({ name: "Show", dates: { start: { localDate: "2026-06-01" } }, _embedded: { venues: [{ name: "Hall", city: { name: "London" }, country: { name: "UK" } }] } }, { sourceUrl: "https://example.org/event" });
+  let s = newStub(mapped.event, "ticketmaster");
+  const entries = (b, id) => [...b.facts.verified, ...b.facts.unresolved].filter((f) => f.fact_id === id);
+  const original = entries(brief(s), "venue");
+  assert.equal(original.length, 1);
+  assert.equal(original[0].value, "Hall, London, UK");
+  s = answer(s, "venue", "Another hall", "venue-tm");
+  assert.equal(entries(brief(s), "venue").length, 1);
+  assert.equal(has(brief(s), "venue"), undefined);
+  s = undoCorrection(s, "venue");
+  assert.deepEqual(entries(brief(s), "venue"), original);
+  const cityFact = { id: "city", label: "London", value: "London, UK", source: "event", confidence: 0.95, provenance: "live" };
+  s.event.facts.push(cityFact);
+  assert.equal(entries(brief(s), "city").length, 1);
+  assert.equal(entries(brief(s), "city")[0].value, "London, UK");
+});

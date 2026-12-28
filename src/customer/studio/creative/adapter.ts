@@ -1,5 +1,5 @@
 import { factKey, requireSourceIdentity, sourceReference, sourceHiddenFields } from "../facts/identity";
-import { activeCorrection, factGroup, originalOf } from "../facts/corrections";
+import { activeCorrection, entries, factGroup, originalOf } from "../facts/corrections";
 // Pure mapping between the studio's types/edits and creative-engine v1.0 contracts. No I/O, no runtime calls.
 // Swapping /api/art to creative-engine later means /api/art/route.ts calls toArtEditRequest() and fromDesignVersion().
 // Anything the engine needs that we cannot supply yet is a PENDING_ placeholder (see contracts.ts), never a fake value.
@@ -107,6 +107,8 @@ export function toCreativeBrief(stub: Stub, scope: CreativeScope): CreativeBrief
   const verified: CreativeBrief["facts"]["verified"] = [];
   const unresolved: CreativeBrief["facts"]["unresolved"] = [];
   const sources = sourcesOf(stub);
+  const absent = (f: Stub["event"]["facts"][number]) =>
+    entries(stub, factKey(f))[0]?.createdFact === true && !activeCorrection(stub, factKey(f));
 
   // A correction changes the displayed fact, not the research behind it. Use the
   // original research for unresolved candidates, never the customer's replacement.
@@ -133,7 +135,9 @@ export function toCreativeBrief(stub: Stub, scope: CreativeScope): CreativeBrief
   const manual = stub.event.facts.some((f) => f.provenance === "customer");
   for (const [key, factId, value] of core) {
     if (!value) continue;
-    const matches = stub.event.facts.flatMap((f, index) => f.id === factId ? [{ f, state: research(f, index) }] : []);
+    const matches = stub.event.facts.flatMap((f, index) => f.id === factId && !absent(f) ? [{ f, state: research(f, index) }] : []);
+    // Venue and city share IDs with their fact rows, which carry the full source value.
+    if (key === factId && matches.length) continue;
     if (matches.length ? matches.every(({ f, state }) => state.supported && f.value === value) : !!stub.event.sourceUrl && !manual) {
       verified.push({ fact_id: key, key, value, provenance_refs: [EVENT_SOURCE] });
     } else {
@@ -143,6 +147,7 @@ export function toCreativeBrief(stub: Stub, scope: CreativeScope): CreativeBrief
     }
   }
   for (const [index, f] of stub.event.facts.entries()) {
+    if (absent(f)) continue;
     const state = research(f, index);
     if (state.supported) verified.push({ fact_id: f.id, key: f.id, value: f.value, provenance_refs: state.refs });
     else unresolved.push({ fact_id: f.id, key: f.id, status: state.status, ...(state.candidates.length ? { candidate_values: state.candidates } : {}), provenance_refs: state.refs });

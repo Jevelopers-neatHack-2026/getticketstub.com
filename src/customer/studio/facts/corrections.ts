@@ -209,6 +209,7 @@ export function applyCorrection(stub: Stub, input: CorrectionInput): Stub {
     factId: base.id,
     clientEntityKey: base.clientEntityKey,
     kind: value === base.value && !isMissingValue(base) ? "confirm" : "correct",
+    ...(!existing ? { createdFact: true as const } : {}),
     original: { value: base.value, label: base.label, source: base.source, provenance: base.provenance, confidence: base.confidence, kept: base.kept },
     corrected: { value, label },
     by: "you",
