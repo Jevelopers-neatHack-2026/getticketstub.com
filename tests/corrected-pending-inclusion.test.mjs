@@ -115,3 +115,27 @@ test("sharing twice preserves only eligible answers for display without their hi
   expectSelected(share(undoCorrection(answered, key)), []);
   expectSelected(share({ ...answered, corrections: [] }), []);
 });
+
+
+test("sharing long answers checks original correction before truncating", async () => {
+  const { publicStub } = await import("../src/server/project.ts");
+  const share = stub => publicStub(JSON.parse(JSON.stringify(publicStub(stub))));
+  const original = makeStub([pending(), pending()]);
+  const [first, second] = keys(original.event.facts);
+  const answer = "A".repeat(500) + " customer answer";
+  const answered = applyCorrection(original, { factId: second, value: answer, reason: "Private detail" });
+  const shared = share(answered);
+  assert.equal(shared.event.facts[1].value, answer.slice(0, 500));
+  assert.equal(shared.event.facts[1].provenance, "customer");
+  assert.equal(shared.event.facts[1].source, "Customer");
+  assert.equal(shared.event.facts[0].provenance, "pending");
+  assert.equal("corrections" in shared, false);
+  assert.doesNotMatch(JSON.stringify(shared), /Private detail/);
+  expectSelected(shared, [second]);
+  expectSelected(share(setHidden(answered, second, true)), []);
+  expectSelected(share(undoCorrection(answered, second)), []);
+  const mismatched = { ...answered, event: { ...answered.event, facts: answered.event.facts.map(f =>
+    factKey(f) === second ? { ...f, value: "A".repeat(500) + " different" } : f) } };
+  expectSelected(share(mismatched), []);
+  assert.notEqual(first, second);
+});

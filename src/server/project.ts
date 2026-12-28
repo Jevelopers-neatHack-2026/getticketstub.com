@@ -28,12 +28,24 @@ function fact(f: Fact): Fact {
   };
 }
 
-function event(e: EventData): EventData {
+function event(e: EventData, stub: Stub): EventData {
   const safeEvent = e && typeof e === "object" ? e : ({ type: "generic", title: "", facts: [] } as EventData);
+  const validCorrections = Array.isArray(stub.corrections) && stub.corrections.every(c => c && (c.kind === "undo" || typeof c.corrected?.value === "string"));
+  const originalFacts = Array.isArray(safeEvent.facts) ? safeEvent.facts.filter((x): x is Fact => !!x && typeof x === "object") : [];
+  const originalStub = { ...stub, event: { ...safeEvent, facts: originalFacts } };
   const out: EventData = {
     type: safeEvent.type,
     title: String(safeEvent.title ?? "").slice(0, 300),
-    facts: Array.isArray(safeEvent.facts) ? safeEvent.facts.slice(0, 200).filter((x): x is Fact => !!x && typeof x === "object").map(fact) : [],
+    facts: (Array.isArray(safeEvent.facts) ? safeEvent.facts.slice(0, 200).filter((x): x is Fact => !!x && typeof x === "object") : []).map((original) => {
+      const projected = fact(original);
+      // Check the original value and identity before the public fields are truncated.
+      if (validCorrections && original.provenance === "pending" && typeof original.value === "string" && typeof (original.clientEntityKey ?? original.id) === "string" && isFactEligible(originalStub, original)) {
+        projected.provenance = "customer";
+        projected.source = "Customer";
+        delete projected.sourceUrl;
+      }
+      return projected;
+    }),
   };
   for (const k of ["subtitle", "venue", "city", "dateISO", "seat", "sourceUrl"] as const) {
     const v = str(safeEvent[k]);
@@ -124,18 +136,7 @@ function publicOwnAsset(a: OwnAssetRecord): OwnAssetRecord | null {
 /** The part of a stub a link holder may see. No friends, note, photos or claim set. */
 export function publicStub(s: Stub): Stub {
   const p = s.personal;
-  const displayEvent = event(s.event);
-  // The public copy carries the answer's provenance across projections without private history.
-  if (Array.isArray(s.corrections) && s.corrections.every(c => c && (c.kind === "undo" || typeof c.corrected?.value === "string"))) {
-    const display = { ...s, event: displayEvent };
-    for (const f of displayEvent.facts) {
-      if (f.provenance === "pending" && isFactEligible(display, f)) {
-        f.provenance = "customer";
-        f.source = "Customer";
-        delete f.sourceUrl;
-      }
-    }
-  }
+  const displayEvent = event(s.event, s);
   const baseVersions = Array.isArray(s.versions)
     ? s.versions
         .slice(0, 50)
