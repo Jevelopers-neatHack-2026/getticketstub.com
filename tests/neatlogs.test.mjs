@@ -232,6 +232,54 @@ test("receiver responses: empty is success, partial success is surfaced, garbage
   assert.equal(rejectedSpans(Uint8Array.from([0x0a, 0x09]), "application/x-protobuf"), -1);
 });
 
+test("response counts and shapes must be valid", () => {
+  const json = (value) => rejectedSpans(Buffer.from(JSON.stringify(value)), "application/json");
+  for (const value of [{}, { partialSuccess: {} }, { partial_success: { rejected_spans: "0" } },
+    { partialSuccess: { rejectedSpans: 0 } }]) assert.equal(json(value), 0);
+  for (const value of [{ partialSuccess: { rejectedSpans: "42" } }, { partial_success: { rejected_spans: 42 } }]) assert.equal(json(value), 42);
+  for (const value of [null, [], 1, "text", { partialSuccess: null }, { partialSuccess: [] },
+    ...[null, "no", "", " ", "1.5", "1e2", -1, 0.5, 9007199254740992, "9007199254740992", true, {}, []]
+      .map((count) => ({ partialSuccess: { rejectedSpans: count } }))]) assert.equal(json(value), -1, JSON.stringify(value));
+  const cases = [
+    [[0x0a, 0x00], 0], [[0x0a, 0x02, 0x08, 0x00], 0], [[0x0a, 0x02, 0x08, 0x03], 3],
+    [[0x0a, 0x02, 0x0a, 0x00], -1], // count has a length-delimited wire type
+    [[0x08, 0x00], -1], [[0x0a, 0x01, 0x08], -1], [[0x00, 0x00], -1],
+    [[0x0a, 0x09, 0x08, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x10], -1], // 2^53
+    [[0x0a, 0x0b, 0x08, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01], -1], // -1 (int64)
+  ];
+  for (const [bytes, expected] of cases) assert.equal(rejectedSpans(Uint8Array.from(bytes), "application/x-protobuf"), expected, String(bytes));
+});
+
+test("sink counts only confirmed responses and never logs response content", async () => {
+  const { resetNeatlogsNotes } = await import("../src/server/observability/neatlogs.ts");
+  resetNeatlogsNotes();
+  const replies = [
+    [null, "application/x-protobuf", 0],
+    ['{"partialSuccess":{"rejectedSpans":"0","errorMessage":"' + SEED + '"}}', "application/json", 0],
+    [Uint8Array.from([0x0a, 0x02, 0x08, 0x03]), "application/x-protobuf", 3],
+    ['{"partial_success":{"rejected_spans":"2","error_message":"' + SEED + '"}}', "application/json", 2],
+    ['{"partialSuccess":{"rejectedSpans":"' + SEED + '"}}', "application/json", -1],
+    [Uint8Array.from([0x0a, 0x02, 0x0a, 0x00]), "application/x-protobuf", -1],
+  ];
+  const observed = [], lines = [];
+  const warn = console.warn, info = console.info;
+  console.warn = (line) => lines.push(line); console.info = (line) => lines.push(line);
+  try {
+    const sink = neatlogsSink({ config: { apiKey: KEY, endpoint: "https://ingest.neatlogs.com", tags: ["ticketstub"] },
+      fetchImpl: async () => { const [body, type] = replies[observed.length]; return new Response(body, { status: 200, headers: { "content-type": type } }); },
+      onSent: (result) => observed.push(result.rejectedSpans) });
+    for (let i = 0; i < replies.length; i++) {
+      await sink.write({ schema: "ticketstub.ops/1", name: "api_request", at: Date.now(), environment: "test", mode: "live",
+        operationId: `op_${String(i).padStart(16, "A")}`, fields: { route: "research", status: 200, outcome: "success", durationMs: 5 } });
+      assert.deepEqual(neatlogsStats(), { traces: i + 1, accepted: Math.min(i + 1, 2),
+        rejectedSpans: i < 2 ? 0 : i === 2 ? 3 : 5, failed: Math.max(0, i - 3), dropped: 0 });
+    }
+  } finally { console.warn = warn; console.info = info; }
+  assert.deepEqual(observed, replies.map((r) => r[2]));
+  assert.ok(lines.some((line) => line.includes("unreadable")));
+  assert.ok(!lines.join(" ").includes(SEED));
+});
+
 test("open operations are bounded and a trace without a closing event is never sent", () => {
   const at = Date.now();
   assert.equal(buildTrace([{ schema: "ticketstub.ops/1", name: "provider_attempt", at, environment: "test", mode: "live", operationId: "op_AAAAAAAAAAAAAAAA", fields: {} }], ["ticketstub"]), undefined);

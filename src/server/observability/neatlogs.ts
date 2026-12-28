@@ -228,9 +228,18 @@ export function rejectedSpans(body: Uint8Array, contentType: string): number {
   if (body.length === 0) return 0;
   if (contentType.includes("json")) {
     try {
-      const p = JSON.parse(Buffer.from(body).toString("utf8"));
-      const partial = p?.partialSuccess ?? p?.partial_success;
-      return Number(partial?.rejectedSpans ?? partial?.rejected_spans ?? 0) || 0;
+      const p: unknown = JSON.parse(Buffer.from(body).toString("utf8"));
+      const object = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+      if (!object(p)) return -1;
+      if ("partialSuccess" in p && "partial_success" in p) return -1;
+      const partial = "partialSuccess" in p ? p.partialSuccess : p.partial_success;
+      if (partial === undefined) return 0;
+      if (!object(partial) || ("rejectedSpans" in partial && "rejected_spans" in partial)) return -1;
+      const count = "rejectedSpans" in partial ? partial.rejectedSpans : partial.rejected_spans;
+      if (count === undefined) return 0;
+      if (typeof count !== "number" && (typeof count !== "string" || !/^[0-9]+$/.test(count))) return -1;
+      const n = Number(count);
+      return Number.isSafeInteger(n) && n >= 0 ? n : -1;
     } catch { return -1; }
   }
   // ExportTraceServiceResponse { partial_success (1): { rejected_spans (1): int64 } }
@@ -239,14 +248,22 @@ export function rejectedSpans(body: Uint8Array, contentType: string): number {
     let i = 0;
     const varint = () => {
       let r = 0;
-      for (let s = 0; i < buf.length && s < 56; s += 7) { const x = buf[i++]; r += (x & 0x7f) * 2 ** s; if (!(x & 0x80)) return r; }
+      for (let s = 0; i < buf.length && s < 56; s += 7) {
+        const x = buf[i++];
+        r += (x & 0x7f) * 2 ** s;
+        if (!Number.isSafeInteger(r)) return -1;
+        if (!(x & 0x80)) return r;
+      }
       return -1;
     };
     while (i < buf.length) {
       const key = varint();
-      if (key < 0) return undefined;
-      if ((key & 7) === 0) out.set(key >> 3, varint());
-      else if ((key & 7) === 2) { const len = varint(); if (len < 0 || i + len > buf.length) return undefined; out.set(key >> 3, buf.subarray(i, i + len)); i += len; }
+      if (key < 8 || key > 0xffffffff) return undefined;
+      const field = Math.floor(key / 8), wire = key % 8;
+      // Duplicate response fields could otherwise hide a malformed earlier value.
+      if (field === 1 && out.has(field)) return undefined;
+      if (wire === 0) { const value = varint(); if (value < 0) return undefined; out.set(field, value); }
+      else if (wire === 2) { const len = varint(); if (len < 0 || len > buf.length - i) return undefined; out.set(field, buf.subarray(i, i + len)); i += len; }
       else return undefined;
     }
     return out;
@@ -257,8 +274,9 @@ export function rejectedSpans(body: Uint8Array, contentType: string): number {
   if (partial === undefined) return 0;
   if (typeof partial === "number") return -1;
   const inner = fields(partial);
-  const rejected = inner?.get(1);
-  return inner === undefined ? -1 : typeof rejected === "number" ? rejected : 0;
+  if (inner === undefined) return -1;
+  const rejected = inner.get(1);
+  return rejected === undefined ? 0 : typeof rejected === "number" ? rejected : -1;
 }
 
 export interface NeatlogsSinkOptions { config: NeatlogsConfig; fetchImpl?: typeof fetch; onSent?: (r: { traceId: string; status: number; rejectedSpans: number }) => void }
