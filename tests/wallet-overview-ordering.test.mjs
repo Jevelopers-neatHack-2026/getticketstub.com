@@ -81,3 +81,56 @@ test("a previous stub cannot publish or start a refresh after selection changes"
   await unmounted;
   assert.equal(published.length, 1);
 });
+
+const { initialRevocations, revocationReducer, selectedPassState } =
+  await loadServerModule("src/app/wallet/[id]/revocation-state.ts");
+
+for (const provider of ["apple", "google"]) {
+  test(`finishing a discarded ${provider} refresh cannot restart handoffs`, async () => {
+    const first = { stubId: "one", provider };
+    const second = { stubId: "one", provider: provider === "apple" ? "google" : "apple" };
+    const requests = [];
+    let current = { signedIn: true, passes: [first, second].map(({ provider }) => ({ provider, status: "active" })) };
+    let state = initialRevocations;
+    const dispatch = (action) => { state = revocationReducer(state, action); };
+    const reader = createOverviewReader(() => {
+      const request = deferred();
+      requests.push(request);
+      return request.promise;
+    }, (stubId, value) => {
+      current = value;
+      if (value) dispatch({ type: "overview", stubId, passes: value.passes });
+    });
+    reader.select("one");
+    const selected = () => selectedPassState(state, first, current);
+    assert.equal(selected().eligible, true);
+    dispatch({ type: "start", selection: first });
+    dispatch({ type: "start", selection: second });
+    async function succeed(selection) {
+      dispatch({ type: "confirmed", selection });
+      await reader.read(selection.stubId);
+      dispatch({ type: "finish", selection, note: "revoked" });
+    }
+    const older = succeed(first);
+    const newer = succeed(second);
+    assert.equal(selected().status, "revoked");
+    assert.equal(selected().pending, true);
+    requests[0].resolve(overview("revoked"));
+    await older;
+    assert.equal(selected().pending, false);
+    assert.equal(selected().status, "revoked");
+    assert.equal(selected().eligible, false);
+    dispatch({ type: "clear", selection: first });
+    assert.equal(selected().eligible, false);
+    dispatch({ type: "overview", stubId: "two", passes: current.passes });
+    assert.equal(selected().eligible, false);
+    requests[1].resolve({ signedIn: true, passes: [] });
+    await newer;
+    assert.equal(selected().eligible, false);
+    const reissue = reader.read("one");
+    requests[2].resolve({ signedIn: true, passes: [{ provider, status: "active" }] });
+    await reissue;
+    assert.equal(selected().eligible, true);
+    assert.equal(selectedPassState(state, second, current).status, "revoked");
+  });
+}

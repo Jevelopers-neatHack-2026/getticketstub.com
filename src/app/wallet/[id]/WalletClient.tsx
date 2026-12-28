@@ -5,7 +5,6 @@ import {
   ApiError,
   type GoogleWalletSaveReply,
   type WalletOverviewReply,
-  type WalletPassSummary,
 } from "@/customer/account/api";
 import { MarkLegend, PaperButton, PunchTabs, SourceMark, Stamp, Stamped } from "@/customer/desk/Desk";
 import { messageFor } from "@/customer/feedback-messages/messages";
@@ -17,7 +16,7 @@ import { haptic } from "@/customer/studio/feedback";
 import { getStub } from "@/customer/studio/store";
 import { currentVersion, type Stub } from "@/customer/studio/types";
 import { handoffReducer, initialHandoff, visibleHandoff } from "./handoff-state";
-import { initialRevocations, revocationReducer, visibleRevocation } from "./revocation-state";
+import { initialRevocations, revocationReducer, selectedPassState } from "./revocation-state";
 import { createOverviewReader } from "./overview-reader";
 import s from "./wallet.module.css";
 
@@ -54,11 +53,13 @@ export default function WalletClient({ id }: { id: string }) {
   const [outcome, setOutcome] = useState<OutcomeState>(null);
   const [busy, setBusy] = useState(false);
   const [revocations, dispatchRevocation] = useReducer(revocationReducer, initialRevocations);
-  const { pending: revoking, note: revokeNote } = visibleRevocation(revocations, { stubId: id, provider });
+  const { pass: activePass, status, pending: revoking, note: revokeNote, eligible: passEligible } =
+    selectedPassState(revocations, { stubId: id, provider }, overview);
   const [handoffState, dispatchHandoff] = useReducer(handoffReducer, initialHandoff);
   const handoffRequest = useRef(0);
   const [overviewReader] = useState(() => createOverviewReader(api.walletOverview, (stubId, value) => {
     setOverviewRecord({ stubId, value });
+    if (value) dispatchRevocation({ type: "overview", stubId, passes: value.passes });
   }));
 
   useLayoutEffect(() => {
@@ -95,8 +96,7 @@ export default function WalletClient({ id }: { id: string }) {
     }
   }, []);
 
-  const selectedPassRevoked = overview?.passes.some((p) => p.provider === provider && p.status === "revoked") ?? false;
-  const eligible = Boolean(mounted && stub && stub.id === id && overview?.signedIn && !selectedPassRevoked && !revoking);
+  const eligible = Boolean(mounted && stub && stub.id === id && passEligible);
   const { reply: handoff, error: handoffError, pending: handoffBusy } = visibleHandoff(
     handoffState, { stubId: id, provider }, eligible,
   );
@@ -125,7 +125,6 @@ export default function WalletClient({ id }: { id: string }) {
   const providerLabel = PROVIDERS.find((p) => p.value === provider)?.label ?? "Wallet";
   const providerStatus = overview?.capabilities[provider];
   const providerCap = providerStatus?.capability ?? "unconfigured";
-  const activePass: WalletPassSummary | undefined = overview?.passes.find((p) => p.provider === provider);
   const canAttemptLive = providerCap === "live" || providerCap === "demo";
 
   const handleAdd = async () => {
@@ -199,6 +198,7 @@ export default function WalletClient({ id }: { id: string }) {
     let note: string;
     try {
       await api.revokeWalletPass(selection.stubId, selection.provider);
+      dispatchRevocation({ type: "confirmed", selection });
       note = "Server pass record marked revoked. Copies already saved in Wallet stay on your device until you remove them there.";
       await refreshOverview(selection.stubId);
     } catch (err) {
@@ -374,14 +374,14 @@ export default function WalletClient({ id }: { id: string }) {
               <p className="desk-label">Saved pass identity</p>
               <div className={s.metaList}>
                 <span>
-                  Status: <strong>{activePass.status}</strong>
+                  Status: <strong>{status}</strong>
                   {activePass.needsReissue ? " · Approved stub edited since last issue (reissue to update)" : ""}
                 </span>
                 <span>
                   Serial / Object ID: <code>{activePass.serialNumber}</code>
                 </span>
                 <span>Reissues: {activePass.reissueCount}</span>
-                {activePass.status === "active" ? (
+                {status === "active" ? (
                   <div className={s.actionsRow}>
                     <PaperButton type="button" disabled={revoking} onClick={() => void handleRevoke()}>
                       {revoking ? "Revoking…" : "Revoke pass record"}
@@ -404,7 +404,7 @@ export default function WalletClient({ id }: { id: string }) {
           </h2>
           {revoking ? (
             <p className={ui.muted}>Revoking pass record…</p>
-          ) : selectedPassRevoked ? (
+          ) : status === "revoked" ? (
             <p className={ui.muted}>
               Phone handoffs are blocked because this {providerLabel} pass record was revoked. Issue a new pass to enable phone handoffs again.
             </p>

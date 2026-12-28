@@ -86,18 +86,19 @@ test("a current failure clears pending and can be retried", () => {
 test("delayed revocations follow their stub and provider through switches and completion", () => {
   const { revocationReducer, visibleRevocation, initialRevocations } = revocation;
   let state = revocationReducer(initialRevocations, { type: "start", selection: apple });
-  assert.deepEqual(visibleRevocation(state, google), { pending: false, note: null });
-  assert.deepEqual(visibleRevocation(state, { ...apple, stubId: "two" }), { pending: false, note: null });
+  assert.deepEqual(visibleRevocation(state, google), { pending: false, revoked: false, note: null });
+  assert.deepEqual(visibleRevocation(state, { ...apple, stubId: "two" }), { pending: false, revoked: false, note: null });
   assert.equal(visibleRevocation(state, apple).pending, true);
   state = revocationReducer(state, { type: "clear", selection: apple });
   assert.equal(visibleRevocation(state, apple).pending, true);
   state = revocationReducer(state, { type: "start", selection: google });
+  state = revocationReducer(state, { type: "confirmed", selection: apple });
   state = revocationReducer(state, { type: "finish", selection: apple, note: "Apple revoked" });
-  assert.deepEqual(visibleRevocation(state, google), { pending: true, note: null });
-  assert.deepEqual(visibleRevocation(state, apple), { pending: false, note: "Apple revoked" });
+  assert.deepEqual(visibleRevocation(state, google), { pending: true, revoked: false, note: null });
+  assert.deepEqual(visibleRevocation(state, apple), { pending: false, revoked: true, note: "Apple revoked" });
   state = revocationReducer(state, { type: "finish", selection: google, note: "Google failed" });
-  assert.deepEqual(visibleRevocation(state, apple), { pending: false, note: "Apple revoked" });
-  assert.deepEqual(visibleRevocation(state, google), { pending: false, note: "Google failed" });
+  assert.deepEqual(visibleRevocation(state, apple), { pending: false, revoked: true, note: "Apple revoked" });
+  assert.deepEqual(visibleRevocation(state, google), { pending: false, revoked: false, note: "Google failed" });
   state = revocationReducer(state, { type: "clear", selection: apple });
   assert.equal(visibleRevocation(state, google).note, "Google failed");
 });
