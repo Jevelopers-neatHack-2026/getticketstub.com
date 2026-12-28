@@ -1,13 +1,13 @@
 "use client";
 // Mounted once, in NavFrame, on every route. It owns the sign-in sheet, keeps the wall synced while
 // someone is signed in, and answers the two ways the emailed link can come back (?signedIn=1, ?signin=expired).
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Stamped, TearLink } from "@/customer/desk/Desk";
 import { haptic } from "@/customer/studio/feedback";
 import { messageFor } from "@/customer/feedback-messages/messages";
 import { signInToPublish } from "./organizerSignIn";
 import { SignInSheet } from "./SignInSheet";
-import { closeSignIn, markPayResumed, openSignIn, payReturnTo, useSignInRequest } from "./signin";
+import { closeSignIn, isPaySignIn, markPayResumed, openSignIn, payReturnTo, useSignInRequest } from "./signin";
 import { startSync, syncNow, WALL_SYNC_RESULT, type SyncResult } from "./sync";
 import { getAccountState, refreshAccount, useAccount } from "./useAccount";
 import { isSavingOff, SAVING_OFF_LINE } from "./saving";
@@ -122,10 +122,15 @@ export function AccountRoot() {
 
   // Link sent from a pay step, opened in another tab of this browser: the cookie is shared, so ask the server on focus
   // and every few seconds, and when it says signed in, hand the person back to the pay step they left. A link opened
-  // on another device can't be seen from here: this tab stays as it is, and "Continue as guest" is still in the sheet.
-  const waiting = !!request?.onGuest && !!request.sent && status !== "in";
+  // on another device can't be seen from here. A retry may have no guest button.
+  const payLinkSent = !!request?.sent && isPaySignIn(request);
   useEffect(() => {
-    if (!waiting) return;
+    if (!payLinkSent) return;
+    if (status === "in") {
+      markPayResumed();
+      closeSignIn();
+      return;
+    }
     const ask = () => void refreshAccount();
     const t = setInterval(ask, 3000);
     window.addEventListener("focus", ask);
@@ -135,16 +140,7 @@ export function AccountRoot() {
       window.removeEventListener("focus", ask);
       document.removeEventListener("visibilitychange", ask);
     };
-  }, [waiting]);
-  const wasWaiting = useRef(false);
-  useEffect(() => {
-    if (waiting) wasWaiting.current = true;
-    else if (wasWaiting.current && status === "in") {
-      wasWaiting.current = false;
-      markPayResumed();
-      closeSignIn();
-    }
-  }, [waiting, status]);
+  }, [payLinkSent, status]);
 
   const retryDisabled = slip?.kind === "unconfirmed" && savingOff;
 

@@ -9,14 +9,19 @@ const compile = file => ts.transpileModule(readFileSync(new URL(`../src/customer
 }).outputText;
 const code = compile("AccountRoot.tsx");
 const organizerCode = compile("organizerSignIn.ts");
+const clientCode = compile("../../app/organizer/OrganizerClient.tsx");
+const sheetCode = compile("SignInSheet.tsx");
+const signinCode = compile("signin.ts");
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
-function fixture(query = "?signedIn=1", pathname = "/wall") {
+function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage) {
   const cells = [], effects = [], events = [], opens = [], listeners = new Map();
-  let index = 0, state = { status: "loading" }, savingOff = false, syncCalls = 0;
+  let refreshCalls = 0, resumes = 0, index = 0, state = { status: "loading" }, savingOff = false, syncCalls = 0;
   const refresh = deferred(), sync = deferred(), exports = {};
   const jsx = (type, props) => ({ type, props: props ?? {} });
   const react = {
+    useSyncExternalStore: (_, snapshot) => snapshot(),
+    useMemo: fn => fn(), useId: () => "id",
     useState(init) { const i = index++; if (!(i in cells)) cells[i] = typeof init === "function" ? init() : init; return [cells[i], value => { cells[i] = typeof value === "function" ? value(cells[i]) : value; }]; },
     useRef(value) { const i = index++; return cells[i] ??= { current: value }; },
     useEffect(fn, deps) { const i = index++, old = cells[i]; if (!old || deps.some((v, j) => v !== old.deps[j])) effects.push(() => { old?.cleanup?.(); cells[i] = { deps, cleanup: fn() }; }); },
@@ -29,13 +34,28 @@ function fixture(query = "?signedIn=1", pathname = "/wall") {
     "@/customer/studio/feedback": { haptic() {} },
     "@/customer/feedback-messages/messages": { messageFor: () => ({ message: "Link expired.", action: { label: "Send a fresh link" } }) },
     "./SignInSheet": { SignInSheet: "sheet" }, "./WallRecovery": { WallRecovery: "recovery" },
-    "./signin": { useSignInRequest: () => null, closeSignIn() {}, markPayResumed() {}, payReturnTo: () => { const u = new URL(location.href); u.searchParams.set("resume", "pay"); return `${u.pathname}${u.search}`; }, openSignIn: arg => opens.push(arg) },
     "./sync": { syncNow: () => { syncCalls++; return sync.promise; }, startSync: () => () => {}, WALL_SYNC_RESULT: "sync" },
-    "./useAccount": { useAccount: () => ({ status: state.status, savingOff }), getAccountState: () => state, refreshAccount: () => refresh.promise },
+    "./useAccount": { useAccount: () => ({ status: state.status, savingOff }), getAccountState: () => state, refreshAccount: () => { refreshCalls++; return refresh.promise; } },
     "./saving": { isSavingOff: () => savingOff, SAVING_OFF_LINE: "Saving is off on this preview. Your stubs stay on this device." },
-    "@/customer/flows/events": { flow: (name, data) => events.push([name, data.result]) }, "./account.module.css": { default: {} },
+    "@/customer/flows/events": { flow: (name, data) => name === "sign_in_return" && events.push([name, data.result]) }, "./account.module.css": { default: {} },
   };
-  const storage = new Map(), organizer = {};
+  const signin = {};
+  vm.runInNewContext(signinCode, { exports: signin, require: name => modules[name], window, URL, URLSearchParams });
+  modules["./signin"] = {
+    ...signin,
+    openSignIn(arg) { opens.push(arg); signin.openSignIn(arg); },
+    markPayResumed() { resumes++; signin.markPayResumed(); },
+  };
+  const sheet = {};
+  modules["./saving"].useSavingOff = () => savingOff;
+  modules["@/customer/feedback-messages/progress"] = { useProgress: () => ({ run: fn => fn() }) };
+  vm.runInNewContext(sheetCode, { exports: sheet, require: name => modules[name] ?? { default: {} } });
+  const sheetText = () => {
+    let body = sheet.SignInSheet({ request: signin.useSignInRequest() }).props.children;
+    while (typeof body?.type === "function") body = body.type(body.props);
+    return JSON.stringify(body);
+  };
+  const storage = clientStorage ?? new Map(), organizer = {};
   const localStorage = {
     getItem: key => storage.get(key) ?? null,
     setItem: (key, value) => storage.set(key, value),
@@ -43,18 +63,41 @@ function fixture(query = "?signedIn=1", pathname = "/wall") {
   };
   vm.runInNewContext(organizerCode, { exports: organizer, require: name => modules[name], localStorage });
   modules["./organizerSignIn"] = organizer;
+  const client = {}, publications = [];
+  if (clientStorage) {
+    const defaults = () => ({ locks: {}, allowed: [] });
+    Object.assign(modules, {
+      "@/customer/account/organizerSignIn": organizer,
+      "@/customer/account/useAccount": modules["./useAccount"],
+      "@/customer/account/api": { api: { async publishEvent(...args) { publications.push(args); } } },
+      "@/customer/pages/useMounted": { useMounted: () => true },
+      "@/customer/pages/ui": { ui: {} },
+      "@/customer/pages/organizer": { defaultDesign: defaults, reportOpeningStep() {}, designStub: defaults, encodeDesign: () => "", buildBulkOrderQuote: defaults },
+      "@/customer/pages/commerce": { FINISHES: [], sizesFor: () => [], defaultSize: () => "", quote: defaults, gateFor: defaults },
+      "@/customer/pages/capabilities": { statusMark: () => null },
+      "@/customer/pages/ticket-stickers": { evaluateTicketStickerAvailability: defaults, estimateUnverifiedStickerUnits: defaults, comparePaperVsStickerQuotes: defaults },
+      "@/customer/studio/types": { MATERIALS: [], EDITIONS: [], formatMoney: String, withGuestName: stub => stub },
+      "@/customer/studio/stub/fonts": { checkBatchTypography: defaults },
+      "@/customer/studio/assets/assets": { validateBatchOwnAssets: defaults },
+    });
+    modules["@/customer/desk/Desk"].Stamp = "button";
+    vm.runInNewContext(clientCode, { exports: client, require: name => modules[name] ?? { default: {} } });
+  }
   let draft, pendingPublish = false;
-  vm.runInNewContext(code, { exports, require: name => modules[name], window, document: { addEventListener() {}, removeEventListener() {} }, URLSearchParams, setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {} });
+  vm.runInNewContext(code, { exports, require: name => modules[name], window, document: { addEventListener() {}, removeEventListener() {} }, URLSearchParams, setTimeout: () => 1, clearTimeout() {}, setInterval: fn => listeners.set("poll", fn), clearInterval: () => listeners.delete("poll") });
   const render = () => {
     index = 0;
     const tree = exports.AccountRoot();
+    if (clientStorage) tree.props.children.push(client.default());
     if (draft) organizer.useOrganizerSignIn(draft, pendingPublish);
     effects.splice(0).forEach(fn => fn());
     return tree;
   };
   const all = node => node == null || typeof node !== "object" ? [] : [node, ...[].concat(node.props?.children ?? []).flatMap(all)];
   const text = () => JSON.stringify(render());
-  return { organizer, storage, setDraft: (value, pending = false) => { draft = value; pendingPublish = pending; }, render, text, refresh, sync, events, opens, get syncCalls() { return syncCalls; }, setState: v => { state = v; }, setOff: v => { savingOff = v; }, cleanup: () => cells.forEach(c => c?.cleanup?.()), buttons: () => all(render()).filter(n => n.type === "button") };
+  return {
+    sheetText, signin, listeners, publications, controls: () => all(render()), get refreshCalls() { return refreshCalls; }, get resumes() { return resumes; },
+    organizer, storage, setDraft: (value, pending = false) => { draft = value; pendingPublish = pending; }, render, text, refresh, sync, events, opens, get syncCalls() { return syncCalls; }, setState: v => { state = v; }, setOff: v => { savingOff = v; }, cleanup: () => cells.forEach(c => c?.cleanup?.()), buttons: () => all(render()).filter(n => n.type === "button") };
 }
 const account = id => ({ status: "in", account: { id, email: "example@example.test" } });
 
@@ -140,6 +183,43 @@ test("organizer retry saves the edited draft again for the next publish return",
   assert.equal(f.syncCalls, 0);
 });
 
+test("anonymous sharing cancels named publication through banner retry and a second return", async () => {
+  for (const saveAgain of [false, true]) {
+    const storage = new Map();
+    const f = fixture("?signedIn=1", "/organizer", storage);
+    f.organizer.signInToPublish({ ...claimDraft, design: { setId: "set", locks: {}, allowed: [] } });
+    f.signin.closeSignIn();
+    f.render(); f.setState({ status: "out" }); f.refresh.resolve(); await flush();
+    const click = label => f.buttons().find(b => b.props.children === label).props.onClick();
+    if (saveAgain) {
+      click("Sign in to publish");
+      f.signin.closeSignIn();
+      assert.equal(storage.size, 1);
+    }
+    click("Share one link without guest names");
+    click("Sign in");
+    assert.equal(f.opens.at(-1).returnTo, "/organizer");
+    const next = fixture("?signedIn=1", "/organizer", storage);
+    next.render(); next.setState(account("a")); next.refresh.resolve(); await flush(); next.render();
+    assert.equal(next.publications.length, 0);
+    f.setState(account("a")); f.render();
+    assert.equal(f.publications.length, 0);
+  }
+});
+
+test("switching to print drops the saved guest link retry only for the same set", () => {
+  for (const id of ["same", "different"]) {
+    const f = fixture("?signedIn=1", "/organizer", new Map());
+    const draft = { ...claimDraft, design: { setId: "same", locks: {}, allowed: [] } };
+    f.organizer.signInToPublish(draft);
+    f.render();
+    const tabs = f.controls().find(c => c.props.label === "How to publish");
+    f.organizer.signInToPublish({ ...draft, design: { ...draft.design, setId: id } });
+    tabs.props.onChange("print");
+    assert.equal(f.organizer.takeDraft()?.design.setId, id === "same" ? undefined : id);
+  }
+});
+
 test("saving becoming unavailable replaces an outstanding retry with local-only feedback", async () => {
   const f = fixture();
   f.render(); f.setState({ status: "out" }); f.refresh.resolve(); await flush();
@@ -157,6 +237,39 @@ test("unconfirmed checkout retry preserves the pay destination without sign-in h
   assert.equal(f.opens[0].reason, "checkout");
   assert.equal(f.opens[0].returnTo, "/checkout?resume=pay&item=123");
   assert.equal(f.syncCalls, 0);
+});
+
+test("sent cart retry refreshes on focus and resumes pay once the account signs in", async () => {
+  const f = fixture("?resume=pay&signedIn=1", "/cart");
+  f.render(); f.setState({ status: "out" }); f.refresh.resolve(); await flush();
+  f.buttons()[0].props.onClick(); f.render();
+  assert.equal(f.listeners.has("focus"), false);
+  f.signin.updateSignIn({ sent: { email: "guest@example.test" } }); f.render();
+  assert.match(f.sheetText(), /finish paying/);
+  f.listeners.get("poll")();
+  assert.equal(f.refreshCalls, 2);
+  f.listeners.get("focus")();
+  assert.equal(f.refreshCalls, 3);
+  f.setState(account("a")); f.render();
+  assert.equal(f.signin.useSignInRequest(), null);
+  assert.equal(f.resumes, 1);
+  assert.equal(f.listeners.has("poll"), false);
+  assert.equal(f.listeners.has("focus"), false);
+});
+
+test("a closed pay sheet cannot resume payment on a later wall sign-in", () => {
+  const f = fixture("", "/cart");
+  const sent = { email: "guest@example.test" };
+  f.setState({ status: "out" });
+  f.signin.openSignIn({ reason: "checkout", sent, onGuest() {} });
+  f.render();
+  assert.equal(f.listeners.has("focus"), true);
+  f.signin.closeSignIn(); f.render();
+  f.signin.openSignIn({ reason: "checkout", returnTo: "/wall", sent }); f.render();
+  assert.equal(f.listeners.has("focus"), false);
+  f.setState(account("a")); f.render();
+  assert.equal(f.resumes, 0);
+  assert.equal(f.signin.useSignInRequest().returnTo, "/wall");
 });
 
 test("unconfirmed claim retries preserve guest and set destinations without sign-in hints", async () => {

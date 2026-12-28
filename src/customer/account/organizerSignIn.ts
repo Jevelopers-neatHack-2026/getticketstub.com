@@ -32,6 +32,16 @@ function canResumePublish({ publish, list, map }: CurrentDraft): boolean {
   });
 }
 
+// Another tab may have saved a different organizer's work since we restored ours.
+export function discardPublishDraft(setId: string) {
+  try {
+    const raw = localStorage.getItem(DRAFT_KEY);
+    if (raw && JSON.parse(raw)?.design?.setId === setId) localStorage.removeItem(DRAFT_KEY);
+  } catch (e) {
+    storageFailure("prefs", "write", e);
+  }
+}
+
 export function takeDraft(): Draft | null {
   try {
     const raw = localStorage.getItem(DRAFT_KEY);

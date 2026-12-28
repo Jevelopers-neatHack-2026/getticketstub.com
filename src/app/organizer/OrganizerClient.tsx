@@ -13,7 +13,7 @@ import { EDITIONS, MATERIALS, formatMoney, withGuestName, type Edition, type Fin
 import { api, type OrganizerEventReply } from "@/customer/account/api";
 import { goToCheckout, placeOrder, resendOrder, type Placed } from "@/customer/account/orders";
 import { FeedbackNote, ProgressNote, useProgress } from "@/customer/feedback-messages/progress";
-import { takeDraft, useOrganizerSignIn } from "@/customer/account/organizerSignIn";
+import { discardPublishDraft, takeDraft, useOrganizerSignIn } from "@/customer/account/organizerSignIn";
 import { useAccount } from "@/customer/account/useAccount";
 import { absoluteUrl, copyLink } from "@/customer/pages/share";
 import { errorCode, flow } from "@/customer/flows/events";
@@ -420,6 +420,11 @@ export default function OrganizerClient() {
     } else {
       setRunning(true);
     }
+  }
+
+  function cancelPendingPublish() {
+    setPendingPublish(false);
+    discardPublishDraft(design.setId);
   }
 
   /** Publishing keeps the guest links on the server, so it needs an account. Signed out, the sheet opens first. */
@@ -848,7 +853,10 @@ export default function OrganizerClient() {
                   { value: "claim" as const, label: "Claim link", sub: "Free" },
                 ]}
                 value={publish}
-                onChange={setPublish}
+                onChange={(mode) => {
+                  if (mode === "print") cancelPendingPublish();
+                  setPublish(mode);
+                }}
               />
 
               {publish === "print" ? (
@@ -1166,6 +1174,7 @@ export default function OrganizerClient() {
                         type="button"
                         onClick={() => {
                           // one shared link made on this device: nothing goes to the server
+                          cancelPendingPublish();
                           flow("organizer_publish", { mode: "links", result: "local", guest_count: n });
                           setPublished(true);
                         }}

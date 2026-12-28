@@ -10,7 +10,7 @@ import { ProgressNote, useProgress } from "@/customer/feedback-messages/progress
 import { play } from "@/customer/studio/feedback";
 import { EMAIL_RE, api, type LinkReason } from "./api";
 import { SAVING_OFF_LINE, useSavingOff } from "./saving";
-import { closeSignIn, updateSignIn, type SignInRequest } from "./signin";
+import { closeSignIn, isPaySignIn, updateSignIn, type SignInRequest } from "./signin";
 import { errorCode, flow } from "@/customer/flows/events";
 import s from "./account.module.css";
 
@@ -97,7 +97,7 @@ function Form({ request }: { request: SignInRequest }) {
     return (
       <div className={s.body}>
         <p className={s.lede} data-announce>
-          We sent a link to <strong className={s.addr}>{sent.email}</strong>. {request.onGuest ? "Open it on this device to come back here and finish paying." : "Open it on this device to save your wall."} It works once and lasts 15 minutes.
+          We sent a link to <strong className={s.addr}>{sent.email}</strong>. {isPaySignIn(request) ? "Open it on this device to come back here and finish paying." : "Open it on this device to save your wall."} It works once and lasts 15 minutes.
         </p>
         {sent.devLink ? (
           <div className={s.sandbox}>

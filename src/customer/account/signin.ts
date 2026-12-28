@@ -40,6 +40,12 @@ export function closeSignIn() {
 
 // Paying after signing in: the link lands back on the pay step (?resume=pay), or another tab of this browser notices the session.
 const RESUME_PARAM = "resume";
+export function isPaySignIn(request: SignInRequest): boolean {
+  if (request.onGuest) return true;
+  if (request.reason !== "checkout" || !request.returnTo) return false;
+  return new URL(request.returnTo, window.location.href).searchParams.get(RESUME_PARAM) === "pay";
+}
+
 let resumed = false;
 const resumeListeners = new Set<() => void>();
 
