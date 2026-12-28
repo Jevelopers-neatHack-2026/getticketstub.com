@@ -148,25 +148,59 @@ function quotedValues(raw: string, state: StateSummary, pendingDate = false, inc
   const values: Partial<Record<QuotedField, string>> = {};
   const { masked, spans } = maskQuotes(raw);
   let hasQuotedAssignment = false;
-  let leadingQuotedDate = false;
+  let standaloneQuotedDate = false;
+  let trailingAnswer = -1;
   const boundaries = new Map<string, { field: QuotedField; index: number }>();
   const fields = includeNote || pendingDate ? "(title|subtitle|venue|note)" : "(title|subtitle|venue)";
   // Match assignments or any leftover quote. A replacement consumes the old marker too.
   const start = new RegExp(`${fieldIntro(fields)}("?)|"`, "gi");
   let commands = masked.replaceAll('"', " ");
-  // Only the prefix before an uncertain boundary can answer a pending date.
-  const unclear = (index: number, ambiguous: QuotedField | "unknown") => ({ commands: commands.slice(0, index), values, hasQuotedAssignment, leadingQuotedDate, ambiguous });
+  const completeDate = (index: number) => {
+    const span = spans.get(index);
+    if (!span || span.end === raw.length) return;
+    const date = locateDate(span.value, stateYear(state), stubMonth(state));
+    if (date && !span.value.slice(0, date.span.start).trim() && !span.value.slice(date.span.end).trim()) return span.value;
+  };
+  const unclear = (index: number, ambiguous: QuotedField | "unknown") => {
+    const prefix = commands.slice(0, index);
+    let competingDates = false;
+    // Only explicit date clauses beyond the uncertain value can compete with a pending answer.
+    // Find boundaries on the masked text so even an unfinished quote hides its contents.
+    if (pendingDate) {
+      let seenDate = hasDateCandidate(prefix);
+      const separators = [...masked.matchAll(new RegExp(nextCommand.source, "gi"))];
+      const dateCommand = new RegExp(String.raw`^${LEAD}(?:(?:fix|change|correct|set|update)\s+)?(?:the\s+)?(?:${fieldIntro("date")}|date\b\s*)`, "i");
+      for (const [i, separator] of separators.entries()) {
+        if (separator.index < index) continue;
+        const begin = separator.index + separator[0].length;
+        const clause = masked.slice(begin, separators[i + 1]?.index);
+        const intro = dateCommand.exec(clause);
+        if (!intro) continue;
+        const value = clause.slice(intro[0].length);
+        const candidate = value.startsWith('"') ? completeDate(begin + intro[0].length) : value.split('"')[0];
+        if (!candidate || !hasDateCandidate(candidate)) continue;
+        if (seenDate) {
+          competingDates = true;
+          break;
+        }
+        seenDate = true;
+      }
+    }
+    return { commands: prefix, competingDates, values, hasQuotedAssignment, standaloneQuotedDate, ambiguous };
+  };
   let match: RegExpExecArray | null;
   while ((match = start.exec(masked))) {
     if (!match[1]) {
       const span = spans.get(match.index)!;
       // Only restore a date literal when the date parser accounts for the entire span.
       const prefix = masked.slice(0, match.index);
-      if (pendingDate || /\bdate\s+(?:to|is|was|should\s+be)\s+$/i.test(prefix)) {
-        const date = locateDate(span.value, stateYear(state), stubMonth(state));
-        if (span.end < raw.length && date && !span.value.slice(0, date.span.start).trim() && !span.value.slice(date.span.end).trim()) {
-          if (!prefix.trim()) leadingQuotedDate = true;
-          commands = commands.slice(0, match.index + 1) + span.value + commands.slice(span.end);
+      const unfinished = new RegExp(String.raw`\b${fields}\b${description}$`, "i").exec(prefix);
+      if (unfinished) return unclear(match.index, unfinished[1].toLowerCase() as QuotedField);
+      if (pendingDate || /\bdate(?:\s*:\s*|\s+(?:to|is|was|should\s+be)\s+)$/i.test(prefix)) {
+        const value = completeDate(match.index);
+        if (value) {
+          if (!prefix.trim() || match.index === trailingAnswer) standaloneQuotedDate = true;
+          commands = commands.slice(0, match.index + 1) + value + commands.slice(span.end);
           continue;
         }
       }
@@ -195,6 +229,7 @@ function quotedValues(raw: string, state: StateSummary, pendingDate = false, inc
     if (!/^\s*[.!?]*\s*$/.test(suffix) && !quotedSuffix.test(suffix)) {
       const separator = /^\s*(?:[,:;]\s*(?:(?:and|then|also)\s+)?|(?:and|then|also)\s+)(?:the\s+)?/i.exec(suffix);
       const rest = separator && suffix.slice(separator[0].length);
+      if (rest?.startsWith('"')) trailingAnswer = masked.length - rest.length;
       if (!pendingDate || !rest || (!rest.startsWith('"') && locateFirst(rest, stateYear(state), stubMonth(state))?.span.start !== 0)) {
         return unclear(match.index, field);
       }
@@ -202,7 +237,7 @@ function quotedValues(raw: string, state: StateSummary, pendingDate = false, inc
     values[field] = value;
     start.lastIndex = end + 1;
   }
-  return { commands, values, hasQuotedAssignment, leadingQuotedDate, ambiguous: undefined };
+  return { commands, values, hasQuotedAssignment, standaloneQuotedDate, competingDates: false, ambiguous: undefined };
 }
 
 const EDITION_WORDS: Record<string, Edition> = { letterpress: "letterpress", risograph: "risograph", riso: "risograph", minimal: "minimal", classic: "classic", researched: "researched" };
@@ -240,7 +275,7 @@ function planCommands(quoted: ReturnType<typeof quotedValues>, state: StateSumma
   }
 
   // date
-  if (t.split(nextCommand).some((clause) => /\bdate\b/.test(clause) && /\b(fix|change|correct|set|update|wrong|should|was|is|to)\b/.test(clause))) {
+  if (t.split(nextCommand).some((clause) => /\bdate\s*:/.test(clause) || /\bdate\b/.test(clause) && /\b(fix|change|correct|set|update|wrong|should|was|is|to)\b/.test(clause))) {
     const intro = new RegExp(fieldIntro("date"), "i").exec(raw);
     const found = findDate(intro ? raw.slice(intro.index + intro[0].length) : raw, year, stubMonth(state));
     if (found?.real) actions.push({ type: "set_fact", field: "date", value: found.iso });
@@ -389,7 +424,8 @@ export function resolvePending(message: string, pending: PendingQuestion, state:
   }
   const parsed = isOption ? undefined : quotedValues(raw, state, pending.field === "date");
   const dateInput = pending.field === "date" ? parsed : undefined;
-  if (!isOption && raw.endsWith("?") && !dateInput?.leadingQuotedDate) return undefined;
+  if (!isOption && raw.endsWith("?") && !dateInput?.standaloneQuotedDate) return undefined;
+  if (dateInput?.competingDates) return again("I found more than one possible date.");
   const answer = isOption ? pending.options!.find((o) => o.toLowerCase() === raw.toLowerCase())! : tidy(dateInput?.commands ?? raw);
   const found = pending.field === "date" ? locateDate(answer, stateYear(state), stubMonth(state)) : null;
   // Even an ambiguous date ("the 12th or 13th") is an answer, not a change of topic.

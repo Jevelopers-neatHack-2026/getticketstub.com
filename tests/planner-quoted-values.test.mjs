@@ -341,3 +341,46 @@ test("unquoted colon values stay out of command matching and ask before a suffix
   ]);
   assert.deepEqual(plan("venue:Digital Neon").actions, [{ type: "set_fact", field: "venue", value: "Digital Neon" }]);
 });
+
+const pendingDate = { field: "date", question: "Which date?" };
+const dateReply = (message) => planDemo({ state, pending: pendingDate, message }).actions;
+const october12 = { type: "set_fact", field: "date", value: "2024-10-12" };
+const encore = { type: "set_text", field: "title", value: "Encore" };
+
+test("an incomplete field replacement cannot answer a pending date", () => {
+  for (const field of ["title", "subtitle", "venue"]) {
+    for (const tail of ["", ' and set venue to "October 13"']) {
+      const message = `change the ${field} from "2024-10-12"${tail}`;
+      assert.deepEqual(dateReply(message).map(({ type, field }) => [type, field]), [["ask_user", field]], message);
+    }
+  }
+  assert.deepEqual(dateReply('change title from "October 13" to "Encore" and "October 12"'), [october12, encore]);
+});
+
+test("pending dates still compete across an unclear field boundary", () => {
+  const prefix = "2024-10-12 and set title to Encore";
+  assert.deepEqual(dateReply('set title to Encore and date: October 12 and date: "October 13"'), [{ type: "ask_user", ...pendingDate }]);
+  for (const tail of [' and set date to "2024-10-13"', '; date: October 13', ' and fix the date October 13', ' and set venue to "Hall" then change the date to ‘October 13’']) {
+    assert.deepEqual(dateReply(prefix + tail), [{ type: "ask_user", ...pendingDate }], tail);
+  }
+  for (const tail of [' and venue: "October 13"', ' and set venue to "Hall and set date to October 13', ' and date: "October 13', ' and set venue to October 13']) {
+    const actions = dateReply(prefix + tail);
+    assert.deepEqual(actions[0], october12, tail);
+    assert.deepEqual(actions.slice(1).map(({ type, field }) => [type, field]), [["ask_user", "title"]], tail);
+  }
+});
+
+test("a trailing date colon assignment needs no other date cue", () => {
+  for (const tail of ["date: 2024-10-12", 'the date : "October 12"']) {
+    assert.deepEqual(plan('set title to "Encore" and ' + tail).actions, [october12, encore], tail);
+  }
+});
+
+test("a standalone quoted date and assignment survive a question mark in either order", () => {
+  for (const message of ['set title to "Encore" and "October 12"?', '"October 12" and set title to "Encore"?']) {
+    assert.deepEqual(dateReply(message), [october12, encore], message);
+  }
+  for (const message of ['Was it "October 12"?', 'set title to "Encore" and was it "October 12"?']) {
+    assert.deepEqual(dateReply(message), plan(message).actions, message);
+  }
+});
