@@ -3,11 +3,11 @@ import { useState } from "react";
 import { Field, PaperButton, PunchTabs, Rule, SandboxStrip, Stamp, Tag, Tags } from "@/customer/desk/Desk";
 import { StubView } from "@/customer/studio/stub/StubView";
 import { play, haptic } from "@/customer/studio/feedback";
-import { encodeStub, getStub, upsertStub } from "@/customer/studio/store";
+import { encodeStub, readStoredStub, readWallSyncSnapshot, upsertStub } from "@/customer/studio/store";
 import { formatMoney, type Stub } from "@/customer/studio/types";
 import { PageShell, CopyField, EmptyArt, EmptyState, OnDesk, StampLink, ui } from "@/customer/pages/ui";
-import { SANDBOX_LABEL, cartItemFromStub, quote, defaultSize } from "@/customer/pages/commerce";
-import { addToCartAndFly } from "@/customer/cart/cartStore";
+import { SANDBOX_LABEL, cartItemFromStub, quote, defaultSize, loadCart } from "@/customer/pages/commerce";
+import { addToCartAndFly, flyToCart } from "@/customer/cart/cartStore";
 import { useMounted } from "@/customer/pages/useMounted";
 import { flow } from "@/customer/flows/events";
 import s from "./friends.module.css";
@@ -24,14 +24,25 @@ export default function FriendsClient({ id }: { id: string }) {
   const [stub, setStub] = useState<Stub | null | undefined>(undefined);
   const [name, setName] = useState("");
   const [mode, setMode] = useState<Mode>("claim");
+  const [error, setError] = useState("");
+  const [unavailable, setUnavailable] = useState(false);
 
   if (mounted && stub === undefined) {
-    const st = getStub(id) ?? null;
+    const read = readStoredStub(id);
+    const st = read.status === "present" ? read.stub : null;
     setStub(st);
+    if (read.status === "unknown") setUnavailable(true);
     if (st && st.personal.friends.length > 0 && st.personal.friends.every((f) => f.claimed)) setMode("make");
   }
 
   if (!mounted || stub === undefined) return <PageShell back={{ href: `/studio/${id}`, label: "Back to your stub" }}>{null}</PageShell>;
+  if (unavailable) return (
+    <PageShell back={{ href: "/account", label: "Account" }}>
+      <p role="alert">The saved set cannot be confirmed. Your change may have been saved. Check browser storage, then reload this page to review the set before sharing or adding it to the cart. If the wall needs recovery, visit your account.</p>
+      {name ? <Field id="friend-name" label="Name you entered" value={name} readOnly /> : null}
+      <StampLink href="/account">Review wall recovery</StampLink>
+    </PageShell>
+  );
   if (stub === null) {
     return (
       <PageShell back={{ href: "/wall", label: "Wall" }}>
@@ -45,19 +56,31 @@ export default function FriendsClient({ id }: { id: string }) {
   const friends = stub.personal.friends;
 
   function save(nextFriends: Stub["personal"]["friends"], m: Mode = mode, action: "add" | "remove" | "mode" = "mode") {
-    if (!stub) return;
+    if (!stub) return false;
     const renumbered = nextFriends.map((f, i) => ({ ...f, seat: `Seat ${i + 2}`, claimed: m === "make" }));
     const next: Stub = { ...stub, setId: stub.setId ?? stub.id, personal: { ...stub.personal, friends: renumbered } };
+    const before = readWallSyncSnapshot();
     const stored = upsertStub(next);
     // counts only: never the names
     flow("friends_update", { action, friend_count: renumbered.length, mode: m, storage: stored ? "ok" : "failed" });
+    if (!stored) {
+      const after = readWallSyncSnapshot();
+      if (before.status !== "known" || after.status !== "known" || JSON.stringify(before.raw) !== JSON.stringify(after.raw)) {
+        setUnavailable(true);
+        return false;
+      }
+      setError("Could not save this change on this device. Please check your browser storage and try again.");
+      return false;
+    }
     setStub(next);
+    setError("");
+    return true;
   }
 
   function add() {
     const n = name.trim();
     if (!n) return;
-    save([...friends, { name: n, claimed: false }], mode, "add");
+    if (!save([...friends, { name: n, claimed: false }], mode, "add")) return;
     setName("");
     play("pin");
     haptic([12]);
@@ -84,6 +107,8 @@ export default function FriendsClient({ id }: { id: string }) {
         <OnDesk>
           <StubView stub={stub} size="sm" tilt />
         </OnDesk>
+
+        {error ? <p role="alert">{error}</p> : null}
 
         <section aria-labelledby="seats-h" className={s.block}>
           <h2 id="seats-h" className="desk-label">
@@ -130,8 +155,7 @@ export default function FriendsClient({ id }: { id: string }) {
                 options={MODES}
                 value={mode}
                 onChange={(m) => {
-                  setMode(m);
-                  save(friends, m);
+                  if (save(friends, m)) setMode(m);
                 }}
               />
             </section>
@@ -149,7 +173,16 @@ export default function FriendsClient({ id }: { id: string }) {
             <Stamp
               block
               price={`${seats} × ${formatMoney(unit)}`}
-              onClick={(e) => addToCartAndFly(cartItemFromStub(stub, material, stub.finish, size), stub, e.currentTarget, "friends")}
+              onClick={(e) => {
+                const before = loadCart().length;
+                const stored = addToCartAndFly(cartItemFromStub(stub, material, stub.finish, size), stub, null, "friends");
+                if (!stored) {
+                  setError("Could not add the set to your cart on this device. Please check your browser storage and try again.");
+                  return;
+                }
+                setError("");
+                flyToCart(e.currentTarget, stub, loadCart().length > before);
+              }}
             >
               Add the set to your cart
             </Stamp>

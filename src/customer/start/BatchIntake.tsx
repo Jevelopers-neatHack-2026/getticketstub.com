@@ -12,6 +12,7 @@ import {
   parseBatchPaste,
   removeBatchRow,
   updateBatchRowText,
+  withBatchRows,
   type BatchRow,
   type BatchSummary,
 } from "./make";
@@ -72,6 +73,7 @@ export function BatchIntake(props: {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const activeRef = useRef(true);
   const runningRef = useRef(false);
+  const duplicateNoticeRef = useRef("");
 
   const [rawText, setRawText] = useState(props.initialRawText ?? "");
   const [summary, setSummary] = useState<BatchSummary | null>(props.initialSummary);
@@ -100,6 +102,7 @@ export function BatchIntake(props: {
   }, [props.initialSummary]);
 
   const parseAndShow = (text: string, via: "button" | "field" | "manual") => {
+    duplicateNoticeRef.current = "";
     const trimmed = text.trim();
     if (!trimmed) {
       flow("intake_invalid", { entry, reason: "empty" });
@@ -151,6 +154,7 @@ export function BatchIntake(props: {
   };
 
   const handleRowChange = (rowId: string, nextValue: string) => {
+    duplicateNoticeRef.current = "";
     setEditingId(rowId);
     setSummary((prev) => (prev ? updateBatchRowText(prev, rowId, nextValue, { commitDuplicates: false }) : prev));
   };
@@ -162,17 +166,23 @@ export function BatchIntake(props: {
     const next = updateBatchRowText(summary, rowId, currentRow?.originalText ?? "", { commitDuplicates: true });
     setSummary(next);
     const row = next.rows.find((r) => r.id === rowId);
-    if (!row) {
-      setAnnounceText(`Duplicate link removed. ${next.validCount} ${next.validCount === 1 ? "link" : "links"} ready.`);
-    } else if (row.status === "valid") {
+    const removed = summary.rows.find((r) => !next.rows.some((kept) => kept.id === r.id));
+    if (removed) {
+      const kept = next.rows.find((r) => r.dedupeKey && r.dedupeKey === (removed.id === rowId ? currentRow?.dedupeKey : row?.dedupeKey));
+      duplicateNoticeRef.current = `Line ${removed.lineNumber} removed as a duplicate${kept ? ` of line ${kept.lineNumber}` : ""}. `;
+      setAnnounceText(`${duplicateNoticeRef.current}${next.validCount} ${next.validCount === 1 ? "link" : "links"} ready.`);
+    } else if (row?.status === "valid") {
+      duplicateNoticeRef.current = "";
       setAnnounceText(`Line ${row.lineNumber} is valid. ${next.validCount} ${next.validCount === 1 ? "link" : "links"} ready.`);
     } else {
-      setAnnounceText(`Line ${row.lineNumber}: ${row.errorMessage ?? "Invalid link."}`);
+      duplicateNoticeRef.current = "";
+      setAnnounceText(`Line ${row?.lineNumber ?? currentRow?.lineNumber}: ${row?.errorMessage ?? "Invalid link."}`);
     }
   };
 
   const handleRemoveRow = (rowId: string) => {
     if (!summary) return;
+    duplicateNoticeRef.current = "";
     const target = summary.rows.find((r) => r.id === rowId);
     const next = removeBatchRow(summary, rowId);
     if (next.rows.length === 0) {
@@ -201,16 +211,22 @@ export function BatchIntake(props: {
       if (editedRow) committed = updateBatchRowText(summary, editingId, editedRow.originalText, { commitDuplicates: true });
     }
     setEditingId(null);
+    const removed = summary.rows.find((r) => !committed.rows.some((kept) => kept.id === r.id));
+    const edited = summary.rows.find((r) => r.id === editingId);
+    const kept = removed && committed.rows.find((r) => r.dedupeKey && r.dedupeKey === edited?.dedupeKey);
+    const duplicateNotice = removed ? `Line ${removed.lineNumber} removed as a duplicate${kept ? ` of line ${kept.lineNumber}` : ""}. ` : duplicateNoticeRef.current;
+    duplicateNoticeRef.current = "";
 
     if (committed.overLimit) {
       setSummary(committed);
-      setAnnounceText(`Remove ${committed.rows.length - BATCH_LINK_LIMIT} links before starting.`);
+      setAnnounceText(`${duplicateNotice}Remove ${committed.rows.length - BATCH_LINK_LIMIT} links before starting.`);
       return;
     }
 
-    const targets = committed.rows.filter((r) => targetIds.includes(r.id) && (isRetry ? r.status === "failed" : r.status === "valid"));
+    const targets = committed.rows.filter((r) => isRetry ? targetIds.includes(r.id) && r.status === "failed" : r.status === "valid" && !r.duplicateOfLine);
     if (targets.length === 0) {
       setSummary(committed);
+      if (duplicateNotice) setAnnounceText(`${duplicateNotice}No links ready.`);
       return;
     }
 
@@ -223,11 +239,8 @@ export function BatchIntake(props: {
     runningRef.current = true;
     setRunning(true);
     setBatchDone(false);
-    setSummary({
-      ...committed,
-      rows: committed.rows.map((r) => (targetSet.has(r.id) ? { ...r, status: "queued", errorMessage: undefined, errorCode: undefined } : r)),
-    });
-    setAnnounceText(`Starting ${targets.length} ${targets.length === 1 ? "link" : "links"}…`);
+    setSummary(withBatchRows(committed, committed.rows.map((r) => (targetSet.has(r.id) ? { ...r, status: "queued", errorMessage: undefined, errorCode: undefined } : r))));
+    setAnnounceText(`${duplicateNotice}Starting ${targets.length} ${targets.length === 1 ? "link" : "links"}…`);
 
     let created = 0;
     let reopened = 0;
@@ -235,7 +248,7 @@ export function BatchIntake(props: {
 
     const patchRow = (rowId: string, patch: Partial<BatchRow>) => {
       if (!activeRef.current) return;
-      setSummary((prev) => (prev ? { ...prev, rows: prev.rows.map((r) => (r.id === rowId ? { ...r, ...patch } : r)) } : prev));
+      setSummary((prev) => (prev ? withBatchRows(prev, prev.rows.map((r) => (r.id === rowId ? { ...r, ...patch } : r))) : prev));
     };
 
     for (const row of targets) {
@@ -317,12 +330,12 @@ export function BatchIntake(props: {
     if (created > 0) outcomeParts.push(`${created} added`);
     if (reopened > 0) outcomeParts.push(`${reopened} reopened`);
     if (failed > 0) outcomeParts.push(`${failed} failed`);
-    setAnnounceText(outcomeParts.length ? `Batch complete: ${outcomeParts.join(", ")}.` : "Batch complete.");
+    setAnnounceText(`${duplicateNotice}${outcomeParts.length ? `Batch complete: ${outcomeParts.join(", ")}.` : "Batch complete."}`);
   };
 
   const startBatch = () => {
     if (!summary) return;
-    const validIds = summary.rows.filter((r) => r.status === "valid").map((r) => r.id);
+    const validIds = summary.rows.filter((r) => r.status === "valid" && !r.duplicateOfLine).map((r) => r.id);
     void runQueue(validIds, false);
   };
 

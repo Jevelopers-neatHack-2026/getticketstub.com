@@ -94,10 +94,18 @@ function selectMatchingEventNode(nodes: Json[], link: MoshtixEventLink): Json | 
   for (const node of nodes) {
     let matched = false;
     let conflicting = false;
-    for (const raw of [node.url, node["@id"]]) {
+    for (const [field, raw] of [["url", node.url], ["@id", node["@id"]]] as const) {
       if (typeof raw !== "string" || !raw.trim()) continue;
+      const reference = raw.trim();
+      // Local graph identifiers and blank node IDs do not identify a performance.
+      if (reference.startsWith("#") || (field === "@id" && reference.startsWith("_:"))) continue;
       anyExplicitIdentity = true;
-      const parsed = parseMoshtixUrl(raw.trim());
+      let parsed: MoshtixUrlMatch | undefined;
+      try {
+        parsed = parseMoshtixUrl(reference) ?? parseMoshtixUrl(new URL(reference, link.url));
+      } catch {
+        continue;
+      }
       if (parsed?.kind === "event" && parsed.id === link.id && parsed.tld === link.tld) {
         matched = true;
       } else if (parsed) {
