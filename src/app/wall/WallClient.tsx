@@ -486,6 +486,7 @@ export default function WallClient({ emailSent, pinnedId, liftId }: { emailSent:
             layoutKey={layoutKey}
             fitKey={activeFilter}
             apiRef={canvasApi}
+            stubDragRef={drag}
             onCancelGesture={cancelDrag}
             overlay={lift && liftedStub ? <Lamp key={liftedStub.id} stub={liftedStub} lift={lift} onPutBack={putBack} onDelete={remove} /> : null}
           >

@@ -8,7 +8,7 @@ const source = ts.transpileModule(readFileSync(new URL("../src/app/wall/useBoard
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
 
-function board(grabStubs, cancelGesture = () => {}) {
+function board(grabStubs, gesture) {
   const effects = [];
   const react = {
     useRef: (current) => ({ current }),
@@ -61,7 +61,11 @@ function board(grabStubs, cancelGesture = () => {}) {
     requestAnimationFrame: (fn) => (rafs.push(fn), rafs.length), cancelAnimationFrame() {} };
   vm.runInNewContext(source, sandbox);
   let cancels = 0;
-  const camera = sandbox.exports.useBoardCamera({ areaRef: { current: area }, grabStubs, onCancelGesture: (interrupted) => { if (!interrupted) cancels++; return cancelGesture(interrupted); } });
+  const camera = sandbox.exports.useBoardCamera({
+    areaRef: { current: area }, grabStubs, stubDragRef: gesture?.drag,
+    onCancelGesture: (interrupted) => { if (!interrupted) cancels++; return gesture?.cancelDrag(interrupted); },
+  });
+  if (gesture) gesture.canvasApi.current.panning = camera.panning;
   const cleanups = effects.map((fn) => fn()).filter(Boolean);
   const pointer = (type, id, x, y, pointerType = "touch", target = area) => area.send(type, { pointerId: id, pointerType, button: 0, clientX: x, clientY: y, target });
   const paint = () => { while (rafs.length) rafs.shift()(100); return world.style.transform; };
@@ -90,7 +94,7 @@ function personalGestures() {
   const drag = { current: null };
   const context = { drag, canvasApi: { current: { panning: { current: false }, scale: () => 1 } }, useCallback: (fn) => fn, play() {}, haptic() {} };
   vm.runInNewContext(compiled, context);
-  return context.make();
+  return { ...context.make(), drag, canvasApi: context.canvasApi };
 }
 
 function makeStub(b) {
@@ -103,10 +107,71 @@ function makeStub(b) {
 }
 const event = (stub, id, x) => ({ currentTarget: stub.el, pointerId: id, clientX: x, clientY: 0, button: 0 });
 
+for (const grab of [false, true]) {
+  for (const reason of ["blur", "pointercancel", "lostpointercapture"]) {
+    test(`${reason} during a mouse pan releases a touch on a stub child (grabStubs=${grab})`, () => {
+      const gesture = grab ? undefined : personalGestures();
+      const b = board(grab, gesture);
+      const stub = makeStub(b);
+      const child = b.captureTarget({ closest: stub.el.closest });
+      b.pointer("pointerdown", 1, 0, 0, "mouse");
+      child.setPointerCapture(2);
+      b.pointer("pointerdown", 2, 30, 0, "touch", child);
+      gesture?.stubDown(event(stub, 2, 30), { id: "second" });
+      b.pointer("pointermove", 2, 35, 0, "touch", child);
+      assert.equal(b.area.hasPointerCapture(1), true);
+      if (reason === "blur") b.win.send("blur");
+      else if (reason === "lostpointercapture") b.area.releasePointerCapture(1);
+      else b.pointer("pointercancel", 1, 0, 0, "mouse");
+      assert.equal(b.captures.size, 0);
+      assert.equal(b.camera.panning.current, false);
+      b.cleanup();
+    });
+  }
+}
+
+for (const reason of ["pointercancel", "lostpointercapture"]) {
+  test(`${reason} for an ignored pen on a personal stub leaves the pinch zooming`, () => {
+    const gesture = personalGestures();
+    const b = board(false, gesture);
+    const stub = makeStub(b);
+    b.pointer("pointerdown", 1, 0, 0);
+    b.pointer("pointerdown", 2, 30, 0);
+    b.pointer("pointerdown", 3, 60, 0, "pen", stub.el);
+    gesture.stubDown(event(stub, 3, 60), { id: "ignored" });
+    assert.equal(gesture.drag.current, null);
+    b.pointer(reason, 3, 60, 0, "pen", stub.el);
+    if (reason === "pointercancel") gesture.stubCancel(event(stub, 3, 60));
+    assert.equal(b.area.hasPointerCapture(1), true);
+    assert.equal(b.area.hasPointerCapture(2), true);
+    const scale = b.camera.scale();
+    b.pointer("pointermove", 2, 60, 0);
+    assert.equal(b.camera.scale(), scale * 2);
+    b.cleanup();
+  });
+
+  test(`${reason} for a second stub press preserves the accepted mouse drag`, () => {
+    const gesture = personalGestures();
+    const b = board(false, gesture);
+    const first = makeStub(b);
+    const second = makeStub(b);
+    b.pointer("pointerdown", 1, 0, 0, "mouse", first.el);
+    gesture.stubDown(event(first, 1, 0), { id: "first" });
+    b.pointer("pointerdown", 2, 30, 0, "pen", second.el);
+    gesture.stubDown(event(second, 2, 30), { id: "second" });
+    b.pointer(reason, 2, 30, 0, "pen", second.el);
+    if (reason === "pointercancel") gesture.stubCancel(event(second, 2, 30));
+    assert.equal(first.el.hasPointerCapture(1), true);
+    gesture.stubMove(event(first, 1, 20));
+    assert.equal(first.values["--x"], "20px");
+    b.cleanup();
+  });
+}
+
 for (const reason of ["blur", "pointercancel"]) {
   test(`${reason} releases a personal stub button's capture after pinch takeover`, () => {
     const gesture = personalGestures();
-    const b = board(false, gesture.cancelDrag);
+    const b = board(false, gesture);
     const stub = makeStub(b);
     b.pointer("pointerdown", 1, 0, 0, "touch", stub.el);
     gesture.stubDown(event(stub, 1, 0), { id: "first" });
@@ -135,7 +200,7 @@ for (const reason of ["blur", "pointercancel"]) {
 
 test("a late stub cancellation leaves a new drag captured and moving", () => {
   const gesture = personalGestures();
-  const b = board(false, gesture.cancelDrag);
+  const b = board(false, gesture);
   const old = makeStub(b);
   b.pointer("pointerdown", 1, 0, 0, "touch", old.el);
   gesture.stubDown(event(old, 1, 0), { id: "old" });
@@ -159,7 +224,7 @@ test("a late stub cancellation leaves a new drag captured and moving", () => {
 for (const [reason, pointerType] of [["lostpointercapture", "touch"], ["blur", "touch"], ["pointercancel", "touch"], ["lostpointercapture", "mouse"], ["pointercancel", "mouse"]]) {
   test(`personal ${pointerType} stub drag recovers after ${reason}`, () => {
     const gesture = personalGestures();
-    const b = board(false, gesture.cancelDrag);
+    const b = board(false, gesture);
     const first = makeStub(b);
     b.pointer("pointerdown", 1, 0, 0, pointerType, first.el);
     gesture.stubDown(event(first, 1, 0), { id: "first", wallX: 10, wallY: 20 });
@@ -378,7 +443,7 @@ for (const grab of [false, true]) {
 
 test("document capture loss after removing a stub frees the remaining stub", () => {
   const gesture = personalGestures();
-  const b = board(false, gesture.cancelDrag);
+  const b = board(false, gesture);
   const removed = makeStub(b);
   const remaining = makeStub(b);
   b.pointer("pointerdown", 1, 0, 0, "touch", removed.el);
@@ -413,7 +478,7 @@ test("clicks without pointer IDs follow the released pointer after capture loss"
 for (const personal of [false, true]) {
   test(`capture loss blocks only the moved pointer's trailing click (personal=${personal})`, () => {
     const gesture = personalGestures();
-    const b = board(!personal, gesture.cancelDrag);
+    const b = board(!personal, gesture);
     const stub = makeStub(b);
     const target = personal ? stub.el : b.link;
     const click = (pointerId, detail = 1) => b.area.send("click", { target, pointerId, detail }).defaultPrevented;
@@ -466,7 +531,7 @@ for (const pointerType of ["mouse", "pen"]) {
 
   test(`pinch releases a ${pointerType} stub drag and keeps both touches until cancellation`, () => {
     const gesture = personalGestures();
-    const b = board(false, gesture.cancelDrag);
+    const b = board(false, gesture);
     const stub = makeStub(b);
     b.pointer("pointerdown", 1, 0, 0, pointerType, stub.el);
     gesture.stubDown(event(stub, 1, 0), { id: "first" });
