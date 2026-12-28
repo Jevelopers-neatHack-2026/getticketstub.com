@@ -582,10 +582,12 @@ test("server DB reopen preserves wall_revision, incarnations, and tombstones; de
 });
 
 test("first sync upgrades saved concurrent undos along with unrelated edits and deletions", async () => {
+  const { activeCorrection, entries, unresolvedHistory } = await import("../src/customer/studio/facts/corrections.ts");
   const { cookie } = await makeAccountSession();
   const target = makeCorrection("target", "New", "2026-10-12T00:00:01Z");
   const undo = { ...target, id: "undo-1", kind: "undo", undoes: target.id, at: "2026-10-12T00:00:02Z" };
   const legacy = makeStub("legacy", 200, { corrections: [target, undo, { ...undo, id: "undo-2" }] });
+  legacy.event.facts = [{ id: "venue", clientEntityKey: "ce_venue", label: "Venue", value: "Old Venue", source: "ticket", provenance: "live" }];
   const seed = await POST_WALL_SYNC(syncReq({ stubs: [makeStub("removed")], deleted: [] }, cookie));
   assert.equal(seed.status, 200);
   tabBytes.set(WALL, JSON.stringify([legacy, makeStub("edited", 200, { wallAngle: 3 })]));
@@ -597,7 +599,13 @@ test("first sync upgrades saved concurrent undos along with unrelated edits and 
   const saved = await (await POST_WALL_SYNC(syncReq({ stubs: [], deleted: [] }, cookie))).json();
   assert.equal(saved.stubs.find((s) => s.id === "edited").wallAngle, 3);
   assert.ok(saved.deleted.includes("removed"));
-  assert.deepEqual(saved.stubs.find((s) => s.id === "legacy").corrections.map((c) => [c.id, c.unresolvedIdentity]), [["target", undefined], ["undo-1", undefined], ["undo-2", true]]);
+  const upgraded = saved.stubs.find((s) => s.id === "legacy");
+  assert.deepEqual(upgraded.corrections.map((c) => [c.id, c.unresolvedIdentity]), [["target", undefined], ["undo-1", undefined], ["undo-2", true]]);
+  assert.deepEqual(entries(upgraded, "ce_venue"), [target, undo]);
+  assert.equal(activeCorrection(upgraded, "ce_venue"), undefined);
+  assert.equal(unresolvedHistory(upgraded), false);
+  upgraded.event.facts.push({ ...upgraded.event.facts[0], clientEntityKey: "ce_other" });
+  assert.equal(unresolvedHistory(upgraded), true);
 });
 
 test("conflict retry repairs server-only concurrent undos and saves an unrelated edit", async () => {

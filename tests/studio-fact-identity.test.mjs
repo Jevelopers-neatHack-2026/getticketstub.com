@@ -48,6 +48,24 @@ test("ambiguous immutable legacy history stays byte-identical and never attaches
   assert.deepEqual(includedExtraFacts(selected).map(factKey), [factKey(fixed.event.facts[1])]);
 });
 
+test("only an effective undo of the same correction on the same row explains an audit undo", () => {
+  const s = stub([fact("note", "one"), fact("note", "two")]);
+  const [first, second] = s.event.facts.map(factKey);
+  const confirmed = applyCorrection(s, { factId: first, value: "one", id: "confirm" });
+  const undone = undoCorrection(confirmed, first);
+  const [target, undo] = undone.corrections;
+  const audit = { ...undo, id: "audit", unresolvedIdentity: true };
+  const warns = (...corrections) => unresolvedHistory({ ...undone, corrections });
+  assert.equal(warns(target, undo, audit), false);
+  assert.equal(warns(target, audit, undo), false, "device clocks can reorder audit entries");
+  assert.equal(warns(target, audit), true);
+  assert.equal(warns(undo, audit), true, "a dangling undo never took effect");
+  assert.equal(warns(target, undo, { ...audit, undoes: "other" }), true);
+  assert.equal(warns(target, undo, { ...audit, clientEntityKey: second }), true);
+  assert.equal(warns(target, undo, { ...audit, clientEntityKey: undefined }), true);
+  assert.equal(warns(target, undo, audit, { ...target, id: "unknown", unresolvedIdentity: true }), true);
+});
+
 test("second-row actions, questions, correction and undo retain identity after reorder; stale/foreign/ambiguous refs refuse", () => {
   const initial = stub([fact("note", "one"), fact("note", "two")]);
   const [a,b] = initial.event.facts.map(factKey);

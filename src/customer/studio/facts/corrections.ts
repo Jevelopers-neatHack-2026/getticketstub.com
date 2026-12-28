@@ -1,6 +1,7 @@
 // Pure logic for reviewing researched facts (GT-05): grouping, targeted questions, and the correction history.
 // A correction never rewrites the research. It adds an entry to stub.corrections (oldest first) that keeps the original
 // value, the new value, who, when and why. Undo is another entry. The fact itself is updated only so the stub renders the new value.
+import { acceptCorrection } from "./correction-history";
 import { factKey, resolveFact, uniqueFacts } from "./identity";
 import type { Correction, Fact, ReviewAsset, Stub } from "../types";
 
@@ -272,10 +273,23 @@ export function assetExplanation(a: ReviewAsset): string {
 
 /** Derived only: immutable legacy history is never rewritten to invent its target. */
 export function unresolvedHistory(stub: Stub): boolean {
-  return !!stub.corrections?.some(c => {
-    const target = resolveFact(stub.event.facts, c.clientEntityKey ?? c.factId);
-    return c.unresolvedIdentity || !target || target.id !== c.factId;
-  });
+  const facts = stub.event.facts;
+  const outstanding: Correction[] = [];
+  const appliedUndos: { fact: Fact; targetId: string }[] = [];
+  const auditUndos: typeof appliedUndos = [];
+  for (const c of stub.corrections ?? []) {
+    const fact = resolveFact(facts, c.clientEntityKey ?? c.factId);
+    if (!fact || fact.id !== c.factId) return true;
+    if (c.unresolvedIdentity) {
+      if (c.kind !== "undo" || !c.undoes) return true;
+      auditUndos.push({ fact, targetId: c.undoes });
+      continue;
+    }
+    const accepted = acceptCorrection(outstanding, c, facts);
+    if (accepted && c.kind === "undo" && c.undoes) appliedUndos.push({ fact, targetId: c.undoes });
+  }
+  // A peer's redundant undo is audit-only too. Device clocks can sort it before the effective undo.
+  return auditUndos.some(({ fact, targetId }) => !appliedUndos.some(undo => undo.fact === fact && undo.targetId === targetId));
 }
 
 export const questionKey = (q: Question): string => q.clientEntityKey ?? q.factId;

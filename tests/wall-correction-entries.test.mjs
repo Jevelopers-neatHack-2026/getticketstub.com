@@ -23,7 +23,7 @@ after(() => {
 const { getStorage } = await import("../src/server/index.ts");
 const { hashToken } = await import("../src/server/crypto.ts");
 const { newStub, PALE_HOURS } = await import("../src/customer/studio/fixtures.ts");
-const { applyCorrection, undoCorrection, activeCorrection } = await import("../src/customer/studio/facts/corrections.ts");
+const { applyCorrection, undoCorrection, activeCorrection, entries, unresolvedHistory } = await import("../src/customer/studio/facts/corrections.ts");
 const { POST } = await import("../src/app/api/wall/sync/route.ts");
 const storage = getStorage();
 const origin = "http://127.0.0.1:3000";
@@ -212,7 +212,12 @@ test("client and SQLite preserve concurrent undos and the merged wall syncs agai
   const expected = JSON.parse(JSON.stringify([...first.corrections, { ...second.corrections.at(-1), unresolvedIdentity: true }]));
   for (const copy of [client, shared, saved.stubs.find((s) => s.id === "shared")]) {
     assert.deepEqual(JSON.parse(JSON.stringify(copy.corrections)), expected);
+    assert.equal(entries(copy, "venue").length, 2);
     assert.equal(activeCorrection(copy, "venue"), undefined);
+    assert.equal(unresolvedHistory(copy), false);
+    const editedAgain = applyCorrection(copy, { factId: "venue", value: "Another venue", now: new Date(4000) });
+    assert.equal(unresolvedHistory(editedAgain), false);
+    assert.equal(activeCorrection(editedAgain, "venue").corrected.value, "Another venue");
   }
 });
 
