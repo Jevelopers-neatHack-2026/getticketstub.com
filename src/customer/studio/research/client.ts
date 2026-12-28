@@ -1,7 +1,7 @@
 import { sourceEvent } from "../facts/identity";
 // Browser-side calls to the research, art and agent routes. Errors carry user-facing copy.
 import type { ArtLayer, EventData, Stub } from "../types";
-import { currentVersion } from "../types";
+import { currentVersion, readablePerformances } from "../types";
 import { normalizeEventFacts } from "../facts/identity";
 import { codeOf, messageFor } from "@/customer/feedback-messages/messages";
 import { track, type EventParams } from "@/customer/analytics/track";
@@ -155,7 +155,8 @@ function isEvent(value: unknown): value is EventData {
     typeof fact.value === "string" && typeof fact.source === "string" &&
     typeof fact.confidence === "number" && Number.isFinite(fact.confidence) && fact.confidence >= 0 && fact.confidence <= 1 &&
     ["live", "sandbox", "simulated", "estimated", "pending", "customer"].includes(fact.provenance as string) &&
-    optionalStrings(fact, ["clientEntityKey", "sourceUrl", "retrievedAt"]) && optional(fact.alternatives, strings) && optional(fact.kept, boolean))) return false;
+    optionalStrings(fact, ["clientEntityKey", "sourceUrl", "retrievedAt"]) && optional(fact.alternatives, strings) &&
+    readablePerformances(fact.performances) && optional(fact.kept, boolean))) return false;
   if (!optional(value.setlist, v => Array.isArray(v) && v.every(item => record(item) && string(item.title) && optional(item.starred, boolean)))) return false;
   if (!optional(value.cast, v => Array.isArray(v) && v.every(item => record(item) && string(item.name) && optional(item.starred, boolean)))) return false;
   if (!optional(value.programme, strings)) return false;

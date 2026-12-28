@@ -246,14 +246,14 @@ export function mappedCounts(list: GuestList, nameColumn: number): { row_count: 
 export const ORGANIZER_STEPS = ["design", "guests", "check", "publish"] as const;
 
 /**
- * Report the step the wizard settles on when it opens: Design, or Publish when a draft came back from sign-in. Once per
+ * Report the step the wizard settles on when it opens: Design on a fresh visit, Check or Publish on restore. Once per
  * mount: `seen` is the component's ref, which survives Strict Mode's second effect run (and that second run no longer
  * finds the draft, so without the guard it would wrongly add a Design step).
  */
-export function reportOpeningStep(seen: { current: boolean }, restored: boolean): void {
+export function reportOpeningStep(seen: { current: boolean }, step: 0 | 2 | 3): void {
   if (seen.current) return;
   seen.current = true;
-  flow("organizer_step", restored ? { step: "publish", via: "restore" } : { step: "design", via: "open" });
+  flow("organizer_step", { step: ORGANIZER_STEPS[step], via: step === 0 ? "open" : "restore" });
 }
 
 /** Report a move between steps (Back, Next, the step list). Moving to the step already shown is not a move. */
