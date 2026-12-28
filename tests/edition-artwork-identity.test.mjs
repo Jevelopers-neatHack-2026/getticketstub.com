@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import "./analytics-hooks.mjs";
 
+const { newStub, PALE_HOURS, HARBOUR_GAME } = await import("../src/customer/studio/fixtures.ts");
+const { planDemo } = await import("../src/customer/studio/agent/planner.ts");
+const { AGENT_SCHEMA, summarize } = await import("../src/customer/studio/agent/protocol.ts");
+const { withArt } = await import("../src/customer/studio/agent/apply.ts");
 const { setEdition, previewEdition } = await import("../src/customer/studio/editor/ops.ts");
 const { encodeStub, decodeStub } = await import("../src/customer/studio/store.ts");
 const { artLabel, selectedSummary, sameArt, howMade, compareVersions, versionStatusBadges } = await import("../src/customer/studio/versions/versions.ts");
@@ -159,6 +163,63 @@ test("reopening a legacy demo remix of an upload preserves its identity across s
   assert.equal(compareVersions(changed, "current", changed.currentVersionId)[0].text, "Art: the same.");
   assert.match(selectedSummary(changed).text, /procedural art/);
   assert.match(selectedSummary(restored).text, /procedural art/);
+});
+
+for (const [event, marker] of [[PALE_HOURS, "own-asset"], [PALE_HOURS, "photo"], [HARBOUR_GAME, "own-asset"]]) {
+  test(`reopening a legacy Ask fallback for ${marker} on ${event.title} reuses the procedural remix`, () => {
+    const initial = newStub(event, "legacy-ask");
+    const request = { schema: AGENT_SCHEMA, state: summarize(initial) };
+    const [action] = planDemo({ ...request, message: `make it look like ${marker}` }).actions;
+    const [fallback] = planDemo({ ...request, results: [{ action, status: "failed", code: "network" }] }).actions;
+    assert.deepEqual(fallback, { type: "remix_art", procedural: true, vibe: marker });
+    // The old fallback copied the action's vibe verbatim into the procedural layer.
+    const remix = withArt(initial, { kind: "procedural", seed: 8, vibe: fallback.vibe, provenance: "simulated" });
+    const saved = JSON.stringify(setEdition(remix, "classic"));
+    const draft = JSON.parse(saved);
+    const [, original, copy] = draft.versions;
+    assert.equal(original.art.vibe, marker);
+    for (const result of [previewEdition(draft, "researched"), setEdition(draft, "researched")]) {
+      assert.equal(result.currentVersionId, original.id);
+      assert.deepEqual(result.versions, draft.versions);
+      assert.match(selectedSummary(result).text, /procedural art/);
+    }
+    assert.equal(howMade(draft, original).kind, "procedural");
+    assert.equal(howMade(draft, copy).kind, "edition");
+    assert.equal(compareVersions(draft, original.id, copy.id)[0].text, "Art: the same.");
+    assert.equal(JSON.stringify(draft), saved);
+  });
+}
+
+test("a bundled parent does not make ambiguous or stripped uploads reusable", () => {
+  const initial = newStub(PALE_HOURS, "legacy-upload");
+  const layer = { kind: "procedural", seed: 8, vibe: "own-asset", provenance: "simulated" };
+  for (const child of [
+    { ...layer, seed: initial.versions[0].art.seed },
+    { ...layer, src: "" },
+    { ...layer, assetId: "asset-a" },
+    { ...layer, assetVersion: 1 },
+    { ...layer, unavailable: true },
+    { ...layer, provenance: "customer" },
+    art,
+  ]) {
+    const shared = decodeStub(encodeStub(setEdition(withArt(initial, child), "classic")));
+    const [, original, copy] = shared.versions;
+    assert.match(selectedSummary(shared).text, /image not kept/);
+    assert.match(compareVersions(shared, original.id, copy.id)[0].text, /cannot be compared/);
+    assert.equal(previewEdition(shared, "researched").currentVersionId, "preview-researched");
+    assert.equal(setEdition(shared, "researched").versions.length, 4);
+  }
+});
+
+test("an unknown or released demo image cannot establish an Ask fallback", () => {
+  const initial = newStub(PALE_HOURS, "legacy-unknown");
+  const [parent] = initial.versions;
+  for (const fields of [{ src: "/brand/unknown.webp" }, { src: undefined }, { unavailable: true }]) {
+    const draft = { ...initial, versions: [{ ...parent, art: { ...parent.art, ...fields } }] };
+    const child = withArt(draft, { kind: "procedural", seed: 8, vibe: "own-asset", provenance: "simulated" });
+    assert.match(selectedSummary(child).text, /image not kept/);
+    assert.equal(previewEdition(setEdition(child, "classic"), "researched").currentVersionId, "preview-researched");
+  }
 });
 
 test("an uploaded parent alone cannot establish a procedural remix", () => {
