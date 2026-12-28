@@ -2,7 +2,7 @@
 
 > **FIXTURE ONLY. NEVER PRODUCTION.** `fixture-key.json` holds the HMAC key these approvals are signed with. It is public on purpose. Records made with it say `"mode": "fixture"`. Every fixture token names kid `fixture`. The server refuses any `APPROVAL_SIGNING_KEYS` entry whose key contains `FIXTURE-ONLY` or whose kid starts with `fixture`, so a production verifier rejects every one of them as `forged`. Fixture success shows a consumer reads the format. It does not show integration with the live issuer, and it is not a consumer-conformance receipt.
 
-Synthetic stub, synthetic art bytes, synthetic ids. Regenerate with `node fixtures/approval/generate.mjs` (deterministic). Check with `node fixtures/approval/verify.mjs`, which has no dependencies: copy `verifyApproval` and `contentHashes` into a consumer.
+Synthetic stub, synthetic art bytes, synthetic ids. Regenerate with `node fixtures/approval/generate.mjs` (deterministic). Check with `node fixtures/approval/verify.mjs`, which has no dependencies: copy `verifyApproval`, `contentHashes` and their helpers into a consumer.
 
 An approval says: this signed-in owner approved this exact design version, art, printed facts and composition, for one purpose, until `expiresAt`. **It is not a purchase authorization, a payment, an order or an asset-rights grant.** The signed record carries `notAuthorizes: ["purchase","payment","order","asset_rights"]`, and there is no purchase purpose: asking for one is `wrong_purpose`. The separate [order-authorization record](../order-authorization/README.md) covers the application-local fulfillment authorization boundary (GT-07 / issue #16); it also grants no payment or asset rights.
 
@@ -27,7 +27,7 @@ The record:
 | `binding.versionId` | the selected DesignVersion |
 | `binding.designHash` | SHA-256 of that version as canonical JSON. Not the studio's short `versionHash`, which is a display checksum |
 | `binding.artHash`, `binding.artSource` | `bytes`: SHA-256 of the stored art file's bytes. `ref`: SHA-256 of the canonical art reference (procedural seed, or an image url with no bytes held) |
-| `binding.factsHash` | SHA-256 of the printed event facts (title, venue, date, seat) and the kept facts, canonical JSON |
+| `binding.factsHash` | SHA-256 of the printed event facts (title, venue, date, seat) and the kept facts, canonical JSON. Include optional pending rows only when visible and matched by an active customer answer. Supply correction history to `contentHashes` for these rows. The history itself stays out of the hash |
 | `binding.compositionHash` | SHA-256 of edition, material, finish, size and personalization (type, colour, foil, hidden fields, note, guest name), canonical JSON |
 | `binding.composition` | `{ edition, material, finish, size }` in the clear, so a person can read what was approved |
 | `membershipRevision` | the account's revision at issue; a later change makes the approval stale |

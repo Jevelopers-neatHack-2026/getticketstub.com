@@ -45,6 +45,31 @@ export function canonicalJson(v) {
 }
 const hashJson = (v) => sha256Hex(canonicalJson(v));
 
+// Independent consumer projection. Only the resulting printed rows enter the commitment.
+function keptForApproval(stub, fact) {
+  if (!fact.kept) return false;
+  if (fact.provenance !== "pending" || ["title", "date", "venue"].includes(fact.id)) return true;
+  const key = fact.clientEntityKey ?? fact.id;
+  const hidden = stub.personal.hiddenFields;
+  if (["facts", key, fact.id].some(ref => hidden.includes(ref))) return false;
+  const value = fact.value.trim();
+  if (["", "pending", "not known yet"].includes(value.toLowerCase())) return false;
+  const facts = stub.event.facts;
+  const uniqueSource = facts.filter(row => row.id === fact.id).length === 1;
+  const local = facts.filter(row => row.clientEntityKey === key);
+  if (local.length ? local.length !== 1 || local[0] !== fact : key.startsWith("ce_") || !uniqueSource) return false;
+  const active = [];
+  for (const entry of stub.corrections ?? []) {
+    if (entry.unresolvedIdentity || entry.factId !== fact.id) continue;
+    if (entry.clientEntityKey ? entry.clientEntityKey !== fact.clientEntityKey : !uniqueSource) continue;
+    if (entry.kind === "undo") {
+      const index = active.findIndex(answer => answer.id === entry.undoes);
+      if (index >= 0) active.splice(index, 1);
+    } else active.push(entry);
+  }
+  return active.at(-1)?.corrected.value.trim() === value;
+}
+
 /** Recomputes designHash, factsHash and compositionHash from a stub shaped like content.json's, so a consumer holding the inputs can check them. */
 export function contentHashes(stub, size) {
   const version = stub.versions.find((v) => v.id === stub.currentVersionId);
@@ -56,7 +81,7 @@ export function contentHashes(stub, size) {
     factsHash: hashJson({
       event: { type: e.type, title: e.title, subtitle: e.subtitle, venue: e.venue, city: e.city, dateISO: e.dateISO, seat: e.seat },
       kept: (e.facts ?? [])
-        .filter((f) => f.kept)
+        .filter((f) => keptForApproval(stub, f))
         .map((f) => ({ id: f.id, label: f.label, value: f.value, source: f.source, provenance: f.provenance }))
         .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
     }),

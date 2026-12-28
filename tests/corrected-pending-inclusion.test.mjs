@@ -5,6 +5,7 @@ import "./analytics-hooks.mjs";
 const { registerHooks } = await import("node:module");
 registerHooks({ resolve(name, context, next) {
   if (name === "server-only") return { shortCircuit: true, url: "data:text/javascript,export {}" };
+  if (name.endsWith(".module.css")) return { shortCircuit: true, url: "data:text/javascript,export default {}" };
   return next(name, context);
 } });
 
@@ -175,4 +176,42 @@ test("sharing maps a hidden long source ID to the projected row", async () => {
   const stub = makeStub([{ ...pending(), id }]);
   const answered = applyCorrection(stub, { factId: factKey(stub.event.facts[0]), value: "Balcony" });
   expectSelected(publicStub(publicStub(setHidden(answered, id, true))), []);
+});
+
+test("a peer correction changes the approval and review even when kept rows stay identical", async () => {
+  const { mergePeerStub } = await import("../src/customer/studio/wall-merge.ts");
+  const { bindStub } = await import("../src/server/approval-token.ts");
+  const { printedSummary, printedRowKeys } = await import("../src/customer/studio/approval/printed.ts");
+  const { contentHashes } = await import("../fixtures/approval/verify.mjs");
+  const original = makeStub([{ ...pending(), id: "weather" }, { ...pending(), id: "winners" }]);
+  const [weather, winners] = keys(original.event.facts);
+  const mine = applyCorrection(original, { factId: weather, value: "Sunny", now: new Date(1000) });
+  const peer = applyCorrection(original, { factId: weather, value: "Rain", now: new Date(2000) });
+  const approved = applyCorrection(mine, { factId: winners, value: "Blue", now: new Date(3000) });
+  const merged = mergePeerStub({ ...approved, updatedAt: 3000 }, { ...peer, updatedAt: 2000 }, { keepMinePhotos: true });
+  assert.deepEqual(merged.event.facts, approved.event.facts);
+  expectSelected(approved, [weather, winners]);
+  expectSelected(merged, [winners]);
+  const hash = stub => bindStub(stub, "classic", { hash: "art", source: "ref" }).factsHash;
+  assert.notEqual(hash(approved), hash(merged));
+  for (const stub of [approved, merged]) assert.equal(hash(stub), contentHashes(stub, "classic").factsHash);
+  const lines = stub => printedSummary(stub).printed.filter(line => line.key.startsWith("fact:")).map(line => line.value);
+  assert.deepEqual(lines(approved), ["Sunny", "Blue"]);
+  assert.deepEqual(lines(merged), ["Blue"]);
+  assert.deepEqual(printedRowKeys(merged), [...printedSummary(merged).printed.slice(0, -1).map(line => line.key), winners]);
+  assert.deepEqual(lines(setHidden(approved, weather, true)), ["Blue"]);
+});
+
+test("shared facts credit the creator in the source mark and legend", async () => {
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { publicStub } = await import("../src/server/project.ts");
+  const { Facts } = await import("../src/app/s/[token]/EventContent.tsx");
+  const answered = applyCorrection(makeStub([pending()]), { factId: "note", value: "Balcony" });
+  const { facts } = publicStub(publicStub(answered)).event;
+  const html = renderToStaticMarkup(createElement(Facts, { facts }));
+  assert.match(html, /aria-label="Entered by the creator"/);
+  assert.match(html, /title="Entered by the creator"/);
+  assert.match(html, />Entered by the creator</);
+  assert.doesNotMatch(html, /Entered by you/);
 });

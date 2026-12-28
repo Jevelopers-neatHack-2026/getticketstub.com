@@ -80,3 +80,20 @@ test("weather shortcut accepts a customer answer but not a placeholder", () => {
   const placeholder = applyCorrection(original, { factId: weatherKey, value: "Not known yet" });
   assert.equal(eligibleWeather(placeholder), undefined);
 });
+
+test("explicit fact IDs take priority over answer labels and ambiguous prefixes are ignored", () => {
+  function answers(teams, winners) {
+    const stub = makeStub();
+    stub.event.facts[1].id = "winners";
+    return applyCorrection(applyCorrection(stub, { factId: "teams", value: teams }), { factId: "winners", value: winners });
+  }
+  const remove = (stub, target) => plan(stub, "remove " + target).actions.filter(a => a.type === "set_fact");
+  for (const teams of ["(Red) vs Blue", "Winners: Red", "Win (Red)"]) {
+    const stub = answers(teams, "Blue");
+    assert.deepEqual(remove(stub, "winners"), [{ type: "set_fact", field: "unkeep", value: "winners" }]);
+    assert.deepEqual(remove(stub, "window"), []);
+    assert.deepEqual(remove(stub, "blue"), [{ type: "set_fact", field: "unkeep", value: "winners" }]);
+  }
+  assert.deepEqual(remove(answers("Blue (home)", "Blue: away"), "blue"), []);
+  assert.deepEqual(remove(answers("A (home)", "Blue"), "a"), []);
+});

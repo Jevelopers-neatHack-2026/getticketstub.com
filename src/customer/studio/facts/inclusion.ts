@@ -1,5 +1,7 @@
-import { factKey } from "./identity";
-import { activeCorrection } from "./corrections";
+// @ts-expect-error Plain Node approval tools require the .ts extension.
+import { factKey } from "./identity.ts";
+// @ts-expect-error Plain Node approval tools require the .ts extension.
+import { activeCorrection } from "./corrections.ts";
 import type { Fact, Stub } from "../types";
 
 /** These facts are rendered from event fields, never a duplicate optional fact line. */
@@ -7,7 +9,7 @@ export const CORE_FACT_FIELDS = { title: "title", date: "dateISO", venue: "venue
 export const isCoreFact = (f: Pick<Fact, "id">): boolean => Object.hasOwn(CORE_FACT_FIELDS, f.id);
 
 /** Pending source data is usable only when this row has an active, meaningful customer answer. */
-export function isFactEligible(stub: Stub, f: Fact): boolean {
+export function isFactEligible(stub: Pick<Stub, "event" | "corrections">, f: Fact): boolean {
   const value = f.value.trim();
   if (!value) return false;
   if (f.provenance !== "pending") return true;
@@ -16,7 +18,9 @@ export function isFactEligible(stub: Stub, f: Fact): boolean {
   return !!correction && correction.corrected.value.trim() === value;
 }
 
-export function isFactIncluded(stub: Stub, f: Fact): boolean {
+export type FactSelection = Pick<Stub, "event" | "corrections"> & { personal: Pick<Stub["personal"], "hiddenFields"> };
+
+export function isFactIncluded(stub: FactSelection, f: Fact): boolean {
   const hidden = stub.personal.hiddenFields;
   if (hidden.includes(factKey(f)) || hidden.includes(f.id)) return false;
   if (isCoreFact(f)) return !!stub.event[CORE_FACT_FIELDS[f.id as keyof typeof CORE_FACT_FIELDS]];
@@ -24,3 +28,11 @@ export function isFactIncluded(stub: Stub, f: Fact): boolean {
 }
 
 export const includedExtraFacts = (stub: Stub): Fact[] => stub.event.facts.filter((f) => !isCoreFact(f) && isFactIncluded(stub, f));
+
+// Retain the existing kept-row binding except for optional pending facts, whose
+// printed presence also depends on the active answer and visibility.
+export function approvalFacts(stub: FactSelection): Fact[] {
+  return (stub.event.facts ?? [])
+    .filter(f => f.kept && (f.provenance !== "pending" || isCoreFact(f) || isFactIncluded(stub, f)))
+    .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}

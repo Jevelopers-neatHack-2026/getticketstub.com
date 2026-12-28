@@ -2,6 +2,8 @@
 // (owner-only, never in the signed record) and the review sheet shows printedLines() for the stub in front of the owner.
 // printedLines() reads exactly the fields bindStub() hashes into factsHash (event fields + kept facts), so what the sheet
 // lists is what the binding covers. Keep the two in step: scripts/check-approval.mjs fails if they drift apart.
+// @ts-expect-error Plain Node approval tools require the .ts extension.
+import { approvalFacts, type FactSelection } from "../facts/inclusion.ts";
 import type { Stub } from "../types";
 
 export interface PrintedLine {
@@ -48,28 +50,28 @@ const EVENT_LINES: [keyof Stub["event"], string][] = [
   ["seat", "Seat"],
 ];
 
-export function printedLines(stub: Pick<Stub, "event">): PrintedLine[] {
+export function printedLines(stub: FactSelection): PrintedLine[] {
   const e = stub.event;
   const lines: PrintedLine[] = [];
   for (const [k, label] of EVENT_LINES) {
     const v = e[k];
     if (typeof v === "string" && v.trim()) lines.push({ key: k, label, value: v });
   }
-  for (const f of [...(e.facts ?? [])].filter((x) => x.kept).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
+  for (const f of approvalFacts(stub)) {
     lines.push({ key: `fact:${f.id}`, label: f.label, value: f.value, provenance: f.provenance });
   }
   return lines;
 }
 
 /** UI-only row identity, deliberately separate from the source/content-only approval summary DTO. */
-export function printedRowKeys(stub: Pick<Stub, "event">): string[] {
+export function printedRowKeys(stub: FactSelection): string[] {
   const lines = printedLines(stub);
-  const facts = [...(stub.event.facts ?? [])].filter(f => f.kept).sort((a,b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  const facts = approvalFacts(stub);
   const offset = lines.length - facts.length;
   return lines.map((line,i) => i < offset ? line.key : (facts[i-offset].clientEntityKey ?? facts[i-offset].id));
 }
 
-export const printedSummary = (stub: Pick<Stub, "event">): ApprovalSummary => ({ printed: printedLines(stub) });
+export const printedSummary = (stub: FactSelection): ApprovalSummary => ({ printed: printedLines(stub) });
 
 export function parseSummary(json: string | null): ApprovalSummary | null {
   if (!json) return null;

@@ -165,12 +165,12 @@ export function Facts({ facts }: { facts: Fact[] }) {
               ) : (
                 sourceName(f.source)
               )}
-              <SourceMark p={f.provenance} />
+              <SourceMark p={f.provenance} shared />
             </span>
           </li>
         ))}
       </ul>
-      <MarkLegend marks={used} />
+      <MarkLegend marks={used} shared />
     </section>
   );
 }

@@ -421,7 +421,9 @@ test("applying goes through corrections, editions and the stub's own settings", 
   hiddenOpener.personal.hiddenFields = ["opener", "facts"];
   const unhidden = applyToStub(hiddenOpener, { type: "set_fact", field: "keep", value: "opener" });
   assert.equal(unhidden.ok, true);
-  assert.deepEqual(unhidden.stub.personal.hiddenFields, []);
+  const siblings = hiddenOpener.event.facts.filter(f => f.id === "run" || f.id === "weather");
+  assert.deepEqual(unhidden.stub.personal.hiddenFields, siblings.map(f => f.clientEntityKey));
+  assert.deepEqual(P.summarize(unhidden.stub).facts.filter(f => f.eligible && f.kept).map(f => f.id), ["opener"]);
   const pendingStub = stub();
   pendingStub.event.facts.push({ id: "teams", label: "Teams: pending", value: "pending", source: "page", confidence: 0.3, provenance: "pending" });
   assert.deepEqual(applyToStub(pendingStub, { type: "set_fact", field: "keep", value: "teams" }), { ok: false, code: "invalid_value" });

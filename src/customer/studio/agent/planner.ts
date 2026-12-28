@@ -158,7 +158,17 @@ function fromMessage(message: string, state: StateSummary): AgentPlan {
   const keepWord = /\b(keep|include|add|print)\b/.test(t) ? "keep" : /\b(unkeep|drop|remove|hide)\b/.test(t) ? "unkeep" : undefined;
   if (keepWord && !/\b(date|venue|title|subtitle)\b/.test(t)) {
     const eligible = (f: StateSummary["facts"][number]) => f.eligible ?? (f.provenance !== "pending" && !!f.value.trim());
-    const fact = state.facts.find((f) => eligible(f) && t.includes(f.label.toLowerCase().split(/[:(]/)[0].trim()) && f.label.length > 2) ?? state.facts.find((f) => eligible(f) && f.id.length > 2 && t.includes(f.id.toLowerCase()));
+    // A named source takes precedence even if it cannot be toggled. Never guess between rows.
+    const mentions = (term: string) => {
+      const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      return new RegExp(`(?:^|[^\\p{L}\\p{N}_-])${escaped}(?=$|[^\\p{L}\\p{N}_-])`, "u").test(t);
+    };
+    const ids = state.facts.filter(f => mentions(f.id.toLowerCase()));
+    const matches = ids.length ? ids : state.facts.filter(f => {
+      const prefix = f.label.toLowerCase().split(/[:(]/)[0].trim();
+      return prefix.length > 2 && /[\p{L}\p{N}]/u.test(prefix) && mentions(prefix);
+    });
+    const fact = matches.length === 1 && eligible(matches[0]) ? matches[0] : undefined;
     if (fact && fact.kept !== (keepWord === "keep")) actions.push({ type: "set_fact", field: keepWord, value: fact.id });
   }
   // style, material, finish
