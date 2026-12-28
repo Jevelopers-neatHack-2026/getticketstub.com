@@ -1,4 +1,4 @@
-import { jsonLdEventIdentities, resolveJsonLdUrl } from "../jsonLd";
+import { jsonLdEventIdentities, jsonLdKeywordValues, resolveJsonLdUrl } from "../jsonLd";
 import type { Json } from "./tail";
 
 /** Reject any recognizable event declaration that identifies a different provider event. */
@@ -12,10 +12,10 @@ export function hasMismatchedTailIdentity(
     if (Array.isArray(raw)) return raw.some((entry) => mismatches(entry, owner, isId));
     if (raw && typeof raw === "object") {
       const object = raw as Json;
-      return mismatches(object["@id"], object, true) ||
-        mismatches(object["@value"], object, false) ||
-        mismatches(object["@set"], object, isId) ||
-        mismatches(object["@list"], object, isId);
+      return ["@id", "@value", "@set", "@list"].some((key) => {
+        const iri = key === "@id" || (key !== "@value" && isId);
+        return jsonLdKeywordValues(object, key).some((value) => mismatches(value, object, iri));
+      });
     }
     if (typeof raw !== "string" || (!isId && !raw.trim())) return false;
     try {

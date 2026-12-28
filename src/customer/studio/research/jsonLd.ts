@@ -15,31 +15,57 @@ type Json = Record<string, unknown>;
 
 // Retain local definitions without rewriting the nodes used for fact mapping.
 type Term = { iri: string; isId: boolean; prefix: boolean };
-type LocalContext = { documentBase: string; base: string | null; vocab?: string; terms: Map<string, Term> };
+type LocalContext = {
+  documentBase: string;
+  base: string | null;
+  vocab?: string;
+  parent?: LocalContext;
+  terms: Map<string, Term | null>;
+};
 const nodeContexts = new WeakMap<Json, LocalContext>();
 
 function initialContext(documentBase: string): LocalContext {
   return { documentBase, base: documentBase, terms: new Map() };
 }
 
-function expandCompactIri(key: string, terms: Map<string, Term>): string {
+// A null entry masks an inherited definition, including the short-key default.
+function lookupTerm(context: LocalContext | undefined, key: string): Term | null | undefined {
+  for (let scope = context; scope; scope = scope.parent) {
+    const term = scope.terms.get(key);
+    if (term !== undefined) return term;
+  }
+}
+
+function expandCompactIri(key: string, context: LocalContext): string {
   const colon = key.indexOf(":");
   if (colon < 1 || key.startsWith("//", colon + 1)) return key;
-  const prefix = terms.get(key.slice(0, colon));
+  const prefix = lookupTerm(context, key.slice(0, colon));
   return prefix?.prefix ? prefix.iri + key.slice(colon + 1) : key;
 }
 
 function localContext(value: unknown, inherited: LocalContext): LocalContext {
-  if (Array.isArray(value)) return value.reduce((ctx, item) => localContext(item, ctx), inherited);
-  if (value === null) return initialContext(inherited.documentBase);
-  if (typeof value !== "object") return inherited; // Remote contexts are not fetched.
-  const context = value as Json;
+  // A node owns one layer, even for a sequence of local contexts. Children
+  // share that layer and never mutate or copy their parent's definitions.
+  if (value === undefined) return inherited;
+  let result = inherited;
+  for (const item of Array.isArray(value) ? value : [value]) {
+    if (item === null) {
+      result = initialContext(inherited.documentBase);
+      continue;
+    }
+    if (typeof item !== "object" || Array.isArray(item)) continue; // No remote contexts.
+    if (result === inherited) result = { ...inherited, parent: inherited, terms: new Map() };
+    applyContext(item as Json, result);
+  }
+  return result;
+}
+
+function applyContext(context: Json, result: LocalContext): void {
   const base = context["@base"];
   const keys = Object.keys(context).filter((key) => !key.startsWith("@"));
-  const terms = keys.length ? new Map(inherited.terms) : inherited.terms;
-  const result = { ...inherited, terms };
+  const { terms } = result;
   if (base === null) result.base = null;
-  if (typeof base === "string") result.base = URL.parse(base, inherited.base ?? inherited.documentBase)?.href ?? inherited.base;
+  if (typeof base === "string") result.base = URL.parse(base, result.base ?? result.documentBase)?.href ?? result.base;
 
   // Collect prefixes before expanding aliases, regardless of definition order.
   for (const key of keys) {
@@ -47,7 +73,7 @@ function localContext(value: unknown, inherited: LocalContext): LocalContext {
     const options = definition && typeof definition === "object" ? definition as Json : undefined;
     const id = typeof definition === "string" ? definition : options?.["@id"];
     if (definition === null || id === null) {
-      terms.delete(key);
+      terms.set(key, null);
       continue;
     }
     const iri = typeof id === "string" ? id : key;
@@ -58,7 +84,7 @@ function localContext(value: unknown, inherited: LocalContext): LocalContext {
   }
   const vocab = context["@vocab"];
   if (vocab === null) result.vocab = undefined;
-  if (typeof vocab === "string") result.vocab = expandCompactIri(vocab, terms);
+  if (typeof vocab === "string") result.vocab = expandCompactIri(vocab, result);
   // Resolve chains once, consuming local definitions so cycles terminate.
   const pending = new Set(keys);
   for (const key of pending) {
@@ -69,36 +95,52 @@ function localContext(value: unknown, inherited: LocalContext): LocalContext {
       const term = terms.get(name);
       if (!term) break;
       aliases.push(term);
-      if (term.iri.includes(":")) {
-        iri = expandCompactIri(term.iri, terms);
+      if (term.iri.startsWith("@") || term.iri.includes(":")) {
+        iri = expandCompactIri(term.iri, result);
         break;
       }
-      if (term.iri === name || !terms.has(term.iri)) {
+      const target = lookupTerm(result, term.iri);
+      if (term.iri === name || target === undefined) {
         iri = (result.vocab ?? "") + term.iri;
         break;
       }
       name = term.iri;
-      if (!pending.has(name)) iri = terms.get(name)!.iri;
+      if (!pending.has(name)) iri = target?.iri ?? "";
     }
     for (const alias of aliases) alias.iri = iri;
   }
-  return result;
 }
 
 function schemaProperties(node: Json, property: "url" | "mainEntity"): [unknown, boolean][] {
-  const terms = nodeContexts.get(node)?.terms;
+  const context = nodeContexts.get(node);
   const values: [unknown, boolean][] = [];
   // Keep the established selection order when equivalent keys coexist.
   const keys = [property, `http://schema.org/${property}`, `https://schema.org/${property}`];
-  for (const key of keys) {
-    if (Object.hasOwn(node, key)) values.push([node[key], terms?.get(key)?.isId ?? false]);
+  function collect(key: string) {
+    const term = lookupTerm(context, key);
+    if (term === null) return;
+    const iri = term?.iri ?? (context ? expandCompactIri(key, context) : key);
+    if ((key === property && iri === property) || iri === keys[1] || iri === keys[2]) {
+      values.push([node[key], term?.isId ?? false]);
+    }
   }
-  if (terms?.size) {
+  for (const key of keys) {
+    if (Object.hasOwn(node, key)) collect(key);
+  }
+  if (context && (context.parent || context.terms.size)) {
     for (const key of Object.keys(node)) {
-      if (keys.includes(key)) continue;
-      const term = terms.get(key);
-      const iri = term?.iri ?? expandCompactIri(key, terms);
-      if (iri === keys[1] || iri === keys[2]) values.push([node[key], term?.isId ?? false]);
+      if (!keys.includes(key)) collect(key);
+    }
+  }
+  return values;
+}
+
+export function jsonLdKeywordValues(node: Json, keyword: string): unknown[] {
+  const values = Object.hasOwn(node, keyword) ? [node[keyword]] : [];
+  const context = nodeContexts.get(node);
+  if (context && (context.parent || context.terms.size)) {
+    for (const key of Object.keys(node)) {
+      if (lookupTerm(context, key)?.iri === keyword) values.push(node[key]);
     }
   }
   return values;
@@ -106,7 +148,7 @@ function schemaProperties(node: Json, property: "url" | "mainEntity"): [unknown,
 
 export function jsonLdEventIdentities(node: Json): [raw: unknown, isId: boolean][] {
   const identities = schemaProperties(node, "url");
-  if (Object.hasOwn(node, "@id")) identities.push([node["@id"], true]);
+  for (const id of jsonLdKeywordValues(node, "@id")) identities.push([id, true]);
   return identities;
 }
 
@@ -114,7 +156,8 @@ export function jsonLdEventIdentities(node: Json): [raw: unknown, isId: boolean]
 export function resolveJsonLdUrl(raw: string, node: Json, documentUrl: string, isId: boolean): string | undefined {
   const context = nodeContexts.get(node);
   const base = isId ? context?.base : context?.documentBase;
-  return (base === null ? URL.parse(raw) : URL.parse(raw, base ?? documentUrl))?.href;
+  const iri = isId && context ? expandCompactIri(raw, context) : raw;
+  return (base === null ? URL.parse(iri) : URL.parse(iri, base ?? documentUrl))?.href;
 }
 
 const EVENT_TYPES =
@@ -122,8 +165,10 @@ const EVENT_TYPES =
 const ITEM_LIST_TYPE = /(^|:)ItemList$/;
 
 function hasSchemaType(node: Json, pattern: RegExp): boolean {
-  const types = Array.isArray(node["@type"]) ? node["@type"] : [node["@type"]];
-  return types.some((t) => typeof t === "string" && pattern.test(t.replace(/^https?:\/\/schema\.org\//, "")));
+  return jsonLdKeywordValues(node, "@type").some((value) => {
+    const types = Array.isArray(value) ? value : [value];
+    return types.some((t) => typeof t === "string" && pattern.test(t.replace(/^https?:\/\/schema\.org\//, "")));
+  });
 }
 
 function collectNodes(value: unknown, out: Json[], itemListOut?: Json[]): void {
@@ -138,7 +183,7 @@ function collectNodes(value: unknown, out: Json[], itemListOut?: Json[]): void {
     return;
   }
   out.push(node);
-  if (node["@graph"]) collectNodes(node["@graph"], out, itemListOut);
+  for (const graph of jsonLdKeywordValues(node, "@graph")) collectNodes(graph, out, itemListOut);
   if (node.subEvent) collectNodes(node.subEvent, out, itemListOut);
 }
 
@@ -262,22 +307,35 @@ function eventDistinctKey(node: Json, pageUrl: string): string {
       }
     }
   }
-  return `${typeof node.name === "string" ? node.name.trim() : ""}|${typeof node.startDate === "string" ? node.startDate.trim() : ""}`;
+  return eventFactsKey(node);
 }
 
-// A shared ticket URL is not enough to merge different entities. Keep copies
-// without an ID together with a single identified event, as before.
-function splitDistinctIds(group: Json[], pageUrl: string): Json[][] {
+const eventFields = ["name", "startDate", "endDate"];
+
+function eventField(node: Json, key: string): string {
+  const value = node[key];
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function eventFactsKey(node: Json): string {
+  return JSON.stringify(eventFields.map((key) => eventField(node, key)));
+}
+
+// Shared booking pages can describe several events. An ID establishes a
+// common entity even when its declarations give different names or dates.
+function splitDistinctEvents(group: Json[], pageUrl: string): Json[][] {
   if (group.length === 1) return [group];
-  const byId = new Map<string | undefined, Json[]>();
-  for (const node of group) {
-    const id = resolvedId(node, pageUrl);
-    const entries = byId.get(id) ?? [];
-    entries.push(node);
-    byId.set(id, entries);
-  }
-  const identified = byId.size - Number(byId.has(undefined));
-  return identified > 1 ? [...byId.values()] : [group];
+  const byId = Map.groupBy(group, (node) => resolvedId(node, pageUrl));
+  const anonymous = byId.get(undefined);
+  if (!anonymous) return [...byId.values()];
+  byId.delete(undefined);
+
+  // Missing fields are compatible with a partial copy of a single event.
+  const conflicts = eventFields.some((key) =>
+    new Set(group.map((node) => eventField(node, key)).filter(Boolean)).size > 1,
+  );
+  if (byId.size <= 1 && !conflicts) return [group];
+  return [...byId.values(), ...Map.groupBy(anonymous, eventFactsKey).values()];
 }
 
 function nodeMatchesTargets(node: Json, pageUrl: string, targets: Set<string>): boolean {
@@ -292,8 +350,8 @@ function nodeMatchesTargets(node: Json, pageUrl: string, targets: Set<string>): 
 
 // Entity identity keeps fragments and queries, and can be a non-HTTP IRI such as a URN.
 function resolvedId(node: Json, pageUrl: string): string | undefined {
-  const id = node["@id"];
-  if (typeof id !== "string") return undefined;
+  const id = jsonLdKeywordValues(node, "@id").find((value) => typeof value === "string");
+  if (id === undefined) return undefined;
   return resolveJsonLdUrl(id.trim(), node, pageUrl, true);
 }
 
@@ -316,22 +374,32 @@ function linkedDeclarations(nodes: Json[], byId: Map<string, Json[]>, pageUrl: s
 // A primary event can rule out a preview without being eligible to supply facts.
 function primaryEventDeclarations(nodes: Json[], byId: Map<string, Json[]>, pageUrl: string): Json[] {
   const pages = linkedDeclarations(nodes, byId, pageUrl, /(^|:)WebPage$/);
-  const pending: unknown[] = [];
-  for (const page of pages) {
-    for (const [value] of schemaProperties(page, "mainEntity")) pending.push(value);
-  }
   const entities: Json[] = [];
+  const pending: { value: unknown; owner: Json; isId: boolean }[] = [];
+  for (const page of pages) {
+    for (const [value, isId] of schemaProperties(page, "mainEntity")) pending.push({ value, owner: page, isId });
+  }
   while (pending.length) {
-    const value = pending.pop();
+    const { value, owner, isId } = pending.pop()!;
+    if (isId && typeof value === "string") {
+      const id = resolveJsonLdUrl(value.trim(), owner, pageUrl, true);
+      const reference = id && byId.get(id)?.[0];
+      if (reference) entities.push(reference);
+      continue;
+    }
     if (!value || typeof value !== "object") continue;
     if (Array.isArray(value)) {
       for (const item of value) {
-        if (item && typeof item === "object") pending.push(item);
+        if ((item && typeof item === "object") || (isId && typeof item === "string")) {
+          pending.push({ value: item, owner, isId });
+        }
       }
       continue;
     }
     const node = value as Json;
-    pending.push(node["@list"], node["@set"]);
+    for (const key of ["@list", "@set"]) {
+      for (const item of jsonLdKeywordValues(node, key)) pending.push({ value: item, owner: node, isId });
+    }
     entities.push(node);
   }
   return linkedDeclarations(entities, byId, pageUrl, EVENT_TYPES);
@@ -352,7 +420,6 @@ export function analyzeJsonLdEvents(html: string, pageUrl: string, requestedUrl 
   const itemListEvents: Json[] = [];
   const byResolvedId = new Map<string, Json[]>();
   const blocks = parseJsonLdBlocks(html);
-  for (const block of blocks) collectNodes(block, standalone, itemListEvents);
   // Index every declaration separately from selection, including nested entities.
   const initial = initialContext(htmlDocumentBase(html, pageUrl));
   const pending: { value: unknown; context: LocalContext }[] = blocks.map((value) => ({ value, context: initial }));
@@ -379,6 +446,7 @@ export function analyzeJsonLdEvents(html: string, pageUrl: string, requestedUrl 
     }
   }
 
+  for (const block of blocks) collectNodes(block, standalone, itemListEvents);
   const distinct = new Map<string, Json[]>();
   for (const node of standalone) {
     if (!hasSchemaType(node, EVENT_TYPES)) continue;
@@ -387,7 +455,7 @@ export function analyzeJsonLdEvents(html: string, pageUrl: string, requestedUrl 
     group.push(node);
     distinct.set(key, group);
   }
-  const events = [...distinct.values()].flatMap((group) => splitDistinctIds(group, pageUrl));
+  const events = [...distinct.values()].flatMap((group) => splitDistinctEvents(group, pageUrl));
 
   if (events.length === 0) {
     if (itemListEvents.length > 0) return { kind: "multi_event" };

@@ -548,3 +548,162 @@ test("a shared expanded ticket URL cannot mask distinct short URLs", async () =>
     assert.deepEqual(result.declarations, [result.node]);
   }
 });
+
+test("shared ticket URLs do not merge conflicting event names or dates without a common ID", async () => {
+  const { analyzeJsonLdEvents } = await import("../src/customer/studio/research/jsonLd.ts");
+  const target = "https://example.org/tickets";
+  for (const shared of [
+    { "https://schema.org/url": "/tickets" },
+    { "@context": { booking: "http://schema.org/url" }, booking: "/tickets" },
+    { url: "/tickets" },
+  ]) {
+    const summer = { ...shared, name: "Summer", startDate: "2026-07-01", endDate: "2026-07-02" };
+    for (const different of [
+      { name: "Winter" }, { startDate: "2026-06-30" }, { endDate: "2026-07-03" },
+      { name: "Winter", startDate: "2026-12-01", endDate: "2026-12-02" },
+    ]) {
+      for (const id of [undefined, "#winter"]) {
+        const other = { ...summer, ...different, "@id": id };
+        for (const events of [[summer, other], [other, summer]]) {
+          assert.equal(analyzeJsonLdEvents(listing(events), target).kind, "multi_event");
+        }
+      }
+    }
+    const partial = { ...summer, name: undefined };
+    assert.equal(analyzeJsonLdEvents(listing([summer, partial]), target).kind, "event");
+    const identified = { ...summer, "@id": "#event" };
+    for (const copy of [summer, { ...identified, name: "Updated Summer" }]) {
+      const result = analyzeJsonLdEvents(listing([identified, copy]), target);
+      assert.equal(result.kind, "event");
+      assert.equal(result.declarations.length, 2);
+    }
+  }
+});
+
+test("local ID aliases are checked on events and URL references before mapping or preview", () => {
+  const link = parseTicketSpiceUrl("https://alpha.ticketspice.com/summer");
+  const context = { "@vocab": "https://schema.org/", id: "@id", ref: { "@id": "@id" } };
+  const beta = "https://beta.ticketspice.com/summer";
+  for (const name of ["Summer", ""]) {
+    const event = { "@context": context, name, "https://schema.org/url": link.url };
+    for (const props of [
+      { id: beta }, { "@id": "#event", id: beta }, { url: { ref: beta } },
+      { url: { "@set": [{ id: beta }] } },
+    ]) {
+      assert.equal(ticketSpiceEvent(page({ ...event, ...props }), link).kind, "not_event");
+    }
+    assert.equal(ticketSpiceEvent(page({ ...event, id: link.url, url: { ref: "#event" } }), link).kind, "ok");
+  }
+});
+
+test("aliased IDs distinguish events and link supplemental and primary declarations", () => {
+  const link = parseTicketSpiceUrl("https://alpha.ticketspice.com/summer");
+  const context = { "@vocab": "https://schema.org/", id: "@id" };
+  const graph = (...nodes) => preview + `<script type="application/ld+json">${JSON.stringify({
+    "@context": context, "@graph": nodes,
+  })}</script>`;
+  const summer = { "@type": "Event", id: "/summer", name: "Summer", url: "https://example.org/tickets" };
+  const winter = { ...summer, id: "/winter", name: "Winter" };
+  for (const nodes of [[winter, summer], [summer, winter]]) {
+    const result = ticketSpiceEvent(graph(...nodes), link);
+    assert.equal(result.kind, "ok");
+    assert.equal(result.event.title, "Summer");
+  }
+  const conflict = { id: "/summer", url: "/winter" };
+  assert.equal(ticketSpiceEvent(graph({ ...summer, url: link.url }, conflict), link).kind, "not_event");
+  const webPage = { "@type": "WebPage", id: "#page" };
+  const primary = { "@id": "#page", mainEntity: { "@type": "Event", id: "/summer" } };
+  assert.equal(ticketSpiceEvent(graph(webPage, primary, conflict), link).kind, "not_event");
+});
+
+test("local keyword aliases cannot hide a conflict inside a graph or URL container", () => {
+  const link = parseTicketSpiceUrl("https://alpha.ticketspice.com/summer");
+  const context = { "@vocab": "https://schema.org/", graph: "@graph", type: "@type", values: "@list", text: "@value" };
+  const extract = (url) => ticketSpiceEvent(preview + `<script type="application/ld+json">${JSON.stringify({
+    "@context": context, graph: [{ type: "Event", name: "Summer", url: { values: [{ text: url }] } }],
+  })}</script>`, link);
+  assert.equal(extract("/winter").kind, "not_event");
+  assert.equal(extract("/summer").event.title, "Summer");
+});
+
+test("compact IRIs expand on IDs and ID-coerced URLs only", () => {
+  const link = parseSimpleTixUrl("https://alpha.simpletix.com/e/summer");
+  const context = { beta: "https://beta.simpletix.com/e/", tickets: iriTerm };
+  for (const name of ["Summer", ""]) {
+    const event = { "@context": context, name };
+    for (const props of [
+      { "@id": "beta:summer" }, { tickets: "beta:summer" }, { url: { "@id": "beta:summer" } },
+    ]) {
+      assert.equal(simpleTixEvent(page({ ...event, ...props }), link).kind, "not_event");
+    }
+    assert.equal(simpleTixEvent(page({ ...event, url: "beta:summer" }), link).kind, "ok");
+    assert.equal(simpleTixEvent(page({ ...event, "@context": [context, { beta: null }], tickets: "beta:summer" }), link).kind, "ok");
+  }
+});
+
+test("compact IDs select matching events and link expanded IDs", () => {
+  const link = parseSimpleTixUrl("https://alpha.simpletix.com/e/summer");
+  const context = { alpha: { "@prefix": true, "@id": "https://alpha.simpletix.com/e/" } };
+  const summer = { "@context": context, "@id": "alpha:summer", name: "Summer" };
+  const other = { "@context": context, "@id": "alpha:winter", name: "Winter" };
+  const result = simpleTixEvent(listing([other, summer]), link);
+  assert.equal(result.kind, "ok");
+  assert.equal(result.event.title, "Summer");
+  const supplement = { "@id": link.url, url: "/e/winter" };
+  assert.equal(simpleTixEvent(page(summer) + `<script type="application/ld+json">${JSON.stringify(supplement)}</script>`, link).kind, "not_event");
+});
+
+test("a compact mainEntity reference links the primary event only when coerced to an ID", () => {
+  const link = parseSimpleTixUrl("https://alpha.simpletix.com/e/summer");
+  const extract = (type) => simpleTixEvent(preview + `<script type="application/ld+json">${JSON.stringify({
+    "@context": {
+      alpha: "https://alpha.simpletix.com/e/",
+      primary: { "@id": "https://schema.org/mainEntity", "@type": type },
+    },
+    "@type": "WebPage", primary: { "@set": ["alpha:summer"] },
+    about: { "@type": "Event", "@id": link.url, url: "/e/winter" },
+  })}</script>`, link);
+  assert.equal(extract("@id").kind, "not_event");
+  assert.equal(extract(undefined).kind, "ok");
+});
+
+test("short URL and mainEntity terms respect local overrides, disablement and inheritance", () => {
+  const link = parseTicketSpiceUrl("https://alpha.ticketspice.com/summer");
+  const context = { "@vocab": "https://schema.org/", url: "https://schema.org/url", mainEntity: "https://schema.org/mainEntity" };
+  for (const definition of ["https://schema.org/sameAs", null, { "@id": null }]) {
+    const contexts = [context, { url: definition }];
+    for (const name of ["Summer", ""]) {
+      const event = { "@context": contexts, name, url: "/winter" };
+      assert.equal(ticketSpiceEvent(page(event), link).kind, "ok");
+      assert.equal(ticketSpiceEvent(page({ ...event, "https://schema.org/url": "/winter" }), link).kind, "not_event");
+    }
+    const html = preview + `<script type="application/ld+json">${JSON.stringify({
+      "@context": [context, { mainEntity: definition }], "@type": "WebPage",
+      mainEntity: { "@type": "Event", url: "/winter" },
+    })}</script>`;
+    assert.equal(ticketSpiceEvent(html, link).kind, "ok");
+  }
+  assert.equal(ticketSpiceEvent(page({ "@context": { id: "@id" }, url: "/winter" }), link).kind, "not_event");
+});
+
+test("child contexts share a vocabulary and isolate their overrides", async (t) => {
+  const { analyzeJsonLdEvents } = await import("../src/customer/studio/research/jsonLd.ts");
+  const vocab = Object.fromEntries(Array.from({ length: 64 }, (_, i) => [`shared${i}`, "https://schema.org/url"]));
+  const graph = Array.from({ length: 64 }, (_, i) => ({
+    "@context": { [`shared${i}`]: null }, "@type": "Event", name: "Festival",
+    [`shared${i}`]: "/ignore", [`shared${(i + 1) % 64}`]: `/show-${i}`,
+  }));
+  const html = `<script type="application/ld+json">${JSON.stringify({ "@context": vocab, "@graph": graph })}</script>`;
+  // Count term writes instead of relying on timing or garbage collection.
+  const set = Map.prototype.set;
+  let writes = 0;
+  t.mock.method(Map.prototype, "set", function (key, value) {
+    if (typeof key === "string" && key.startsWith("shared")) writes++;
+    return set.call(this, key, value);
+  });
+  const result = analyzeJsonLdEvents(html, "https://example.org/show-5");
+  t.mock.restoreAll();
+  assert.equal(result.kind, "event");
+  assert.equal(result.node.shared6, "/show-5");
+  assert.ok(writes <= Object.keys(vocab).length + graph.length, `wrote ${writes} terms`);
+});
