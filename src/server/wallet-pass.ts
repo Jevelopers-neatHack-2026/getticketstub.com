@@ -27,6 +27,7 @@ export interface KeepsakePassStub {
     city?: string;
     dateISO?: string;
     seat?: string;
+    facts?: { id: string; clientEntityKey?: string }[];
     assets?: { id: string; label: string; sourceUrl?: string; status: "allowed" | "blocked" | "unknown" }[];
   };
   personal: {
@@ -108,13 +109,17 @@ export function buildKeepsakePassModel(
 ): KeepsakePassModel {
   const v = stub.versions.find((x) => x.id === stub.currentVersionId) ?? stub.versions[0];
   const hidden = new Set(stub.personal.hiddenFields ?? []);
+  const hiddenFact = (id: string) => hidden.has(id) || (stub.event.facts ?? []).some(
+    (fact) => fact.id === id && fact.clientEntityKey !== undefined && hidden.has(fact.clientEntityKey),
+  );
   const rawTitle = (stub.event.title || "Untitled event").replace(/\s+/g, " ").trim();
-  const venueParts = hidden.has("venue")
+  const venueParts = hiddenFact("venue")
     ? []
-    : [stub.event.venue?.trim(), stub.event.city?.trim()].filter((x): x is string => Boolean(x));
+    : [stub.event.venue?.trim(), hiddenFact("city") ? undefined : stub.event.city?.trim()].filter((x): x is string => Boolean(x));
   const venueDisplay = venueParts.length ? truncate(venueParts.join(", "), 120) : "Venue not listed";
-  const dateDisplay = hidden.has("date") ? "Date hidden" : formatHistoricalDate(stub.event.dateISO);
-  const seatDisplay = hidden.has("seat") ? undefined : stub.event.seat?.trim() ? truncate(stub.event.seat, 60) : undefined;
+  const dateDisplay = hiddenFact("date") ? "Date hidden" : formatHistoricalDate(stub.event.dateISO);
+  const seatDisplay = hiddenFact("seat") ? undefined : stub.event.seat?.trim() ? truncate(stub.event.seat, 60) : undefined;
+  const publicArtworkUrl = hidden.has("art") ? undefined : clearedPublicArtwork(stub);
   const memoryUrl = opts.memoryUrl && /^https?:\/\//i.test(opts.memoryUrl) ? opts.memoryUrl : undefined;
   const accent = HEX_COLOR.test(stub.personal.titleColor) ? stub.personal.titleColor : "#17140F";
 
@@ -123,7 +128,7 @@ export function buildKeepsakePassModel(
     revisionId: v?.id ?? stub.currentVersionId,
     title: truncate(rawTitle, 240),
     displayTitle: truncate(rawTitle, 84),
-    ...(stub.event.subtitle?.trim() ? { subtitle: truncate(stub.event.subtitle, 100) } : {}),
+    ...(!hidden.has("subtitle") && stub.event.subtitle?.trim() ? { subtitle: truncate(stub.event.subtitle, 100) } : {}),
     dateDisplay,
     venueDisplay,
     ...(seatDisplay ? { seatDisplay } : {}),
@@ -133,7 +138,7 @@ export function buildKeepsakePassModel(
     backgroundColor: "#FAF6EE",
     foregroundColor: "#17140F",
     labelColor: accent === "#FAF6EE" ? "#5A5245" : accent,
-    ...(clearedPublicArtwork(stub) ? { publicArtworkUrl: clearedPublicArtwork(stub) } : {}),
+    ...(publicArtworkUrl ? { publicArtworkUrl } : {}),
     ...(memoryUrl ? { memoryUrl } : {}),
     disclaimer: KEEPSAKE_DISCLAIMER,
   };
