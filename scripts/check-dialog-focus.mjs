@@ -226,6 +226,8 @@ try {
       "portal", "portal-autofocus", "portal-return", "portal-reentry",
       "portal-prepended-autofocus", "portal-prepended-return", "portal-prepended-reentry",
       "portal-new-autofocus", "portal-prepended-new-autofocus",
+      "portal-new-return", "portal-prepended-new-return",
+      "portal-new-reentry", "portal-prepended-new-reentry",
       "portal-new-parent-focus", "portal-prepended-new-parent-focus",
       "nested", "nested-empty-parent", "nested-hidden", "nested-inert",
       "owned-portal", "owned-portal-autofocus", "owned-portal-return",
@@ -592,7 +594,7 @@ try {
       });
     }
   }
-  check("complete unique native matrix", [report.checks.length, new Set(report.checks.map((item) => item.name)).size], [666, 666]);
+  check("complete unique native matrix", [report.checks.length, new Set(report.checks.map((item) => item.name)).size], [730, 730]);
   check("no page HTTP requests", requests, 0);
   check("no page exceptions", exceptions, 0);
   check("source and runtime metadata present", /^[a-f0-9]{40}$/.test(report.revision ?? "") && /^[a-f0-9]{40}$/.test(report.tree ?? "") && report.worktreeStatus === "" && /^\d+\.\d+\.\d+$/.test(report.npm ?? ""), true);

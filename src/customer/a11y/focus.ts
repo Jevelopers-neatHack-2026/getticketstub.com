@@ -41,12 +41,6 @@ function ownsFocus(root: Element, target: Element, seen = new Set<Element>()): b
   });
 }
 
-// A portal inserted since outside focus can autofocus before its existing
-// parent. Treat a subsequent visit to the parent as a return.
-function addedAfter(dialog: HTMLElement, other: HTMLElement) {
-  return !modalsAtOutsideFocus.has(dialog) && modalsAtOutsideFocus.has(other);
-}
-
 // When both roots are new, autofocus alone cannot distinguish a prepended
 // child from the parent of an appended child. Remember insertion order even
 // for dialogs mounted inside a newly inserted wrapper.
@@ -63,7 +57,8 @@ const insertionObserver = typeof document === "undefined" ? undefined : new Muta
 insertionObserver?.observe(document, { childList: true, subtree: true });
 
 function mountedAt(dialog: HTMLElement) {
-  if (modalsAtOutsideFocus.has(dialog)) return 0;
+  // Existing dialogs precede even new roots with no observed insertion (0).
+  if (modalsAtOutsideFocus.has(dialog)) return -1;
   let order = 0;
   for (let el: Element | null = dialog; el; el = el.parentElement) {
     order = Math.max(order, insertions.get(el) ?? 0);
@@ -72,8 +67,6 @@ function mountedAt(dialog: HTMLElement) {
 }
 
 function compareOpenings(a: HTMLElement, b: HTMLElement) {
-  if (addedAfter(a, b)) return 1;
-  if (addedAfter(b, a)) return -1;
   const order = mountedAt(a) - mountedAt(b);
   if (order) return order;
   return a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1;
@@ -337,8 +330,10 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
       const recordedParent = (dialog: HTMLElement) => {
         const entry = pendingOpenings.get(dialog)?.enteredFrom;
         if (!entry) return undefined;
+        // Entry from a later portal is a return. On a mount-time tie, keep
+        // the recorded entry even if the portal precedes its parent in the DOM.
         return dialogs.find((other) => other !== dialog && other.contains(entry)
-          && !ownsFocus(dialog, other) && !addedAfter(other, dialog));
+          && !ownsFocus(dialog, other) && mountedAt(other) <= mountedAt(dialog));
       };
       const recordedChain = (dialog: HTMLElement) => {
         const chain: HTMLElement[] = [];
