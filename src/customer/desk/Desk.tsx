@@ -396,7 +396,11 @@ type SheetEntry = { parent: SheetEntry | null };
 type OpenSheet = { entry: SheetEntry; sheet: HTMLElement; scrim: HTMLDivElement | null };
 const SheetContext = createContext<SheetEntry | null>(null);
 const openSheets: OpenSheet[] = [];
-const topSheet = () => openSheets.at(-1)?.sheet;
+// NavFrame toggles inert without reopening the sheet. Check it at input and focus time.
+function topSheet() {
+  const sheet = openSheets.at(-1)?.sheet;
+  return sheet?.closest("[inert]") ? undefined : sheet;
+}
 const subscribeToMount = () => () => {};
 const clientMounted = () => true;
 const serverMounted = () => false;
@@ -444,7 +448,7 @@ export function PaperSheet({ open, onClose, title, wide, children }: { open: boo
     layerSheets();
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.repeat) return;
-      if (openSheets[openSheets.length - 1] !== registered) return;
+      if (topSheet() !== sheet) return;
       const activeModal = document.activeElement?.closest('[aria-modal="true"]');
       if (activeModal && activeModal !== sheet && !openSheets.some((item) => item.sheet === activeModal)) return;
       e.preventDefault();
@@ -475,7 +479,7 @@ export function PaperSheet({ open, onClose, title, wide, children }: { open: boo
         {children}
       </section>
     </SheetContext.Provider>,
-    document.body,
+    document.getElementById("content") ?? document.body,
   );
 }
 

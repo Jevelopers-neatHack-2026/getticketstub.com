@@ -29,7 +29,7 @@ function loadPaperSheet(react, runtime, document, window, useDialogFocus) {
 // Execute the real component with a small effect/DOM fixture; this is not a browser or React lifecycle test.
 function fixture() {
   const listeners = new Set(), focusCalls = [];
-  const document = { body: {}, activeElement: null, modals: [], querySelectorAll: () => document.modals };
+  const document = { getElementById: () => null, body: {}, activeElement: null, modals: [], querySelectorAll: () => document.modals };
   const window = { addEventListener: (_name, fn) => listeners.add(fn), removeEventListener: (_name, fn) => listeners.delete(fn) };
   let current;
   const react = {
@@ -51,7 +51,7 @@ function fixture() {
   const PaperSheet = loadPaperSheet(react, { jsx, jsxs: jsx, Fragment: "fragment" }, document, window,
     (ref, open) => focusCalls.push({ ref, open }));
   function sheet(name) {
-    const state = { hooks: [], index: 0, pending: [] }, node = { style: {}, name, closest: () => node, contains: (other) => other === node };
+    const state = { hooks: [], index: 0, pending: [] }, node = { style: {}, name, closest: selector => selector === "[inert]" ? null : node, contains: (other) => other === node };
     let closes = 0;
     const onClose = () => { closes++; };
     function render(open = true, close = onClose) {
@@ -191,21 +191,9 @@ function loadFocus(document, window) {
 for (const portal of [false, true]) for (const mode of ["together", "together with autofocus", "in sequence"]) {
   const together = mode !== "in sequence";
   test(`Escape closes only the ${portal ? "portaled" : "nested"} sheet when sheets open ${mode}`, async (t) => {
-    const document = Object.assign(new EventTarget(), {
-      nodeType: 9, activeElement: null,
-      createElement(tag) { return new HostElement(tag, this); },
-    });
-    document.body = document.createElement("body");
+    const { document, window, root } = mountSheetRoot(t);
     const portalTarget = document.createElement("div");
     document.body.appendChild(portalTarget);
-    const window = Object.assign(new EventTarget(), { document, HTMLIFrameElement: class {} });
-    globalThis.window = window;
-    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-    const root = createRoot(document.createElement("div"));
-    t.after(async () => {
-      try { await React.act(() => root.unmount()); }
-      finally { delete globalThis.window; delete globalThis.IS_REACT_ACT_ENVIRONMENT; }
-    });
     const opener = document.createElement("button");
     document.body.appendChild(opener);
     opener.focus();
@@ -269,10 +257,9 @@ for (const portal of [false, true]) for (const mode of ["together", "together wi
   });
 }
 
-
-test("opening an earlier sibling last puts its sheet and scrim above the other", async (t) => {
+function mountSheetRoot(t) {
   const document = Object.assign(new EventTarget(), {
-    nodeType: 9, activeElement: null,
+    nodeType: 9, activeElement: null, getElementById: () => null,
     createElement(tag) { return new HostElement(tag, this); },
   });
   document.body = document.createElement("body");
@@ -284,6 +271,48 @@ test("opening an earlier sibling last puts its sheet and scrim above the other",
     try { await React.act(() => root.unmount()); }
     finally { delete globalThis.window; delete globalThis.IS_REACT_ACT_ENVIRONMENT; }
   });
+  return { document, window, root };
+}
+
+test("the phone drawer suspends sheet focus, Tab and Escape until content is active again", async (t) => {
+  const { document, window, root } = mountSheetRoot(t);
+  const menu = document.createElement("button");
+  const content = document.createElement("div");
+  document.body.appendChild(menu);
+  document.body.appendChild(content);
+  document.getElementById = id => id === "content" ? content : null;
+  const focus = loadFocus(document, window);
+  const PaperSheet = loadPaperSheet(React, jsxRuntime, document, window, focus.useDialogFocus);
+  const control = React.createRef();
+  let closes = 0;
+  await React.act(() => root.render(React.createElement(PaperSheet, {
+    open: true, title: "Facts", onClose: () => { closes++; },
+  }, React.createElement("button", { ref: control }))));
+  const key = (key, shiftKey = false) => window.dispatchEvent(
+    Object.assign(new Event("keydown", { cancelable: true }), { key, shiftKey }),
+  );
+
+  menu.focus();
+  content.setAttribute("inert", "");
+  focus.frame();
+  assert.ok(document.activeElement === menu, "a pending focus frame must yield to the drawer");
+  assert.ok(control.current.closest("[inert]") === content);
+  assert.equal(content.children.length, 2, "the scrim and dialog share the inert boundary");
+  assert.equal(key("Tab"), true);
+  assert.equal(key("Tab", true), true);
+  assert.ok(document.activeElement === menu);
+  assert.equal(key("Escape"), true);
+  assert.equal(closes, 0);
+
+  content.removeAttribute("inert");
+  assert.equal(key("Tab"), false);
+  assert.ok(control.current.parentNode.contains(document.activeElement));
+  assert.equal(key("Escape"), false);
+  assert.equal(closes, 1);
+});
+
+test("opening an earlier sibling last puts its sheet and scrim above the other", async (t) => {
+  const { document, window, root } = mountSheetRoot(t);
   const PaperSheet = loadPaperSheet(React, jsxRuntime, document, window, () => {});
   const closed = [];
   const first = React.createRef(), second = React.createRef();
