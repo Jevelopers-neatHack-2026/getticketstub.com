@@ -53,6 +53,27 @@ test("counts source rows and effective inclusion independently for repeated iden
   assert.equal(projectSnapshotOf(stub).keptFactCount, 0);
 });
 
+test("requested project counts optional rows with non-string values but excludes them from kept facts", async () => {
+  const stub = makeStub();
+  stub.event.facts.push(
+    fact("note", "ce_note", { value: null }),
+    fact("price", "ce_price", { value: 42 }),
+  );
+  const [status] = buildWebMcpTools({
+    config: { enabled: true, runtimeMode: "demo" },
+    pathname: "/make",
+    accountStatus: "out",
+    accountId: null,
+    signal: new AbortController().signal,
+    getWall: () => [stub],
+    getStubById: (id) => id === stub.id ? stub : undefined,
+  });
+  const result = await status.execute({ stubId: stub.id });
+  assert.equal(result.ok, true);
+  assert.equal(result.requestedProject.factCount, 7);
+  assert.equal(result.requestedProject.keptFactCount, 2);
+});
+
 test("same-project edits refresh status without departure; replacement and unmount advance lifecycle", async () => {
   resetWebMcpBridgeForTests();
   const stub = makeStub();
