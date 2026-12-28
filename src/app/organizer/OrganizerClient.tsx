@@ -13,7 +13,7 @@ import { EDITIONS, MATERIALS, formatMoney, withGuestName, type Edition, type Fin
 import { api, type OrganizerEventReply } from "@/customer/account/api";
 import { goToCheckout, placeOrder, resendOrder, type Placed } from "@/customer/account/orders";
 import { FeedbackNote, ProgressNote, useProgress } from "@/customer/feedback-messages/progress";
-import { discardPublishDraft, matchesPublishEmail, recoverableDraft, takeDraft, takeRecoverableDraft, useOrganizerSignIn, useUnsavedPublishReturn, type Draft } from "@/customer/account/organizerSignIn";
+import { discardPublishDraft, publishDraftKey, matchesPublishEmail, recoverableDraft, takeDraft, takeRecoverableDraft, useOrganizerSignIn, useUnsavedPublishReturn, type Draft } from "@/customer/account/organizerSignIn";
 import { useAccount } from "@/customer/account/useAccount";
 import { absoluteUrl, copyLink } from "@/customer/pages/share";
 import { errorCode, flow } from "@/customer/flows/events";
@@ -173,6 +173,7 @@ export default function OrganizerClient() {
     { design, list, fileName, map, material, finish, sizePick, publish, expectedEmail },
     publishRequest !== null,
     (email) => {
+      publishProgress.reset();
       setExpectedEmail(email);
       setPublishRequest("manual");
     },
@@ -282,6 +283,7 @@ export default function OrganizerClient() {
     const autoBulk = autoMatchBulkColumns(parsed.headers);
     flow("organizer_mapping", { result: "auto", has_seat: auto.seat >= 0, has_extra: auto.extra >= 0 });
     setFileError("");
+    publishProgress.reset();
     if (publishRequest !== null) cancelPendingPublish();
     setExpectedEmail(undefined);
     setList(parsed);
@@ -444,6 +446,7 @@ export default function OrganizerClient() {
   }
 
   function cancelPendingPublish() {
+    publishProgress.reset();
     setPublishRequest(null);
     discardPublishDraft(design.setId);
   }
@@ -454,6 +457,7 @@ export default function OrganizerClient() {
       signInToPublish();
       return;
     }
+    const requestKey = publishDraftKey(design.setId);
     const base = { ...designStub(design, { id: `${design.setId}-base` }), material, finish };
     const res = await publishProgress.run(() =>
       api
@@ -472,7 +476,8 @@ export default function OrganizerClient() {
     // guest links kept on the server: prepared, not delivered (the organizer hands them out)
     flow("organizer_publish", { mode: "links", result: "server", guest_count: res.claims.length });
     publishProgress.reset();
-    cancelPendingPublish();
+    setPublishRequest(null);
+    discardPublishDraft(design.setId, requestKey);
     setEvents(res);
     setPublished(true);
     play("success");

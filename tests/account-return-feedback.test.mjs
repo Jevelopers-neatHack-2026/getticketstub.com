@@ -18,7 +18,7 @@ const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve();
 function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock = Date, tabStorage = new Map()) {
   const cells = [], effects = [], events = [], opens = [], listeners = new Map();
   let refreshCalls = 0, resumes = 0, index = 0, state = { status: "loading" }, savingOff = false, syncCalls = 0;
-  let session, publishFailure, progressError;
+  let session, publishFailure, progressError, publishWait;
   const refresh = deferred(), sync = deferred(), exports = {};
   const jsx = (type, props) => ({ type, props: props ?? {} });
   const react = {
@@ -71,10 +71,13 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock
     },
   };
   modules["./saving"].useSavingOff = () => savingOff;
-  modules["@/customer/feedback-messages/progress"] = { useProgress: () => ({
-    run: fn => fn().catch(e => { if (e === publishFailure) { progressError = e.code; return; } if (e !== lostResponse) throw e; }),
-    reset() { progressError = undefined; }, state: progressError ? { phase: "failed", code: progressError } : { phase: "idle" },
-  }) };
+  modules["@/customer/feedback-messages/progress"] = { useProgress: () => {
+    const generation = react.useRef(0);
+    return {
+      run: async fn => { const mine = ++generation.current; try { const value = await fn(); return mine === generation.current ? value : undefined; } catch (e) { if (mine !== generation.current) return; if (e === publishFailure) { progressError = e.code; return; } if (e !== lostResponse) throw e; } },
+      reset() { generation.current++; progressError = undefined; }, state: progressError ? { phase: "failed", code: progressError } : { phase: "idle" },
+    };
+  } };
   const sheetBody = () => {
     index = sheetStart;
     let body = sheet.SignInSheet({ request: signin.useSignInRequest() }).props.children;
@@ -100,7 +103,7 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock
     Object.assign(modules, {
       "@/customer/account/organizerSignIn": organizer,
       "@/customer/account/useAccount": modules["./useAccount"],
-      "@/customer/account/api": { api: { async publishEvent(...args) { publications.push(args); if (publishFailure) throw publishFailure; return { claims: args[2] }; } } },
+      "@/customer/account/api": { api: { async publishEvent(...args) { publications.push(args); if (publishFailure) throw publishFailure; if (publishWait) return publishWait.promise; return { claims: args[2] }; } } },
       "@/customer/pages/useMounted": { useMounted: () => true },
       "@/customer/pages/ui": { ui: {} },
       "@/customer/pages/organizer": {
@@ -135,6 +138,7 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock
   return {
     setSession(value) { session = value; },
     failPublish(value) { publishFailure = value; },
+    delayPublish(value) { publishWait = value; },
     sheetText: () => JSON.stringify(sheetBody()),
     async sendLink(email, lost = false) {
       render();
@@ -1148,4 +1152,73 @@ test("sent draft survives reload after the link expires and restore retires the 
   await flush();
   assert.equal(reload.publications[0][3], "a");
   assert.deepEqual(JSON.parse(JSON.stringify(reload.publications[0][2])), [{ name: "Guest", seat: "A1" }]);
+});
+
+
+test("failed email binding removes the unbound draft and tab recovery reference", async () => {
+  const storage = new Map(), tab = new Map();
+  const f = fixture("", "/organizer", storage, Date, tab);
+  f.organizer.signInToPublish(claimDraft);
+  assert.equal(storage.size, 1);
+  storage.set = () => { throw new Error("quota"); };
+  const link = await f.sendLink("a@example.test");
+  assert.equal(link, "/organizer");
+  assert.equal(storage.size, 0);
+  assert.equal(tab.size, 0);
+  const reload = fixture("", "/organizer", storage, Date, tab);
+  reload.setState(account("b", "b@example.test")); reload.render();
+  assert.equal(reload.buttons().some(b => b.props.children === "Restore guest list"), false);
+  assert.equal(reload.publications.length, 0);
+});
+
+for (const replace of [true, false]) {
+  test(`late publication cannot affect a newer sign-in (replace list: ${replace})`, async () => {
+    const storage = new Map(), f = startPublish(storage), response = deferred();
+    f.signin.closeSignIn(); f.setState(account("a"));
+    f.delayPublish(response);
+    f.buttons().find(b => b.props.children === "Publish 1 guest link").props.onClick();
+    assert.equal(f.publications.length, 1);
+    if (replace) {
+      f.buttons().find(b => b.props.children === "Back").props.onClick();
+      f.buttons().find(b => b.props.children === "Back").props.onClick();
+      f.buttons().find(b => b.props.children === "Use a sample list").props.onClick();
+      f.buttons().find(b => b.props.children === "Check the stubs").props.onClick();
+      f.buttons().find(b => b.props.children === "Publish").props.onClick();
+    }
+    f.setState({ status: "out" });
+    f.buttons().find(b => b.props.children === "Sign in to publish").props.onClick();
+    const newLink = f.opens.at(-1).returnTo;
+    assert.match(newLink, /publishDraft=/);
+    response.resolve({ claims: [{ name: "Old", token: "old" }] });
+    await flush();
+    assert.doesNotMatch(f.text(), /Published/);
+    f.goReturn(newLink);
+    assert.ok(f.organizer.takeDraft());
+  });
+}
+
+
+test("replacing a list alone invalidates a pending publication", async () => {
+  const f = startPublish(new Map()), response = deferred();
+  f.signin.closeSignIn(); f.setState(account("a")); f.delayPublish(response);
+  f.buttons().find(b => b.props.children === "Publish 1 guest link").props.onClick();
+  f.buttons().find(b => b.props.children === "Back").props.onClick();
+  f.buttons().find(b => b.props.children === "Back").props.onClick();
+  f.buttons().find(b => b.props.children === "Use a sample list").props.onClick();
+  response.resolve({ claims: [{ name: "Old", token: "old" }] });
+  await flush();
+  f.buttons().find(b => b.props.children === "Check the stubs").props.onClick();
+  f.buttons().find(b => b.props.children === "Publish").props.onClick();
+  assert.doesNotMatch(f.text(), /Published/);
+});
+
+test("retiring a captured draft leaves a newer same-set request intact", () => {
+  const f = fixture("", "/organizer", new Map());
+  f.organizer.signInToPublish(claimDraft);
+  const old = f.organizer.publishDraftKey("same");
+  f.organizer.signInToPublish(claimDraft);
+  const next = f.opens.at(-1).returnTo;
+  f.organizer.discardPublishDraft("same", old);
+  f.goReturn(next);
+  assert.ok(f.organizer.takeDraft());
 });

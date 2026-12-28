@@ -88,6 +88,13 @@ function pruneDrafts(): number {
   return keys.size;
 }
 
+export function publishDraftKey(setId: string): string | null {
+  try {
+    const key = activeKeys.get(setId) ?? tabDraftKey();
+    return key && readDraft(key)?.design.setId === setId ? key : null;
+  } catch { return null; }
+}
+
 function retireDraft(setId: string) {
   let key = activeKeys.get(setId);
   const tabKey = tabDraftKey();
@@ -98,9 +105,14 @@ function retireDraft(setId: string) {
   activeKeys.delete(setId);
 }
 
-export function discardPublishDraft(setId: string) {
+export function discardPublishDraft(setId: string, expectedKey?: string | null) {
   try {
-    retireDraft(setId);
+    if (expectedKey !== undefined) {
+      if (!expectedKey) return;
+      if (tabDraftKey() === expectedKey) clearTabDraft();
+      localStorage.removeItem(expectedKey);
+      if (activeKeys.get(setId) === expectedKey) activeKeys.delete(setId);
+    } else retireDraft(setId);
   } catch (e) {
     storageFailure("prefs", "write", e);
   }
@@ -229,10 +241,12 @@ export function preparePublishLink(request: SignInRequest, email?: string): Sign
   if (email) request.onPublishEmail?.(email);
   const key = requestDraftKey(request);
   if (!key) return request;
+  let binding = false;
   try {
     const draft = readDraft(key);
     if (draft && activeKeys.get(draft.design.setId) === key) {
       if (email && (!draft.expectedEmail || draft.manualOnly)) {
+        binding = true;
         localStorage.setItem(key, JSON.stringify({ ...draft, expectedEmail: email, manualOnly: false }));
         return request;
       }
@@ -240,6 +254,12 @@ export function preparePublishLink(request: SignInRequest, email?: string): Sign
       return { ...request, returnTo: saveDraft({ ...draft, expectedEmail: email ?? draft.expectedEmail, manualOnly: !email }) };
     }
   } catch (e) {
+    // The unbound draft must not survive a failed binding write.
+    if (binding) {
+      if (tabDraftKey() === key) clearTabDraft();
+      try { localStorage.removeItem(key); } catch (cleanupError) { storageFailure("prefs", "write", cleanupError); }
+      for (const [setId, activeKey] of activeKeys) if (activeKey === key) activeKeys.delete(setId);
+    }
     storageFailure("prefs", "write", e);
   }
   return { ...request, ...unsaved };
