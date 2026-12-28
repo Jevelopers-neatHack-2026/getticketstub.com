@@ -70,6 +70,9 @@ test("overview and handoff detect same-version content drift without exposing or
           ["invalid version artwork", [{ ...stub.versions[0], art: { kind: "image", src: 42 } }]],
           ["non-array versions", {}],
         ].map(([description, versions]) => [description, { ...stub, versions }, {}, true]),
+        ["cleared artwork URL", {
+          ...stub, versions: [{ ...stub.versions[0], art: { ...stub.versions[0].art, kind: "image", src: null } }],
+        }, {}, false],
         ["null guest name", { ...stub, personal: { ...stub.personal, guestName: null } }, {}, false],
         ["null title color", { ...stub, personal: { ...stub.personal, titleColor: null } }, {}, true],
         ...[

@@ -17,7 +17,7 @@ export interface KeepsakePassStub {
   versions: {
     id: string;
     edition: string;
-    art: { kind: string; src?: string; seed: number; vibe?: string; provenance: string };
+    art: { kind: string; src?: string | null; seed: number; vibe?: string; provenance: string };
   }[];
   event: {
     type: string;

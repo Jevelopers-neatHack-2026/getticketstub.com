@@ -56,12 +56,14 @@ export interface WalletOverview {
 // from those records: their issued content cannot be compared reliably.
 function hasComparableWalletFields(stub: Stub): boolean {
   const optionalText = (value: unknown) => value === undefined || typeof value === "string";
+  // Wall sync can store cleared display fields as null. The pass omits them.
+  const nullableText = (value: unknown) => value === null || optionalText(value);
   const hiddenFields = stub.personal.hiddenFields;
   if (hiddenFields !== undefined && (!Array.isArray(hiddenFields) || !hiddenFields.every((field) => typeof field === "string"))) return false;
   if (!Array.isArray(stub.versions) || !stub.versions.every((version) =>
     version !== null && typeof version === "object" && typeof version.id === "string"
     && optionalText(version.edition)
-    && (version.art == null || (typeof version.art === "object" && optionalText(version.art.src)))
+    && (version.art == null || (typeof version.art === "object" && nullableText(version.art.src)))
   )) return false;
   const facts = stub.event.facts;
   if (facts !== undefined && (!Array.isArray(facts) || !facts.every((fact) =>
@@ -69,9 +71,8 @@ function hasComparableWalletFields(stub: Stub): boolean {
     && typeof fact.value === "string" && optionalText(fact.clientEntityKey)
   ))) return false;
 
-  // Wall sync can store cleared display fields as null. The pass omits them.
   const { subtitle, venue, city, dateISO, seat } = stub.event;
-  return [subtitle, venue, city, dateISO, seat, stub.personal.guestName].every((value) => value === null || optionalText(value))
+  return [subtitle, venue, city, dateISO, seat, stub.personal.guestName].every(nullableText)
     && optionalText(stub.personal.titleColor)
     && (stub.event.assets == null || (Array.isArray(stub.event.assets)
       && stub.event.assets.every((asset) => asset !== null && typeof asset === "object")));

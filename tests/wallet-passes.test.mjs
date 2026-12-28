@@ -425,12 +425,14 @@ describe("wallet persistence, approval binding, reissue, revocation & phone hand
           assert.equal(second.pass.serialNumber, first.pass.serialNumber);
 
           // Edit stub to v2 -> old approval no longer matches currentVersionId -> fails closed until re-approved
+          const artworkUrl = "https://cdn.example.com/art.png";
           const stubV2 = sampleStub({
+            event: { ...stub.event, assets: [{ id: "a1", label: "Poster", sourceUrl: artworkUrl, status: "allowed" }] },
             updatedAt: stub.updatedAt + 1000,
             currentVersionId: "v2",
             versions: [
               ...stub.versions,
-              { id: "v2", edition: "risograph", createdAt: "2026-10-11T10:00:00.000Z", art: { kind: "procedural", seed: 99, provenance: "simulated" } },
+              { id: "v2", edition: "risograph", createdAt: "2026-10-11T10:00:00.000Z", art: { kind: "image", src: artworkUrl, seed: 99, provenance: "live" } },
             ],
           });
           await storage.syncWall(owner.id, [stubV2], [], stub.updatedAt + 1000);
@@ -555,6 +557,14 @@ describe("wallet persistence, approval binding, reissue, revocation & phone hand
             };
             await checkFieldRemoval(edited);
           }
+
+          await checkFieldRemoval({
+            ...edited,
+            updatedAt: edited.updatedAt + 1000,
+            versions: edited.versions.map((version) => version.id === edited.currentVersionId
+              ? { ...version, art: { ...version.art, src: null } }
+              : version),
+          });
 
           // Expired & malformed handoff tokens fail cleanly
           db.prepare("UPDATE wallet_handoffs SET expires_at = ?").run(Date.now() - 1000);
