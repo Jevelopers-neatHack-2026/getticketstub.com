@@ -18,7 +18,7 @@ const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve();
 function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock = Date, tabStorage = new Map()) {
   const cells = [], effects = [], events = [], opens = [], listeners = new Map();
   let refreshCalls = 0, resumes = 0, index = 0, state = { status: "loading" }, savingOff = false, syncCalls = 0;
-  let session;
+  let session, publishFailure, progressError;
   const refresh = deferred(), sync = deferred(), exports = {};
   const jsx = (type, props) => ({ type, props: props ?? {} });
   const react = {
@@ -72,8 +72,8 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock
   };
   modules["./saving"].useSavingOff = () => savingOff;
   modules["@/customer/feedback-messages/progress"] = { useProgress: () => ({
-    run: fn => fn().catch(e => { if (e !== lostResponse) throw e; }),
-    reset() {}, state: { phase: "idle" },
+    run: fn => fn().catch(e => { if (e === publishFailure) { progressError = e.code; return; } if (e !== lostResponse) throw e; }),
+    reset() { progressError = undefined; }, state: progressError ? { phase: "failed", code: progressError } : { phase: "idle" },
   }) };
   const sheetBody = () => {
     index = sheetStart;
@@ -100,7 +100,7 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock
     Object.assign(modules, {
       "@/customer/account/organizerSignIn": organizer,
       "@/customer/account/useAccount": modules["./useAccount"],
-      "@/customer/account/api": { api: { async publishEvent(...args) { publications.push(args); return { claims: args[2] }; } } },
+      "@/customer/account/api": { api: { async publishEvent(...args) { publications.push(args); if (publishFailure) throw publishFailure; return { claims: args[2] }; } } },
       "@/customer/pages/useMounted": { useMounted: () => true },
       "@/customer/pages/ui": { ui: {} },
       "@/customer/pages/organizer": {
@@ -134,6 +134,7 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock
   const text = () => JSON.stringify(render());
   return {
     setSession(value) { session = value; },
+    failPublish(value) { publishFailure = value; },
     sheetText: () => JSON.stringify(sheetBody()),
     async sendLink(email, lost = false) {
       render();
@@ -900,7 +901,7 @@ test("the replacement link cannot automatically publish under a different sessio
 test("changing email retires the old link immediately and keeps the unsent replacement recoverable", async () => {
   const f = startPublish(new Map());
   const oldLink = await f.sendLink("old@example.test");
-  assert.equal(f.organizer.recoverableDraft(), null);
+  assert.ok(f.organizer.recoverableDraft());
   f.changeEmail();
   f.signin.closeSignIn();
   const old = fixture("", "/organizer", f.storage);
@@ -960,4 +961,57 @@ test("an older draft with no requested email restores without automatic publicat
   tab.setState(account("a")); tab.render(); tab.render(); await flush();
   assert.equal(tab.publications.length, 0);
   assert.ok(tab.buttons().some(b => b.props.children === "Publish 1 guest link"));
+});
+
+
+test("account change feedback signs in again with the guest list intact", async () => {
+  const f = startPublish(new Map());
+  f.signin.closeSignIn(); f.setState(account("a"));
+  f.failPublish({ code: "account_changed", status: 409 });
+  f.buttons().find(b => b.props.children === "Publish 1 guest link").props.onClick();
+  await flush();
+  const note = f.controls().find(c => c.props.state?.code === "account_changed");
+  assert.ok(note);
+  const messages = {}, progress = {};
+  const jsx = (type, props) => ({ type, props });
+  vm.runInNewContext(compile("../feedback-messages/messages.ts"), { exports: messages });
+  vm.runInNewContext(compile("../feedback-messages/progress.tsx"), { exports: progress, require: name => ({
+    react: {}, "react/jsx-runtime": { jsx, jsxs: jsx },
+    "@/customer/a11y/announce": { useAnnounce() {} },
+    "@/customer/desk/Desk": { TearLink: "button", PaperButton: "button" },
+    "./messages": messages, "./feedback.module.css": { default: {} },
+  })[name] });
+  const feedback = progress.ProgressNote(note.props);
+  const rendered = progress.FeedbackNote(feedback.props);
+  const action = rendered.props.children.find(c => c?.type === "button");
+  assert.equal(action?.props.children, "Sign in");
+  action.props.onClick();
+  assert.equal(f.opens.at(-1).reason, "claim");
+  f.goReturn();
+  const draft = f.organizer.takeDraft();
+  assert.equal(draft.design.title, "In memory");
+  assert.deepEqual(JSON.parse(JSON.stringify(draft.list.rows)), [["Guest", "A1"]]);
+});
+
+test("sent draft survives reload after the link expires and restore retires the link", async () => {
+  const start = 2_000_000;
+  let now = start;
+  class Clock extends Date { static now() { return now; } }
+  const storage = new Map(), tabStorage = new Map();
+  const f = fixture("", "/organizer", storage, Clock, tabStorage);
+  f.organizer.signInToPublish(claimDraft);
+  const link = await f.sendLink("guest@example.test");
+  now += 16 * 60_000;
+  const reload = fixture("", "/organizer", storage, Clock, tabStorage);
+  reload.setState(account("a")); reload.render();
+  const restore = reload.buttons().find(b => b.props.children === "Restore guest list");
+  assert.ok(restore);
+  restore.props.onClick(); reload.render(); await flush();
+  assert.equal(reload.publications.length, 0);
+  const expired = fixture("", "/organizer", storage, Clock);
+  expired.goReturn(link);
+  assert.equal(expired.organizer.takeDraft(), null);
+  reload.buttons().find(b => b.props.children === "Publish 1 guest link").props.onClick();
+  await flush();
+  assert.deepEqual(JSON.parse(JSON.stringify(reload.publications[0][2])), [{ name: "Guest", seat: "A1" }]);
 });

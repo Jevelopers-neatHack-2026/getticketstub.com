@@ -78,6 +78,8 @@ function pruneDrafts(): number {
       keys.delete(key);
     }
   }
+  const tabKey = tabDraftKey();
+  if (tabKey?.startsWith(DRAFT_KEY) && !keys.has(tabKey)) clearTabDraft();
   for (const [setId, key] of activeKeys) {
     if (!keys.has(key)) activeKeys.delete(setId);
   }
@@ -154,12 +156,6 @@ export function takeRecoverableDraft(ref: { key: string; at: number }): Draft | 
 let currentDraft: { draft: CurrentDraft; onRetry: () => void } | undefined;
 
 export function useOrganizerSignIn(draft: CurrentDraft, retryable: boolean, onRetry: () => void) {
-  const request = useSignInRequest();
-  useEffect(() => {
-    if (!request?.sent) return;
-    const key = requestDraftKey(request);
-    if (key && key === tabDraftKey()) clearTabDraft();
-  }, [request]);
   useEffect(() => {
     if (!retryable) return;
     currentDraft = { draft, onRetry };
