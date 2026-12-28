@@ -78,6 +78,17 @@ export function partifulEvent(html: string, link: PartifulEventLink): PartifulEx
     return { kind: "not_event", message: PARTIFUL_NOT_EVENT_MESSAGE };
   }
   if (analysis.kind === "event") {
+    for (const raw of [analysis.node.url, analysis.node["@id"]]) {
+      if (typeof raw !== "string" || !raw.trim()) continue;
+      try {
+        const reference = parsePartifulUrl(new URL(raw.trim(), link.url));
+        if (reference?.kind === "event" && reference.id !== link.id) {
+          return { kind: "not_event", message: PARTIFUL_NOT_EVENT_MESSAGE };
+        }
+      } catch {
+        // An invalid reference does not identify another Partiful event.
+      }
+    }
     const timeZone = resolvePartifulTimeZone(analysis.node);
     const mapped = mapSchemaOrgEvent(analysis.node, {
       sourceName: "Partiful",
