@@ -20,7 +20,8 @@ registerHooks({
     if (spec === "@/customer/analytics/track") return stub("export const track=(...args)=>globalThis.flowCalls.push(args);");
     if (spec === "@/customer/flows/events" || spec === "@/customer/feedback-messages/messages") return { url: new URL(spec.slice(2) + ".ts", rootURL).href, shortCircuit: true };
     if (spec === "./saving") return stub("export const useSavingOff=()=>false; export const SAVING_OFF_LINE='Saving off', SAVING_OFF_CODE='saving_off', markSavingOff=()=>{};");
-    if (spec === "./api" || spec === "./messages") return { url: new URL(spec + ".ts", context.parentURL).href, shortCircuit: true };
+    if (spec === "./api" || spec === "./messages" || spec === "./approval-reply") return { url: new URL(spec + ".ts", context.parentURL).href, shortCircuit: true };
+    if (spec === "../studio/approval/printed") return { url: new URL(spec + ".ts", context.parentURL).href, shortCircuit: true };
     if (spec.startsWith("@/")) return { url: new URL(spec.slice(2) + ".tsx", rootURL).href, shortCircuit: true };
     if (spec === "./signin") return { url: new URL("../src/customer/account/signin.ts", import.meta.url).href, shortCircuit: true };
     return next(spec, context);
@@ -47,6 +48,8 @@ globalThis.jsxRuntime = await import("react/jsx-runtime");
 const { createRoot } = await import("react-dom/client");
 const { SignInSheet } = await import("../src/customer/account/SignInSheet.tsx");
 const store = await import("../src/customer/account/signin.ts");
+const approvalReply = await import("../src/customer/account/approval-reply.ts");
+const printed = await import("../src/customer/studio/approval/printed.ts");
 const all = (name) => captures.filter((x) => x.name === name);
 const last = (name) => all(name).at(-1)?.props;
 const textOf = (x) => x == null || typeof x === "boolean" ? "" : typeof x === "string" || typeof x === "number" ? String(x) : Array.isArray(x) ? x.map(textOf).join("") : textOf(x.props?.children);
@@ -71,6 +74,11 @@ async function submit() {
 let lastSavedField;
 async function start(req) { await mount(req); lastSavedField = last("Field"); const d = deferred(); globalThis.link = () => d.promise; await submit(); return d; }
 afterEach(async () => { await act(() => { for (const root of roots.splice(0)) root.unmount(); store.closeSignIn(); }); });
+
+test("the harness loads the real approval reply and its summary parser", () => {
+  assert.equal(approvalReply.readApprovalHistory({}, "stub"), null);
+  assert.deepEqual(printed.parseSummary('{"printed":[]}'), { printed: [] });
+});
 
 test("acknowledged mail shows inbox instructions and permits editing", async () => {
   const d = await start(); await change(async () => { d.resolve({ ok: true }); await d.promise; });
