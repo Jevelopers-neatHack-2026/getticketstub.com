@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { inspectWallRecoveryState, restoreInterruptedWall, type WallRecoveryInspection } from "@/customer/studio/store";
 import { TearLink } from "@/customer/desk/Desk";
 import s from "./account.module.css";
@@ -9,23 +9,34 @@ export function WallRecovery() {
   const [inspection, setInspection] = useState<WallRecoveryInspection>({ status: "none" });
   const [confirmed, setConfirmed] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [dismissedUnknown, setDismissedUnknown] = useState(false);
+  const previous = useRef("");
+  const inspect = useCallback(() => {
+    const next = inspectWallRecoveryState();
+    const signature = JSON.stringify(next);
+    if (signature === previous.current) return;
+    previous.current = signature;
+    setInspection(next);
+    setDismissedUnknown(false);
+    setConfirmed(false);
+    setFailed(false);
+  }, []);
   useEffect(() => {
-    let previous = "";
-    const inspect = () => {
-      const next = inspectWallRecoveryState();
-      const signature = JSON.stringify(next);
-      if (signature === previous) return;
-      previous = signature;
-      setInspection(next);
-      setConfirmed(false);
-    };
     inspect();
     const timer = setInterval(inspect, 2000);
     window.addEventListener("focus", inspect);
     window.addEventListener("storage", inspect);
     return () => { clearInterval(timer); window.removeEventListener("focus", inspect); window.removeEventListener("storage", inspect); };
-  }, []);
-  if (inspection.status === "none" || inspection.status === "unknown") return null;
+  }, [inspect]);
+  if (inspection.status === "none") return null;
+  if (inspection.status === "unknown" && dismissedUnknown) return null;
+  if (inspection.status === "unknown") return <section className={s.recovery} aria-label="Recover interrupted wall save">
+    <p role="status">Could not check for an interrupted wall save. Browser storage may be unavailable. Your saved data has not been changed by this check.</p>
+    <div className={s.recoveryActions}>
+      <TearLink type="button" onClick={inspect}>Check again</TearLink>
+      <TearLink type="button" onClick={() => setDismissedUnknown(true)}>Dismiss</TearLink>
+    </div>
+  </section>;
   if (inspection.status === "diverged") return <section className={s.recovery} aria-label="Recover interrupted wall save">
     <p role="alert">Saved data differs from the interrupted save record. Automatic saving is paused. This browser cannot safely restore it. Keep this page open and contact support; do not clear browser storage.</p>
   </section>;
