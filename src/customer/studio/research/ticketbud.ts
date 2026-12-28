@@ -1,4 +1,5 @@
 import type { EventData, EventType, Fact } from "../types";
+import { resolveTicketbudTimeZone } from "./adapters/timezones";
 import { localCalendarDate } from "./dates";
 import { analyzeJsonLdEvents, decodeHtmlEntities } from "./jsonLd";
 import { cleanEventName } from "./names";
@@ -105,9 +106,6 @@ export function ticketbudEvent(html: string, link: TicketbudEventLink): Ticketbu
   const node = analysis.node;
   const rawName = str(node.name);
   const title = rawName ? cleanEventName(rawName) : undefined;
-  const dateISO = localCalendarDate(node.startDate);
-  if (!title || !dateISO) return undefined;
-
   const loc = Array.isArray(node.location) ? node.location[0] : node.location;
   const place = loc && typeof loc === "object" ? (loc as Json) : undefined;
   const venue = typeof loc === "string" ? str(loc) : str(place?.name);
@@ -117,6 +115,9 @@ export function ticketbudEvent(html: string, link: TicketbudEventLink): Ticketbu
   const country = str(
     typeof addr?.addressCountry === "object" && addr.addressCountry ? (addr.addressCountry as Json).name : addr?.addressCountry,
   );
+  const timeZone = resolveTicketbudTimeZone({ country, region, city });
+  const dateISO = localCalendarDate(node.startDate, timeZone);
+  if (!title || !dateISO) return undefined;
 
   const fact = (id: string, label: string, value = label, kept?: boolean): Fact => ({
     id,
@@ -130,7 +131,7 @@ export function ticketbudEvent(html: string, link: TicketbudEventLink): Ticketbu
   });
 
   const facts: Fact[] = [fact("date", shortDate(dateISO), dateISO, true)];
-  const endISO = localCalendarDate(node.endDate);
+  const endISO = localCalendarDate(node.endDate, timeZone);
   if (endISO && endISO > dateISO) {
     facts.push(fact("date_range", `${shortDate(dateISO)} – ${shortDate(endISO)}`, `${dateISO} – ${endISO}`));
   }
