@@ -12,6 +12,7 @@ import { useAccount } from "@/customer/account/useAccount";
 import { StubView } from "@/customer/studio/stub/StubView";
 import { haptic } from "@/customer/studio/feedback";
 import { upsertStub } from "@/customer/studio/store";
+import type { Stub } from "@/customer/studio/types";
 import { LeavesMark, PageShell, FriendlyError, OnDesk, ui } from "@/customer/pages/ui";
 import { formatDate } from "@/customer/pages/share";
 import { useMounted } from "@/customer/pages/useMounted";
@@ -21,12 +22,37 @@ import s from "../../[set]/claim.module.css";
 type Load = { state: "loading" } | { state: "ready"; info: ClaimInfo } | { state: "missing" } | { state: "offline"; code: string };
 
 export default function GuestClaimClient({ token }: { token: string }) {
+  const accountState = useAccount();
+  // A new identity or link gets a fresh lifecycle, including pending requests and timers.
+  return <ClaimForAccount key={JSON.stringify([token, accountState.status, accountState.account?.id])} token={token} accountState={accountState} />;
+}
+
+function ClaimForAccount({ token, accountState: { status, account, savingOff } }: { token: string; accountState: ReturnType<typeof useAccount> }) {
   const router = useRouter();
   const mounted = useMounted();
-  const { status, account, savingOff } = useAccount();
   const [load, setLoad] = useState<Load>({ state: "loading" });
   const progress = useProgress();
-  const [done, setDone] = useState(false);
+  const [confirmed, setConfirmed] = useState<{ stub: Stub; saved: boolean } | null>(null);
+  const active = useRef(true);
+  const attempt = useRef(0);
+  const redirect = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+      if (redirect.current) clearTimeout(redirect.current);
+    };
+  }, []);
+
+  function goToWall(stub: Stub) {
+    router.push(`/wall?pinned=${encodeURIComponent(stub.id)}`);
+  }
+
+  function savedOnDevice(stub: Stub) {
+    setConfirmed({ stub, saved: true });
+    haptic([20]);
+    redirect.current = setTimeout(() => goToWall(stub), 900);
+  }
 
   // What the link turned out to be, once it is known (never the guest's name or seat).
   const viewed = useRef(false);
@@ -76,18 +102,24 @@ export default function GuestClaimClient({ token }: { token: string }) {
   const first = info.guestName.split(/\s+/)[0] || info.guestName;
 
   async function claim() {
+    const mine = ++attempt.current;
     const res = await progress.run(() =>
       api.claim(token).catch((e: unknown) => {
-        flow("claim_complete", { flow: "guest", result: "error", error_code: errorCode(e) });
+        if (active.current && attempt.current === mine) flow("claim_complete", { flow: "guest", result: "error", error_code: errorCode(e) });
         throw e;
       }),
     );
-    if (!res) return;
-    // claimed on the server (the account has it); storage says whether this device kept its copy
-    flow("claim_complete", { flow: "guest", result: "claimed", storage: upsertStub({ ...res.stub, torn: true }) ? "ok" : "failed" });
-    haptic([20]);
-    setDone(true);
-    setTimeout(() => router.push(`/wall?pinned=${encodeURIComponent(res.stub.id)}`), 900);
+    if (!res || !active.current) return;
+    const claimedStub = { ...res.stub, torn: true };
+    const saved = upsertStub(claimedStub);
+    flow("claim_complete", { flow: "guest", result: "claimed", storage: saved ? "ok" : "failed" });
+    if (saved) savedOnDevice(claimedStub);
+    else setConfirmed({ stub: claimedStub, saved: false });
+  }
+
+  function retryDeviceCopy() {
+    if (!confirmed || confirmed.saved) return;
+    if (upsertStub(confirmed.stub)) savedOnDevice(confirmed.stub);
   }
 
   const expired = info.expired;
@@ -112,13 +144,19 @@ export default function GuestClaimClient({ token }: { token: string }) {
             {meta ? <p className={s.meta}>{meta}</p> : null}
           </header>
 
-          {expired ? (
-            <p className={ui.muted}>Ask the organizer to send you a new claim link.</p>
-          ) : done ? (
+          {confirmed ? (
             <div className={s.signed} data-announce>
               <Stamped>Claimed</Stamped>
-              <span>It&apos;s on your wall.</span>
+              {confirmed.saved ? <span>It&apos;s on your wall.</span> : (
+                <>
+                  <span>Your account has this stub, but this device couldn&apos;t save its copy.</span>
+                  <PaperButton type="button" onClick={retryDeviceCopy}>Try again</PaperButton>
+                  <TearLink type="button" onClick={() => goToWall(confirmed.stub)}>Continue to wall</TearLink>
+                </>
+              )}
             </div>
+          ) : expired ? (
+            <p className={ui.muted}>Ask the organizer to send you a new claim link.</p>
           ) : status === "loading" ? null : savingOff ? (
             <p className={ui.muted}>Saving is off on this preview. Your stubs stay on this device.</p>
           ) : account ? (
