@@ -793,6 +793,49 @@ test("local toggles before the first storage read survive recovery and yield to 
   }
 });
 
+for (const firstRead of ["before", "during", "after"]) {
+  test(`a remote mute supersedes a failed unmute with the first read ${firstRead} event delivery`, async () => {
+    const originalGet = storage.getItem;
+    const originalSet = storage.setItem;
+    const handler = handlers.get("storage");
+    const audioContext = FakeAudioContext.last;
+    values.set("ticketstub.muted", "0");
+    storage.getItem = storage.setItem = () => { throw new Error("blocked"); };
+    let recovering;
+    try {
+      recovering = await import(`../src/customer/studio/feedback.ts?remote-mute-${firstRead}`);
+      const [, setMuted] = recovering.useMuted();
+      setMuted(true);
+      setMuted(false);
+      notifications = [];
+      sources = [];
+      storage.setItem = originalSet;
+      const deliver = queueChange("ticketstub.muted", "1");
+      if (firstRead !== "after") storage.getItem = originalGet;
+      if (firstRead === "before") recovering.play("print");
+      deliver();
+      assert.deepEqual(notifications, firstRead === "after" ? [] : [true]);
+
+      storage.getItem = originalGet;
+      recovering.play("tap");
+      recovering.play("print");
+      await resume();
+      assert.equal(recovering.isMuted(), true);
+      assert.deepEqual(notifications, [true]);
+      assert.equal(sources.some((s) => s.started), false);
+    } finally {
+      storage.getItem = originalGet;
+      storage.setItem = originalSet;
+      recovering?.stopPrint();
+      await resume();
+      unsubscribe();
+      handlers.set("storage", handler);
+      FakeAudioContext.last = audioContext;
+      event("ticketstub.muted", "0");
+    }
+  });
+}
+
 for (const when of ["request", "resume"]) {
   test(`a mute observed at ${when} blocks later cues while reads fail`, async () => {
     const original = storage.getItem;

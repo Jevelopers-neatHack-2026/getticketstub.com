@@ -77,15 +77,16 @@ function readPreference(storage: Storage | undefined): string | null | undefined
 const initialPreference = readPreference(localStorageArea());
 let muted = initialPreference === "1";
 let retryPreference = initialPreference === undefined;
-// A failed write leaves a readable but stale value behind. Keep the local
-// choice until a different stored value is observed.
-let failedWrite: { stored: string | null | undefined; local: string } | undefined;
+// A failed write can leave a stale value behind. A baseline learned only
+// after the write may already include a remote mute whose event is queued.
+let failedWrite: { local: string; unknownAtWrite: boolean } | undefined;
 function readEffectivePreference(storage: Storage | undefined): string | null | undefined {
+  const baseline = lastStored;
   const stored = readPreference(storage);
   if (stored === undefined) return undefined;
   if (failedWrite) {
-    if (failedWrite.stored === undefined) failedWrite.stored = stored;
-    if (stored === failedWrite.stored) return failedWrite.local;
+    const confirmedMute = failedWrite.unknownAtWrite && unresolvedMute && stored === "1";
+    if (!confirmedMute && (baseline === undefined || stored === baseline)) return failedWrite.local;
     failedWrite = undefined;
   }
   return stored;
@@ -116,7 +117,7 @@ function persistPreference(choice: string): boolean {
 
 function setMutedState(m: boolean) {
   const choice = m ? "1" : `0:${Date.now()}:${Math.random()}`;
-  failedWrite = persistPreference(choice) ? undefined : { stored: lastStored, local: choice };
+  failedWrite = persistPreference(choice) ? undefined : { local: choice, unknownAtWrite: lastStored === undefined };
   retryPreference = false;
   unresolvedMute = false;
   muted = m;
@@ -148,18 +149,16 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
     // A queued unmute can reveal a cycle back to "1" after a failed local
     // unmute. For a failed mute, only a changed baseline ends the override.
     if (
-      failedWrite && failedWrite.stored !== undefined && failedWrite.local !== "1" &&
-      !isUnmuteRevision(failedWrite.stored) && event.newValue !== failedWrite.stored
+      failedWrite && lastStored !== undefined && failedWrite.local !== "1" &&
+      !isUnmuteRevision(lastStored) && event.newValue !== lastStored
     ) {
       failedWrite = undefined;
     }
+    if (queuedMute) unresolvedMute = true;
     const current = readEffectivePreference(storage);
     if (current === undefined) {
       retryPreference = true;
-      if (queuedMute) {
-        unresolvedMute = true;
-        cancelForMute();
-      }
+      if (queuedMute) cancelForMute();
       return;
     }
     const next = current === "1";
