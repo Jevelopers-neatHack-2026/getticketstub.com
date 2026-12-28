@@ -241,3 +241,44 @@ for (const [slug, url, expectedStatus] of [
     }
   });
 }
+
+const desired = "https://www.oztix.com.au/events/desired-show";
+const other = "https://www.oztix.com.au/events/other-show";
+const legacy = "https://tickets.oztix.com.au/outlet/event/ABCD-1234";
+for (const [label, requested, identity, status, context] of [
+  ["matching escaped outlet", legacy, { url: "/outlet/event/%41BCD%2d1234" }, 200],
+  ["conflicting escaped outlet", legacy, { url: "/outlet/event/OTHER%2D5678" }, 422],
+  ["escaped route segment", desired, { "@id": "/%65vents/other-show" }, 422],
+  ["mixed set", desired, { url: { "@set": [desired, { "@id": other }] } }, 422],
+  ["nested list", desired, { url: { "@list": [desired, { "@value": other }] } }, 422],
+  ["matching set", desired, { url: { "@set": [{ "@id": desired }] } }, 200],
+  ["local base", desired, { "@context": { "@base": other }, "@id": "#event" }, 422],
+  ["graph base", desired, { "@id": "#event" }, 422, { "@base": other }],
+  ["relative base in context array", desired, {
+    "@context": ["https://schema.org", { "@base": "other-show" }], "@id": "#event",
+  }, 422],
+  ["reference base", desired, { url: { "@context": { "@base": other }, "@id": "#event" } }, 422],
+  ["overridden graph base", desired, { "@context": { "@base": desired }, "@id": "#event" }, 200, { "@base": other }],
+  ["reset context", desired, { "@context": null, "@id": "#event" }, 200, { "@base": other }],
+  ["relative base after graph base", desired, { "@context": { "@base": "other-show" }, "@id": "#event" }, 422, { "@base": "/tickets/" }],
+  ["disabled base", desired, { "@context": { "@base": null }, "@id": "other-show" }, 200],
+]) {
+  test(`Oztix checks JSON-LD identities with a ${label}`, async () => {
+    const event = { "@type": "Event", name: "Summer Show", startDate: "2027-02-20", ...identity };
+    const block = context ? { "@context": context, "@graph": [event] } : event;
+    setTransport(async (url) => {
+      pageCalls.push(url.href);
+      return new Response(`<script type="application/ld+json">${JSON.stringify(block)}</script>`);
+    });
+    const res = await POST(request(requested));
+    const body = await res.json();
+    assert.deepEqual(pageCalls, [requested]);
+    assert.equal(res.status, status);
+    if (status === 422) {
+      assert.equal(body.error.code, "unsupported_url");
+      assert.equal(body.facts, undefined);
+    } else {
+      assert.equal(body.dateISO, "2027-02-20");
+    }
+  });
+}

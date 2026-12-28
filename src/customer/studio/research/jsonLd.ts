@@ -19,9 +19,15 @@ function hasSchemaType(node: Json, pattern: RegExp): boolean {
   return types.some((t) => typeof t === "string" && pattern.test(t.replace(/^https?:\/\/schema\.org\//, "")));
 }
 
-function collectNodes(value: unknown, out: Json[], itemListOut?: Json[]): void {
+function collectNodes(
+  value: unknown,
+  out: Json[],
+  itemListOut?: Json[],
+  parents?: WeakMap<Json, Json>,
+  parent?: Json,
+): void {
   if (Array.isArray(value)) {
-    value.forEach((item) => collectNodes(item, out, itemListOut));
+    value.forEach((item) => collectNodes(item, out, itemListOut, parents, parent));
     return;
   }
   if (!value || typeof value !== "object") return;
@@ -30,9 +36,10 @@ function collectNodes(value: unknown, out: Json[], itemListOut?: Json[]): void {
     collectItemListEvents(node.itemListElement, itemListOut);
     return;
   }
+  if (parent) parents?.set(node, parent);
   out.push(node);
-  if (node["@graph"]) collectNodes(node["@graph"], out, itemListOut);
-  if (node.subEvent) collectNodes(node.subEvent, out, itemListOut);
+  if (node["@graph"]) collectNodes(node["@graph"], out, itemListOut, parents, node);
+  if (node.subEvent) collectNodes(node.subEvent, out, itemListOut, parents, node);
 }
 
 function collectItemListEvents(value: unknown, out: Json[]): void {
@@ -158,10 +165,10 @@ export type JsonLdAnalysis =
  * - Rejects multi-event pages and ItemList event listings unless exactly one standalone
  *   Event matches the page URL / canonical URL / @id.
  */
-export function analyzeJsonLdEvents(html: string, pageUrl: string): JsonLdAnalysis {
+export function analyzeJsonLdEvents(html: string, pageUrl: string, parents?: WeakMap<Json, Json>): JsonLdAnalysis {
   const standalone: Json[] = [];
   const itemListEvents: Json[] = [];
-  for (const block of parseJsonLdBlocks(html)) collectNodes(block, standalone, itemListEvents);
+  for (const block of parseJsonLdBlocks(html)) collectNodes(block, standalone, itemListEvents, parents);
 
   const distinct = new Map<string, Json>();
   for (const node of standalone) {
