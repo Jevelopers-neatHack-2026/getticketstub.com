@@ -246,6 +246,10 @@ for (const [slug, url, expectedStatus] of [
 const desired = "https://www.oztix.com.au/events/desired-show";
 const other = "https://www.oztix.com.au/events/other-show";
 const legacy = "https://tickets.oztix.com.au/outlet/event/ABCD-1234";
+const indexedUrl = { "@vocab": "https://schema.org/", url: { "@container": "@index", "@type": "@id" } };
+const scopedEvent = {
+  Event: { "@id": "https://schema.org/Event", "@context": { page: "https://schema.org/url", ref: "@id" } },
+};
 const customVocabulary = {
   "@vocab": "https://example.org/",
   Event: "https://schema.org/Event",
@@ -253,6 +257,50 @@ const customVocabulary = {
   startDate: "https://schema.org/startDate",
 };
 for (const [label, requested, identity, status, context, markup = ""] of [
+  ["nested URL", desired, { "@id": "#event", "@nest": { url: "/events/other-show" } }, 422],
+  ["matching nested URL", desired, { "@id": "#event", "@nest": { url: desired } }, 200],
+  ["nested array alias", desired, {
+    details: [{ url: desired }, { details: { page: other } }],
+  }, 422, { details: "@nest", page: "https://schema.org/url" }],
+  ["nested ID in a URL reference", desired, { url: { "@nest": { "@id": other } } }, 422],
+  ["separate venue inside a nest", desired, { "@nest": { location: { url: other } } }, 200],
+  ["conflicting indexed URL", desired, { url: { primary: "/events/other-show" } }, 422, indexedUrl],
+  ["matching indexed URLs", desired, { url: { primary: desired, secondary: ["#event"] } }, 200, indexedUrl],
+  ["mixed indexed URL alias", desired, { pages: { primary: desired, secondary: [desired, { "@id": other }] } }, 422, {
+    pages: { "@id": "https://schema.org/url", "@container": ["@index", "@set"] }, secondary: null,
+  }],
+  ["language map of URL literals", desired, { url: { en: desired, fr: other } }, 422, {
+    url: { "@id": "https://schema.org/url", "@container": "@language" },
+  }],
+  ["type map of URL references", desired, { url: { WebPage: { "@id": other } } }, 422, {
+    url: { "@id": "https://schema.org/url", "@container": "@type" },
+  }],
+  ["URL reference keyed by ID", desired, { url: { [other]: {} } }, 422, {
+    url: { "@id": "https://schema.org/url", "@container": "@id" },
+  }],
+  ["matching URL keyed by ID", desired, { url: { [desired]: { name: other } } }, 200, {
+    url: { "@id": "https://schema.org/url", "@container": "@id" },
+  }],
+  ["nested ID overriding a map key", desired, { url: { [other]: { "@nest": { "@id": desired } } } }, 200, {
+    url: { "@id": "https://schema.org/url", "@container": "@id" },
+  }],
+  ["redefined index term", desired, {
+    "@context": { url: "https://schema.org/url" }, url: { "@id": desired, name: other },
+  }, 200, indexedUrl],
+  ["type-scoped URL alias", desired, { page: "/events/other-show" }, 422, scopedEvent],
+  ["matching type-scoped URL alias", desired, { page: desired }, 200, scopedEvent],
+  ["type-scoped URL exclusion", desired, { url: other }, 200, {
+    Event: { "@id": "https://schema.org/Event", "@context": { url: null } },
+  }],
+  ["type-scoped reference in a nest", desired, {
+    "@type": ["Thing", "Event"], "@nest": { page: { ref: other } },
+  }, 422, scopedEvent],
+  ["type scope confined to the event", desired, {
+    "@id": "#event", page: desired, related: { "@id": "#event", page: other },
+  }, 200, scopedEvent],
+  ["property-scoped ID alias", desired, { url: { ref: other } }, 422, {
+    url: { "@id": "https://schema.org/url", "@context": { ref: "@id" } },
+  }],
   ["non-schema vocabulary", desired, { "@context": customVocabulary, "@id": "#event", url: "/events/other-show" }, 200],
   ["schema vocabulary", desired, { "@id": "#event", url: other }, 422, { "@vocab": "https://schema.org/" }],
   ["inherited non-schema vocabulary", desired, { "@context": { ref: "@id" }, ref: desired, url: other }, 200, customVocabulary],
@@ -337,6 +385,24 @@ for (const [label, requested, identity, status, context, markup = ""] of [
 
 for (const [label, description, status] of [
   ["conflicting URL", { "@id": "#event", url: other }, 422],
+  ["nested subject ID", { "@nest": { "@id": "#event" }, url: other }, 422],
+  ["nested properties", { "@id": "#event", details: { page: other }, "@context": { details: "@nest", page: "s:url" } }, 422],
+  ["indexed descriptions", {
+    "@context": { items: { "@id": "s:mainEntity", "@container": "@index" }, primary: null },
+    items: { primary: { "@id": "#event", url: other } },
+  }, 422],
+  ["a subject keyed by ID", {
+    "@context": { items: { "@id": "s:mainEntity", "@container": "@id" } },
+    items: { "#event": { url: other } },
+  }, 422],
+  ["a subject keyed by type", {
+    "@context": { items: { "@id": "s:mainEntity", "@container": "@type" }, Thing: { "@id": "s:Thing", "@context": { page: "s:url" } } },
+    items: { Thing: { "@id": "#event", page: other } },
+  }, 422],
+  ["type-scoped alias on a second description", {
+    "@context": { kind: "@type", Thing: { "@id": "s:Thing", "@context": { page: "s:url" } } },
+    kind: "Thing", "@id": "#event", page: other,
+  }, 422],
   ["conflicting mainEntity", { "@type": "WebPage", mainEntity: { "@id": "#event", url: "/events/other-show" } }, 422],
   ["different mainEntity", { "@type": "WebPage", mainEntity: { "@id": "#venue", url: other } }, 200],
   ["nested Event that is not standalone", {

@@ -145,7 +145,7 @@ function documentBaseUrl(html: string, pageUrl: string): string {
 interface IdentityContext {
   base?: string;
   vocab?: string;
-  jsonTerms: Set<string>;
+  definitions: Map<string, Json>;
   terms: Map<string, string | null>;
   prefixes: Map<string, string>;
 }
@@ -161,12 +161,12 @@ function expandPrefix(raw: string, prefixes: Map<string, string>): string {
 // A prefix can appear after its use. Remote contexts are never fetched.
 function localContext(raw: unknown, inherited: IdentityContext, documentBase: string): IdentityContext {
   if (raw === undefined) return inherited;
-  let { base, vocab, jsonTerms, terms, prefixes } = inherited;
+  let { base, vocab, definitions, terms, prefixes } = inherited;
   for (const entry of Array.isArray(raw) ? raw : [raw]) {
     if (entry === null) {
       base = documentBase;
       vocab = undefined;
-      jsonTerms = new Set();
+      definitions = new Map();
       terms = new Map();
       prefixes = new Map();
       continue;
@@ -183,40 +183,40 @@ function localContext(raw: unknown, inherited: IdentityContext, documentBase: st
       else vocab = URL.parse(value, base)?.href;
     }
 
-    jsonTerms = new Set(jsonTerms);
+    definitions = new Map(definitions);
     terms = new Map(terms);
     prefixes = new Map(prefixes);
-    const definitions = new Map<string, string>();
+    const aliases = new Map<string, string>();
     for (const [key, value] of Object.entries(entry)) {
       if (key.startsWith("@")) continue;
       terms.delete(key);
       prefixes.delete(key);
       const definition = value && typeof value === "object" ? value as Json : undefined;
-      if (definition?.["@type"] === "@json") jsonTerms.add(key);
-      else jsonTerms.delete(key);
+      if (definition) definitions.set(key, definition);
+      else definitions.delete(key);
       const id = definition ? definition["@id"] : value;
       // A null mapping excludes the key, even when its literal name is "url".
       if (id === null) terms.set(key, null);
       if (typeof id !== "string") continue;
-      definitions.set(key, id);
+      aliases.set(key, id);
       const prefix = definition?.["@prefix"] ?? (id.endsWith("/") || id.endsWith("#"));
       if (prefix) prefixes.set(key, id);
     }
     // Resolve alias chains once, including forward references, and stop on cycles.
-    for (const key of definitions.keys()) {
+    for (const key of aliases.keys()) {
       let id = key;
       const path: string[] = [];
-      while (definitions.has(id)) {
+      while (aliases.has(id)) {
         path.push(id);
-        const next = definitions.get(id)!;
-        definitions.delete(id);
+        const next = aliases.get(id)!;
+        aliases.delete(id);
         id = next;
       }
-      const expanded = property(id, { vocab, jsonTerms, terms, prefixes });
+      const expanded = property(id, { vocab, definitions, terms, prefixes });
       for (const alias of path) terms.set(alias, expanded);
     }
   }
-  return { base, vocab, jsonTerms, terms, prefixes };
+  return { base, vocab, definitions, terms, prefixes };
 }
 
 function property(key: string, context: IdentityContext): string | null {
@@ -232,31 +232,113 @@ function resolveIdentity(raw: string, context: IdentityContext): string | undefi
   return id.startsWith("_:") ? id : URL.parse(id, context.base)?.href;
 }
 
-// A nested node can describe the selected subject without being a standalone event.
-// Walk the same parsed objects as the selector, carrying each enclosing context.
-function indexDescriptions(blocks: unknown[], documentBase: string): Map<Json, IdentityContext> {
-  const initial: IdentityContext = { base: documentBase, jsonTerms: new Set(), terms: new Map(), prefixes: new Map() };
-  const contexts = new Map<Json, IdentityContext>();
-  const pending = blocks.map((value) => ({ value, context: initial }));
+function typeContext(entry: Json, local: IdentityContext, documentBase: string, mapType?: string): IdentityContext {
+  const types = mapType === undefined ? [] : [mapType];
+  for (const [key, value] of Object.entries(entry)) {
+    if (property(key, local) !== "@type") continue;
+    for (const type of Array.isArray(value) ? value : [value]) {
+      if (typeof type === "string") types.push(type);
+    }
+  }
+  // Look up all types before applying their contexts in JSON-LD term order.
+  let active = local;
+  for (const type of types.sort()) {
+    active = localContext(local.definitions.get(type)?.["@context"], active, documentBase);
+  }
+  return active;
+}
+
+interface IdentityProperty {
+  name: string;
+  value: unknown;
+  context: IdentityContext;
+}
+
+interface PendingDescription {
+  value: unknown;
+  context: IdentityContext;
+  nodeContext?: IdentityContext;
+  nest?: IdentityProperty[];
+  mapId?: string;
+  mapType?: string;
+}
+
+// Map labels are data, even if a label happens to be a defined term.
+// Only ID and type maps give the label a role in describing the child.
+function queueValues(task: PendingDescription, container: unknown, pending: PendingDescription[]): unknown {
+  const { value, context } = task;
+  if (!value || typeof value !== "object") return value;
+  const containers = Array.isArray(container) ? container : [container];
+  const map = containers.find((kind) => ["@index", "@language", "@id", "@type"].includes(kind));
+  if (!map || Array.isArray(value)) {
+    pending.push(task);
+    return value;
+  }
+  const values: unknown[] = [];
+  for (const [key, item] of Object.entries(value)) {
+    values.push(item);
+    if (!item || typeof item !== "object") continue;
+    const label = property(key, context) === "@none" ? undefined : key;
+    pending.push({
+      ...task,
+      value: item,
+      mapId: map === "@id" ? label : undefined,
+      mapType: map === "@type" ? label : undefined,
+    });
+  }
+  return values;
+}
+
+// Type scopes apply to the node's values and ID references, but not to new nodes.
+function isValueOrReference(entry: Json, context: IdentityContext): boolean {
+  const keys = Object.keys(entry);
+  return (keys.length === 1 && property(keys[0], context) === "@id") ||
+    keys.some((key) => property(key, context) === "@value");
+}
+
+// Keep the selector's original objects as keys. Each description collects its
+// own properties and those of any @nest objects, including their local contexts.
+function indexDescriptions(blocks: unknown[], documentBase: string): Map<Json, IdentityProperty[]> {
+  const initial: IdentityContext = { base: documentBase, definitions: new Map(), terms: new Map(), prefixes: new Map() };
+  const descriptions = new Map<Json, IdentityProperty[]>();
+  const defaultIds = new Map<IdentityProperty[], IdentityProperty>();
+  const pending: PendingDescription[] = blocks.map((value) => ({ value, context: initial }));
   while (pending.length) {
-    const { value, context } = pending.pop()!;
+    const task = pending.pop()!;
+    const { value, context, nodeContext, nest } = task;
     if (!value || typeof value !== "object") continue;
     if (Array.isArray(value)) {
-      for (const item of value) pending.push({ value: item, context });
+      for (const item of value) pending.push({ ...task, value: item });
       continue;
     }
     const entry = value as Json;
-    const local = localContext(entry["@context"], context, documentBase);
-    contexts.set(entry, local);
-    for (const [key, child] of Object.entries(entry)) {
-      // Skip context definitions and JSON literals when indexing descriptions.
-      if (!child || typeof child !== "object" || local.jsonTerms.has(key)) continue;
-      const name = property(key, local);
-      if (name === null || name === "@context" || name === "@value") continue;
-      pending.push({ value: child, context: local });
+    const inherited = nodeContext && !nest && !isValueOrReference(entry, context) ? nodeContext : context;
+    const local = localContext(entry["@context"], inherited, documentBase);
+    const active = typeContext(entry, local, documentBase, task.mapType);
+    const descendants = nest && nodeContext ? nodeContext : local;
+    const properties = nest ?? [];
+    if (!nest) descriptions.set(entry, properties);
+    for (const [key, raw] of Object.entries(entry)) {
+      const definition = active.definitions.get(key);
+      const name = property(key, active);
+      if (name === null || name === "@context" || definition?.["@type"] === "@json") continue;
+      const childScope = definition?.["@context"];
+      const childContext = localContext(childScope, active, documentBase);
+      const child = name === "@value" ? raw : queueValues({
+        value: raw,
+        context: childContext,
+        nodeContext: active === descendants ? undefined : localContext(childScope, descendants, documentBase),
+        nest: name === "@nest" ? properties : undefined,
+      }, definition?.["@container"], pending);
+      if (name !== "@nest") properties.push({ name, value: child, context: childContext });
     }
+    if (task.mapId !== undefined) defaultIds.set(properties, { name: "@id", value: task.mapId, context });
   }
-  return contexts;
+  // An explicit ID can be in a later @nest object and takes precedence over a map key.
+  for (const [properties, id] of defaultIds) {
+    if (!properties.some(({ name }) => name === "@id")) properties.push(id);
+  }
+  return descriptions;
 }
 
 /** Compare only identities expressed in the same Oztix URL format. */
@@ -264,23 +346,20 @@ function hasConflictingIdentity(node: Json, link: OztixEventLink, documentBase: 
   const isOutlet = (url: string) => /^\/outlet\/event\//i.test(new URL(url).pathname);
   const requestedOutlet = isOutlet(link.url);
   const requestedId = decodeUnreserved(link.id).toLowerCase();
-  const contexts = indexDescriptions(blocks, documentBase);
+  const descriptions = indexDescriptions(blocks, documentBase);
 
-  function subject(entry: Json, context: IdentityContext): string | undefined {
-    for (const [key, value] of Object.entries(entry)) {
-      if (property(key, context) === "@id" && typeof value === "string") return resolveIdentity(value, context);
+  function subject(properties: IdentityProperty[]): string | undefined {
+    for (const { name, value, context } of properties) {
+      if (name === "@id" && typeof value === "string") return resolveIdentity(value, context);
     }
   }
 
   function conflicts(raw: unknown, context: IdentityContext): boolean {
     if (Array.isArray(raw)) return raw.some((item) => conflicts(item, context));
     if (raw && typeof raw === "object") {
-      const nested = contexts.get(raw as Json);
-      if (!nested) return false;
-      return Object.entries(raw).some(([key, value]) => {
-        const name = property(key, nested);
-        return name !== null && ["@id", "@value", "@set", "@list"].includes(name) && conflicts(value, nested);
-      });
+      const nested = descriptions.get(raw as Json);
+      return !!nested?.some(({ name, value, context }) =>
+        ["@id", "@value", "@set", "@list"].includes(name) && conflicts(value, context));
     }
     if (typeof raw !== "string") return false;
     const href = resolveIdentity(raw, context);
@@ -292,14 +371,12 @@ function hasConflictingIdentity(node: Json, link: OztixEventLink, documentBase: 
       identity.id.toLowerCase() !== requestedId;
   }
 
-  const selectedContext = contexts.get(node);
-  if (!selectedContext) return true;
-  const selected = subject(node, selectedContext);
-  for (const [entry, context] of contexts) {
-    if (entry !== node && (!selected || subject(entry, context) !== selected)) continue;
-    for (const [key, value] of Object.entries(entry)) {
-      const name = property(key, context);
-      if (name === null) continue;
+  const event = descriptions.get(node);
+  if (!event) return true;
+  const selected = subject(event);
+  for (const properties of descriptions.values()) {
+    if (properties !== event && (!selected || subject(properties) !== selected)) continue;
+    for (const { name, value, context } of properties) {
       if ((name === "@id" || name === "url" || /^https?:\/\/schema\.org\/url$/.test(name)) && conflicts(value, context)) {
         return true;
       }
