@@ -141,7 +141,40 @@ function readDocument(html: string, documentUrl: string) {
   return { baseUrl: baseUrl ?? documentUrl, blocks };
 }
 
-function resolveReference(raw: string, baseUrl: string): URL | undefined {
+function localBase(context: unknown, inherited: string | undefined, documentBase: string) {
+  let base = inherited;
+  for (const entry of Array.isArray(context) ? context : [context]) {
+    if (entry === null) {
+      base = documentBase;
+    } else if (entry && typeof entry === "object" && "@base" in entry) {
+      try {
+        base = typeof entry["@base"] === "string" ? new URL(entry["@base"], base).href : undefined;
+      } catch {
+        base = undefined;
+      }
+    }
+  }
+  return base;
+}
+
+// JSON arrays have ordered index keys. Object members can appear in any order.
+function sameDetails(left: unknown, right: unknown): boolean {
+  const pending: [unknown, unknown][] = [[left, right]];
+  while (pending.length) {
+    const [a, b] = pending.pop()!;
+    if (a === b) continue;
+    if (!a || !b || typeof a !== "object" || typeof b !== "object" || Array.isArray(a) !== Array.isArray(b)) return false;
+    const keys = Object.keys(a);
+    if (keys.length !== Object.keys(b).length) return false;
+    for (const key of keys) {
+      if (!Object.prototype.hasOwnProperty.call(b, key)) return false;
+      pending.push([(a as Json)[key], (b as Json)[key]]);
+    }
+  }
+  return true;
+}
+
+function resolveReference(raw: string, baseUrl: string | undefined): URL | undefined {
   try {
     if (/^(?:www\.)?eplus\.jp\.?(?=[:/?#]|$)/i.test(raw)) return new URL(`https://${raw}`);
     return new URL(raw, baseUrl);
@@ -154,11 +187,7 @@ function resolveReference(raw: string, baseUrl: string): URL | undefined {
 export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.url): EplusExtractResult {
   const { blocks, baseUrl } = readDocument(html, pageUrl);
 
-  const parseReference = (raw: string): EplusUrlMatch | undefined => {
-    if (!raw || raw.startsWith("#")) return undefined;
-    const url = resolveReference(raw, baseUrl);
-    return url && parseEplusUrl(url);
-  };
+  const bases = new Map<Json, string | undefined>();
   const compatible = (a: EplusEventLink, b: EplusEventLink): boolean => {
     if (a.code !== b.code) return false;
     if (!a.perf || !b.perf || a.perf === b.perf) return true;
@@ -171,24 +200,28 @@ export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.ur
   const identity = (node: Json) => {
     const id = node["@id"];
     if (typeof id !== "string" || !id.trim()) return node;
-    return resolveReference(id.trim(), baseUrl)?.href ?? id.trim();
+    return resolveReference(id.trim(), bases.get(node))?.href ?? node;
   };
   // Discover events throughout the active JSON-LD tree, including mainEntity.
   // Keep document order for selection and collect untyped split definitions too.
   const allNodes: Json[] = [];
   const treeNodes: Json[] = [];
-  const pending = [...blocks].reverse();
+  const pending = blocks.reverse().map((value) => ({ value, base: baseUrl as string | undefined }));
   while (pending.length) {
-    const value = pending.pop();
+    const { value, base } = pending.pop()!;
     if (!value || typeof value !== "object") continue;
+    let effectiveBase = base;
     if (!Array.isArray(value)) {
       const node = value as Json;
+      effectiveBase = localBase(node["@context"], base, baseUrl);
+      bases.set(node, effectiveBase);
       treeNodes.push(node);
       if (isJsonLdEvent(node)) allNodes.push(node);
     }
-    const children = Object.values(value);
+    const children = Object.entries(value);
     for (let i = children.length - 1; i >= 0; i--) {
-      if (children[i] && typeof children[i] === "object") pending.push(children[i]);
+      const [key, child] = children[i];
+      if (key !== "@context" && child && typeof child === "object") pending.push({ value: child, base: effectiveBase });
     }
   }
   if (!allNodes.length) return undefined;
@@ -202,7 +235,7 @@ export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.ur
     const combined: Json = {};
     for (const field of ["name", "startDate", "location", "description"]) {
       const values = nodes.map((node) => node[field]).filter((value) => value != null && value !== "");
-      if (values.some((value) => JSON.stringify(value) !== JSON.stringify(values[0]))) return;
+      if (values.some((value) => !sameDetails(value, values[0]))) return;
       if (values.length) combined[field] = values[0];
     }
     combined["@type"] = [...new Set(nodes.flatMap(schemaTypes))];
@@ -223,7 +256,9 @@ export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.ur
       if (id != null && (typeof id !== "string" || id.trim())) {
         hasReferences = true;
         if (typeof id !== "string") return;
-        const parsed = parseReference(id.trim());
+        const resolved = resolveReference(id.trim(), bases.get(node));
+        if (!resolved && bases.get(node) === undefined) return;
+        const parsed = resolved && !id.trim().startsWith("#") ? parseEplusUrl(resolved) : undefined;
         if (parsed?.kind === "event" && !addReference(parsed)) return;
       }
 
@@ -233,12 +268,16 @@ export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.ur
         // Even an unsupported URL prevents fallback to unidentified events on this page.
         hasReferences = true;
         let raw: unknown = value;
+        let owner = node;
         if (typeof value === "object") {
           const ref = value as Json;
+          owner = ref;
           if ("@id" in ref && "@value" in ref) return false;
           raw = ref["@id"] ?? ref["@value"];
         }
-        const parsed = typeof raw === "string" ? parseReference(raw.trim()) : undefined;
+        if (typeof raw !== "string" || !raw.trim() || raw.trim().startsWith("#")) return false;
+        const resolved = resolveReference(raw.trim(), bases.get(owner));
+        const parsed = resolved && parseEplusUrl(resolved);
         return parsed?.kind === "event" && addReference(parsed);
       });
       if (!valid) return;

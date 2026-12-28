@@ -310,3 +310,51 @@ test("conflicting details and different fragments are not combined", () => {
     }
   }
 });
+
+test("local JSON-LD bases keep other performances from outranking a dated child", () => {
+  const context = [{ "@vocab": "https://schema.org/" }, { "@base": link("-P0030002").url }];
+  const wrong = node(undefined, "2028-11-01", "Wrong");
+  const child = node(link("-P0030001P021001").url, "2028-11-02", "Child");
+  for (const other of [
+    { ...wrong, "@context": context, "@id": "?ref=detail" },
+    { "@context": context, "@graph": [{ ...wrong, url: "?ref=detail" }] },
+    { ...wrong, url: [{ "@context": context, "@id": "?ref=detail" }] },
+  ]) {
+    assert.equal(eplusEvent(html(other, child), link())?.event.title, "Child");
+  }
+});
+
+test("split definitions use the inherited and local bases for identity", () => {
+  const graph = {
+    "@context": { "@base": "https://eplus.jp/sf/" },
+    "@graph": [{
+      "@context": { "@base": "detail/" },
+      "@id": "1234567890-P0030001#event", "@type": "Event", name: "Exact",
+    }],
+  };
+  const date = { "@id": link().url + "#event", startDate: "2028-11-01" };
+  const other = { "@context": { "@base": path("P0030002") }, "@id": "#event", name: "Other" };
+  const document = '<base href="https://example.org/">' + html(graph, date, other);
+  assert.equal(eplusEvent(document, link())?.event.title, "Exact");
+  assert.equal(eplusEvent(html(date, { ...date, "@type": "Event", name: "Exact" }, other), link())?.event.title, "Exact");
+});
+
+test("disabled or invalid bases cannot turn relative IDs into matches or allow fallback", () => {
+  for (const base of [null, "https://["]) {
+    const event = { ...node(undefined, "2028-11-01"), "@context": { "@base": base }, "@id": "?ref=detail" };
+    assert.equal(eplusEvent(html(event, node(undefined, "2028-11-02")), link()), undefined);
+    assert.equal(eplusEvent(html({ ...event, "@id": link().url }), link())?.event.dateISO, "2028-11-01");
+  }
+});
+
+test("split locations ignore nested key order but preserve values and array order", () => {
+  const exact = { ...node(undefined, "2028-11-01"), "@id": path("P0030001") + "#event" };
+  const child = node(path("P0030001P021001"), "2028-11-02", "Child");
+  const place = { "@type": "Place", name: "Hall", address: { addressLocality: "Tokyo", addressCountry: "JP" } };
+  const same = { address: { addressCountry: "JP", addressLocality: "Tokyo" }, name: "Hall", "@type": "Place" };
+  const select = (a, b) => eplusEvent(html({ ...exact, location: a }, { ...exact, location: b }, child), link())?.event;
+  assert.equal(select(place, same)?.dateISO, "2028-11-01");
+  assert.equal(select([place, "B"], [same, "B"])?.venue, "Hall");
+  assert.equal(select([place, "B"], ["B", same])?.dateISO, "2028-11-02");
+  assert.equal(select(place, { ...same, name: "B" })?.dateISO, "2028-11-02");
+});
