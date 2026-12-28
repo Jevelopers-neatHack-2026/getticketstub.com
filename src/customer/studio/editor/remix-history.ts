@@ -2,6 +2,12 @@ import type { DesignVersion, Stub } from "../types";
 import { currentVersion } from "../types";
 import { listVersions, sameArt } from "../versions/versions";
 
+// Compare what remains visible, without removing shaping characters from the label.
+function labelKey(label: string): string {
+  return label.replace(/\p{Default_Ignorable_Code_Point}/gu, "")
+    .normalize("NFC").trim().replace(/[ \t\n\f\r\u00a0]+/g, " ");
+}
+
 /** One choice per earlier artwork, preferring a version in the current edition. */
 export function earlierArtChoices(stub: Stub): { version: DesignVersion; label: string }[] {
   const current = currentVersion(stub);
@@ -17,20 +23,21 @@ export function earlierArtChoices(stub: Stub): { version: DesignVersion; label: 
     // Normalize HTML whitespace and nonbreaking spaces that look like ordinary spaces.
     const name = v.art.vibe === "photo" ? "Your photo" : v.art.vibe;
     const normalized = name?.replace(/[\u200B\u2060\uFEFF]/g, "").normalize("NFC").trim();
-    return normalized?.replace(/[ \t\n\f\r\u00a0]+/g, " ") || (v.parentId ? "Remix" : "First art");
+    const display = normalized?.replace(/[ \t\n\f\r\u00a0]+/g, " ") || "";
+    return labelKey(display) ? display : (v.parentId ? "Remix" : "First art");
   });
   // Reserve every literal base before assigning suffixes, including names appearing later in history.
-  const reserved = new Set(bases);
+  const reserved = new Set(bases.map(labelKey));
   const used = new Set<string>();
   return earlier.map((version, index) => {
     const base = bases[index];
     let label = base;
-    if (used.has(label)) {
+    if (used.has(labelKey(label))) {
       let suffix = 2;
-      while (used.has(`${base} ${suffix}`) || reserved.has(`${base} ${suffix}`)) suffix++;
+      while (used.has(labelKey(`${base} ${suffix}`)) || reserved.has(labelKey(`${base} ${suffix}`))) suffix++;
       label = `${base} ${suffix}`;
     }
-    used.add(label);
+    used.add(labelKey(label));
     return { version, label };
   });
 }

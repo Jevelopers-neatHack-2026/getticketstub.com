@@ -72,6 +72,31 @@ for (const [name, invisible] of [
   });
 }
 
+for (const [name, invisible] of [["left-to-right marks", "\u200E"], ["soft hyphens", "\u00AD"]]) {
+  test(`ignores ${name} for comparisons and blank names while preserving display shaping`, () => {
+    const choices = history.earlierArtChoices(stub([
+      make("original", invisible, "classic", "original", null), make("blank", ` ${invisible} `),
+      make("literal3", `dusk${invisible} 3`), make("literal2", `dusk${invisible} 2`),
+      make("duplicate", `dusk${invisible}`), make("first", "dusk"), make("current", "current"),
+    ]));
+    assert.deepEqual(choices.map(({ version, label }) => [version.id, label]), [
+      ["first", "dusk"], ["duplicate", `dusk${invisible} 4`],
+      ["literal2", `dusk${invisible} 2`], ["literal3", `dusk${invisible} 3`],
+      ["blank", "Remix"], ["original", "First art"],
+    ]);
+  });
+}
+
+test("preserves shaping characters in labels while comparing normalized keys", () => {
+  const choices = history.earlierArtChoices(stub([
+    make("literal", "Caf\u200De\u0301 2"), make("duplicate", "Café"),
+    make("first", "Café"), make("current", "current"),
+  ]));
+  assert.deepEqual(choices.map(({ version, label }) => [version.id, label]), [
+    ["first", "Café"], ["duplicate", "Café 3"], ["literal", "Caf\u200Dé 2"],
+  ]);
+});
+
 test("trims and collapses whitespace before checking used names and fallback labels", () => {
   const choices = history.earlierArtChoices(stub([
     make("blank", "  "), make("fallback"), make("duplicate", " blue\t\r\n hour "), make("first", "blue hour"),
