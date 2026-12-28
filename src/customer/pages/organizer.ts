@@ -169,29 +169,35 @@ export interface ColumnMap {
   extra: number; // -1 when none
 }
 
-/** Simple CSV: one row per line, comma separated, double quotes allowed around a cell. */
+/** Comma-separated records, including quoted cells that span lines. */
 export function parseCsv(text: string): GuestList {
-  const lines = text.replace(/^﻿/, "").split(/\r?\n/).filter((l) => l.trim().length > 0);
-  const split = (line: string) => {
-    const out: string[] = [];
-    let cur = "";
-    let quoted = false;
-    for (let i = 0; i < line.length; i++) {
-      const ch = line[i];
-      if (ch === '"') {
-        if (quoted && line[i + 1] === '"') {
-          cur += '"';
-          i++;
-        } else quoted = !quoted;
-      } else if (ch === "," && !quoted) {
-        out.push(cur.trim());
-        cur = "";
-      } else cur += ch;
-    }
-    out.push(cur.trim());
-    return out;
-  };
-  const [head = [], ...rows] = lines.map(split);
+  const input = text.replace(/^﻿/, "");
+  const records: string[][] = [];
+  let row: string[] = [];
+  let cell = "";
+  let quoted = false;
+  let recordStart = 0;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (ch === '"') {
+      if (quoted && input[i + 1] === '"') {
+        cell += '"';
+        i++;
+      } else quoted = !quoted;
+    } else if (ch === "," && !quoted) {
+      row.push(cell.trim());
+      cell = "";
+    } else if (ch === "\n" && !quoted) {
+      if (input.slice(recordStart, i).trim()) records.push([...row, cell.trim()]);
+      row = [];
+      cell = "";
+      recordStart = i + 1;
+    } else cell += ch;
+  }
+  // Never expose the completed prefix of a malformed file as an orderable roster.
+  if (quoted) return { headers: [], rows: [] };
+  if (input.slice(recordStart).trim()) records.push([...row, cell.trim()]);
+  const [head = [], ...rows] = records;
   return { headers: head, rows: rows.filter((r) => r.some((c) => c)) };
 }
 

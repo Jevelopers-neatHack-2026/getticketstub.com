@@ -1,10 +1,12 @@
 // Offline production-browser checks for fact identities, inclusion and measured local layout.
 // Start a demo server, then: node scripts/check-facts.mjs http://127.0.0.1:4317
 import assert from 'node:assert/strict';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import '../tests/analytics-hooks.mjs';
 import { launchBrowser } from './lib/cdp.mjs';
+import { DownloadReceipts } from './lib/download-receipts.mjs';
 const { newStub } = await import('../src/customer/studio/fixtures.ts');
 const base = process.argv[2] ?? 'http://127.0.0.1:4317';
 const evidenceDir = process.argv[3] ? join(process.argv[3], 'facts') : null;
@@ -128,6 +130,58 @@ try {
   await click('Download PNG');
   check('clipped selected facts block PNG export with recovery guidance', await page.waitFor(`document.body.textContent.includes('Some selected facts do not fit completely.')`,10000));
   if (evidenceDir) await page.screenshot(join(evidenceDir, 'overflow-refused.png'));
+  // Recover on the same saved draft: the sixth fact alone is too long for either face.
+  // Each download receipt is armed on a fresh document, while localStorage retains the draft.
+  const downloadDir = mkdtempSync(join(tmpdir(), 'facts-download-'));
+  const receipts = new DownloadReceipts(browser, downloadDir, { timeoutMs: 30000 });
+  try {
+    await receipts.start();
+    await receipts.install(page);
+    const oversized = `Oversized detail ${'long text '.repeat(100)}`;
+    const recoveryFacts = Array.from({ length: 6 }, (_, i) => ({ id: `recovery-${i}`, label: i === 5 ? oversized : `Short detail ${i}`, value: `Value ${i}`, source: 'offline fixture', confidence: .9, provenance: 'simulated', kept: true }));
+    const warning = `These facts do not fit completely:`;
+    const failure = 'Some selected facts do not fit completely. Open Facts to see which ones, then remove some facts or choose another style before approving or downloading.';
+    const selected = (last) => `(() => { const s=JSON.parse(localStorage.getItem('ticketstub.wall.v1'))?.find(s=>s.id==='fact-browser'); return !!s && s.event.facts.length===6 && s.event.facts.every((f,i)=>f.id==='recovery-'+i && f.kept===(i===5 ? ${last} : true)); })()`;
+    const blockedProof = `([...document.querySelectorAll('[role="status"] p')].some(p=>p.textContent.includes(${JSON.stringify(warning)}) && p.textContent.includes(${JSON.stringify(oversized)})))`;
+    const fitProof = `(document.body.textContent.includes('Selected extra facts fit on at least one face of the local proof.') && !document.body.textContent.includes(${JSON.stringify(warning)}))`;
+    const refuse = async (label) => {
+      const action = await receipts.arm(page, 'front', label);
+      await click('Download PNG');
+      check(`${label}: overflow refuses download`, await receipts.waitForFailure(page, action, failure, 10000));
+      check(`${label}: no file produced`, await receipts.noDownload(page, action, 'failed', { failureMessage: failure }));
+    };
+    for (const width of [320, 1280]) {
+      await page.resize(width, 900);
+      await seed(0, 'minimal', false, false, { facts: recoveryFacts });
+      if (width < 700) await click('Facts');
+      check(`${width}/recovery: warning identifies oversized selection`, await page.waitFor(`${selected(true)} && ${blockedProof}`, 10000));
+      if (width < 700) await click('Close Facts');
+      await refuse(`${width}/initial`);
+      // Reload before the next download action, preserving the very same saved project.
+      await page.goto(base + '/studio/fact-browser');
+      if (width < 700) await click('Facts');
+      check(`${width}/recovery: reopened blocked proof`, await page.waitFor(`${selected(true)} && ${blockedProof}`, 10000));
+      await click('Remove from stub: Oversized detail');
+      check(`${width}/recovery: five original selections remain and updated proof fits`, await page.waitFor(`${selected(false)} && ${fitProof}`, 10000));
+      check(`${width}/recovery: review controls reflect all six choices`, await page.waitFor(`(() => { const buttons=[...document.querySelectorAll('button')].filter(b=>b.checkVisibility() && !b.closest('[inert]')); return ${JSON.stringify(recoveryFacts.slice(0, 5).map(f => `Remove from stub: ${f.label}`))}.every(name=>buttons.some(b=>b.getAttribute('aria-label')===name)) && buttons.some(b=>b.getAttribute('aria-label')===${JSON.stringify(`Add to stub: ${oversized}`)}); })()`, 10000));
+      if (width < 700) await click('Close Facts');
+      const action = await receipts.arm(page, 'front', `${width}/recovered`);
+      await click('Download PNG');
+      const file = await receipts.download(action);
+      check(`${width}/recovery: matching native PNG download completes`, file.buf.length > 24 && file.buf.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')));
+      await page.goto(base + '/studio/fact-browser');
+      if (width < 700) await click('Facts');
+      check(`${width}/recovery: saved five-selection proof survives reopen`, await page.waitFor(`${selected(false)} && ${fitProof}`, 10000));
+      await click('Add to stub: Oversized detail');
+      check(`${width}/recovery: restoring same fact brings back its warning`, await page.waitFor(`${selected(true)} && ${blockedProof}`, 10000));
+      if (width < 700) await click('Close Facts');
+      await refuse(`${width}/restored`);
+    }
+    check('recovery download receipts have no unmatched or incomplete actions', receipts.snapshot().violations.length === 0);
+  } finally {
+    receipts.stop();
+    rmSync(downloadDir, { recursive: true, force: true });
+  }
   // Occupied back (programme) + overflowing front facts surfaces back-occupied exclusion and blocks export.
   await seed(10, 'minimal', true, false, { type: 'generic', setlist: undefined, programme: ['Opening keynote', 'Panel'] });
   check('programme-occupied back surfaces explicit exclusion reason for overflowing facts', await page.waitFor(`document.body.textContent.includes('These facts do not fit completely:') && document.body.textContent.includes('back occupied by programme')`, 10000));

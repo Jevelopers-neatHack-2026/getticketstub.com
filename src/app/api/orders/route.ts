@@ -275,6 +275,32 @@ function parseAttemptId(v: unknown): string | undefined {
 const orderIdFor = (attemptId: string, owner: string, order: Pick<Order, "stubIds" | "totalMinor">) =>
   `ord_${createHash("sha256").update(JSON.stringify([attemptId, owner, order.stubIds, order.totalMinor])).digest("base64url").slice(0, 12)}`;
 
+// Compare only the immutable, normalized terms. Payment and shipment recovery can change after creation.
+function replayTerms(order: Omit<Order, "id" | "mode" | "createdAt">) {
+  const h = order.handoff;
+  const b = order.bulk;
+  return JSON.stringify({
+    stubIds: order.stubIds,
+    lines: order.lines.map(({ title, material, finish, size, totalMinor }) => ({ title, material, finish, size, totalMinor })),
+    totalMinor: order.totalMinor,
+    currency: order.currency,
+    method: order.method,
+    email: order.email,
+    quoteId: order.quoteId,
+    handoff: h && { channel: h.channel, provider: h.provider, summary: h.summary, destinationRef: h.destinationRef, destinationDigest: h.destinationDigest, authorizationId: h.authorizationId, actionId: h.actionId, orderRef: h.orderRef },
+    bulk: b && {
+      deliveryMode: b.deliveryMode, totalParticipants: b.totalParticipants, excludedParticipants: b.excludedParticipants,
+      totalTickets: b.totalTickets, productionMinor: b.productionMinor, shippingMinor: b.shippingMinor, totalMinor: b.totalMinor,
+      shipments: b.shipments.map((s) => ({
+        shipmentId: s.shipmentId, participantRowIds: s.participantRowIds, recipientLabel: s.recipientLabel,
+        destination: { recipient: s.destination.recipient, line1: s.destination.line1, line2: s.destination.line2, city: s.destination.city, region: s.destination.region, postalCode: s.destination.postalCode, country: s.destination.country },
+        ticketCount: s.ticketCount, parcelCount: s.parcelCount, productionMinor: s.productionMinor,
+        shippingMinor: s.shippingMinor, totalMinor: s.totalMinor,
+      })),
+    },
+  });
+}
+
 export const POST = route(async (req: Request) => {
   requireStorage();
   checkOrigin(req);
@@ -322,6 +348,9 @@ export const POST = route(async (req: Request) => {
   const replay = async () => {
     const found = attemptId ? await getStorage().getOrder(id) : null;
     if (!found || found.accountId !== (account?.id ?? null)) return null;
+    // The account email can change independently of the original checkout.
+    const replayEmail = account ? found.order.email : email;
+    if (replayTerms(found.order) !== replayTerms({ ...parsed, email: replayEmail })) throw new HttpError(409, "checkout_closed", "That checkout has closed. Nothing more was charged. Start again.");
     const status = found.order.payment?.status;
     // A checkout that failed, was cancelled or is held for review can't be paid any more: the client starts a new attempt.
     if (status === "failed" || status === "cancelled" || status === "needs_review") throw new HttpError(409, "checkout_closed", "That checkout has closed. Nothing more was charged. Start again.");
