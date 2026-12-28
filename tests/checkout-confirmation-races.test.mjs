@@ -256,6 +256,7 @@ for (const recovery of ["independent approval", "fresh confirmation"]) {
     const revoke = e.button("Revoke confirmation").props.onClick();
     e.revocations[0].resolve();
     await revoke;
+    assert.match(pageText(e), /No order will be placed until you confirm again/);
     await e.signInAgain();
     const pay = () => e.find((n) => n.type === "Stamp").props;
     const blocked = pay();
@@ -272,6 +273,7 @@ for (const recovery of ["independent approval", "fresh confirmation"]) {
       await pending;
     }
     assert.equal(pay().disabled, false);
+    assert.doesNotMatch(pageText(e), /Order confirmation revoked|No order will be placed until you confirm again/);
     pay().onClick();
     assert.equal(e.orders.length, 1);
     assert.equal(e.orders[0][2].approvalId, approvalId);

@@ -72,7 +72,7 @@ export default function CheckoutClient({ id }: { id: string }) {
   const receipt = useReceiptEmail();
   const email = receipt.email;
   const [error, setError] = useState("");
-  const [authNotice, setAuthNotice] = useState<string | { authorizationId: string; message: string }>("");
+  const [authNotice, setAuthNotice] = useState<string | { authorizationId: string; message: string } | { revokedBinding: string }>("");
   const [paid, setPaid] = useState(false);
   const orderFlow = useOrderFlow();
   const { placed, progress, place: placeOrder, retry } = orderFlow;
@@ -294,13 +294,19 @@ export default function CheckoutClient({ id }: { id: string }) {
     [material, physical, destination, validBoundAuth],
   );
 
-  const effectiveAuthNotice = expired && activeAuth
-    ? "Your order confirmation expired with the quote. Refresh the quote and confirm again."
-    : typeof authNotice === "string"
-      ? authNotice
-      : receipt.signedIn && !receipt.savingOff && validBoundAuth?.authorizationId === authNotice.authorizationId
-        ? authNotice.message
+  function currentAuthNotice() {
+    if (expired && activeAuth) return "Your order confirmation expired with the quote. Refresh the quote and confirm again.";
+    if (typeof authNotice === "string") return authNotice;
+    if ("revokedBinding" in authNotice) {
+      return needsReconfirmation && authNotice.revokedBinding === terms
+        ? "Order confirmation revoked. No order will be placed until you confirm again."
         : "";
+    }
+    return receipt.signedIn && !receipt.savingOff && validBoundAuth?.authorizationId === authNotice.authorizationId
+      ? authNotice.message
+      : "";
+  }
+  const effectiveAuthNotice = currentAuthNotice();
 
   const newestServerAuth = serverAuths?.[0] ?? null;
   const authBlockedReason = useMemo(() => {
@@ -429,7 +435,7 @@ export default function CheckoutClient({ id }: { id: string }) {
       if (authAttempt.current !== attempt || Date.now() >= expiresAt) return;
       setActiveAuth(null);
       orderFlow.resetAttempt?.();
-      setAuthNotice("Order confirmation revoked. No order will be placed until you confirm again.");
+      setAuthNotice({ revokedBinding: terms });
     } catch {
       if (!authMounted.current || authAttempt.current !== attempt || Date.now() >= expiresAt) return;
       setError("We couldn't revoke that confirmation right now. Try again in a moment.");
