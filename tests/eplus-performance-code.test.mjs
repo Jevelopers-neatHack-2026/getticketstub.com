@@ -191,6 +191,60 @@ test("when no event URL is advertised the existing URL-less fallback remains ava
   assert.equal(result.event.dateISO, "2028-05-01");
 });
 
+test("unidentified venue events cannot add dates to the main concert", () => {
+  const concert = node(undefined, "2028-05-01");
+  concert.location.event = [node(undefined, "2028-05-08", "Other concert")];
+  const result = eplusEvent(html(concert), link());
+  assert.equal(result?.event.dateISO, "2028-05-01");
+  assert.equal(result.event.facts.find((f) => f.id === "date").kept, true);
+  assert.equal(result.event.facts.some((f) => f.id === "performance"), false);
+});
+
+test("an undated concert cannot borrow a venue event or its subevents", () => {
+  const other = node(undefined, "2028-05-08", "Other concert");
+  other.subEvent = [node(undefined, "2028-05-09")];
+  const concert = { "@type": "MusicEvent", name: "Concert", location: { "@type": "Place", event: other } };
+  assert.equal(eplusEvent(html(concert), link()), undefined);
+});
+
+test("fallback follows graph, mainEntity and subEvent arrays but still checks nested identifiers", () => {
+  const concert = node(undefined, "2028-05-01");
+  concert.location.event = node(undefined, "2028-05-08", "Other concert");
+  const page = (prefix) => ({ "@graph": [{ [prefix + "mainEntity"]: [{ [prefix + "subEvent"]: [concert] }] }] });
+  for (const prefix of ["", "http://schema.org/", "https://schema.org/"]) {
+    const result = eplusEvent(html(page(prefix)), link());
+    assert.equal(result?.event.dateISO, "2028-05-01");
+    assert.equal(result.event.facts.find((f) => f.id === "date").alternatives, undefined);
+  }
+  concert.location.event.url = path("P0030002");
+  assert.equal(eplusEvent(html(page("")), link()), undefined);
+  concert.location.event.url = path("P0030001");
+  assert.equal(eplusEvent(html(page("")), link())?.event.title, "Other concert");
+});
+
+test("full Schema.org URL properties can contradict an exact ID even alongside a matching url", () => {
+  const child = node(path("P0030001P021001"), "2028-07-02", "Child");
+  for (const field of ["http://schema.org/url", "https://schema.org/url"]) {
+    for (const url of [undefined, path("P0030001")]) {
+      const parent = {
+        ...node(url, "2028-07-01"), "@context": "https://schema.org",
+        "@id": path("P0030001") + "#event", [field]: link("-P0030002").url,
+      };
+      assert.equal(eplusEvent(html(parent, child), link())?.event.title, "Child", field);
+    }
+  }
+});
+
+test("full Schema.org URL values identify events and prevent unrelated fallback", () => {
+  const related = node(undefined, "2028-07-01", "Related");
+  const event = node(undefined, "2028-07-02");
+  const ref = { "@id": "1234567890-P0030001" };
+  event["https://schema.org/url"] = [ref];
+  assert.equal(eplusEvent(html(related, event), link())?.event.dateISO, "2028-07-02");
+  event["http://schema.org/url"] = path("P0030002");
+  assert.equal(eplusEvent(html(related, event), link()), undefined);
+});
+
 test("conflicting URL arrays and references block fallback and matching IDs", () => {
   const wrong = path("P0030002");
   const exact = path("P0030001");

@@ -6,6 +6,9 @@ import { cleanEventName } from "./names";
 
 const HOSTS = new Set(["eplus.jp", "www.eplus.jp"]);
 const TIME_ZONE = "Asia/Tokyo";
+const schemaKeys = (name: string) => [name, `http://schema.org/${name}`, `https://schema.org/${name}`];
+const URL_KEYS = schemaKeys("url");
+const FALLBACK_KEYS = new Set(["@graph", ...schemaKeys("mainEntity"), ...schemaKeys("subEvent")]);
 
 export const EPLUS_NOT_EVENT_MESSAGE =
   "Open a single eplus event detail page (/sf/detail/...) and copy its link. Catalogue, search, genre, and account pages cannot make a dated stub.";
@@ -207,9 +210,9 @@ export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.ur
   const allNodes: Json[] = [];
   const treeNodes: Json[] = [];
   const fallbackNodes = new Set<Json>();
-  const pending = blocks.reverse().map((value) => ({ value, base: baseUrl as string | undefined, inList: false }));
+  const pending = blocks.reverse().map((value) => ({ value, base: baseUrl as string | undefined, allowFallback: true }));
   while (pending.length) {
-    const { value, base, inList } = pending.pop()!;
+    const { value, base, allowFallback } = pending.pop()!;
     if (!value || typeof value !== "object") continue;
     let effectiveBase = base;
     if (!Array.isArray(value)) {
@@ -217,13 +220,19 @@ export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.ur
       effectiveBase = localBase(node["@context"], base, baseUrl);
       bases.set(node, effectiveBase);
       treeNodes.push(node);
-      if (!inList) fallbackNodes.add(node);
+      if (allowFallback) fallbackNodes.add(node);
       if (isJsonLdEvent(node)) allNodes.push(node);
     }
     const children = Object.entries(value);
     for (let i = children.length - 1; i >= 0; i--) {
       const [key, child] = children[i];
-      if (key !== "@context" && child && typeof child === "object") pending.push({ value: child, base: effectiveBase, inList: inList || key === "itemListElement" });
+      if (key === "@context" || !child || typeof child !== "object") continue;
+      // Scan every branch for identifiers, but only follow event-bearing paths for unidentified dates.
+      pending.push({
+        value: child,
+        base: effectiveBase,
+        allowFallback: allowFallback && (Array.isArray(value) || FALLBACK_KEYS.has(key)),
+      });
     }
   }
   if (!allNodes.length) return undefined;
@@ -264,7 +273,7 @@ export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.ur
         if (parsed?.kind === "event" && !addReference(parsed)) return;
       }
 
-      const urls = Array.isArray(node.url) ? node.url : [node.url];
+      const urls = URL_KEYS.flatMap((key) => node[key]);
       const valid = urls.every((value: unknown) => {
         if (value == null || (typeof value === "string" && !value.trim())) return true;
         // Even an unsupported URL prevents fallback to unidentified events on this page.
