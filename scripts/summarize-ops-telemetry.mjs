@@ -10,6 +10,7 @@
 // or unknown string is ever printed. Unknown cost stays unknown (never summed as zero), and provider-reported cost
 // is not billed spend. See docs/operations/analytics-ops-reporting.md.
 import { createInterface } from "node:readline";
+import { RESEARCH_PROVIDER_IDS } from "../src/customer/studio/research/providerIds.mjs";
 
 const SCHEMA = "ticketstub.ops/1";
 const MARKER = `{"schema":"${SCHEMA}"`;
@@ -24,10 +25,11 @@ const OUTCOMES = ["success", "no_content", "invalid_input", "forbidden", "reject
 const SPEC = {
   api_request: {
     route: ["research", "art", "agent"],
-    operation: ["research_link", "research_search", "art_generate", "agent_reply", "agent_plan", "agent_followup", "unknown"],
+    operation: ["research_link", "research_search", "research_manual", "art_generate", "agent_reply", "agent_plan", "agent_followup", "unknown"],
     status: "status", outcome: OUTCOMES, durationMs: "ms",
-    dependency: ["none", "demo", "fixture", "page", "ticketmaster", "provider", "procedural"],
-    fallback: ["none", "simulated", "procedural", "slug", "rules", "no_enrichment"],
+    dependency: ["none", "demo", "fixture", "page", "ticketmaster", "provider", "procedural", "manual"],
+    fallback: ["none", "simulated", "procedural", "slug", "rules", "no_enrichment", "manual"],
+    provider: RESEARCH_PROVIDER_IDS,
     code: "code", aborted: "flag", attempts: "count", quota: ["ok", "limited", "storage_off"],
     results: "count", facts: "count", clientCorrelation: "flag",
   },
@@ -40,7 +42,7 @@ const SPEC = {
   },
   source_fetch: {
     source: ["event_page", "ticketmaster", "universe", "frontgate", "luma", "weather_geocode", "weather_forecast", "weather_archive"],
-    outcome: ["ok", "http_error", "timeout", "network_error", "no_match", "no_data", "pending", "skipped", "rate_limited", "auth_failed", "not_found", "bad_response"],
+    outcome: ["ok", "http_error", "timeout", "network_error", "no_match", "no_data", "pending", "skipped", "rate_limited", "auth_failed", "not_found", "bad_response", "access_restricted"],
     upstreamStatus: "status", durationMs: "ms",
   },
   agent_step: {
@@ -58,7 +60,7 @@ const ENVELOPE = ["schema", "name", "at", "environment", "mode", "operationId", 
 /** Codes the routes and transport actually return. Any other well-formed code is printed only as "other". */
 const KNOWN_CODES = new Set([
   "bad_request", "bad_json", "too_large", "bad_origin", "unauthorized", "forbidden", "not_found", "rate_limited", "internal",
-  "unreadable_link", "demo_only", "art_limit", "invalid_value", "storage_unavailable", "server_only",
+  "unreadable_link", "access_restricted", "demo_only", "art_limit", "invalid_value", "storage_unavailable", "server_only",
   "missing_provider_key", "invalid_provider_configuration", "invalid_model_configuration", "unsupported_image_model",
   "provider_authentication_failed", "provider_rate_limited", "provider_unavailable", "provider_request_cancelled",
   "unsupported_provider_request", "invalid_provider_response", "unsupported_provider_response", "invalid_image_response",
@@ -96,7 +98,7 @@ const isPlain = (v) => v !== null && typeof v === "object" && !Array.isArray(v) 
 function validate(rec) {
   if (!isPlain(rec) || rec.schema !== SCHEMA) return "not_ops";
   if (Object.keys(rec).some((k) => !ENVELOPE.includes(k))) return "unknown_envelope_field";
-  if (!Object.hasOwn(SPEC, rec.name)) return "unknown_name";
+  if (typeof rec.name !== "string" || !Object.hasOwn(SPEC, rec.name)) return "unknown_name";
   if (!ENVIRONMENTS.includes(rec.environment) || !MODES.includes(rec.mode)) return "bad_envelope";
   if (!Number.isInteger(rec.at) || rec.at <= 0 || rec.at >= 8.64e15) return "bad_envelope";
   if (typeof rec.operationId !== "string" || !/^op_/.test(rec.operationId) || !ID.test(rec.operationId)) return "bad_envelope";

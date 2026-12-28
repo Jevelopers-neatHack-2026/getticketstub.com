@@ -169,3 +169,44 @@ test("empty input is a valid, empty summary", () => {
   assert.equal(r.code, 0);
   assert.match(r.out, /accepted=0/); assert.match(r.out, /Provider attempts[^\n]*\n {2}none/);
 });
+
+test("strict research summaries accept manual and restricted records and reject unsafe input before filtering", () => {
+  const manual = api({ route: "research", operation: "research_manual", dependency: "manual", fallback: "none", attempts: 0 });
+  const restricted = api({ route: "research", operation: "research_link", status: 422, outcome: "rejected", dependency: "page", fallback: "manual", provider: "axs", code: "access_restricted", attempts: 0 });
+  const fetch = rec("source_fetch", { source: "event_page", outcome: "access_restricted", upstreamStatus: 403 });
+  const historical = rec("source_fetch", { source: "weather_archive", outcome: "ok" });
+  const preview = api({ route: "research", operation: "research_manual", dependency: "manual" }, { environment: "preview" });
+  const demo = api({ route: "research", operation: "research_manual", dependency: "manual" }, { mode: "demo" });
+  const valid = [manual, restricted, fetch, historical, preview, demo];
+  const args = ["--strict", "--environment=production", "--mode=live"];
+  for (const format of ["json", "text"]) {
+    const good = run(valid, [...args, `--format=${format}`]);
+    assert.equal(good.code, 0, good.all);
+    const lines = [...valid, api({ route: "research", provider: SEED }, { environment: "preview" }), api({ route: "research", facts: "1" }), api({ route: "research", extra: true }), rec(["api_request"], { route: "research" })];
+    const result = run(lines, [...args, `--format=${format}`]);
+    assert.equal(result.code, 1, result.all);
+    assert.ok(!result.all.includes(SEED));
+    if (format === "json") {
+      const s = JSON.parse(result.out);
+      assert.deepEqual(s.filters, { environment: "production", mode: "live" });
+      assert.equal(s.input.accepted, 4); assert.equal(s.input.filteredOut, 2);
+      assert.deepEqual(s.input.rejected, { bad_value: 2, unknown_field: 1, unknown_name: 1 });
+      assert.deepEqual(s.apiRequests.map((g) => [g.operation, g.requests, g.outcome, g.dependency, g.fallback]), [
+        ["research_manual", 1, { success: 1 }, { manual: 1 }, { none: 1 }],
+        ["research_link", 1, { rejected: 1 }, { page: 1 }, { manual: 1 }],
+      ]);
+      assert.deepEqual(s.apiRequests[1].code, { access_restricted: 1 });
+      assert.deepEqual(s.sourceFetches.map((g) => [g.source, g.outcome]), [["event_page", { access_restricted: 1 }], ["weather_archive", { ok: 1 }]]);
+    } else {
+      assert.match(result.out, /filters: environment=production mode=live/);
+      assert.match(result.out, /accepted=4 filtered_out=2 .*rejected=4/);
+      assert.match(result.out, /research\/research_manual: requests=1/);
+      assert.match(result.out, /research\/research_link: requests=1/);
+      assert.match(result.out, /outcome: rejected=1/);
+      assert.match(result.out, /dependency: page=1  fallback: manual=1/);
+      assert.match(result.out, /codes: access_restricted=1/);
+      assert.match(result.out, /event_page: fetches=1 .*outcome: access_restricted=1/);
+      assert.match(result.out, /weather_archive: fetches=1 .*outcome: ok=1/);
+    }
+  }
+});
