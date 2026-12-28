@@ -4,6 +4,7 @@ import type { ApprovalInfo } from "./api";
 const object = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 const string = (value: unknown): value is string => typeof value === "string" && value.length > 0;
+const timestamp = (value: unknown): value is string => string(value) && Number.isFinite(Date.parse(value));
 const statuses = ["active", "revoked", "expired", "stale"];
 const purposes = ["print.compose", "artifact.download"];
 const compositionFields = ["edition", "material", "finish", "size"];
@@ -17,13 +18,16 @@ function readRow(value: unknown, stubId: string): ApprovalInfo | null {
   if (!object(binding) || !object(binding.composition)) return null;
   const composition = binding.composition;
   if (!string(a.id) || !string(a.purpose) || !purposes.includes(a.purpose) ||
-      !string(a.issuedAt) || !string(a.expiresAt) || !object(a.project) ||
+      !timestamp(a.issuedAt) || !timestamp(a.expiresAt) || !object(a.project) ||
       a.project.kind !== "stub" || a.project.id !== stubId ||
       !string(binding.versionId) || !compositionFields.every((key) => typeof composition[key] === "string") ||
       typeof value.status !== "string" || !statuses.includes(value.status) ||
-      !(value.revokedAt === null || typeof value.revokedAt === "string") ||
+      !(value.revokedAt === null || timestamp(value.revokedAt)) ||
       !(value.drift === null || (object(value.drift) && driftFields.every((key) => typeof (value.drift as Record<string, unknown>)[key] === "boolean"))) ||
       !("summary" in value)) return null;
+  const drift = value.drift;
+  if (value.status === "active" && (value.revokedAt !== null ||
+      (object(drift) && driftFields.some((key) => drift[key] === true)))) return null;
   const summary = value.summary === null ? null : parseSummary(JSON.stringify(value.summary));
   return { ...value, summary } as unknown as ApprovalInfo;
 }
