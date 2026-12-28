@@ -27,6 +27,7 @@ export function usePinchLook({ enabled, areaRef, onStart }: Opts): { active: Ref
     const area = areaRef.current;
     if (!area) return;
     const touches = new Map<number, { x: number; y: number }>();
+    const pinchContacts = new Set<number>();
     let pinch: { d: number; cx: number; cy: number; el: HTMLElement; ids: [number, number] } | null = null;
     let returning: HTMLElement | null = null;
     let settling = 0;
@@ -48,6 +49,7 @@ export function usePinchLook({ enabled, areaRef, onStart }: Opts): { active: Ref
       startRef.current();
       const r = el.getBoundingClientRect();
       pinch = { d: p.d, cx: p.cx, cy: p.cy, el, ids };
+      ids.forEach(id => pinchContacts.add(id));
       active.current = true;
       el.style.transition = "none";
       el.style.transformOrigin = `${p.cx - r.left}px ${p.cy - r.top}px`;
@@ -112,12 +114,20 @@ export function usePinchLook({ enabled, areaRef, onStart }: Opts): { active: Ref
     const onUp = (e: PointerEvent) => {
       if (e.pointerType !== "touch") return;
       touches.delete(e.pointerId);
+      if (pinchContacts.delete(e.pointerId)) lastEnd = performance.now();
       if (pinch?.ids.includes(e.pointerId)) end();
     };
     const onCancel = (e: PointerEvent) => {
-      if (e.pointerType !== "touch" || !touches.has(e.pointerId)) return;
+      if (e.pointerType !== "touch") return;
+      const tracked = touches.has(e.pointerId);
+      if (pinchContacts.delete(e.pointerId)) lastEnd = performance.now();
+      if (!tracked) return;
       if (pinch?.ids.includes(e.pointerId) || returning) interrupt();
       else touches.delete(e.pointerId);
+    };
+    const onBlur = () => {
+      interrupt();
+      pinchContacts.clear();
     };
     const onLostCapture = (e: PointerEvent) => {
       // A child can lose capture when the stage takes it over for a drag.
@@ -125,7 +135,7 @@ export function usePinchLook({ enabled, areaRef, onStart }: Opts): { active: Ref
     };
     // the lifting fingers must not count as a tap on a field
     const onClick = (e: MouseEvent) => {
-      if (e.detail !== 0 && (pinch || (lastEnd && performance.now() - lastEnd < 400))) {
+      if (e.detail !== 0 && (pinchContacts.size > 0 || (lastEnd && performance.now() - lastEnd < 400))) {
         e.stopPropagation();
         e.preventDefault();
       }
@@ -142,7 +152,7 @@ export function usePinchLook({ enabled, areaRef, onStart }: Opts): { active: Ref
     area.addEventListener("lostpointercapture", onLostCapture);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onCancel);
-    window.addEventListener("blur", interrupt);
+    window.addEventListener("blur", onBlur);
     area.addEventListener("click", onClick, true);
     area.addEventListener("touchmove", onTouchMove, { passive: false });
     return () => {
@@ -153,7 +163,7 @@ export function usePinchLook({ enabled, areaRef, onStart }: Opts): { active: Ref
       area.removeEventListener("lostpointercapture", onLostCapture);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onCancel);
-      window.removeEventListener("blur", interrupt);
+      window.removeEventListener("blur", onBlur);
       area.removeEventListener("click", onClick, true);
       area.removeEventListener("touchmove", onTouchMove);
       interrupt();

@@ -84,7 +84,31 @@ test('normal return and click suppression preserve keyboard activation', () => {
   assert.equal(h.click(1).prevented, true); assert.equal(h.click(0).prevented, false);
   h.pointer('pointerup', 1); assert.equal(h.active, false); assert.match(h.deck.style.transition, /560ms/);
   assert.equal(h.click(1).stopped, true); assert.equal(h.click(0).prevented, false);
+  h.pointer('pointerup', 2);
   h.tick(); restored(h); assert.equal(h.click(1).prevented, false);
+});
+
+test('a delayed pinch contact release suppresses its click even with a third finger down', () => {
+  for (const reduced of [false, true]) {
+    const h = harness(reduced); h.pinch(); h.pointer('pointerdown', 3, 300);
+    h.pointer('pointerup', 2); h.tick();
+    assert.equal(h.click(1).prevented, true);
+    assert.equal(h.click(0).prevented, false);
+    h.pointer('pointerup', 1);
+    assert.equal(h.click(1).prevented, true);
+    assert.equal(h.click(0).prevented, false);
+    h.tick(); assert.equal(h.click(1).prevented, false);
+    h.pointer('pointerup', 3);
+  }
+});
+
+test('a cancelled pinch still suppresses the remaining contact until release', () => {
+  const h = harness(); h.pinch(); h.pointer('pointercancel', 2); h.tick();
+  assert.equal(h.click(1).prevented, true);
+  assert.equal(h.click(0).prevented, false);
+  h.pointer('pointerup', 1, 0, 0, h.window);
+  assert.equal(h.click(1).prevented, true);
+  h.tick(); assert.equal(h.click(1).prevented, false);
 });
 
 test('reduced motion returns immediately without a timer', () => {
