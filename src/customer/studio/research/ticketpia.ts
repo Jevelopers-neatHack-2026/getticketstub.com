@@ -1,6 +1,6 @@
+import { parse, type DefaultTreeAdapterTypes } from "parse5";
 import type { EventData, EventType, Fact } from "../types";
 import { localCalendarDate } from "./dates";
-import { decodeHtmlEntities } from "./jsonLd";
 import { cleanEventName } from "./names";
 
 const HOST = "t.pia.jp";
@@ -53,19 +53,6 @@ export function parseTicketPiaUrl(input: string | URL): TicketPiaUrlMatch | unde
   };
 }
 
-function metaTag(html: string, key: string): string | undefined {
-  const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const re1 = new RegExp(`<meta[^>]+(?:property|name)=["']${escaped}["'][^>]*content=["']([^"']*)["']`, "i");
-  const re2 = new RegExp(`<meta[^>]+content=["']([^"']*)["'][^>]*(?:property|name)=["']${escaped}["']`, "i");
-  const m = re1.exec(html) ?? re2.exec(html);
-  return m?.[1] ? decodeHtmlEntities(m[1]).trim() : undefined;
-}
-
-function titleTag(html: string): string | undefined {
-  const m = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html);
-  return m?.[1] ? decodeHtmlEntities(m[1].replace(/\s+/g, " ")).trim() : undefined;
-}
-
 interface PiaMicrodataPerf {
   name?: string;
   dateISO: string;
@@ -73,61 +60,77 @@ interface PiaMicrodataPerf {
   city?: string;
 }
 
-function extractEventLiBlocks(html: string): string[] {
-  const active = html.replace(/<!--[\s\S]*?(?:-->|$)/g, "");
-  const openRe = /<li(?=\s|>)[^>]*itemtype=["']https?:\/\/schema\.org\/Event["'][^>]*>/gi;
-  const liTagRe = /<(\/?)li(?=\s|\/?>)[^>]*>/gi;
-  const opens: { start: number; contentStart: number }[] = [];
-  for (const m of active.matchAll(openRe)) {
-    if (m.index !== undefined) {
-      opens.push({ start: m.index, contentStart: m.index + m[0].length });
-    }
-  }
-  const blocks: string[] = [];
-  for (let i = 0; i < opens.length; i++) {
-    const { contentStart } = opens[i];
-    const nextEventStart = i + 1 < opens.length ? opens[i + 1].start : active.length;
-    liTagRe.lastIndex = contentStart;
-    let depth = 1;
-    let blockEnd: number | undefined;
-    while (depth > 0) {
-      const tag = liTagRe.exec(active);
-      if (!tag || tag.index >= nextEventStart) break;
-      if (tag[1] === "/") {
-        depth--;
-        if (depth === 0) {
-          blockEnd = tag.index;
-          break;
-        }
-      } else if (!tag[0].endsWith("/>")) {
-        depth++;
+// Parse with HTML tokenization so inactive subtrees and attribute text cannot
+// be mistaken for event elements, including in scripts and foreign markup.
+function extractBundle(html: string) {
+  type Element = DefaultTreeAdapterTypes.Element;
+  type Parent = DefaultTreeAdapterTypes.ParentNode;
+  const htmlNamespace = "http://www.w3.org/1999/xhtml";
+  const inactiveHtml = new Set([
+    "template", "script", "style", "textarea", "title", "xmp", "iframe",
+    "noembed", "noframes", "noscript", "plaintext",
+  ]);
+  const attr = (node: Element, name: string) => node.attrs.find((a) => a.name === name)?.value;
+  const hasProp = (node: Element, name: string) => attr(node, "itemprop")?.toLowerCase() === name;
+  const inactive = (node: Element) =>
+    (node.namespaceURI === htmlNamespace && inactiveHtml.has(node.tagName))
+      || node.tagName === "script" || node.tagName === "style";
+  const isEvent = (node: Element) => node.tagName === "li"
+    && /^https?:\/\/schema\.org\/Event$/i.test(attr(node, "itemtype") ?? "");
+  function descendants(node: Parent, stopAtEvents = false): Element[] {
+    const elements: Element[] = [];
+    for (const child of node.childNodes) {
+      if (!("tagName" in child)) continue;
+      if (!stopAtEvents && child.namespaceURI === htmlNamespace && child.tagName === "title") {
+        elements.push(child);
+        continue;
       }
+      if (inactive(child)) continue;
+      if (stopAtEvents && isEvent(child)) continue;
+      elements.push(child, ...descendants(child, stopAtEvents));
     }
-    blocks.push(active.slice(contentStart, blockEnd ?? nextEventStart));
+    return elements;
   }
-  return blocks;
-}
-
-function extractMicrodataEvents(html: string): PiaMicrodataPerf[] {
+  function textContent(node: Parent): string {
+    return node.childNodes.map((child) => {
+      if (child.nodeName === "#text" && "value" in child) return child.value;
+      if ("tagName" in child && !inactive(child)) return ` ${textContent(child)} `;
+      return "";
+    }).join("").replace(/\s+/g, " ").trim();
+  }
+  const elements = descendants(parse(html));
+  const title = elements.find((node) => node.namespaceURI === htmlNamespace && node.tagName === "title");
+  const pageTitle = title && textContent(title);
+  const ogTitle = elements.find((node) => node.tagName === "meta"
+    && [attr(node, "property"), attr(node, "name")].some((key) => key?.toLowerCase() === "og:title")
+    && attr(node, "content")?.trim());
   const items: PiaMicrodataPerf[] = [];
-  for (const block of extractEventLiBlocks(html)) {
-    const dtMatch = /<time\b[^>]*itemprop=["']startDate["'][^>]*datetime=["']([^"']+)["']/i.exec(block)
-      ?? /<time\b[^>]*datetime=["']([^"']+)["'][^>]*itemprop=["']startDate["']/i.exec(block);
-    const dateISO = dtMatch?.[1] ? localCalendarDate(dtMatch[1], TIME_ZONE) : undefined;
+  for (const card of elements.filter(isEvent)) {
+    const nodes = descendants(card, true);
+    let dateISO: string | undefined;
+    for (const node of nodes) {
+      if (node.tagName !== "time" || !hasProp(node, "startdate")) continue;
+      dateISO = localCalendarDate(attr(node, "datetime"), TIME_ZONE);
+      if (dateISO) break;
+    }
     if (!dateISO) continue;
-    const nameMatch = /<meta\b[^>]*itemprop=["']name["'][^>]*content=["']([^"']+)["']/i.exec(block)
-      ?? /<meta\b[^>]*content=["']([^"']+)["'][^>]*itemprop=["']name["']/i.exec(block);
-    const venueMatch = /class=["'][^"']*ticketSalesCard-2024__place[^"']*["'][^>]*>([\s\S]*?)<\/span>/i.exec(block)
-      ?? /itemprop=["']location["'][\s\S]{0,400}?itemprop=["']name["'][^>]*>([\s\S]*?)<\/span>/i.exec(block);
-    const regionMatch = /class=["'][^"']*ticketSalesCard-2024__region[^"']*["'][^>]*>([\s\S]*?)<\/span>/i.exec(block);
+    const nameNode = nodes.find((node) => node.tagName === "meta" && hasProp(node, "name") && attr(node, "content"));
+    const place = nodes.find((node) => /ticketSalesCard-2024__place/i.test(attr(node, "class") ?? ""));
+    let locationName: Element | undefined;
+    for (const location of nodes.filter((node) => hasProp(node, "location"))) {
+      locationName = descendants(location, true).find((node) => hasProp(node, "name") && textContent(node));
+      if (locationName) break;
+    }
+    const region = nodes.find((node) => /ticketSalesCard-2024__region/i.test(attr(node, "class") ?? ""));
+    const name = nameNode && attr(nameNode, "content")?.replace(/\s+/g, " ").trim();
     items.push({
-      name: nameMatch?.[1] ? decodeHtmlEntities(nameMatch[1]).replace(/\s+/g, " ").trim() : undefined,
+      name: name || undefined,
       dateISO,
-      venue: venueMatch?.[1] ? decodeHtmlEntities(venueMatch[1].replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim() : undefined,
-      city: regionMatch?.[1] ? decodeHtmlEntities(regionMatch[1].replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim() : undefined,
+      venue: (place || locationName) ? textContent((place || locationName)!) || undefined : undefined,
+      city: region ? textContent(region) || undefined : undefined,
     });
   }
-  return items;
+  return { pageTitle: (ogTitle && attr(ogTitle, "content")) ?? pageTitle, perfs: items };
 }
 
 const shortDate = (date: string) =>
@@ -147,69 +150,68 @@ export type TicketPiaExtractResult =
 
 /** Extract Ticket Pia performances from Schema.org Microdata or return Japanese title via manual fallback. */
 export function ticketpiaEvent(html: string, link: TicketPiaEventLink): TicketPiaExtractResult {
-  const rawTitle = (metaTag(html, "og:title") ?? titleTag(html) ?? "")
+  const { pageTitle, perfs } = extractBundle(html);
+  const rawTitle = (pageTitle ?? "")
     .replace(/\s*\|\s*チケットぴあ.*$/i, "")
     .trim();
   if (/^Ticket PIA\s*\[/i.test(rawTitle)) {
     return { kind: "not_event", message: TICKETPIA_NOT_EVENT_MESSAGE };
   }
 
-  const perfs = extractMicrodataEvents(html);
   const title = rawTitle ? cleanEventName(rawTitle) : perfs[0]?.name ? cleanEventName(perfs[0].name) : undefined;
-  if (!title) return undefined;
-
-  if (perfs.length > 0) {
-    const primary = perfs[0];
-    const uniqueDates = [...new Set(perfs.map((p) => p.dateISO))].sort();
-    const multiDay = uniqueDates.length > 1;
-    const dateConfidence = multiDay ? 0.7 : 0.9;
-    const fact = (id: string, label: string, value = label, confidence = 0.9, kept?: boolean): Fact => ({
-      id,
-      label,
-      value,
-      source: "Ticket Pia",
-      sourceUrl: link.canonicalUrl,
-      confidence,
-      provenance: "live",
-      ...(kept ? { kept: true } : {}),
-    });
-
-    const facts: Fact[] = [
-      {
-        ...fact("date", shortDate(primary.dateISO), primary.dateISO, dateConfidence, !multiDay),
-        ...(multiDay ? { alternatives: uniqueDates } : {}),
-      },
-    ];
-    if (multiDay) {
-      facts.push(
-        fact(
-          "date_range",
-          `${shortDate(uniqueDates[0])} – ${shortDate(uniqueDates[uniqueDates.length - 1])}`,
-          `${uniqueDates[0]} – ${uniqueDates[uniqueDates.length - 1]}`,
-          dateConfidence,
-        ),
-      );
-    }
-    if (primary.venue) facts.push(fact("venue", primary.venue));
-    if (primary.city) facts.push(fact("city", primary.city));
+  if (!perfs.length) {
     return {
-      kind: "ok",
-      dateConfidence,
-      event: {
-        type: inferType(title),
-        title,
-        venue: primary.venue,
-        city: primary.city,
-        dateISO: primary.dateISO,
-        sourceUrl: link.canonicalUrl,
-        facts,
-      },
+      kind: "access_restricted",
+      suggestedTitle: title,
+      message: "Ticket Pia didn't include structured dates for this page. Enter the event details to make your stub.",
     };
   }
+  if (!title) return undefined;
 
+  const primary = perfs[0];
+  const uniqueDates = [...new Set(perfs.map((p) => p.dateISO))].sort();
+  const multiDay = uniqueDates.length > 1;
+  const dateConfidence = multiDay ? 0.7 : 0.9;
+  const fact = (id: string, label: string, value = label, confidence = 0.9, kept?: boolean): Fact => ({
+    id,
+    label,
+    value,
+    source: "Ticket Pia",
+    sourceUrl: link.canonicalUrl,
+    confidence,
+    provenance: "live",
+    ...(kept ? { kept: true } : {}),
+  });
+
+  const facts: Fact[] = [
+    {
+      ...fact("date", shortDate(primary.dateISO), primary.dateISO, dateConfidence, !multiDay),
+      ...(multiDay ? { alternatives: uniqueDates } : {}),
+    },
+  ];
+  if (multiDay) {
+    facts.push(
+      fact(
+        "date_range",
+        `${shortDate(uniqueDates[0])} – ${shortDate(uniqueDates[uniqueDates.length - 1])}`,
+        `${uniqueDates[0]} – ${uniqueDates[uniqueDates.length - 1]}`,
+        dateConfidence,
+      ),
+    );
+  }
+  if (primary.venue) facts.push(fact("venue", primary.venue));
+  if (primary.city) facts.push(fact("city", primary.city));
   return {
-    kind: "access_restricted",
-    suggestedTitle: title,
-    message: "Ticket Pia didn't include structured dates for this page. Enter the event details to make your stub.",
+    kind: "ok",
+    dateConfidence,
+    event: {
+      type: inferType(title),
+      title,
+      venue: primary.venue,
+      city: primary.city,
+      dateISO: primary.dateISO,
+      sourceUrl: link.canonicalUrl,
+      facts,
+    },
   };
 }

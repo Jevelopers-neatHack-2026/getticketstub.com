@@ -47,12 +47,12 @@ Every fact is `provenance: "live"`, `source: "Ticketmaster"`, `sourceUrl` = the 
 | Studio fact id | Discovery field | Notes |
 | --- | --- | --- |
 | `date` | `dates.start.localDate` | pending when absent, not a valid Gregorian date, `dateTBD`, or `dateTBA` |
-| `time` | `dates.start.localTime`, `dates.timezone` | pending when absent, not a valid local clock value, `timeTBA`, or `noSpecificTime` |
+| `time` | `dates.start.localTime`, `dates.timezone` or `_embedded.venues[0].timezone` | pending when absent, not a valid local clock value, `timeTBA`, or `noSpecificTime` |
 | `venue` | `_embedded.venues[0].name`, `city.name`, `country.name` | pending when absent |
-| `lineup` | `_embedded.attractions[1..]` | supporting acts; the first attraction becomes the title for concerts |
+| `lineup` | `_embedded.attractions` | supporting acts follow the first named attraction, which becomes the title for concerts |
 | `genre` | `classifications[primary].segment/genre` | |
 | `status` | `dates.status.code` | only for cancelled, postponed or rescheduled |
-| `price` | `priceRanges[0]` | only when present |
+| `price` | `priceRanges[first useful]` | first range with a finite minimum or maximum |
 
 `EventData.type` comes from `classifications[].segment.name`: Music is `concert`, Sports is `game`, Arts & Theatre is `show`, anything else is `generic`. The image is the widest non-fallback `ratio: "16_9"` entry from `images[]`, forced to https. Its `attribution` is kept so whatever shows the image can credit it. It is a candidate only: Discovery data does not grant permission to reproduce the image on a printed product.
 
@@ -86,6 +86,8 @@ If owners approve a different canonical schema, reassess the app mapper, route e
 
 The three placeholders are also listed in the additive top-level field `ticketstub_placeholders`, so a consumer can refuse or overwrite them. Workflow, run, order and attempt ids are omitted, as the catalog asks for unavailable ids.
 
+Evidence pointers are relative to the selected Discovery event, including when a search response wraps it in an events array. Container pointers identify the source for normalized supporting names, coordinates and price values. Known fact confidence follows the lookup (0.95 by id, 0.7 for keyword with date, 0.55 without); price is capped at 0.8.
+
 Facts (`status` is `verified` with a `value`, or `unknown` with no value and an empty `provenance`; each fact also carries an additive `confidence`):
 
 | `key` | Discovery path (used as `evidence_ref` after `source:<source_id>#`) |
@@ -93,14 +95,14 @@ Facts (`status` is `verified` with a `value`, or `unknown` with no value and an 
 | `event_name` | `/name` |
 | `event_date` | `/dates/start/localDate` |
 | `event_start_time` | `/dates/start/localTime` |
-| `event_timezone` | `/dates/timezone` |
+| `event_timezone` | `/dates/timezone`, or `/_embedded/venues/0/timezone` when the event timezone is missing |
 | `venue`, `venue_city`, `venue_country` | `/_embedded/venues/0/name`, `.../city/name`, `.../country/name` |
 | `venue_location` | `/_embedded/venues/0/location`, a `{latitude, longitude}` object, present only when both exist |
-| `headliner` | `/_embedded/attractions/0/name` |
+| `headliner` | `/_embedded/attractions/<first named index>/name` |
 | `supporting_acts` | `/_embedded/attractions`, an array of names |
-| `event_segment`, `event_genre` | `/classifications/0/segment/name`, `.../genre/name` |
+| `event_segment`, `event_genre` | `/classifications/<selected index>/segment/name`, `.../genre/name`; first primary, otherwise index 0 |
 | `event_status` | `/dates/status/code` |
-| `price_range` | `/priceRanges/0`, only when present |
+| `price_range` | `/priceRanges/<first useful index>`, only when present |
 
 Two additive top-level fields go beyond schema 1.1; the schema's open shape allows them:
 

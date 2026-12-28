@@ -10,6 +10,7 @@ import a11y from "@/customer/a11y/a11y.module.css";
 import { SoundIcon } from "@/customer/desk/icons";
 import { AccountLine } from "@/customer/account/AccountLine";
 import { AccountRoot } from "@/customer/account/AccountRoot";
+import { WallRecovery } from "@/customer/account/WallRecovery";
 import { openSignIn } from "@/customer/account/signin";
 import { useAccount } from "@/customer/account/useAccount";
 import { sharePath } from "@/customer/account/share";
@@ -446,6 +447,7 @@ export function NavFrame({ children, notice }: { children: ReactNode; notice?: R
       {show ? <CartCorner /> : null}
 
       <div className={f.content} id="content" tabIndex={-1} inert={!desktop && drawer}>
+        <WallRecovery />
         {notice}
         {children}
       </div>
