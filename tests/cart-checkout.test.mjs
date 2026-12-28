@@ -13,7 +13,7 @@ const capabilities = await import("../src/customer/pages/capabilities.ts");
 const compile = (path) => ts.transpileModule(readFileSync(new URL(path, import.meta.url), "utf8"), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
 }).outputText;
-const jsx = (type, props) => ({ type, props });
+const jsx = (type, props, key) => ({ type, props, key });
 const primitives = new Proxy({}, { get: (_, name) => name === "ui" ? {} : name });
 const seat = (decision) => ({ name: "Guest", claimed: false, ...(decision ? { decision } : {}) });
 const item = (id, material = "digital", seats = [seat()]) => ({
@@ -241,4 +241,65 @@ test("a saved removal updates the cart even when the event cannot read it back",
   find(tree, "TearLink").props.onClick();
   assert.equal(find(env.render(), "h2")?.props.children, "second");
   assert.equal(env.stored().length, 1);
+});
+
+test("missed cart update is refreshed before guest checkout and requires confirmation", () => {
+  const a = item("first"), b = item("second");
+  const env = host([a, b], { signedIn: false });
+  find(env.render(), "Stamp").props.onClick();
+  env.refuseRead(true);
+  env.update([a]);
+  env.continueAsGuest();
+  assert.equal(env.orders.length, 0);
+  assert.match(descendants(env.render()).find((n) => n.props?.children?.includes?.("Could not refresh"))?.props.children, /try again/i);
+  env.refuseRead(false);
+  env.continueAsGuest();
+  let tree = env.render();
+  assert.equal(env.orders.length, 0);
+  assert.equal(find(tree, "Stamp").props.children[1], "$9.00");
+  assert.ok(descendants(tree).some((n) => n.props?.children === "Your cart has changed. Please review it and try again."));
+  find(tree, "Stamp").props.onClick();
+  env.continueAsGuest();
+  assert.deepEqual(Array.from(env.orders[0].draft.stubIds), ["first"]);
+});
+
+test("missed cart update is refreshed before removal without restoring old lines", () => {
+  const a = item("first"), b = item("second");
+  const env = host([a, b]);
+  let tree = env.render();
+  env.refuseRead(true);
+  env.update([a]);
+  find(tree, "TearLink").props.onClick();
+  assert.equal(env.stored().length, 1);
+  env.refuseRead(false);
+  find(env.render(), "TearLink").props.onClick();
+  tree = env.render();
+  assert.equal(env.stored().length, 1);
+  assert.equal(find(tree, "Stamp").props.children[1], "$9.00");
+  find(tree, "TearLink").props.onClick();
+  assert.equal(env.stored().length, 0);
+});
+
+test("shared removal clears only the error for the missing line", () => {
+  const a = item("first"), b = item("second"), c = item("third");
+  const env = host([a, b, c]);
+  env.refuseSave(true);
+  find(env.render(), "TearLink").props.onClick();
+  let tree = env.update([a, c]);
+  assert.ok(descendants(tree).some((n) => n.props?.children === "Could not remove this stub. Please try again."));
+  tree = env.update([c]);
+  assert.equal(descendants(tree).some((n) => n.props?.children === "Could not remove this stub. Please try again."), false);
+});
+
+test("each refused removal inserts a newly keyed announcement", () => {
+  const env = host([item("first"), item("second")]);
+  env.refuseSave(true);
+  find(env.render(), "TearLink").props.onClick();
+  let tree = env.render();
+  const error = descendants(tree).find((n) => n.props?.children === "Could not remove this stub. Please try again.");
+  find(tree, "TearLink").props.onClick();
+  tree = env.render();
+  const retry = descendants(tree).find((n) => n.props?.children === "Could not remove this stub. Please try again.");
+  assert.notEqual(error.key, retry.key);
+  assert.ok("data-announce" in retry.props);
 });

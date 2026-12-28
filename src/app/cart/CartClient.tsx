@@ -32,7 +32,10 @@ export default function CartClient() {
   const paidRef = useRef(false);
   const { placed, progress, place: placeOrder, retry } = useOrderFlow();
   const [emailError, setEmailError] = useState("");
-  const [removeError, setRemoveError] = useState("");
+  const [removeError, setRemoveError] = useState<{ id: string; attempt: number } | null>(null);
+  const attempts = useRef(0);
+  const missedRefresh = useRef(false);
+  const [refreshMessage, setRefreshMessage] = useState("");
   const receipt = useReceiptEmail();
 
   const [loaded, setLoaded] = useState(false);
@@ -60,9 +63,12 @@ export default function CartClient() {
     const sync = () => {
       if (paidRef.current) return;
       const cart = tryLoadCart();
-      if (cart === null) return;
+      if (cart === null) { missedRefresh.current = true; return; }
+      missedRefresh.current = false;
+      setRefreshMessage("");
       setItems(cart);
       setStubs(Object.fromEntries(cart.map((c) => [c.stubId, getStub(c.stubId)])));
+      setRemoveError((error) => error && !cart.some((c) => c.id === error.id) ? null : error);
     };
     window.addEventListener(CART_EVENT, sync);
     window.addEventListener("storage", sync);
@@ -72,17 +78,37 @@ export default function CartClient() {
     };
   }, [loaded]);
 
+  function confirmSnapshot() {
+    if (!missedRefresh.current) return true;
+    const cart = tryLoadCart();
+    if (cart === null) {
+      setRefreshMessage("Could not refresh your cart. Please try again.");
+      return false;
+    }
+    missedRefresh.current = false;
+    setItems(cart);
+    setStubs(Object.fromEntries(cart.map((c) => [c.stubId, getStub(c.stubId)])));
+    setRemoveError((error) => error && !cart.some((c) => c.id === error.id) ? null : error);
+    if (JSON.stringify(cart) !== JSON.stringify(items)) {
+      setRefreshMessage("Your cart has changed. Please review it and try again.");
+      return false;
+    }
+    setRefreshMessage("");
+    return true;
+  }
+
   function remove(id: string) {
     if (paidRef.current) return;
+    if (!confirmSnapshot()) return;
     const gone = items.find((c) => c.id === id);
     if (!gone) return;
     const next = items.filter((c) => c.id !== id);
     if (saveCart(next)) {
       setItems(next);
-      setRemoveError("");
+      setRemoveError(null);
       flow("remove_from_cart", { currency: "USD", value: major(gone.unitMinor * billableSeats(gone)), item_id: variantId(gone.material, gone.finish, gone.size), quantity: billableSeats(gone), context: "cart" });
     } else {
-      setRemoveError("Could not remove this stub. Please try again.");
+      setRemoveError({ id, attempt: ++attempts.current });
     }
   }
 
@@ -102,6 +128,7 @@ export default function CartClient() {
   }
   function placeAsGuest() {
     if (paidRef.current || paid || retained.length === 0) return;
+    if (!confirmSnapshot()) return;
     if (!checkoutBegun.current) {
       checkoutBegun.current = true;
       const t = cartTotals(items);
@@ -120,7 +147,7 @@ export default function CartClient() {
     }
     paidRef.current = true;
     setPaid(true);
-    setRemoveError("");
+    setRemoveError(null);
     // a sandbox card: nothing is charged. placeOrder reports the order once the server answers.
     flow("add_payment_info", { payment_type: "card", capability: "sandbox" });
     const totals = cartTotals(items);
@@ -154,6 +181,7 @@ export default function CartClient() {
 
   return (
     <PageShell back={{ href: "/wall", label: "Wall" }} title="Your cart">
+      {refreshMessage ? <p className={ui.err} data-announce>{refreshMessage}</p> : null}
       {!mounted ? null : items.length === 0 ? (
         <EmptyState kind="cart" title="Nothing in your cart yet." body="Print a stub from your wall, or build a matching set for the people you went with. It lands here until you pay.">
           <StampLink href="/wall">Open your wall</StampLink>
@@ -170,7 +198,7 @@ export default function CartClient() {
               <h1 id="cart-h" className={s.title}>
                 Your cart
               </h1>
-              {removeError ? <p className={ui.err} data-announce>{removeError}</p> : null}
+              {removeError ? <p key={removeError.attempt} className={ui.err} data-announce>Could not remove this stub. Please try again.</p> : null}
               <ul className={s.list}>
                 {items.map((item) => {
                   const st = stubs[item.stubId];
