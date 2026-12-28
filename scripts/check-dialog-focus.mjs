@@ -184,6 +184,40 @@ try {
         }
       });
     }
+    for (const change of ["hidden", "moved", "untabbable"]) {
+      await withPage(width, '<button id="requested">requested</button><div id="wrapper"><button id="stale">stale</button></div><button id="valid">valid</button>', async (page) => {
+        await page.eval(`(() => {
+          document.getElementById("requested").addEventListener("focus", function () {
+            const stale = document.getElementById("stale");
+            if (${JSON.stringify(change)} === "hidden") document.getElementById("wrapper").setAttribute("aria-hidden", "true");
+            if (${JSON.stringify(change)} === "moved") document.body.append(stale);
+            if (${JSON.stringify(change)} === "untabbable") stale.tabIndex = -1;
+            this.blur();
+          });
+          return true;
+        })()`);
+        await start(page, "#requested");
+        check(`${width}:fallback-${change}`, await active(page), "valid");
+      });
+    }
+    for (const placement of ["portal", "nested"]) {
+      await withPage(width, '<button id="parent-first">parent</button>', async (page) => {
+        await page.eval(`(() => {
+          const child = '<div id="child" role="dialog" aria-modal="true"><button id="child-first">first</button><button id="child-last">last</button></div>';
+          (${JSON.stringify(placement)} === "nested" ? document.getElementById("dialog") : document.body).insertAdjacentHTML("beforeend", child);
+          window.__focus.useDialogFocus({ current: document.getElementById("dialog") }, true);
+          const parentCleanup = window.__cleanup;
+          window.__focus.useDialogFocus({ current: document.getElementById("child") }, true);
+          const childCleanup = window.__cleanup;
+          window.__cleanup = () => { childCleanup(); parentCleanup(); };
+          return true;
+        })()`);
+        await page.eval("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))");
+        check(`${width}:${placement}-simultaneous-open`, await active(page), "child-first");
+        await page.key("Tab");
+        check(`${width}:${placement}-simultaneous-tab`, await active(page), "child-last");
+      });
+    }
     for (const intent of ["outside-before-frame", "portal-before-frame", "redirect-on-focus", "redirect-to-opener"]) {
       await withPage(width, '<button id="requested">requested</button><button id="valid">valid</button>', async (page) => {
         await page.eval(`(() => {
@@ -440,7 +474,7 @@ try {
       });
     }
   }
-  check("complete unique native matrix", [report.checks.length, new Set(report.checks.map((item) => item.name)).size], [318, 318]);
+  check("complete unique native matrix", [report.checks.length, new Set(report.checks.map((item) => item.name)).size], [332, 332]);
   check("no page HTTP requests", requests, 0);
   check("no page exceptions", exceptions, 0);
   check("source and runtime metadata present", /^[a-f0-9]{40}$/.test(report.revision ?? "") && /^[a-f0-9]{40}$/.test(report.tree ?? "") && report.worktreeStatus === "" && /^\d+\.\d+\.\d+$/.test(report.npm ?? ""), true);

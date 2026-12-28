@@ -13,6 +13,7 @@ const isEditingHost = (el: FocusTarget) => el instanceof HTMLElement && !el.hasA
 let lastOutside: FocusTarget | null = null;
 let lastFocused: FocusTarget | null = null;
 const modalOpeners = new WeakMap<Element, FocusTarget>();
+const pendingOpenings = new Map<object, HTMLElement>();
 if (typeof document !== "undefined") {
   const current = document.activeElement;
   if (isFocusTarget(current) && current !== document.body) lastFocused = current;
@@ -205,8 +206,14 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
     if (opener) modalOpeners.set(root, opener);
     const parentModal = opener?.closest('[aria-modal="true"]') ?? null;
     if (!root.hasAttribute("tabindex")) root.setAttribute("tabindex", "-1");
+    // Newer dialogs opening in the same frame take precedence over older ones.
+    const opening = {};
+    pendingOpenings.set(opening, root);
     // after paint, so the entering animation never moves focus off the target
     const raf = requestAnimationFrame(() => {
+      const newest = [...pendingOpenings].filter(([, dialog]) => dialog.isConnected).at(-1)?.[0];
+      pendingOpenings.delete(opening);
+      if (newest !== opening || !root.isConnected) return;
       const current = document.activeElement;
       if (isFocusTarget(current) && root.contains(current) && current !== root && availableForFocus(current)) return;
       // Respect focus deliberately moved after the effect began, including to a portaled child modal.
@@ -221,6 +228,9 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
         root,
       ];
       for (const target of new Set(candidates)) {
+        // Earlier focus handlers can move, hide, disable, or remove later candidates.
+        if (!root.isConnected || !root.contains(target) || !availableForFocus(target)) continue;
+        if (target !== root && target !== requested && target.tabIndex < 0 && !isEditingHost(target)) continue;
         let redirected = false;
         const onFocus = (event: FocusEvent) => { if (event.target !== target) redirected = true; };
         document.addEventListener("focus", onFocus, true);
@@ -364,6 +374,7 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
     window.addEventListener("focusin", onFocusIn);
     return () => {
       cancelAnimationFrame(raf);
+      pendingOpenings.delete(opening);
       modalOpeners.delete(root);
       window.removeEventListener("keydown", onCaptureKey, true);
       window.removeEventListener("pointerdown", clearBoundary, true);
