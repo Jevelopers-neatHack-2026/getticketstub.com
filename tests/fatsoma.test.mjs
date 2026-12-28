@@ -47,7 +47,7 @@ delete process.env.ANTHROPIC_API_KEY;
 delete process.env.OPENAI_API_KEY;
 delete process.env.TICKETMASTER_API_KEY;
 
-const { parseFatsomaUrl } = await import("../src/customer/studio/research/fatsoma.ts");
+const { fatsomaEvent, parseFatsomaUrl } = await import("../src/customer/studio/research/fatsoma.ts");
 const { parseBatchPaste } = await import("../src/customer/start/make.ts");
 const { POST } = await import("../src/app/api/research/route.ts");
 const { setTransport } = await import("../src/server/intake-url.ts");
@@ -161,4 +161,56 @@ test("resolves relative event links against the final same-code redirect", async
   assert.deepEqual(pageCalls, [bare, final]);
   assert.equal(response.status, 200);
   assert.equal((await response.json()).title, "Festival Show");
+});
+
+test("keeps timezone-free UTC dates uncertain across year and leap-day boundaries", () => {
+  const link = parseFatsomaUrl("https://www.fatsoma.com/e/1234abcd/synthetic");
+  assert.equal(link?.kind, "event");
+  for (const [startDate, expected, alternatives] of [
+    ["2028-01-01T00:30:00Z", "2028-01-01", ["2027-12-31", "2028-01-01", "2028-01-02"]],
+    ["2028-02-29T00:30:00Z", "2028-02-29", ["2028-02-28", "2028-02-29", "2028-03-01"]],
+    ["2028-03-01T00:30:00Z", "2028-03-01", ["2028-02-29", "2028-03-01", "2028-03-02"]],
+  ]) {
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@context": "https://schema.org", "@type": "Event", name: "Synthetic Celebration", startDate,
+      location: { "@type": "Place", name: "The Hall" },
+    })}</script>`;
+    const result = fatsomaEvent(html, link);
+    assert.equal(result?.kind, "ok");
+    assert.equal(result.event.dateISO, expected);
+    const date = result.event.facts.find((fact) => fact.id === "date");
+    assert.ok(date);
+    assert.equal(date.value, expected);
+    assert.equal(date.confidence, 0.5);
+    assert.notEqual(date.kept, true);
+    assert.deepEqual(date.alternatives, alternatives);
+    assert.equal(date.source, "Fatsoma");
+    assert.equal(date.sourceUrl, link.canonicalUrl);
+  }
+});
+
+test("resolves floating, offset and GBP-inferred summer dates without alternatives", () => {
+  const link = parseFatsomaUrl("https://www.fatsoma.com/e/1234abcd/synthetic");
+  assert.equal(link?.kind, "event");
+  for (const [startDate, offers, expected] of [
+    ["2028-01-01T00:30:00", undefined, "2028-01-01"],
+    ["2028-01-01T00:30:00+05:30", undefined, "2028-01-01"],
+    ["2028-07-01T23:30:00Z", { "@type": "Offer", priceCurrency: "GBP" }, "2028-07-02"],
+  ]) {
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@context": "https://schema.org", "@type": "Event", name: "Synthetic Celebration", startDate,
+      location: { "@type": "Place", name: "The Hall" }, offers,
+    })}</script>`;
+    const result = fatsomaEvent(html, link);
+    assert.equal(result?.kind, "ok");
+    assert.equal(result.event.dateISO, expected);
+    const date = result.event.facts.find((fact) => fact.id === "date");
+    assert.ok(date);
+    assert.equal(date.value, expected);
+    assert.equal(date.confidence, 0.9);
+    assert.equal(date.kept, true);
+    assert.equal(date.alternatives, undefined);
+    assert.equal(date.source, "Fatsoma");
+    assert.equal(date.sourceUrl, link.canonicalUrl);
+  }
 });

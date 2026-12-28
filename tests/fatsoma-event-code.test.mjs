@@ -163,3 +163,13 @@ test("applies ordered base changes and resets contexts to the final URL", () => 
   const external = [{ "@base": "/e/" }, { "@base": "https://example.com/" }];
   assert.equal(fatsomaEvent(html({ "@context": external, url: "/e/b2he728o" }), link)?.kind, "ok");
 });
+
+test("distinguishes performances sharing a locally resolved Fatsoma URL", () => {
+  const show = (startDate) => html({
+    "@context": { "@base": "/e/7724m810/" }, url: "original-slug", startDate,
+  });
+  const early = show("2026-10-29T18:00:00");
+  const late = show("2026-10-29T21:00:00");
+  assert.equal(fatsomaEvent(early + early, link)?.kind, "ok");
+  assert.equal(fatsomaEvent(early + late, link)?.kind, "not_event");
+});
