@@ -124,7 +124,7 @@ function venuesAgree(venues: Record<string, string>[]): boolean {
   return true;
 }
 
-function mergeVenue(show: unknown, child: unknown): Json {
+function mergeVenue(show: unknown, child: unknown, attendance: unknown): Json {
   const place = (value: unknown): Json => {
     const loc = Array.isArray(value) ? value[0] : value;
     return typeof loc === "string" ? { name: loc } : loc as Json;
@@ -135,12 +135,23 @@ function mergeVenue(show: unknown, child: unknown): Json {
     override.address && typeof override.address === "object"
     ? { ...base.address, ...override.address }
     : override.address ?? base.address;
-  return { ...base, ...override, address };
+  const merged: Json = { ...base, ...override, address };
+  const childAddress = override.address;
+  if (typeof attendance === "string" && /OfflineEventAttendanceMode/i.test(attendance) &&
+      childAddress && (typeof childAddress !== "object" || Object.keys(childAddress).length > 0) &&
+      override["@type"] == null) {
+    const types = Array.isArray(base["@type"]) ? base["@type"] : [base["@type"]];
+    const physicalTypes = types.filter(type => typeof type === "string" && !/VirtualLocation/i.test(type));
+    if (physicalTypes.length) merged["@type"] = Array.isArray(base["@type"]) ? physicalTypes : physicalTypes[0];
+    else delete merged["@type"];
+  }
+  return merged;
 }
 
 interface ScheduleContext {
   node: Json;
   conflictZone?: string;
+  unlocatedZone?: string;
   borrowedZone?: (attendance: unknown) => string | undefined;
 }
 
@@ -193,17 +204,18 @@ function resolvePerformances(candidates: Json[], context?: ScheduleContext) {
   return entries.map(entry => {
     const { node, compatible, title } = entry;
     const group = siblings.get(showKey(entry))!;
-    const location = compatible ? mergeVenue(parent?.location, node.location)
-      : node.location ?? parent?.location ?? group.location;
     const eventAttendanceMode = node.eventAttendanceMode ?? showAttendance;
+    const location = compatible ? mergeVenue(parent?.location, node.location, node.eventAttendanceMode)
+      : node.location ?? parent?.location ?? group.location;
     const venueZone = resolveTailNodeTimeZone({ location, eventAttendanceMode });
     const showZone = !parent?.location || !node.location || compatible ? explicitParentZone : undefined;
     const childZone = resolveTailExplicitTimeZone(node);
     // An inherited conflict remains unresolved unless a child supplies an explicit zone
     // or a different venue whose zone agrees with the original show zone.
+    const unlocatedZone = context?.unlocatedZone ?? (!parent?.location ? showZone : undefined);
     const newVenueResolves = unresolvedZone && node.location && !compatible && venueZone === unresolvedZone;
     const conflictZone = childZone ? undefined : (unresolvedZone && !newVenueResolves ? unresolvedZone :
-      !parent?.location && showZone && venueZone && showZone !== venueZone ? showZone : undefined);
+      unlocatedZone && venueZone && unlocatedZone !== venueZone ? unlocatedZone : undefined);
     // A borrowed sibling venue cannot bypass disagreement between sibling zones.
     const explicitZone = childZone ?? (conflictZone ? undefined : showZone ?? (newVenueResolves ? unresolvedZone : undefined));
     // Keep the sibling decision (including disagreement) with a borrowed venue.
@@ -228,7 +240,9 @@ function resolvePerformances(candidates: Json[], context?: ScheduleContext) {
       // Descendants must reassess venue evidence for their own attendance mode.
       timeZone: explicitZone,
     };
-    return { node: effective, timeZone, conflictZone, borrowedZone, date: localCalendarDate(node.startDate, timeZone) };
+    const pendingZone = childZone ? (!node.location ? childZone : undefined) :
+      !venueZone && !conflictZone ? unlocatedZone : undefined;
+    return { node: effective, timeZone, conflictZone, unlocatedZone: pendingZone, borrowedZone, date: localCalendarDate(node.startDate, timeZone) };
   });
 }
 

@@ -942,3 +942,37 @@ for (const [label, firstZone, child, date, confidence] of [
     assert.equal(event.facts.find(f => f.id === "date").confidence, confidence);
   });
 }
+
+test("an unlocated show zone remains provisional through name-only groups", async () => {
+  const performance = { "@type": "Event", startDate: "2026-07-02T05:00:00Z", location: civic };
+  const schedule = { "@type": "Event", name: "Show", timeZone: "America/New_York", subEvent: {
+    "@type": "Event", location: { name: civic.name }, subEvent: { "@type": "Event", location: { name: civic.name }, subEvent: performance },
+  } };
+  serveShow(schedule);
+  const event = await (await POST(request(civicUrl))).json();
+  assert.equal(event.dateISO, "2026-07-02");
+  assert.equal(event.facts.find(f => f.id === "date").confidence, 0.5);
+  performance.timeZone = "America/Los_Angeles";
+  serveShow(schedule);
+  const explicit = await (await POST(request(civicUrl))).json();
+  assert.equal(explicit.dateISO, "2026-07-01");
+  assert.equal(explicit.facts.find(f => f.id === "date").confidence, 0.9);
+});
+
+test("an offline physical child replaces a matching virtual venue marker", async () => {
+  const startDate = new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10) + "T05:00:00Z";
+  const expectedDate = new Date(Date.parse(startDate) - 86400000).toISOString().slice(0, 10);
+  serveShow({ "@type": "Event", name: "Show", location: { "@type": "VirtualLocation", name: civic.name }, subEvent: {
+    "@type": "Event", startDate, eventAttendanceMode: "https://schema.org/OfflineEventAttendanceMode", location: civic,
+  } });
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; return Response.json({ results: [] }); };
+  const response = await POST(request(civicUrl));
+  assert.equal(response.status, 200);
+  const event = await response.json();
+  assert.equal(event.dateISO, expectedDate);
+  assert.equal(event.venue, "Civic");
+  assert.equal(event.city, "Oakland");
+  assert.ok(event.facts.some(f => f.id === "weather"));
+  assert.equal(calls, 1);
+});
