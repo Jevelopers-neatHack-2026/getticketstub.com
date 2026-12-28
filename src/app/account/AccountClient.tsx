@@ -2,53 +2,25 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { Field, MarkLegend, PaperButton, PaperSheet, Rule, SourceMark, Stamp, Stamped, TearLink } from "@/customer/desk/Desk";
-import { EMAIL_RE, api } from "@/customer/account/api";
+import { Field, PaperButton, PaperSheet, Rule, SourceMark, Stamp, Stamped, TearLink } from "@/customer/desk/Desk";
+import { EMAIL_RE, api, type Account } from "@/customer/account/api";
 import { codeOf } from "@/customer/feedback-messages/messages";
 import { FeedbackNote, ProgressNote, useProgress } from "@/customer/feedback-messages/progress";
 import { openSignIn } from "@/customer/account/signin";
 import { refreshAccount, useAccount } from "@/customer/account/useAccount";
-import { MATERIALS, formatMoney } from "@/customer/studio/types";
 import type { Order } from "@/customer/pages/commerce";
 import { PageShell } from "@/customer/pages/ui";
 import { useMounted } from "@/customer/pages/useMounted";
 import { errorCode, flow } from "@/customer/flows/events";
 import { ProjectHistory } from "./ProjectHistory";
+import { OrderHistory } from "./OrderHistory";
 import s from "./account.module.css";
 
-const dateOf = (iso: string) => {
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
-};
-const materialLabel = (id: string) => MATERIALS.find((m) => m.id === id)?.label ?? id;
-
 export default function AccountClient() {
-  const router = useRouter();
   const mounted = useMounted();
   const { status, account, signOut, savingOff } = useAccount();
-  const [orders, setOrders] = useState<Order[] | null | "error">(null);
-  const [ordersCode, setOrdersCode] = useState("unknown");
-  const [attempt, setAttempt] = useState(0);
-  const [sheet, setSheet] = useState<"email" | "delete" | null>(null);
   // /account?email=changed|taken is where the emailed confirmation link lands; ?project= selects project history
   const [note] = useState(() => (typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("email")));
-  const [initialProject] = useState(() => (typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("project")));
-
-  useEffect(() => {
-    if (status !== "in") return;
-    let live = true;
-    api
-      .orders()
-      .then((o) => live && setOrders(o))
-      .catch((e) => {
-        if (!live) return;
-        setOrdersCode(codeOf(e));
-        setOrders("error");
-      });
-    return () => {
-      live = false;
-    };
-  }, [status, attempt]);
 
   useEffect(() => {
     if (note === "changed") void refreshAccount();
@@ -89,6 +61,32 @@ export default function AccountClient() {
       </PageShell>
     );
   }
+
+  return <SignedInAccount key={account.id} account={account} signOut={signOut} note={note} />;
+}
+
+function SignedInAccount({ account, signOut, note }: { account: Account; signOut: () => Promise<void>; note: string | null }) {
+  const router = useRouter();
+  const [orders, setOrders] = useState<Order[] | null | "error">(null);
+  const [ordersCode, setOrdersCode] = useState("unknown");
+  const [attempt, setAttempt] = useState(0);
+  const [sheet, setSheet] = useState<"email" | "delete" | null>(null);
+  const [initialProject] = useState(() => (typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("project")));
+
+  useEffect(() => {
+    let live = true;
+    api
+      .orders()
+      .then((o) => live && setOrders(o))
+      .catch((e) => {
+        if (!live) return;
+        setOrdersCode(codeOf(e));
+        setOrders("error");
+      });
+    return () => {
+      live = false;
+    };
+  }, [attempt]);
 
   return (
     <PageShell title="Your account">
@@ -138,31 +136,8 @@ export default function AccountClient() {
           ) : orders.length === 0 ? (
             <p className={s.muted}>No orders yet. When you print a stub, the receipt lands here.</p>
           ) : (
-            <ul className={s.orders}>
-              {orders.map((o) => (
-                <li key={o.id} className={s.order}>
-                  <p className={s.orderHead}>
-                    <span className={s.num}>{dateOf(o.createdAt)}</span>
-                    <span className={s.num}>
-                      {formatMoney(o.totalMinor)}
-                      <SourceMark p="sandbox" />
-                    </span>
-                  </p>
-                  <ul className={s.lines}>
-                    {o.lines.map((l, i) => (
-                      <li key={i}>
-                        {l.title}{" "}
-                        <span className={s.muted}>
-                          · {materialLabel(l.material)}, {l.finish}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                </li>
-              ))}
-            </ul>
+            <OrderHistory orders={orders} />
           )}
-          {Array.isArray(orders) && orders.length > 0 ? <MarkLegend marks={["sandbox"]} /> : null}
         </section>
 
         <Rule kind="perf" />

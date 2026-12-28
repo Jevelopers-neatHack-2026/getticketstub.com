@@ -122,6 +122,7 @@ def composed_outcomes(assembly, history, suite, manifest_digest, source_digest):
     require(assembly.kind == "composed" and assembly.owner == "getticketstub.com", "release_composed_manifest_required")
     require(assembly.selected_cases is None or set(assembly.selected_cases) == required_cases, "release_full_selection_required")
     require(not history.quarantines and not any(case.quarantined for case in suite.cases if case.mandatory), "release_required_case_quarantined")
+    require(bool(history.runs), "release_retained_runs_required")
     for run in history.runs:
         require(run.scope == "composed" and not run.working_tree_dirty, "release_composed_clean_run_required")
         require(run.execution_kind == "owner-execution", "release_owner_execution_required")
@@ -133,6 +134,8 @@ def composed_outcomes(assembly, history, suite, manifest_digest, source_digest):
             "runtime": assembly.runtime, "components": assembly.components, "providers": assembly.providers,
         }.items():
             require(getattr(run, field) == expected, f"release_run_{field}_mismatch")
+        result_ids = [result.case_id for result in run.results]
+        require(len(result_ids) == len(set(result_ids)), "release_duplicate_result_case_id")
         outcomes = {result.case_id: result for result in run.results}
         for case in suite.cases:
             if not case.mandatory:

@@ -5,7 +5,7 @@ import d from "@/customer/desk/Desk.module.css";
 import { StubView } from "@/customer/studio/stub/StubView";
 import { FIELD_LABELS, checkBatchTypography } from "@/customer/studio/stub/fonts";
 import { TypographyPanel } from "@/customer/studio/editor/TypographyPanel";
-import { validateBatchOwnAssets } from "@/customer/studio/assets/assets";
+import { validateBatchOwnAssets, validateOwnAssetsForOutput } from "@/customer/studio/assets/assets";
 import { OwnAssetPanel } from "@/customer/studio/editor/OwnAssetPanel";
 import { haptic, play } from "@/customer/studio/feedback";
 import { VariantNote } from "@/customer/studio/editor/MaterialPicker";
@@ -280,7 +280,8 @@ export default function OrganizerClient() {
     const restoredMap = d.bulkMap ?? (d.list ? { ...autoMatchBulkColumns(d.list.headers), ...d.map } : null);
     setBulkMap(restoredMap);
     const restored = d.participants ?? (d.list && restoredMap ? extractRosterParticipants(d.list.rows, restoredMap) : []);
-    const destination = restored.some((row) => row.included) ? 3 : 2;
+    // Every guest inherits the design's assets. Restore blocked drafts directly to Check.
+    const destination = restored.some((row) => row.included) && validateOwnAssetsForOutput(designStub(d.design)).ok ? 3 : 2;
     reportOpeningStep(opened, destination);
     setParticipants(restored);
     setMaterial(d.material);
@@ -288,14 +289,13 @@ export default function OrganizerClient() {
     setSizePick(d.sizePick);
     setPublish(d.publish);
     setStep(destination);
-    setAutoPublish(d.autoPublish === true);
+    setAutoPublish(destination === 3 && d.autoPublish === true);
     /* eslint-enable react-hooks/set-state-in-effect */
   }, []);
 
   const guests = useMemo(() => projectRoster(participants, design.setId), [participants, design.setId]);
   const n = guests.length;
   const claimError = claimGuestError(guests);
-  const canPublishGuests = n > 0 && !claimError;
   const seatLabel = (g: Guest) => (g.seat ? `Seat ${g.seat}` : undefined);
 
   // One stub per guest: the contact sheet, the preview and the print run all draw from these.
@@ -308,6 +308,9 @@ export default function OrganizerClient() {
   );
   const batchTypography = useMemo(() => checkBatchTypography(guestStubs), [guestStubs]);
   const batchAssetCheck = useMemo(() => validateBatchOwnAssets(guestStubs), [guestStubs]);
+
+  const batchReady = n > 0 && batchAssetCheck.ok;
+  const canPublishGuests = batchReady && !claimError;
 
   const sampleGuest = guests[0] ?? SAMPLE_GUEST;
   const inspect = step === 2 ? previewIndex(guests, selectedRowId, page) : -1;
@@ -400,13 +403,19 @@ export default function OrganizerClient() {
   }
 
   function go(i: number) {
+    if (i === 3 && !batchReady) i = 2;
     reportStepMove(step, i);
     if (i === 2 && list) flow("organizer_check", mappedCounts(list, map.name));
     setStep(i);
     play("select", { direction: i > step ? "forward" : "back" });
   }
 
-  const canNext = step === 0 || (step === 1 && participants.length > 0) || (step === 2 && n > 0);
+  function requireReadyBatch() {
+    if (!batchReady) go(2);
+    return batchReady;
+  }
+
+  const canNext = step === 0 || (step === 1 && participants.length > 0) || (step === 2 && batchReady);
   const claimPath = `/organizer/claim?d=${encodeDesign(design)}`;
   const physical = material !== "digital";
   const sizes = sizesFor(material);
@@ -424,7 +433,7 @@ export default function OrganizerClient() {
   const materialLabel = MATERIALS.find((m) => m.id === material)?.label ?? material;
   const finishLabel = FINISHES.find((f) => f.id === finish)?.label ?? finish;
   const verb = physical ? "Print" : "Send";
-  const canPlaceBulk = gate.ok && !orderProgress.busy && n > 0 && bulkQuote.valid;
+  const canPlaceBulk = batchReady && gate.ok && !orderProgress.busy && bulkQuote.valid;
   const stickerAvailability = useMemo(
     () => evaluateTicketStickerAvailability({ format: stickerFormat }),
     [stickerFormat],
@@ -449,7 +458,7 @@ export default function OrganizerClient() {
     setRecoveryError(null);
   }
   function retryOrder() {
-    if (!heldOrder || !playback) return;
+    if (!requireReadyBatch() || !heldOrder || !playback) return;
     const revision = runTracker.current.revision();
     void orderProgress.run(() => resendOrder(heldOrder)).then((p) => {
       if (!p || !runTracker.current.isCurrent(revision)) return;
@@ -490,7 +499,7 @@ export default function OrganizerClient() {
   }
 
   function startRun() {
-    if (!canPlaceBulk) return;
+    if (!requireReadyBatch() || !canPlaceBulk) return;
     if (!ordered) {
       const submitted = runTracker.current.capture(guestStubs, guests.map((g) => g.name));
       const hasBulk = bulkQuote.valid && bulkQuote.shipments.length > 0;
@@ -541,7 +550,17 @@ export default function OrganizerClient() {
     }
   }
 
+  function shareLocalLink() {
+    if (!requireReadyBatch()) return;
+    // One shared link made on this device. Cancel any pending named publication.
+    flow("organizer_publish", { mode: "links", result: "local", guest_count: n });
+    setAutoPublish(false);
+    disarmPendingDraft();
+    publishLocal();
+  }
+
   function signInToPublish() {
+    if (!requireReadyBatch() || claimError) return;
     setAutoPublish(false);
     if (!replaceDraft({ ...draftFields, at: Date.now(), autoPublish: true })) return;
     openSignIn({
@@ -553,7 +572,7 @@ export default function OrganizerClient() {
   }
 
   async function publishClaims() {
-    if (!canPublishGuests) return;
+    if (!requireReadyBatch() || claimError) return;
     if (acct !== "in") return signInToPublish();
     const base = { ...designStub(design, { id: `${design.setId}-base` }), material, finish };
     const res = await publishGuests(() =>
@@ -1302,16 +1321,7 @@ export default function OrganizerClient() {
                         onRetry={() => void publishClaims()}
                         onSignIn={signInToPublish}
                       />
-                      <TearLink
-                        type="button"
-                        onClick={() => {
-                          // one shared link made on this device: nothing goes to the server
-                          flow("organizer_publish", { mode: "links", result: "local", guest_count: n });
-                          setAutoPublish(false);
-                          disarmPendingDraft();
-                          publishLocal();
-                        }}
-                      >
+                      <TearLink type="button" onClick={shareLocalLink}>
                         Share one link without guest names
                       </TearLink>
                     </>

@@ -10,7 +10,7 @@ import { currentVersion } from "../types";
 import { addArtVersion } from "../editor/ops";
 import { readGenerationStorage } from "./storage-snapshot";
 import { reconcileVersions } from "./reconcile";
-import { forgetStatus, loadStatus, saveStatus, readyRecoveryMessage, type GenerationOp, type GenerationVia } from "./status-store";
+import { dismissStatus, loadStatus, saveStatus, updateStatus, readyRecoveryMessage, type GenerationOp, type GenerationVia } from "./status-store";
 
 export type { GenerationOp, GenerationPhase, GenerationVia } from "./status-store";
 
@@ -233,7 +233,7 @@ export class GenerationController {
       this.ops.set(runId, op);
       this.latest.set(source.id, runId);
       this.entries.set(runId, entry);
-      this.persist(op);
+      saveStatus(op, op.stubId, this.storage);
       this.emit();
       let work: Promise<Produced>;
       try {
@@ -296,7 +296,7 @@ export class GenerationController {
     this.entries.delete(runId);
     if (this.latest.get(op.stubId) === runId) {
       this.latest.delete(op.stubId);
-      forgetStatus(op.stubId, this.storage);
+      dismissStatus(op.stubId, op.runId, this.storage);
     }
     this.emit();
   }
@@ -488,7 +488,10 @@ export class GenerationController {
     const op = this.ops.get(runId);
     if (!op || op.phase !== "pending") return; // canceled, interrupted or already settled: a late rejection changes nothing
     const code = typeof (error as { code?: unknown })?.code === "string" ? (error as { code: string }).code : "unknown";
-    if (code === "aborted") return;
+    if (code === "aborted") {
+      this.finish(runId, { phase: "failed", code, message: "Generation was interrupted and nothing was applied. Your current art and edits are unchanged. Try again starts a new request." });
+      return;
+    }
     const text = error instanceof Error && error.message ? error.message : "We couldn't make new art.";
     this.finish(runId, { phase: "failed", code, message: `${text} Your current art and edits are unchanged. Try again starts a new request.` });
   }
@@ -523,7 +526,7 @@ export class GenerationController {
   }
 
   private persist(op: GenerationOp): void {
-    if (this.latest.get(op.stubId) === op.runId) saveStatus(op, op.stubId, this.storage);
+    if (this.latest.get(op.stubId) === op.runId) updateStatus(op, this.storage);
   }
 
   private emit(): void {

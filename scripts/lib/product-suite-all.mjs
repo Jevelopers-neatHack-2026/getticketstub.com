@@ -4,6 +4,7 @@ import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFile
 import { join, relative } from "node:path";
 
 const COUNT_KEYS = ["passed", "failed", "skipped"];
+const GUARD_NAMES = ["fixture mode refuses outbound network", "no outbound network attempted"];
 const validCount = (value) => Number.isSafeInteger(value) && value >= 0;
 const validCounts = (counts) => counts && COUNT_KEYS.every((key) => validCount(counts[key]));
 
@@ -60,14 +61,21 @@ function inspectReceipt({ suite, directory, source, processResult }) {
     if (!Array.isArray(data.steps) || data.steps.length === 0) result.faults.push("missing_required_steps");
     else {
       if (!data.steps.every((step) => step && step.ok === true && (step.exitCode === undefined || step.exitCode === 0))) result.faults.push("required_step_not_passed");
-      for (const name of ["fixture mode refuses outbound network", "no outbound network attempted"]) {
+      if (!data.steps.every((step) => typeof step?.name === "string" && step.name.trim().length > 0)) result.faults.push("invalid_step_name");
+      for (const name of GUARD_NAMES) {
         if (!data.steps.some((step) => step?.name === name && step.ok === true)) result.faults.push(`missing_${name.replaceAll(" ", "_")}`);
       }
+      if (GUARD_NAMES.some((name) => data.steps.filter((step) => step?.name === name).length > 1)) result.faults.push("duplicate_network_guard");
+      if (!data.steps.some((step) => typeof step?.name === "string" && step.name.trim() && !GUARD_NAMES.includes(step.name) && step.ok === true && validCount(step.passed ?? 1) && (step.passed ?? 1) > 0)) result.faults.push("missing_passing_product_step");
       const totals = { passed: 0, failed: 0, skipped: 0 };
       let countsValid = true;
       for (const step of data.steps) {
+        const hasCount = COUNT_KEYS.some((key) => Object.hasOwn(step ?? {}, key));
+        const isScript = Object.hasOwn(step ?? {}, "command");
+        if ((hasCount || isScript) && (!validCounts(step) || (step.ok === true && (step.passed === 0 || step.failed !== 0 || step.skipped !== 0)))) countsValid = false;
+        if (isScript && step.exitCode !== 0) countsValid = false;
         for (const key of COUNT_KEYS) {
-          const count = step?.[key] ?? (key === "passed" ? Number(step?.ok === true) : key === "failed" ? Number(step?.ok !== true) : 0);
+          const count = hasCount || isScript ? step?.[key] : (key === "passed" ? Number(step?.ok === true) : key === "failed" ? Number(step?.ok !== true) : 0);
           if (!validCount(count)) countsValid = false;
           else totals[key] += count;
         }

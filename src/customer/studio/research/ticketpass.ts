@@ -109,7 +109,7 @@ export function ticketpassEvent(html: string, link: TicketpassEventLink): Ticket
     const node = analysis.node;
     const rawName = str(node.name);
     const title = rawName ? cleanEventName(rawName) : undefined;
-    const dateISO = localCalendarDate(node.startDate, TIME_ZONE);
+    const dateISO = localCalendarDate(node.startDate, TIME_ZONE, { convertOffsets: true });
     if (title && dateISO) {
       const loc = Array.isArray(node.location) ? node.location[0] : node.location;
       const place = loc && typeof loc === "object" ? (loc as Json) : undefined;
@@ -130,7 +130,7 @@ export function ticketpassEvent(html: string, link: TicketpassEventLink): Ticket
         ...(kept ? { kept: true } : {}),
       });
       const facts: Fact[] = [fact("date", shortDate(dateISO), dateISO, true)];
-      const endISO = localCalendarDate(node.endDate, TIME_ZONE);
+      const endISO = localCalendarDate(node.endDate, TIME_ZONE, { convertOffsets: true });
       if (endISO && endISO > dateISO) {
         facts.push(fact("date_range", `${shortDate(dateISO)} – ${shortDate(endISO)}`, `${dateISO} – ${endISO}`));
       }

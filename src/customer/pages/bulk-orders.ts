@@ -340,7 +340,7 @@ export function extractRosterParticipants(rows: string[][], map: BulkColumnMap):
         city: read(r, map.city),
         region: read(r, map.region),
         postalCode: read(r, map.postalCode),
-        country: read(r, map.country) || "US",
+        country: read(r, map.country),
       },
     };
   });

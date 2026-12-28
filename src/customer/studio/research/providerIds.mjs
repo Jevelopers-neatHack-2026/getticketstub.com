@@ -3,6 +3,7 @@
 // src/server/events.ts and src/server/observability/schema.ts directly without a TypeScript loader.
 
 export const RESTRICTED_PROVIDER_IDS = Object.freeze([
+  "facebook",
   "axs",
   "seatgeek",
   "stubhub_na",
