@@ -103,7 +103,7 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
   const [confirmStop, setConfirmStop] = useState(false);
   const [stopped, setStopped] = useState(false);
 
-  const [photoFailures, setPhotoFailures] = useState<{ operation: object; text: string; retry: () => void }[]>([]);
+  const [photoFailures, setPhotoFailures] = useState<{ operation: number; text: string; retry: () => void }[]>([]);
   const photoScope = useRef<ReturnType<typeof createPhotoActions<File>> | null>(null);
   const photoId = decoded && owned?.id === decoded.id && remote?.token === token && remote.stub ? owned.id : undefined;
   const photoIncarnation = ownedState?.incarnation;
@@ -125,9 +125,11 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
       write: upsertStub,
       display: (next) => setOwnedState({ id: next.id, stub: next, incarnation: photoIncarnation }),
       say: (text, ok = false, retry, operation) => {
-        if (operation) setPhotoFailures((prev) => {
-          const others = prev.filter((failure) => failure.operation !== operation);
-          return retry ? [...others, { operation, text, retry }] : others;
+        if (operation !== undefined) setPhotoFailures((prev) => {
+          if (!retry) return prev.filter((failure) => failure.operation !== operation);
+          const index = prev.findIndex((failure) => failure.operation === operation);
+          const failure = { operation, text, retry };
+          return index === -1 ? [...prev, failure] : prev.with(index, failure);
         });
         setStatus(retry ? { text: "" } : { text, ok });
         setStampKey((k) => k + 1);
@@ -399,8 +401,8 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
                     <p className={ui.muted}>
                       {noPhotos ? "Add the photos from that night. They'll sit beside the stub." : "Photos stay on this device. They aren't in the share link."}
                     </p>
-                    {photoFailures.map(({ operation, text, retry }, index) => (
-                      <div key={index} className={ui.status} data-announce>
+                    {photoFailures.map(({ operation, text, retry }) => (
+                      <div key={operation} className={ui.status} data-announce>
                         <p>{text}</p>
                         <PaperButton type="button" onClick={retry}>Try again</PaperButton>{" "}
                         <PaperButton type="button" onClick={() => setPhotoFailures((prev) => prev.filter((failure) => failure.operation !== operation))}>Cancel</PaperButton>

@@ -167,9 +167,26 @@ test("overlapping photo failures keep independent retries after other batches su
   await act(async () => pending.get("small.jpg")("small.jpg"));
   assert.deepEqual(store.getStub("a").photos, ["small.jpg"]);
   assert.equal(buttons("Try again").length, 1);
-  assert.match(document.body.textContent, /couldn't save your photos/i);
+  full = true;
+  await act(() => document.querySelector('[aria-label="Remove photo 1"]').click());
+  const [addRetry, removeRetry] = buttons("Try again");
+  assert.ok(addRetry && removeRetry);
+  await act(() => addRetry.click());
+  assert.deepEqual(store.getStub("a").photos, ["small.jpg"]);
+  assert.equal(buttons("Try again").length, 2);
+  assert.ok(buttons("Try again")[0] === addRetry);
+  const addMessage = addRetry.parentElement.textContent;
+  const removeMessage = removeRetry.parentElement.textContent;
+
+  full = false;
   await act(() => buttons("Try again")[0].click());
   assert.deepEqual(store.getStub("a").photos, ["small.jpg", "large.jpg"]);
+  assert.equal(buttons("Try again").length, 1);
+  assert.ok(buttons("Try again")[0] === removeRetry);
+  assert.match(addMessage, /couldn't add 1 photo/i);
+  assert.match(removeMessage, /couldn't remove photo 1/i);
+  await act(() => removeRetry.click());
+  assert.deepEqual(store.getStub("a").photos, ["large.jpg"]);
   assert.equal(buttons("Try again").length, 0);
 
   full = true;
@@ -182,5 +199,5 @@ test("overlapping photo failures keep independent retries after other batches su
   assert.equal(buttons("Try again").length, 1);
   full = false;
   await act(() => buttons("Try again")[0].click());
-  assert.deepEqual(store.getStub("a").photos, ["small.jpg", "large.jpg", "second.jpg"]);
+  assert.deepEqual(store.getStub("a").photos, ["large.jpg", "second.jpg"]);
 });

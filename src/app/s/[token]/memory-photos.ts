@@ -7,7 +7,7 @@ type PhotoHost<F> = {
   read: () => { stub: Stub; incarnation: number } | undefined;
   write: (stub: Stub) => boolean;
   display: (stub: Stub) => void;
-  say: (text: string, ok?: boolean, retry?: () => void, operation?: object) => void;
+  say: (text: string, ok?: boolean, retry?: () => void, operation?: number) => void;
   addedEvent: (result: "success" | "error", count: number) => void;
   removedEvent: (storage: "ok" | "failed", count: number) => void;
   added: () => void;
@@ -16,12 +16,13 @@ type PhotoHost<F> = {
 
 export function createPhotoActions<F>(host: PhotoHost<F>) {
   let revision = 0;
-  const failure = "We couldn't save your photos on this device. Free up storage or check browser settings, then try again.";
+  let nextOperation = 0;
+  const failure = (action: string) => `We couldn't ${action} on this device. Free up storage or check browser settings, then try again.`;
 
   async function add(files: F[]) {
     if (!files.length || !host.isActive()) return;
     const started = revision;
-    const operation = {};
+    const operation = nextOperation++;
     host.say("Adding photos…", false, undefined, operation);
     const selected = files.slice(0, 6);
     const results = await Promise.all(selected.map(async (file) => {
@@ -31,10 +32,10 @@ export function createPhotoActions<F>(host: PhotoHost<F>) {
     saveAddition(results, operation);
   }
 
-  function saveAddition(results: (string | null)[], operation: object) {
+  function saveAddition(results: (string | null)[], operation: number) {
     if (!host.isActive()) return;
     const row = host.read();
-    if (!row) { host.say(failure, false, undefined, operation); return; }
+    if (!row) { host.say(failure("save your photos"), false, undefined, operation); return; }
     if (row.stub.id !== host.id || row.incarnation !== host.incarnation) {
       host.say("This memory changed. Reopen it and try again.", false, undefined, operation);
       return;
@@ -50,14 +51,18 @@ export function createPhotoActions<F>(host: PhotoHost<F>) {
     const next = { ...current, photos: [...photos, ...urls].slice(-12) };
     const saved = host.write(next);
     host.addedEvent(saved ? "success" : "error", saved ? next.photos.length : photos.length);
-    if (!saved) { host.say(failure, false, () => saveAddition(results, operation), operation); return; }
+    if (!saved) {
+      const action = `add ${urls.length} ${urls.length === 1 ? "photo" : "photos"}`;
+      host.say(failure(action), false, () => saveAddition(results, operation), operation);
+      return;
+    }
     host.display(next);
     host.added();
     const unreadable = results.length - urls.length;
     host.say(`${urls.length} ${urls.length === 1 ? "photo" : "photos"} added${unreadable ? ". We couldn't read some photos. Try a JPG or PNG." : ""}`, true, undefined, operation);
   }
 
-  function remove(index: number, expected?: string, operation: object = {}) {
+  function remove(index: number, expected?: string, operation = nextOperation++) {
     if (!host.isActive()) return;
     revision++;
     const row = host.read();
@@ -70,7 +75,10 @@ export function createPhotoActions<F>(host: PhotoHost<F>) {
     const next = { ...current, photos: photos.filter((_, i) => i !== index) };
     const saved = host.write(next);
     host.removedEvent(saved ? "ok" : "failed", saved ? next.photos.length : photos.length);
-    if (!saved) { host.say(failure, false, () => remove(index, photos[index], operation), operation); return; }
+    if (!saved) {
+      host.say(failure(`remove photo ${index + 1}`), false, () => remove(index, photos[index], operation), operation);
+      return;
+    }
     host.display(next);
     host.say("Photo removed", true, undefined, operation);
   }
