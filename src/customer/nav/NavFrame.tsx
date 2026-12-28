@@ -10,6 +10,7 @@ import a11y from "@/customer/a11y/a11y.module.css";
 import { SoundIcon } from "@/customer/desk/icons";
 import { AccountLine } from "@/customer/account/AccountLine";
 import { AccountRoot } from "@/customer/account/AccountRoot";
+import { openSignIn } from "@/customer/account/signin";
 import { useAccount } from "@/customer/account/useAccount";
 import { sharePath } from "@/customer/account/share";
 import { CartCorner } from "@/customer/cart/CartCorner";
@@ -58,6 +59,7 @@ export function NavFrame({ children, notice }: { children: ReactNode; notice?: R
   const drawer = drawerPath === path;
   const full = desktop ? open : drawer;
   const swipe = useRef<{ x: number; y: number } | null>(null);
+  const handleRef = useRef<HTMLButtonElement>(null);
   const navRef = useRef<HTMLElement>(null);
 
   // Groups open for the route you're on; the chevron overrides by hand until you go somewhere new inside them.
@@ -81,6 +83,15 @@ export function NavFrame({ children, notice }: { children: ReactNode; notice?: R
     if (!drawer) return;
     setDrawerPath(null);
     play("close", { emphasis: "subtle" });
+  };
+
+  const saveWall = () => {
+    if (!desktop && drawer) {
+      // The save button disappears with the drawer. Restore focus to its handle on dismissal.
+      handleRef.current?.focus({ preventScroll: true });
+      closeDrawer();
+    }
+    openSignIn({ reason: "save" });
   };
 
   useEffect(() => {
@@ -292,6 +303,7 @@ export function NavFrame({ children, notice }: { children: ReactNode; notice?: R
               </Link>
               <button
                 type="button"
+                ref={handleRef}
                 className={f.handle}
                 aria-label={full ? (desktop ? "Fold the sidebar to a rail" : "Close the menu") : desktop ? "Open the sidebar" : "Open the menu"}
                 title={full ? (desktop ? "Fold to a rail" : "Close the menu") : desktop ? "Open the sidebar" : "Open the menu"}
@@ -350,7 +362,7 @@ export function NavFrame({ children, notice }: { children: ReactNode; notice?: R
               </ul>
             </nav>
             <div className={f.foot}>
-              {full ? <AccountLine /> : null}
+              {full ? <AccountLine onSave={saveWall} /> : null}
               <button
                 type="button"
                 className={f.item}

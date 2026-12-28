@@ -131,8 +131,9 @@ class HostElement extends EventTarget {
   }
   get isConnected() { return this.ownerDocument.body.contains(this); }
   get parentElement() { return this.parentNode; }
-  get tabIndex() { return this.tagName === "BUTTON" ? 0 : -1; }
+  get tabIndex() { return ["BUTTON", "INPUT"].includes(this.tagName) ? 0 : -1; }
   focus() {
+    if (this.closest("[inert]")) return;
     this.ownerDocument.activeElement = this;
     const event = new Event("focusin");
     Object.defineProperty(event, "target", { value: this });
@@ -266,7 +267,9 @@ function mountSheetRoot(t) {
   const window = Object.assign(new EventTarget(), { document, HTMLIFrameElement: class {} });
   globalThis.window = window;
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  const root = createRoot(document.createElement("div"));
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
   t.after(async () => {
     try { await React.act(() => root.unmount()); }
     finally { delete globalThis.window; delete globalThis.IS_REACT_ACT_ENVIRONMENT; }
@@ -332,4 +335,71 @@ test("opening an earlier sibling last puts its sheet and scrim above the other",
   document.activeElement = second.current;
   await React.act(() => window.dispatchEvent(Object.assign(new Event("keydown", { cancelable: true }), { key: "Escape" })));
   assert.deepEqual(closed, ["first"]);
+});
+
+test("Save your wall closes the phone drawer and focuses sign-in before Tab", async (t) => {
+  const { document, window, root } = mountSheetRoot(t);
+  document.documentElement = { style: { setProperty() {} } };
+  document.createTextNode = () => document.createElement("text");
+  document.getElementById = id => document.body.querySelectorAll("*").find(el => el.getAttribute("id") === id);
+  const focus = loadFocus(document, window);
+  const PaperSheet = loadPaperSheet(React, jsxRuntime, document, window, focus.useDialogFocus);
+  const empty = () => null;
+  const buttons = new Map();
+  function jsx(type, props, key) {
+    if (type === "button") buttons.set(props["aria-label"] ?? props.children, props.onClick);
+    return (Array.isArray(props.children) ? jsxRuntime.jsxs : jsxRuntime.jsx)(type, props, key);
+  }
+  const modules = {
+    react: React, "react/jsx-runtime": { ...jsxRuntime, jsx, jsxs: jsx },
+    "next/link": { default: empty },
+    "next/navigation": { usePathname: () => "/wall", useRouter: empty },
+    "./navState": { useDesktop: () => false, useNavOpen: () => [false] },
+    "./useStaff": { useStaff: () => false },
+    "./routes": { NAV_FREE: [], buildTree: () => [], chainOf: () => [], useLocation: () => ({ keys: [], stubs: [{}] }) },
+    "./icons": { HandleIcon: empty },
+    "@/customer/desk/icons": { SoundIcon: empty },
+    "@/customer/cart/CartCorner": { CartCorner: empty },
+    "@/customer/a11y/announce": { LiveRegion: empty },
+    "@/customer/studio/feedback": { play() {}, useMuted: () => [false] },
+    "@/customer/studio/store": { loadWall: () => [{}] },
+    "@/customer/flows/events": { flow() {} },
+    "@/customer/feedback-messages/progress": { ProgressNote: empty, useProgress: () => ({}) },
+    "@/customer/desk/Desk": {
+      PaperSheet, Stamp: empty, TearLink: empty,
+      Field: ({ id, type, autoFocus }) => React.createElement("input", { id, type, autoFocus }),
+    },
+    "./saving": { useSavingOff: () => false },
+    "./useAccount": { useAccount: () => ({ status: "out" }) },
+  };
+  function load(path) {
+    const source = readFileSync(new URL("../src/customer/" + path, import.meta.url), "utf8");
+    const exports = {};
+    vm.runInNewContext(ts.transpileModule(source, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
+    }).outputText, { exports, window, document, require: name => modules[name] ?? { default: {} } });
+    return exports;
+  }
+  modules["@/customer/account/useAccount"] = modules["./useAccount"];
+  modules["./signin"] = modules["@/customer/account/signin"] = load("account/signin.ts");
+  modules["@/customer/account/AccountLine"] = load("account/AccountLine.tsx");
+  const { SignInSheet } = load("account/SignInSheet.tsx");
+  modules["@/customer/account/AccountRoot"] = {
+    AccountRoot() {
+      return React.createElement(SignInSheet, { request: modules["./signin"].useSignInRequest() });
+    },
+  };
+  const { NavFrame } = load("nav/NavFrame.tsx");
+  await React.act(() => root.render(React.createElement(NavFrame)));
+  await React.act(() => buttons.get("Open the menu")());
+  const content = document.getElementById("content");
+  assert.ok(content.hasAttribute("inert"));
+  await React.act(() => buttons.get("Save your wall")());
+  focus.frame();
+  const email = document.getElementById("signin-email");
+  assert.ok(email && content.contains(email));
+  assert.ok(document.activeElement === email, "email receives initial focus");
+  assert.ok(!content.hasAttribute("inert"));
+  await React.act(() => window.dispatchEvent(Object.assign(new Event("keydown", { cancelable: true }), { key: "Escape" })));
+  assert.equal(document.activeElement?.getAttribute("aria-label"), "Open the menu");
 });
