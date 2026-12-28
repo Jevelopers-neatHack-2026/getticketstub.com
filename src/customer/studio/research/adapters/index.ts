@@ -785,7 +785,9 @@ const eplusAdapter: ResearchAdapter = {
         sourceName: "eplus",
         destinationAllowed: (destination) => {
           const next = parseEplusUrl(destination);
-          return next?.kind === "event" && next.code === parsed.code;
+          // A changed path, including a trailing slash, changes the base for relative URLs.
+          return next?.kind === "event" && next.code === parsed.code &&
+            (!parsed.perf || (next.perf === parsed.perf && destination.pathname === url.pathname));
         },
         redirectNotEventMessage: (destination) => {
           const next = parseEplusUrl(destination);

@@ -133,6 +133,38 @@ test("sanitized live -P0030001 capture maps Tokyo local dates and Chiba city", a
   assert.deepEqual(event.facts.find((f) => f.id === "date")?.alternatives, ["2027-01-10", "2027-01-11"]);
 });
 
+test("performance redirects cannot make a query-only URL identify the requested performance", async () => {
+  const requested = "https://eplus.jp/sf/detail/1234567890-P0030001";
+  const page = `<script type="application/ld+json">${JSON.stringify({
+    "@type": "Event", name: "Redirected performance", startDate: "2028-03-01",
+    url: "?ref=detail", location: { "@type": "Place", name: "Wrong venue" },
+  })}</script>`;
+  for (const target of ["/sf/detail/1234567890-P0030002", "/sf/detail/1234567890", "/sf/detail/1234567890-P0030001/"]) {
+    pageCalls = [];
+    setTransport(async (u) => {
+      pageCalls.push(u.href);
+      return u.pathname.endsWith("-P0030001")
+        ? new Response(null, { status: 302, headers: { location: target } })
+        : new Response(page);
+    });
+    const res = await POST(request(requested));
+    assert.notEqual(res.status, 200, target);
+    assert.equal(pageCalls.length, 1, target);
+  }
+
+  pageCalls = [];
+  setTransport(async (u) => {
+    pageCalls.push(u.href);
+    return pageCalls.length === 1
+      ? new Response(null, { status: 302, headers: { location: "https://www.eplus.jp/sf/detail/1234567890-P0030001?ref=redirect" } })
+      : new Response(page);
+  });
+  const res = await POST(request(requested));
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).venue, "Wrong venue");
+  assert.equal(pageCalls.length, 2);
+});
+
 test("sanitized live Denjiro capture maps Tokyo local dates and two performance choices", async () => {
   setTransport(async () => new Response(fixture("denjiro-0228060001.html")));
   const res = await POST(request("https://eplus.jp/sf/detail/0228060001"));
