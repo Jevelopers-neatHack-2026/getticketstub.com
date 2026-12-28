@@ -278,9 +278,11 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
         return parent ? [] : chain;
       };
       const chain = recordedChain(root);
-      const recordedParentHasEntry = chain[0] && pendingOpenings.get(chain[0])?.enteredFrom;
+      const recordedParentHasEntry = chain[0] && pendingOpenings.get(chain[0])?.enteredFrom
+        && (root.compareDocumentPosition(chain[0]) & Node.DOCUMENT_POSITION_FOLLOWING);
       const snapshotIsChild = opener && dialogs.some((other) =>
-        other !== root && other.contains(opener!) && recordedChain(other).includes(root));
+        other !== root && other.contains(opener!) && recordedChain(other).includes(root)
+        && (other.compareDocumentPosition(root) & Node.DOCUMENT_POSITION_FOLLOWING));
       if (enteredFrom?.isConnected && !ownsFocus(root, enteredFrom)
         && (recordedParentHasEntry || snapshotIsChild)) {
         opener = enteredFrom;
