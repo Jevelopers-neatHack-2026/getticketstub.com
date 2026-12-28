@@ -306,3 +306,73 @@ test("version IDs stay tied to saved art through verification and revalidation",
     assert.equal(html.includes("Art unavailable"), resolutions !== verified);
   }
 });
+
+// Mount the hook and inspect the panel's React elements without rendering the desk controls.
+async function mountHistory(t) {
+  const { createRoot } = await import("react-dom/client");
+  const { useArtifactResolutions } = await import("../src/customer/studio/versions/useArtifactResolutions.ts");
+  const { refreshAccount } = await import("../src/customer/account/useAccount.ts");
+  const { api } = await import("../src/customer/account/api.ts");
+  const stub = makeStub("history", `/api/files/${shaOf(PNG_1X1)}.png`, dataUrlFor(PNG_2X2));
+  const requests = [];
+  let accountId = "a";
+  t.mock.method(api, "me", async () => ({ id: accountId }));
+  t.mock.method(globalThis, "fetch", (url, { signal }) => new Promise((resolve) => {
+    requests.push({ signal, succeed: () => resolve(new Response(PNG_1X1, { headers: { "content-type": "image/png" } })),
+      refuse: () => resolve(new Response(null, { status: 403 })) });
+  }));
+  await refreshAccount();
+  globalThis.window = Object.assign(new EventTarget(), { HTMLIFrameElement: class {} });
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const root = createRoot({ nodeType: 1, tagName: "DIV", addEventListener() {}, ownerDocument: new EventTarget() });
+  t.after(async () => {
+    await React.act(async () => root.unmount());
+    delete globalThis.window;
+    delete globalThis.IS_REACT_ACT_ENVIRONMENT;
+  });
+  function elements(node) {
+    if (Array.isArray(node)) return node.flatMap(elements);
+    return React.isValidElement(node) ? [node.props, ...elements(node.props.children)] : [];
+  }
+  const history = { requests, switchTo: (id) => React.act(async () => { accountId = id; await refreshAccount(); }) };
+  function Probe() {
+    const [current, onChange] = React.useState(stub);
+    const lookup = useArtifactResolutions(current);
+    const props = elements(VersionsPanel({ stub: current, onChange, layout: "side", ...lookup }));
+    history.select = props.find((p) => p["aria-label"]?.startsWith("Select version "))?.onClick;
+    history.message = props.find((p) => p["data-announce"] === "change").children;
+    history.result = lookup.resolutions["history-v0"];
+    return null;
+  }
+  await React.act(async () => root.render(React.createElement(Probe)));
+  return history;
+}
+
+test("signed-in account changes cancel pending verification and discard completed artwork", async (t) => {
+  const h = await mountHistory(t);
+  await h.switchTo("b");
+  assert.equal(h.requests[0].signal.aborted, true);
+  assert.equal(h.requests.length, 2);
+  await React.act(async () => h.requests[0].succeed());
+  assert.equal(h.result, undefined);
+  await React.act(async () => h.requests[1].succeed());
+  assert.equal(h.result.status, "resolved");
+  await h.switchTo("c");
+  assert.equal(h.result, undefined);
+  assert.equal(h.requests.length, 3);
+  await React.act(async () => h.requests[2].refuse());
+  assert.equal(h.result.status, "forbidden");
+});
+
+test("selecting during verification announces the latest artwork result", async (t) => {
+  const h = await mountHistory(t);
+  await React.act(async () => h.select());
+  assert.match(h.message, /checking|verifying/i);
+  assert.doesNotMatch(h.message, /not kept/);
+  await React.act(async () => h.requests[0].succeed());
+  assert.match(h.message, /^Selected #/);
+  assert.doesNotMatch(h.message, /sample|checking|verifying/i);
+  await h.switchTo("b");
+  await React.act(async () => h.requests[1].refuse());
+  assert.match(h.message, /refused.*sample/);
+});

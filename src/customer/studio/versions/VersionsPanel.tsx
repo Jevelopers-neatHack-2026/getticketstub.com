@@ -246,12 +246,24 @@ function PrintApproval({
   );
 }
 
+function selectionMessage(hash: string, v: DesignVersion, res?: ResolvedArtifactRef): string {
+  const selected = `Selected #${hash}`;
+  const kept = "Nothing was overwritten and nothing was made again.";
+  if (!res && artUnavailable(v.art)) return `${selected}. Checking for saved artwork. ${kept}`;
+  let reason;
+  if (res?.status === "forbidden") reason = "access to its saved image was refused";
+  else if (res?.status === "missing") reason = "its saved image is missing or was revoked on the server";
+  else if (res?.status === "invalid" || res?.status === "error") reason = "its server image could not be verified";
+  else if (res?.status !== "resolved" && artUnavailable(v.art)) reason = "its image is not kept on this device";
+  return reason ? `${selected}, but ${reason}, so a sample is shown. ${kept}` : `${selected}. ${kept}`;
+}
+
 export function VersionsPanel({ stub, onChange, layout, resolutions, retryArtifacts, pageSize = DEFAULT_VERSION_PAGE_SIZE }: Props) {
   const [picks, setPicks] = useState<string[]>([]);
   const [side, setSide] = useState<"a" | "b">("a");
   const [face, setFace] = useState<"front" | "back">("front");
   const [page, setPage] = useState(1);
-  const [said, setSaid] = useState("");
+  const [announcement, setAnnouncement] = useState<string | { stubId: string; versionId: string }>("");
   const [conflict, setConflict] = useState<CrossTabSelectionConflict | null>(null);
   const [fetchedApprovals, setFetchedApprovals] = useState<{ stubId: string; list: ApprovalInfo[] | null } | null>(null);
 
@@ -318,19 +330,16 @@ export function VersionsPanel({ stub, onChange, layout, resolutions, retryArtifa
     setConflict(null);
     onChange(restoreVersion(stub, v.id));
     play("stamp");
-    const res = resolutions[v.id];
-    if (res?.status === "forbidden") {
-      setSaid(`Selected #${versionHash(v)}, but access to its saved image was refused, so a sample is shown. Nothing was overwritten and nothing was made again.`);
-    } else if (res?.status === "missing") {
-      setSaid(`Selected #${versionHash(v)}, but its saved image is missing or was revoked on the server, so a sample is shown. Nothing was overwritten and nothing was made again.`);
-    } else if (res?.status === "invalid" || res?.status === "error") {
-      setSaid(`Selected #${versionHash(v)}, but its server image could not be verified, so a sample is shown. Nothing was overwritten and nothing was made again.`);
-    } else if (res?.status !== "resolved" && artUnavailable(displayedVersion(viewStub, v).art)) {
-      setSaid(`Selected #${versionHash(v)}, but its image is not kept on this device, so a sample is shown. Nothing was overwritten and nothing was made again.`);
-    } else {
-      setSaid(`Selected #${versionHash(v)}. Nothing was overwritten and nothing was made again.`);
-    }
+    setAnnouncement({ stubId, versionId: v.id });
   };
+
+  let said = "";
+  if (typeof announcement === "string") {
+    said = announcement;
+  } else if (announcement.stubId === stubId && announcement.versionId === stub.currentVersionId) {
+    const restored = viewStub.versions.find((v) => v.id === announcement.versionId);
+    if (restored) said = selectionMessage(selected.hash, restored, resolutions[restored.id]);
+  }
 
   return (
     <div className={styles.versions}>
@@ -356,7 +365,7 @@ export function VersionsPanel({ stub, onChange, layout, resolutions, retryArtifa
                   const next = adoptCrossTabSelection(stub, conflict);
                   setConflict(null);
                   onChange(next, { intent: "selection" });
-                  setSaid(`Switched to #${conflict.remoteHash ?? "the other tab's version"} and kept every version from both tabs.`);
+                  setAnnouncement(`Switched to #${conflict.remoteHash ?? "the other tab's version"} and kept every version from both tabs.`);
                 }}
               >
                 Switch to #{conflict.remoteHash}
@@ -367,7 +376,7 @@ export function VersionsPanel({ stub, onChange, layout, resolutions, retryArtifa
                 const next = keepCrossTabSelection(stub, conflict);
                 setConflict(null);
                 if (next !== stub) onChange(next);
-                setSaid(`Kept #${conflict.localHash} and preserved versions from the other tab.`);
+                setAnnouncement(`Kept #${conflict.localHash} and preserved versions from the other tab.`);
               }}
             >
               Keep #{conflict.localHash}
@@ -421,7 +430,7 @@ export function VersionsPanel({ stub, onChange, layout, resolutions, retryArtifa
                 const nextPage = Math.max(1, pageInfo.page - 1);
                 const target = paginateVersions(versions, nextPage, pageSize);
                 setPage(nextPage);
-                setSaid(`Showing versions ${target.startIndex}–${target.endIndex} of ${target.totalItems}.`);
+                setAnnouncement(`Showing versions ${target.startIndex}–${target.endIndex} of ${target.totalItems}.`);
               }}
             >
               Newer
@@ -434,7 +443,7 @@ export function VersionsPanel({ stub, onChange, layout, resolutions, retryArtifa
                 const nextPage = Math.min(pageInfo.totalPages, pageInfo.page + 1);
                 const target = paginateVersions(versions, nextPage, pageSize);
                 setPage(nextPage);
-                setSaid(`Showing versions ${target.startIndex}–${target.endIndex} of ${target.totalItems}.`);
+                setAnnouncement(`Showing versions ${target.startIndex}–${target.endIndex} of ${target.totalItems}.`);
               }}
             >
               Older
@@ -444,7 +453,7 @@ export function VersionsPanel({ stub, onChange, layout, resolutions, retryArtifa
                 type="button"
                 onClick={() => {
                   setPage(selectedPage);
-                  setSaid(`Jumped to page ${selectedPage}, showing selected version #${selected.hash}.`);
+                  setAnnouncement(`Jumped to page ${selectedPage}, showing selected version #${selected.hash}.`);
                 }}
               >
                 Jump to selected

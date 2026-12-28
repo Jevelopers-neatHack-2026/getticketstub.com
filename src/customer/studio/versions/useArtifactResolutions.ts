@@ -8,11 +8,15 @@ import { artUnavailable, resolveStubVersionArtifacts, type ArtifactResolutions }
 export function useArtifactResolutions(stub: Stub | null) {
   const account = useAccount();
   const signedIn = account.status === "in";
+  const accountId = account.account?.id;
   const [tick, setTick] = useState(0);
   const [state, setState] = useState<{ key: string; map: ArtifactResolutions } | null>(null);
   const stubRef = useRef(stub);
   useEffect(() => { stubRef.current = stub; }, [stub]);
-  const key = useMemo(() => JSON.stringify([account.status, tick, stub?.id, stub?.versions.filter((v) => !v.id.startsWith("preview-")).map((v) => [v.id, v.art])]), [stub, account.status, tick]);
+  const key = useMemo(() => {
+    const artwork = stub?.versions.filter((v) => !v.id.startsWith("preview-")).map((v) => [v.id, v.art]);
+    return JSON.stringify([account.status, accountId, tick, stub?.id, artwork]);
+  }, [stub, account.status, accountId, tick]);
   const needsResolution = !!stub?.versions.some((v) => !v.id.startsWith("preview-") && (artUnavailable(v.art) || (!!v.art.src && !v.art.src.startsWith("data:") && !v.art.src.startsWith("/brand/"))));
   useEffect(() => {
     const current = stubRef.current;
