@@ -108,23 +108,36 @@ const CITY_TZ: Record<string, string> = {
   "ABU DHABI": "Asia/Dubai",
 };
 
-// French overseas departments may use France as their address country.
-function frenchTimeZone(region = ""): string | undefined {
-  const key = region.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/^FR-/, "").replace(/-/g, " ");
+function frenchPlaceKey(place: string): string {
+  return place.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[-\s]+/g, " ");
+}
+
+function frenchRegionTimeZone(region: string): string | undefined {
+  const key = frenchPlaceKey(region.replace(/^FR-/, ""));
   if (/^(GP|GUA|971|GUADELOUPE)$/.test(key)) return "America/Guadeloupe";
   if (/^(MQ|MAR|972|MARTINIQUE)$/.test(key)) return "America/Martinique";
   if (/^(GF|GUY|973|GUYANE( FRANCAISE)?|FRENCH GUIANA)$/.test(key)) return "America/Cayenne";
   if (/^(RE|LRE|974|(LA )?REUNION)$/.test(key)) return "Indian/Reunion";
   if (/^(YT|MAY|976|MAYOTTE)$/.test(key)) return "Indian/Mayotte";
-  // Other overseas territories include multi-zone regions such as French Polynesia.
-  if (
-    /^(BL|MF|NC|PF|PM|TF|WF|CP|9[78]\d|TAAF)$/.test(key) ||
-    /OUTRE MER|OVERSEAS|\b(DOM|DROM|COM|TOM)\b|POLYNES|CALEDON|WALLIS|FUTUNA/.test(key) ||
-    /SAINT (PIERRE|MARTIN|BARTHELEMY)|MIQUELON|CLIPPERTON|TERRES AUSTRALES|FRENCH SOUTHERN/.test(key)
-  ) {
-    return undefined;
-  }
-  return "Europe/Paris";
+  if (/^(IDF|ILE DE FRANCE|75|PARIS)$/.test(key)) return "Europe/Paris";
+  return undefined;
+}
+
+function frenchCityTimeZone(city: string): string | undefined {
+  const key = frenchPlaceKey(city);
+  if (key === "POINTE A PITRE") return "America/Guadeloupe";
+  if (key === "FORT DE FRANCE") return "America/Martinique";
+  if (key === "CAYENNE") return "America/Cayenne";
+  if (key === "MAMOUDZOU") return "Indian/Mayotte";
+  return CITY_TZ[key] === "Europe/Paris" ? "Europe/Paris" : undefined;
+}
+
+// France spans multiple zones. Require a known place and reject conflicting evidence.
+function frenchTimeZone(region?: string, city?: string): string | undefined {
+  const cityZone = city ? frenchCityTimeZone(city) : undefined;
+  if (!region) return cityZone;
+  const regionZone = frenchRegionTimeZone(region);
+  return cityZone && cityZone !== regionZone ? undefined : regionZone;
 }
 
 // Country-only fallbacks must not share keys with city or region names.
@@ -191,7 +204,7 @@ export function resolveEventTimeZone(opts: {
     if (region === "WA" || region === "WESTERN AUSTRALIA") return city ? WESTERN_AUSTRALIA_CITY_TZ[city] : undefined;
     return AU_REGION_TZ[region];
   }
-  if (country === "FR" || country === "FRANCE" || (country === "FRA" && region)) return frenchTimeZone(region);
+  if (ZONE_COUNTRIES["Europe/Paris"].includes(country)) return frenchTimeZone(region, city);
   for (const place of [city, region]) {
     const zone = place && CITY_TZ[place];
     if (zone && ZONE_COUNTRIES[zone]?.includes(country)) return zone;

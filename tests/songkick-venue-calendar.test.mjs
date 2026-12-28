@@ -210,6 +210,9 @@ test("conflicting city or region and country do not supply a venue zone", () => 
     { addressLocality: "Birmingham", addressRegion: "AL", addressCountry: "US" },
     { addressRegion: "London", addressCountry: "USA" },
     { addressLocality: "Paris", addressCountry: "ZZ" },
+    { addressLocality: "London", addressCountry: "France" },
+    { addressCountry: "FR" },
+    { addressRegion: "Unknown", addressCountry: "FRA" },
     { addressLocality: "Birmingham", addressCountry: "Australia" },
   ]) {
     const event = eventFor({ startDate: "2026-07-18T23:30:00Z", location: venue(address) });
@@ -223,7 +226,7 @@ test("conflicting city or region and country do not supply a venue zone", () => 
 test("compatible country aliases, reliable country fallback and explicit zones still resolve", () => {
   for (const [address, timeZone, expected] of [
     [{ addressLocality: "Birmingham", addressCountry: "United Kingdom" }, undefined, "2026-07-19"],
-    [{ addressLocality: "London", addressCountry: "France" }, undefined, "2026-07-19"],
+    [{ addressLocality: "Paris", addressCountry: "France" }, undefined, "2026-07-19"],
     [{ addressLocality: "Birmingham", addressRegion: "AL", addressCountry: "US" }, "America/Chicago", "2026-07-18"],
   ]) {
     const event = eventFor({ startDate: "2026-07-18T23:30:00Z", location: venue(address), timeZone });
@@ -289,14 +292,29 @@ test("French overseas regions take precedence over mainland time", () => {
     startDate: "2026-07-18T22:30:00Z",
     location: venue({ addressLocality, addressRegion, addressCountry: "France" }),
   });
-  const event = parse("Guadeloupe", "Pointe-à-Pitre");
-  dateIs(event, "2026-07-18");
-  assert.equal(fact(event, "date").confidence, 0.9);
+  for (const region of ["Guadeloupe", undefined]) {
+    const event = parse(region, "Pointe-à-Pitre");
+    dateIs(event, "2026-07-18");
+    assert.equal(fact(event, "date").confidence, 0.9);
+  }
+  assert.equal(resolveEventTimeZone({ country: "FRA", postalCity: "Pointe a Pitre" }), "America/Guadeloupe");
+  assert.equal(resolveEventTimeZone({ country: "FR", city: "Paris", region: "Guadeloupe" }), undefined);
   for (const region of ["Polynésie française", "FR-PF", "Outre-mer"]) {
     const uncertain = parse(region);
     dateIs(uncertain, "2026-07-18");
     assert.equal(fact(uncertain, "date").confidence, 0.5);
     assert.notEqual(fact(uncertain, "date").kept, true);
+  }
+});
+
+test("French cities without a region need an unambiguous zone", () => {
+  for (const [city, zone] of [
+    ["Fort-de-France", "America/Martinique"],
+    ["Cayenne", "America/Cayenne"],
+    ["Mamoudzou", "Indian/Mayotte"],
+    ["Saint-Denis", undefined],
+  ]) {
+    assert.equal(resolveEventTimeZone({ country: "FR", city }), zone);
   }
 });
 

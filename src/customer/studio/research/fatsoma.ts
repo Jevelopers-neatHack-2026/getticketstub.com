@@ -83,8 +83,12 @@ function inferFatsomaTimeZone(node: Json): string | undefined {
     if (usTz) return usTz;
   }
 
-  // A GBP price cannot establish UK time for a venue in another country.
-  if (country && !["GB", "GBR", "UK", "UNITED KINGDOM"].includes(country.trim().toUpperCase())) return undefined;
+  // Fatsoma sometimes puts the UK country name in addressRegion.
+  if (country?.toUpperCase() === "GBR" || (!country && region?.toUpperCase() === "UNITED KINGDOM")) {
+    return "Europe/London";
+  }
+  // Only use currency when there are no unresolved location hints.
+  if (country || region || city || stateMatch) return undefined;
   const offers = Array.isArray(node.offers) ? node.offers : node.offers ? [node.offers] : [];
   const gbpOffer = offers.some((o) => o && typeof o === "object" && (o as Json).priceCurrency === "GBP");
   if (gbpOffer) return "Europe/London";
