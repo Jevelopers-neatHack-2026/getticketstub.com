@@ -192,8 +192,9 @@ function resolvePerformances(candidates: Json[], parent?: Json) {
     const showZone = !parent?.location || !node.location || compatible ? explicitParentZone : undefined;
     const conflict = !parent?.location && showZone && venueZone && showZone !== venueZone;
     // A borrowed sibling venue cannot bypass disagreement between sibling zones.
-    const timeZone = resolveTailExplicitTimeZone(node) ?? (conflict ? undefined :
-      showZone ?? (node.location || parent?.location ? venueZone : undefined) ??
+    const explicitZone = resolveTailExplicitTimeZone(node) ?? (conflict ? undefined : showZone);
+    const timeZone = explicitZone ?? (conflict ? undefined :
+      (node.location || parent?.location ? venueZone : undefined) ??
       (!node.location ? group.agreedZone(eventAttendanceMode) : undefined));
     const effective: Json = {
       ...node,
@@ -204,7 +205,8 @@ function resolvePerformances(candidates: Json[], parent?: Json) {
       eventAttendanceMode,
       organizer: node.organizer ?? parent?.organizer,
       image: node.image ?? parent?.image,
-      timeZone,
+      // Descendants must reassess venue evidence for their own attendance mode.
+      timeZone: explicitZone,
     };
     return { node: effective, timeZone, date: localCalendarDate(node.startDate, timeZone) };
   });
@@ -238,15 +240,13 @@ export function onTheStageEvent(html: string, link: OnTheStageShowLink): TailExt
     const roots = records.filter(node => !nested.has(node));
     const scheduleRoots = roots.filter(node => scheduleChildren(node).length > 0);
     const separate = roots.filter(node => !scheduleChildren(node).length);
-    const walk = (parent: Json): ReturnType<typeof resolvePerformances> => {
-      const children = scheduleChildren(parent);
-      const resolved = resolvePerformances(children, parent);
-      return resolved.flatMap(performance => {
-        const descendants = walk(performance.node);
-        return descendants.length ? descendants : localCalendarDate(performance.node.startDate) ? [performance] : [];
-      });
+    type Performance = ReturnType<typeof resolvePerformances>[number];
+    const walk = (performance: Performance): Performance[] => {
+      const { node, date } = performance;
+      const descendants = resolvePerformances(scheduleChildren(node), node).flatMap(walk);
+      return descendants.length ? descendants : date ? [performance] : [];
     };
-    const performances = scheduleRoots.flatMap(walk);
+    const performances = scheduleRoots.flatMap(root => walk(resolvePerformances([root])[0]));
     performances.push(...resolvePerformances(separate));
     const singleShow = scheduleRoots.length === 1 && separate.length === 0;
     const dates = [...new Set(performances.map(p => p.date).filter((d): d is string => !!d))];

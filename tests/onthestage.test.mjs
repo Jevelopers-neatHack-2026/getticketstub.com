@@ -829,3 +829,29 @@ test("nested dated and undated groups offer only performances with outer show de
     assert.equal(selected.event.facts.find(f => f.id === "date").confidence, 0.9);
   }
 });
+
+test("a dated show survives an unresolved subEvent reference", async () => {
+  serveShow({ ...midnightShow, subEvent: { "@id": "#performance" } });
+  const response = await POST(request(civicUrl));
+  assert.equal(response.status, 200);
+  const event = await response.json();
+  assert.equal(event.title, midnightShow.name);
+  assert.equal(event.dateISO, "2026-07-01");
+});
+
+test("nested online performances inherit only an explicit show zone", async () => {
+  for (const timeZone of [undefined, "America/Los_Angeles"]) {
+    serveShow({
+      ...midnightShow, timeZone,
+      subEvent: { "@type": "Event", subEvent: {
+        "@type": "Event", startDate: midnightShow.startDate,
+        eventAttendanceMode: "https://schema.org/OnlineEventAttendanceMode",
+      } },
+    });
+    const response = await POST(request(civicUrl));
+    assert.equal(response.status, 200);
+    const event = await response.json();
+    assert.equal(event.dateISO, timeZone ? "2026-07-01" : "2026-07-02");
+    assert.equal(event.facts.find(f => f.id === "date").confidence, timeZone ? 0.9 : 0.5);
+  }
+});
