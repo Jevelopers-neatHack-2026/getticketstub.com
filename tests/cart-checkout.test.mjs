@@ -175,6 +175,17 @@ for (const refuseRead of [false, true]) test(`refused last-line removal preserve
   assert.equal(find(tree, "Stamp").props.children[1], "$18.00");
   assert.ok(descendants(tree).some((node) => node.props?.["data-announce"] !== undefined && /try again/i.test(node.props.children)));
   assert.equal(env.events.filter((e) => e.name === "remove_from_cart").length, 0);
+  if (refuseRead) {
+    const retryRefresh = () => {
+      find(tree, "TearLink").props.onClick();
+      tree = env.render();
+      const message = descendants(tree).find((n) => n.props?.children === "Could not refresh your cart. Please try again.");
+      assert.ok(message?.props["data-announce"]);
+      return message.key;
+    };
+    const firstKey = retryRefresh();
+    assert.notEqual(retryRefresh(), firstKey);
+  }
   env.refuseRead(false);
   env.refuseSave(false);
   find(tree, "TearLink").props.onClick();
@@ -257,10 +268,17 @@ test("missed cart update is refreshed before guest checkout and requires confirm
   let tree = env.render();
   assert.equal(env.orders.length, 0);
   assert.equal(find(tree, "Stamp").props.children[1], "$9.00");
-  assert.ok(descendants(tree).some((n) => n.props?.children === "Your cart has changed. Please review it and try again."));
+  const hasWarning = (view) => descendants(view).some((n) => n.props?.children === "Your cart has changed. Please review it and try again.");
+  assert.ok(hasWarning(tree));
   find(tree, "Stamp").props.onClick();
   env.continueAsGuest();
   assert.deepEqual(Array.from(env.orders[0].draft.stubIds), ["first"]);
+  assert.equal(hasWarning(env.render()), false);
+  env.orders[0].after();
+  tree = env.render();
+  assert.equal(env.stored().length, 0);
+  assert.ok(find(tree, "AfterPay"));
+  assert.equal(hasWarning(tree), false);
 });
 
 test("missed cart update is refreshed before removal without restoring old lines", () => {

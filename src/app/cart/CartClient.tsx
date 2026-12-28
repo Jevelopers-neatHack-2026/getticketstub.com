@@ -35,7 +35,7 @@ export default function CartClient() {
   const [removeError, setRemoveError] = useState<{ id: string; attempt: number } | null>(null);
   const attempts = useRef(0);
   const missedRefresh = useRef(false);
-  const [refreshMessage, setRefreshMessage] = useState("");
+  const [refreshMessage, setRefreshMessage] = useState<{ text: string; attempt: number } | null>(null);
   const receipt = useReceiptEmail();
 
   const [loaded, setLoaded] = useState(false);
@@ -65,7 +65,7 @@ export default function CartClient() {
       const cart = tryLoadCart();
       if (cart === null) { missedRefresh.current = true; return; }
       missedRefresh.current = false;
-      setRefreshMessage("");
+      setRefreshMessage(null);
       setItems(cart);
       setStubs(Object.fromEntries(cart.map((c) => [c.stubId, getStub(c.stubId)])));
       setRemoveError((error) => error && !cart.some((c) => c.id === error.id) ? null : error);
@@ -79,10 +79,13 @@ export default function CartClient() {
   }, [loaded]);
 
   function confirmSnapshot() {
-    if (!missedRefresh.current) return true;
+    if (!missedRefresh.current) {
+      setRefreshMessage(null);
+      return true;
+    }
     const cart = tryLoadCart();
     if (cart === null) {
-      setRefreshMessage("Could not refresh your cart. Please try again.");
+      setRefreshMessage({ text: "Could not refresh your cart. Please try again.", attempt: ++attempts.current });
       return false;
     }
     missedRefresh.current = false;
@@ -90,10 +93,10 @@ export default function CartClient() {
     setStubs(Object.fromEntries(cart.map((c) => [c.stubId, getStub(c.stubId)])));
     setRemoveError((error) => error && !cart.some((c) => c.id === error.id) ? null : error);
     if (JSON.stringify(cart) !== JSON.stringify(items)) {
-      setRefreshMessage("Your cart has changed. Please review it and try again.");
+      setRefreshMessage({ text: "Your cart has changed. Please review it and try again.", attempt: ++attempts.current });
       return false;
     }
-    setRefreshMessage("");
+    setRefreshMessage(null);
     return true;
   }
 
@@ -181,7 +184,7 @@ export default function CartClient() {
 
   return (
     <PageShell back={{ href: "/wall", label: "Wall" }} title="Your cart">
-      {refreshMessage ? <p className={ui.err} data-announce>{refreshMessage}</p> : null}
+      {refreshMessage ? <p key={refreshMessage.attempt} className={ui.err} data-announce>{refreshMessage.text}</p> : null}
       {!mounted ? null : items.length === 0 ? (
         <EmptyState kind="cart" title="Nothing in your cart yet." body="Print a stub from your wall, or build a matching set for the people you went with. It lands here until you pay.">
           <StampLink href="/wall">Open your wall</StampLink>
