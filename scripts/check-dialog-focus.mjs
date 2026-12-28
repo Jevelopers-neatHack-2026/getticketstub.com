@@ -53,6 +53,9 @@ const initialCases = [
   ["requested-hidden", '<input id="hidden" style="visibility:hidden"><button id="valid">valid</button>', "#hidden", "valid"],
   ["requested-disabled", '<input id="disabled" disabled><button id="valid">valid</button>', "#disabled", "valid"],
   ["heading-initial", '<h2 id="heading" tabindex="-1">Title</h2><button id="valid">valid</button>', "#heading", "heading"],
+  ["plain-heading", '<h2 id="heading">Title</h2><button id="valid">valid</button>', "#heading", "valid"],
+  ["refuses-focus", '<button id="requested">requested</button><button id="refused">refused</button><button id="valid">valid</button>', "#requested", "valid"],
+  ["plain-heading-empty", '<h2 id="heading">Title</h2>', "#heading", "dialog"],
   ["self-initial", '<button id="valid">valid</button>', "self", "dialog"],
   ["empty-fallback", '<button id="hidden" style="visibility:hidden">hidden</button>', null, "dialog"],
 ];
@@ -164,8 +167,35 @@ try {
     });
     for (const [name, html, initial, expected] of initialCases) {
       await withPage(width, html, async (page) => {
+        if (name === "refuses-focus") await page.eval('document.getElementById("requested").focus = () => {}; document.getElementById("refused").focus = () => {}; true');
         await start(page, initial);
         check(`${width}:${name}`, await active(page), expected);
+        if (["plain-heading", "refuses-focus", "plain-heading-empty"].includes(name)) {
+          if (name === "refuses-focus") await page.eval('document.getElementById("requested").tabIndex = -1; document.getElementById("refused").tabIndex = -1; true');
+          for (const shift of [false, true]) {
+            await page.key("Tab", { shift });
+            check(`${width}:${name}:${shift ? "reverse" : "forward"}`, await active(page), expected);
+          }
+          await page.eval('window.__cleanup(); window.__cleanup = null; true');
+          check(`${width}:${name}:return`, await active(page), "opener");
+        }
+      });
+    }
+    for (const intent of ["outside-before-frame", "portal-before-frame", "redirect-on-focus"]) {
+      await withPage(width, '<button id="requested">requested</button><button id="valid">valid</button>', async (page) => {
+        await page.eval(`(() => {
+          const requested = document.getElementById("requested");
+          if (${JSON.stringify(intent)} === "redirect-on-focus") requested.addEventListener("focus", () => document.getElementById("outside").focus());
+          window.__focus.useDialogFocus({ current: document.getElementById("dialog") }, true, "#requested");
+          if (${JSON.stringify(intent)} === "outside-before-frame") document.getElementById("outside").focus();
+          if (${JSON.stringify(intent)} === "portal-before-frame") {
+            document.body.insertAdjacentHTML("beforeend", '<div role="dialog" aria-modal="true"><button id="portal">portal</button></div>');
+            document.getElementById("portal").focus();
+          }
+          return true;
+        })()`);
+        await page.eval("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))");
+        check(`${width}:${intent}`, await active(page), intent === "portal-before-frame" ? "portal" : "outside");
       });
     }
     for (const test of traversalCases) {
@@ -406,7 +436,7 @@ try {
       });
     }
   }
-  check("complete unique native matrix", [report.checks.length, new Set(report.checks.map((item) => item.name)).size], [282, 282]);
+  check("complete unique native matrix", [report.checks.length, new Set(report.checks.map((item) => item.name)).size], [312, 312]);
   check("no page HTTP requests", requests, 0);
   check("no page exceptions", exceptions, 0);
   check("source and runtime metadata present", /^[a-f0-9]{40}$/.test(report.revision ?? "") && /^[a-f0-9]{40}$/.test(report.tree ?? "") && report.worktreeStatus === "" && /^\d+\.\d+\.\d+$/.test(report.npm ?? ""), true);

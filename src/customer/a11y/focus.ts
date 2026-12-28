@@ -209,11 +209,23 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
     const raf = requestAnimationFrame(() => {
       const current = document.activeElement;
       if (isFocusTarget(current) && root.contains(current) && current !== root && availableForFocus(current)) return;
+      // Respect focus deliberately moved after the effect began, including to a portaled child modal.
+      if (current && current !== here && current !== document.body) return;
       // Explicit initial targets may have tabindex=-1 (for example a heading), but must still be available.
       const requested = initial && initial !== "self" ? root.querySelector<FocusTarget>(initial) : null;
       const list = focusables(root);
-      const target = (initial === "self" ? root : requested && availableForFocus(requested) ? requested : null) ?? list.find((el) => !el.hasAttribute("data-close")) ?? list[0] ?? root;
-      target.focus({ preventScroll: true });
+      const candidates = initial === "self" ? [root] : [
+        ...(requested && availableForFocus(requested) ? [requested] : []),
+        ...list.filter((el) => !el.hasAttribute("data-close")),
+        ...list.filter((el) => el.hasAttribute("data-close")),
+        root,
+      ];
+      for (const target of new Set(candidates)) {
+        const before = document.activeElement;
+        target.focus({ preventScroll: true });
+        // A focus handler may redirect elsewhere; that is an intentional move too.
+        if (document.activeElement !== before || document.activeElement === target) return;
+      }
     });
     let restoreHidden: (() => void) | null = null;
     let nativeBoundary: { first: FocusTarget; last: FocusTarget; reverse: boolean } | null = null;
