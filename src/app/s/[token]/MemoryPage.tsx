@@ -36,7 +36,14 @@ function readPhotoRow(id: string) {
   return stub ? { stub, incarnation: snapshot.meta.incarnations[id] ?? 1 } : undefined;
 }
 
-type OwnedState = { id: string; stub?: Stub; incarnation?: number; wallUnavailable?: boolean };
+function reopenStatus(token: string, replaced: boolean) {
+  return {
+    reopenFor: token,
+    text: replaced ? "This memory changed. Reopen it and try again." : "Your saved memory is gone. Reopen it to continue.",
+  };
+}
+
+type OwnedState = { id: string; stub?: Stub; incarnation?: number; wallUnavailable?: boolean; retiredFor?: string };
 
 function readOwnership({ id, stub, incarnation }: OwnedState): OwnedState {
   const row = readPhotoRow(id);
@@ -86,7 +93,7 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
     return isStub(dec) ? dec : null;
   }, [mounted, token, remote]);
   const [ownedState, setOwnedState] = useState<OwnedState | null>(null);
-  if (decoded && ownedState?.id !== decoded.id) {
+  if (decoded && (ownedState?.id !== decoded.id || (ownedState.retiredFor && ownedState.retiredFor !== token))) {
     setOwnedState(readOwnership({ id: decoded.id }));
   }
   const owned = ownedState?.stub;
@@ -98,7 +105,7 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
   useDialogFocus(giftRef, wrapped, "button");
   const [opening, setOpening] = useState(false);
   const [leaving, setLeaving] = useState(false);
-  const [status, setStatus] = useState<{ text: string; ok?: boolean; photo?: { token: string; id: string; incarnation: number } }>({ text: "" });
+  const [status, setStatus] = useState<{ text: string; ok?: boolean; reopenFor?: string; photo?: { token: string; id: string; incarnation: number } }>({ text: "" });
   const [stampKey, setStampKey] = useState(0);
   const [busy, setBusy] = useState(false);
   const [confirmStop, setConfirmStop] = useState(false);
@@ -113,7 +120,9 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
   if (photoFailures.some((failure) => !belongsToScope(failure))) {
     setPhotoFailures(photoFailures.filter(belongsToScope));
   }
-  if (status.photo && !belongsToScope(status.photo)) setStatus({ text: "" });
+  if ((status.photo && !belongsToScope(status.photo)) || (status.reopenFor && status.reopenFor !== token)) {
+    setStatus({ text: "" });
+  }
   useLayoutEffect(() => {
     if (!photoId || photoIncarnation === undefined) return;
     let active = true;
@@ -126,6 +135,11 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
         // Pause editing without cancelling other decodes for this incarnation.
         if (row === null) setOwnedState((prev) => prev && { ...prev, wallUnavailable: true });
         return row;
+      },
+      retire: (replaced) => {
+        active = false;
+        setOwnedState({ id: photoId, retiredFor: token });
+        setStatus(reopenStatus(token, replaced));
       },
       write: upsertStub,
       display: (next) => setOwnedState({ id: next.id, stub: next, incarnation: photoIncarnation }),
@@ -403,7 +417,13 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
                   <div className={s.emptyPhotos}>
                     <p className={ui.muted}>We can&apos;t edit photos until we can read your wall. Check your browser storage settings and try again.</p>
                     <PaperButton type="button" onClick={() => {
-                      setOwnedState(readOwnership(ownedState));
+                      const next = readOwnership(ownedState);
+                      if (!next.stub || (photoIncarnation !== undefined && next.incarnation !== photoIncarnation)) {
+                        setOwnedState({ id: ownedState.id, retiredFor: token });
+                        setStatus(reopenStatus(token, !!next.stub));
+                        return;
+                      }
+                      setOwnedState(next);
                       say("");
                     }}>
                       Try again

@@ -134,6 +134,7 @@ test("bad deletion records leave local photos and owner controls available while
   assert.equal(store.readStoredStub("a").status, "absent");
   await act(() => retry().click());
   assert.doesNotMatch(document.body.textContent, /Download stub/);
+  assert.match(document.body.textContent, /gone.*reopen/i);
   assert.equal(retry(), undefined);
   assert.equal(picker(), null);
 });
@@ -455,5 +456,60 @@ test("recovery discards retries when the saved memory has been replaced", async 
   localStorage.setItem(store.WALL_META_KEY, JSON.stringify({ ...meta, incarnations: { ...meta.incarnations, a: (meta.incarnations.a ?? 1) + 1 } }));
   await act(() => retries()[0].click());
   assert.equal(retries().length, 0);
+  assert.match(document.body.textContent, /memory changed.*reopen/i);
+  assert.equal(document.querySelector('input[type="file"]'), null);
   assert.deepEqual(store.getStub("a").photos, ["old.jpg"]);
 });
+
+for (const scenario of ["deleted", "replaced", "deleted during a failed decode"]) {
+  test(`all photo edits stop when a memory is ${scenario}`, async t => {
+    localStorage.clear();
+    const stub = newStub(structuredClone(PALE_HOURS), "a");
+    stub.photos = ["old.jpg"];
+    assert.ok(store.upsertStub(stub));
+    const root = createRoot(document.getElementById("root"));
+    t.after(async () => { delete globalThis.decodePhoto; await act(() => root.unmount()); });
+    const render = token => act(async () => root.render(createElement(MemoryPage, { token, gift: false })));
+    await render("test");
+    const storage = dom.window.Storage.prototype, setItem = storage.setItem;
+    const quota = t.mock.method(storage, "setItem", function (key, value) {
+      if (key === store.WALL_STORAGE_KEY) throw new dom.window.DOMException("Full", "QuotaExceededError");
+      return setItem.call(this, key, value);
+    });
+    const picker = document.querySelector('input[type="file"]');
+    const select = async name => {
+      Object.defineProperty(picker, "files", { configurable: true, value: [new dom.window.File([], name)] });
+      await act(async () => picker.dispatchEvent(new dom.window.Event("change", { bubbles: true })));
+    };
+    const retries = () => Array.from(document.querySelectorAll("button")).filter(b => b.textContent === "Try again");
+    await select("first.jpg");
+    await select("second.jpg");
+    assert.equal(retries().length, 2);
+    quota.mock.restore();
+    let finish;
+    globalThis.decodePhoto = () => new Promise(resolve => { finish = resolve; });
+    await select("late.jpg");
+    if (scenario === "replaced") {
+      const meta = store.readWallSyncSnapshot().meta;
+      localStorage.setItem(store.WALL_META_KEY, JSON.stringify({ ...meta, incarnations: { a: (meta.incarnations.a ?? 1) + 1 } }));
+      await act(() => document.querySelector('[aria-label="Remove photo 1"]').click());
+    } else {
+      localStorage.setItem(store.WALL_STORAGE_KEY, "[]");
+      if (scenario === "deleted") await act(() => retries()[0].click());
+      else await act(async () => finish(null));
+    }
+    assert.match(document.body.textContent, /reopen/i);
+    assert.doesNotMatch(document.body.textContent, /free up storage/i);
+    assert.equal(retries().length, 0);
+    assert.equal(document.querySelector('input[type="file"], [aria-label="Remove photo 1"]'), null);
+    if (scenario !== "replaced") assert.equal(store.getStub("a"), undefined);
+    // Restore the original row so a stale decode would pass the identity check.
+    localStorage.setItem(store.WALL_STORAGE_KEY, JSON.stringify([stub]));
+    if (scenario !== "deleted during a failed decode") await act(async () => finish("late.jpg"));
+    assert.deepEqual(store.getStub("a").photos, ["old.jpg"]);
+    assert.match(document.body.textContent, /reopen/i);
+    await render("another-token");
+    assert.doesNotMatch(document.body.textContent, /reopen/i);
+    assert.ok(document.querySelector('input[type="file"]'));
+  });
+}

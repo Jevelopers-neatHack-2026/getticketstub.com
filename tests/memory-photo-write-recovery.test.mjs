@@ -8,6 +8,7 @@ function fixture() {
   const actions = createPhotoActions({
     id: 'a', incarnation: 1, isActive: () => active,
     read: () => wall && ({ stub: structuredClone(wall), incarnation }),
+    retire: replaced => { active = false; messages.push({ replaced, ok: false }); },
     write: next => { writes.push(next); if (reject) return false; wall = structuredClone(next); return true; },
     display: next => { displayed = next; },
     say: (text, ok) => messages.push({ text, ok: !!ok }),
@@ -57,7 +58,7 @@ test('navigation and removal cancel pending reads, while newer wall edits surviv
 test('missing or unreadable wall is never recreated by a delayed read', async () => {
   const f = fixture(), d = deferred(); const pending = f.actions.add([() => d.promise]);
   f.wall = undefined; d.resolve('new'); await pending;
-  assert.equal(f.writes.length, 0); assert.equal(f.messages.at(-1).ok, false);
+  assert.equal(f.writes.length, 0); assert.equal(f.messages.at(-1).replaced, false);
 });
 
 test('the file picker clears its value before starting the read so the same file can be chosen again', async () => {
@@ -106,6 +107,7 @@ test('a replacement with the same id cannot receive a pending addition', async (
   assert.equal(f.writes.length, 0);
   assert.deepEqual(f.wall.photos, ['old']);
   assert.equal(f.displayed.title, 'original');
+  assert.equal(f.messages.at(-1).replaced, true);
   assert.equal(f.messages.some(m => m.ok), false);
 });
 
@@ -117,5 +119,6 @@ test('a replacement with the same id cannot lose a matching photo', () => {
   assert.equal(f.writes.length, 0);
   assert.deepEqual(f.wall.photos, ['old']);
   assert.equal(f.displayed.title, 'original');
+  assert.equal(f.messages.at(-1).replaced, true);
   assert.equal(f.messages.some(m => m.ok), false);
 });

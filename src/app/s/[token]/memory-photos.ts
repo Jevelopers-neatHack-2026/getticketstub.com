@@ -15,6 +15,7 @@ type PhotoHost<F> = {
   incarnation: number;
   isActive: () => boolean;
   read: () => { stub: Stub; incarnation: number } | null | undefined;
+  retire: (replaced: boolean) => void;
   write: (stub: Stub) => boolean;
   display: (stub: Stub) => void;
   updateRemovals?: (before: readonly string[], after: readonly string[], fromIndex: number) => void;
@@ -28,6 +29,16 @@ type PhotoHost<F> = {
 export function createPhotoActions<F>(host: PhotoHost<F>) {
   let revision = 0;
   const failure = (action: string) => `We couldn't ${action} on this device. Free up storage or check browser settings, then try again.`;
+
+  function readCurrent() {
+    const row = host.read();
+    if (row === null) return null;
+    if (!row || row.stub.id !== host.id || row.incarnation !== host.incarnation) {
+      host.retire(row !== undefined);
+      return undefined;
+    }
+    return row.stub;
+  }
 
   async function add(files: F[]) {
     if (!files.length || !host.isActive()) return;
@@ -45,25 +56,17 @@ export function createPhotoActions<F>(host: PhotoHost<F>) {
   function saveAddition(results: (string | null)[], operation: number) {
     if (!host.isActive()) return;
     const urls = results.filter((url): url is string => !!url);
-    const row = host.read();
+    const current = readCurrent();
+    if (current === undefined) return;
     if (!urls.length) {
-      host.addedEvent("error", row?.stub.photos?.length ?? 0);
+      host.addedEvent("error", current?.photos?.length ?? 0);
       host.say("We couldn't read those photos. Try a JPG or PNG.", false, undefined, operation);
       return;
     }
-    if (row === null) {
+    if (current === null) {
       host.say(failure("save your photos"), false, { kind: "add", results }, operation);
       return;
     }
-    if (row === undefined) {
-      host.say("Your saved memory is gone. Reopen it to continue.", false, undefined, operation);
-      return;
-    }
-    if (row.stub.id !== host.id || row.incarnation !== host.incarnation) {
-      host.say("This memory changed. Reopen it and try again.", false, undefined, operation);
-      return;
-    }
-    const current = row.stub;
     const photos = current.photos ?? [];
     const next = { ...current, photos: [...photos, ...urls].slice(-12) };
     const saved = host.write(next);
@@ -83,17 +86,13 @@ export function createPhotoActions<F>(host: PhotoHost<F>) {
   function remove(index: number, expected: readonly string[], operation = nextOperation++) {
     if (!host.isActive()) return;
     revision++;
-    const row = host.read();
-    if (row === null) {
+    const current = readCurrent();
+    if (current === undefined) return;
+    if (current === null) {
       host.say(failure(`remove photo ${index + 1}`), false, { kind: "remove", index, expected }, operation);
       return;
     }
-    const current = row?.stub;
-    const photos = current?.photos ?? [];
-    if (!current || current.id !== host.id || row.incarnation !== host.incarnation) {
-      host.say("The photos changed. Reopen this memory and try again.", false, undefined, operation);
-      return;
-    }
+    const photos = current.photos ?? [];
     if (index < 0 || index >= photos.length || !samePhotos(expected, photos)) {
       host.updateRemovals?.(photos, photos, photos.length);
       host.display(current);
