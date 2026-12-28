@@ -143,6 +143,78 @@ for (const pending of [false, true]) {
   });
 }
 
+for (const pending of [false, true]) {
+  test(`queued toggles before local unmute preserve a newer print (${pending ? "pending resume" : "active"})`, async () => {
+    const [, setMuted] = feedback.useMuted();
+    try {
+      setMuted(true);
+      const [first, ...rest] = ["0", "1", "0", "1"].map((value) => queueChange("ticketstub.muted", value));
+      first();
+      assert.equal(feedback.isMuted(), true);
+      setMuted(false);
+      FakeAudioContext.last.state = pending ? "suspended" : "running";
+      feedback.play("print");
+      if (pending) assert.equal(resumes.length, 1);
+      else assert.equal(loops(), 1);
+      for (const deliver of rest) deliver();
+      if (pending) await resume();
+      assert.equal(feedback.isMuted(), false);
+      assert.equal(loops(), 1);
+    } finally {
+      feedback.stopPrint();
+      unsubscribe();
+    }
+  });
+}
+
+test("only a remote mute cycle after print start cancels the loop", async () => {
+  const localHandler = handlers.get("storage");
+  const remote = await import("../src/customer/studio/feedback.ts?remote");
+  handlers.set("storage", localHandler);
+  const [, setRemoteMuted] = remote.useMuted();
+  const toggle = (muted) => {
+    setRemoteMuted(muted);
+    const key = "ticketstub.muted";
+    const newValue = storage.getItem(key);
+    return () => localHandler({ key, newValue, storageArea: storage });
+  };
+  try {
+    const earlier = [toggle(true), toggle(false)];
+    feedback.play("print");
+    await resume();
+    for (const deliver of earlier) deliver();
+    assert.equal(loops(), 1);
+    const later = [toggle(true), toggle(false)];
+    for (const deliver of later) deliver();
+    assert.equal(feedback.isMuted(), false);
+    assert.equal(loops(), 0);
+  } finally {
+    feedback.stopPrint();
+    unsubscribe();
+  }
+});
+
+test("a queued mute fades an older loop while a newer print waits for resume", async () => {
+  const [, setMuted] = feedback.useMuted();
+  try {
+    feedback.play("print");
+    await resume();
+    assert.equal(loops(), 1);
+    const mute = queueChange("ticketstub.muted", "1");
+    setMuted(false);
+    FakeAudioContext.last.state = "suspended";
+    feedback.play("print");
+    mute();
+    assert.equal(loops(), 0);
+    await resume();
+    assert.equal(loops(), 1);
+  } finally {
+    feedback.stopPrint();
+    await resume();
+    unsubscribe();
+  }
+});
+
 test("a delayed clear reconciles a newer mute and stops active audio", async () => {
   feedback.play("print");
   await resume();

@@ -43,35 +43,34 @@ export interface PrintBurst {
 const MUTE_KEY = "ticketstub.muted";
 
 // ---------- muted state ----------
-let muted: boolean = (() => {
-  if (typeof window === "undefined") return false;
+function readPreference(): string | null | undefined {
+  if (typeof window === "undefined") return undefined;
   try {
-    return window.localStorage.getItem(MUTE_KEY) === "1";
+    return window.localStorage.getItem(MUTE_KEY);
   } catch {
-    return false;
+    return undefined;
   }
-})();
+}
+
+let muted = readPreference() === "1";
 const listeners = new Set<() => void>();
-// A local mute may see a remote mute before its storage event is delivered.
-let supersededMute = false;
-let unmutePrintGen: number | null = null;
+// Keep "1" as the mute flag. Give each unmute a distinct value so a print
+// can tell whether a whole mute/unmute cycle happened since it started.
+// Older tabs also treat every value other than "1" as sound on.
+let printPreference: string | null | undefined;
 
 function setMutedState(m: boolean) {
-  if (m && !muted) {
-    try {
-      if (window.localStorage.getItem(MUTE_KEY) === "1") supersededMute = true;
-    } catch {
-      /* storage unavailable */
-    }
-  }
   try {
-    window.localStorage.setItem(MUTE_KEY, m ? "1" : "0");
+    const storage = window.localStorage;
+    if (m) storage.setItem(MUTE_KEY, "1");
+    else if (!readPreference()?.startsWith("0:")) {
+      storage.setItem(MUTE_KEY, `0:${Date.now()}:${Math.random()}`);
+    }
   } catch {
     /* storage unavailable */
   }
   muted = m;
   if (m) stopPrint();
-  else if (supersededMute) unmutePrintGen = printGen;
   listeners.forEach((l) => l());
 }
 
@@ -83,13 +82,11 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
       const storage = window.localStorage;
       if (event.storageArea !== storage || (event.key !== MUTE_KEY && event.key !== null)) return;
       const queuedMute = event.key === MUTE_KEY && event.newValue === "1";
-      next = storage.getItem(MUTE_KEY) === "1";
-      const newerPrint = supersededMute && unmutePrintGen !== null && printGen > unmutePrintGen;
-      if (next || (queuedMute && !newerPrint)) stopPrint();
-      if (queuedMute) {
-        supersededMute = false;
-        unmutePrintGen = null;
-      }
+      const current = storage.getItem(MUTE_KEY);
+      next = current === "1";
+      if (next || (queuedMute && current !== printPreference)) stopPrint();
+      // An older loop can still be running while the latest request awaits resume.
+      else if (queuedMute && printNodes && current !== printNodes.preference) fadePrint();
     } catch {
       return; // storage unavailable
     }
@@ -549,7 +546,7 @@ function render(c: AudioContext, cue: Cue, opts: PlayOptions) {
 export type PrintVoice = "chatter" | "ticks" | "roller";
 export const PRINT_VOICES: PrintVoice[] = ["chatter", "ticks", "roller"];
 const VOICE_KEY = "ticketstub.printVoice";
-let printNodes: { gain: GainNode; stop: (t: number) => void } | null = null;
+let printNodes: { preference: typeof printPreference; gain: GainNode; stop: (t: number) => void } | null = null;
 /** Bumped by every print request and every stopPrint, so a print still waiting on resume() can tell it was cancelled. */
 let printGen = 0;
 const PRINT_LEVEL = 0.035;
@@ -687,6 +684,7 @@ function startPrint(c: AudioContext, schedule?: PrintBurst[], voiceOpt?: PrintVo
   }
 
   printNodes = {
+    preference: printPreference,
     gain,
     stop: (at) => {
       window.clearInterval(timer);
@@ -735,6 +733,7 @@ export function play(cue: Cue, opts: PlayOptions = {}): void {
     if (!c) return;
     // A print stopped (or replaced) while the context was still resuming must not start late.
     const gen = name === "print" ? ++printGen : 0;
+    if (name === "print") printPreference = readPreference();
     const go = () => {
       if (muted || c.state !== "running") return;
       if (name === "print" && gen !== printGen) return;
