@@ -7,6 +7,7 @@
 // It does not invent progress: it asserts the text has no percentage, no ETA and no provider-cancel claim.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { openGenerationEditor } from "./lib/generation-editor.mjs";
 import { launchBrowser } from "./lib/cdp.mjs";
 
 const base = (process.argv[2] ?? "http://127.0.0.1:3000").replace(/\/$/, "");
@@ -110,24 +111,33 @@ const noInvention = (text) => !/\d\s*%|ETA|minutes? (left|remaining)/i.test(text
 async function open(browser, vp) {
   const page = await browser.newPage(vp);
   await page.send("Page.addScriptToEvaluateOnNewDocument", { source: HOOK });
-  await page.goto(`${base}/wall`);
-  await page.eval(`localStorage.clear(); localStorage.setItem("ticketstub.wall.v1", ${JSON.stringify(JSON.stringify([stub]))}); localStorage.setItem("ticketstub.hint.swipe.v1", "1")`);
-  await page.goto(`${base}/studio/s1`, { settle: 1500 });
+  await openGenerationEditor(page, base, stub);
   return page;
 }
 const edit = async (page) => (await clickStarts(page, "Framed")) && (await clickStarts(page, "Foil"));
 /** Click through the notes until the art note shows, then press its action. */
 async function noteMoodier(page) {
+  const heading = `document.querySelector('[aria-label="Notes from the agent"] article header')?.textContent`;
   for (let i = 0; i < 10; i++) {
-    if (await clickText(page, "Make it moodier")) return true;
-    // the desktop pin steps with Next note; the phone card has no stepper, so a note is dismissed unchanged
-    if (!(await clickStarts(page, "Next note")) && !(await clickStarts(page, "Dismiss this note"))) {
+    if (await clickText(page, "Make it moodier")) {
+      if (!await page.waitFor(`[...document.querySelectorAll("button")].some(b =>
+        b.offsetParent !== null && !b.disabled && b.textContent.trim() === "Stop and ignore the result")`)) {
+        throw new Error("The art note did not offer Stop");
+      }
+      return true;
+    }
+    // Phone dismissal is asynchronous. Do not spend another attempt on the departing card.
+    const before = await page.eval(heading);
+    if (await clickStarts(page, "Next note") || await clickStarts(page, "Dismiss this note")) {
+      if (!await page.waitFor(`${heading} && ${heading} !== ${JSON.stringify(before)}`)) {
+        throw new Error("The agent note did not advance");
+      }
+    } else {
       await clickStarts(page, "Unfold the agent note");
       await sleep(250);
     }
-    await sleep(250);
   }
-  return false;
+  throw new Error("The art note was not available");
 }
 async function openChat(page) {
   await clickText(page, "Ask");
@@ -158,7 +168,6 @@ async function scenarios(browser, label, vp, { photo = true } = {}) {
   page = await open(browser, vp);
   h0 = await printed(page);
   check(tag("note: the real 'Make it moodier' action is clicked"), await noteMoodier(page));
-  await sleep(400);
   check(tag("note: exactly one art request"), (await calls(page)) === 1);
   check(tag("note: status beside the artwork, no invented progress"), (await has(page, /Generating new art/)) && (await visible(page)) && noInvention(await status(page)), await status(page));
   check(tag("note: edits made while pending"), await edit(page));
@@ -190,7 +199,6 @@ async function scenarios(browser, label, vp, { photo = true } = {}) {
   page = await open(browser, vp);
   h0 = await printed(page);
   await noteMoodier(page);
-  await sleep(300);
   await page.key("ArrowRight");
   await sleep(500);
   const hChosen = await printed(page);
@@ -209,7 +217,6 @@ async function scenarios(browser, label, vp, { photo = true } = {}) {
   // note: Stop + late completion no writes; failure; quota
   page = await open(browser, vp);
   await noteMoodier(page);
-  await sleep(300);
   check(tag("note: Stop offered and pressed"), await clickText(page, "Stop and ignore the result"));
   await sleep(300);
   check(tag("note: Stop does not claim provider cancellation"), (await has(page, /does not cancel the request on the art service/)) && noInvention((await status(page)).replace(/does not cancel[^.]*\./, "")), await status(page));
@@ -220,7 +227,6 @@ async function scenarios(browser, label, vp, { photo = true } = {}) {
 
   page = await open(browser, vp);
   await noteMoodier(page);
-  await sleep(300);
   await settle(page, 0, "fail");
   await sleep(500);
   check(tag("note: provider failure is shown, honest, draft unchanged"), (await has(page, /New art not made/)) && (await has(page, /unchanged/)) && (await wall(page))?.versions?.length === 1 && noInvention(await status(page)), await status(page));
@@ -229,7 +235,6 @@ async function scenarios(browser, label, vp, { photo = true } = {}) {
 
   page = await open(browser, vp);
   await noteMoodier(page);
-  await sleep(300);
   await settle(page, 0, "quota");
   await sleep(600);
   w = await wall(page);

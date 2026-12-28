@@ -1,4 +1,5 @@
 export declare const RESTRICTED_PROVIDER_IDS: readonly [
+  "facebook",
   "axs",
   "seatgeek",
   "stubhub_na",
