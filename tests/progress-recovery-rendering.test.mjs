@@ -62,9 +62,11 @@ function render(Component, props) {
   const html = renderToStaticMarkup(h(Component, props));
   return { html, ...globalThis.noteHarness };
 }
+// React escapes apostrophes in HTML. Compare text after decoding that escape.
+function decodedHtml(result) { return result.html.replaceAll("&#x27;", "'"); }
+function absent(result, text) { assert.ok(!decodedHtml(result).includes(text), result.html); }
 function visible(result, text, announcement = text) {
-  // React escapes apostrophes in HTML. Compare text after decoding that escape.
-  assert.ok(result.html.replaceAll("&#x27;", "'").includes(text), result.html);
+  assert.ok(decodedHtml(result).includes(text), result.html);
   assert.deepEqual(result.announcements.filter(Boolean), announcement ? [announcement] : []);
   assert.ok(!result.html.includes(secret));
   assert.ok(!result.announcements.some((line) => line?.includes(secret)));
@@ -147,11 +149,17 @@ test("late failure replaces unknown with safe catalog text and retry", async (t)
   let calls = 0;
   let view = render(ProgressNote, { state: progress.current.state, labels, onRetry: () => calls++ });
   visible(view, network);
-  assert.ok(!view.html.includes(timeout));
+  absent(view, timeout);
   clickOnce(view, "Try again", () => calls);
   view = render(ProgressNote, { state: progress.current.state, labels });
   visible(view, network);
   noButton(view);
+});
+
+test("absence check detects a timeout with escaped apostrophes", () => {
+  const result = { html: `<p>${timeout.replaceAll("'", "&#x27;")}</p>` };
+  assert.throws(() => absent(result, timeout), assert.AssertionError);
+  absent({ html: "<p>Other message</p>" }, timeout);
 });
 
 test("feedback renders sign-in only when its handler exists", () => {
