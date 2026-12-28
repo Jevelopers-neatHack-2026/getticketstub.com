@@ -284,6 +284,31 @@ test("error message fields must have the right type and unambiguous names", () =
   assert.equal(rejectedSpans(Uint8Array.from([10, 2, 18, 0]), "application/x-protobuf"), 0);
 });
 
+test("protobuf merges disjoint partial success fragments and validates each one", () => {
+  const read = (...bytes) => rejectedSpans(Uint8Array.from(bytes), "application/x-protobuf");
+  const message = [10, 3, 18, 1, 120], count = [10, 2, 8, 2];
+  assert.equal(read(...message, ...count), 2);
+  assert.equal(read(...count, 10, 0, ...message), 2);
+  assert.equal(read(...count, 10, 2, 8, 0), -1);
+  assert.equal(read(10, 1, 8, ...count), -1);
+  assert.equal(read(...count, 10, 3, 18, 1, 255), -1);
+});
+
+test("unknown protobuf integers use the full uint64 range at both levels", () => {
+  const read = (...bytes) => rejectedSpans(Uint8Array.from(bytes), "application/x-protobuf");
+  const count = [10, 2, 8, 3];
+  const large = [...Array(7).fill(0x80), 0x10]; // 2^53
+  const max = [...Array(9).fill(0xff), 1];
+  for (const value of [large, max]) {
+    assert.equal(read(...count, 16, ...value), 3);
+    assert.equal(read(10, 3 + value.length, 24, ...value, 8, 3), 3);
+    assert.equal(read(10, 1 + value.length, 8, ...value), -1);
+  }
+  assert.equal(read(...count, 16, ...Array(9).fill(0x80), 2), -1);
+  assert.equal(read(...count, 16, ...Array(10).fill(0x80), 0), -1);
+  assert.equal(read(...count, 16, 0x80), -1);
+});
+
 test("sink counts only confirmed responses and never logs response content", async () => {
   const { resetNeatlogsNotes } = await import("../src/server/observability/neatlogs.ts");
   resetNeatlogsNotes();
@@ -298,6 +323,8 @@ test("sink counts only confirmed responses and never logs response content", asy
     [Uint8Array.from([0x0a, 0x02, 0x10, 0x01]), "application/x-protobuf", -1],
     ['{"partialSuccess":{"rejectedSpans":3,"rejectedSpans":0,"errorMessage":"' + SEED + '"}}', "application/json", -1],
     ['{"partialSuccess":{"rejectedSpans":1e-400}}', "application/json", -1],
+    [Buffer.concat([Buffer.from('{"partialSuccess":{"errorMessage":"'), Buffer.of(0xff), Buffer.from('"}}')]), "application/json", -1],
+    [Uint8Array.from([10, 3, 18, 1, 0xff]), "application/x-protobuf", -1],
   ];
   const observed = [], lines = [];
   const warn = console.warn, info = console.info;

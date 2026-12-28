@@ -13,6 +13,7 @@
 // Delivery is OTLP/HTTP protobuf to {NEATLOGS_ENDPOINT or https://ingest.neatlogs.com}/v1/traces with the project
 // key in `x-api-key`, as documented by Neatlogs. Export is fire-and-forget: it never delays or changes a response, a
 // failure is only counted, and a 2xx means "accepted by the receiver", not "stored" (see docs/operations/observability.md).
+import { isUtf8 } from "node:buffer";
 import { randomBytes } from "node:crypto";
 import type { OpsEvent, OpsValue } from "./schema";
 
@@ -308,6 +309,7 @@ export function rejectedSpans(body: Uint8Array, contentType: string): number {
   if (body.length === 0) return 0;
   if (contentType.includes("json")) {
     try {
+      if (!isUtf8(body)) return -1;
       const text = Buffer.from(body).toString("utf8");
       assertNoDuplicateJsonKeys(text);
       // Node exposes the original primitive token to the reviver before its precision is lost.
@@ -330,43 +332,52 @@ export function rejectedSpans(body: Uint8Array, contentType: string): number {
       return Number.isSafeInteger(n) && n >= 0 ? n : -1;
     } catch { return -1; }
   }
-  // ExportTraceServiceResponse { partial_success (1): { rejected_spans (1): int64 } }
-  const fields = (buf: Uint8Array, partial = false): Map<number, number | Uint8Array> | undefined => {
-    const out = new Map<number, number | Uint8Array>();
+  // Each partial_success fragment merges into the same response. Check scalar
+  // fields across fragments so a later value cannot hide an earlier one.
+  let rejected: number | undefined;
+  let hasMessage = false;
+  const readFields = (buf: Uint8Array, partial: boolean): boolean => {
     let i = 0;
     const varint = () => {
-      let r = 0;
-      for (let s = 0; i < buf.length && s < 56; s += 7) {
-        const x = buf[i++];
-        r += (x & 0x7f) * 2 ** s;
-        if (!Number.isSafeInteger(r)) return -1;
-        if (!(x & 0x80)) return r;
+      let value = BigInt(0);
+      for (let shift = 0; i < buf.length && shift <= 63; shift += 7) {
+        const byte = buf[i++];
+        if (shift === 63 && byte > 1) return undefined;
+        value |= BigInt(byte & 0x7f) << BigInt(shift);
+        if (!(byte & 0x80)) return value;
       }
-      return -1;
+      return undefined;
     };
     while (i < buf.length) {
       const key = varint();
-      if (key < 8 || key > 0xffffffff) return undefined;
-      const field = Math.floor(key / 8), wire = key % 8;
-      // Duplicate response fields could otherwise hide a malformed earlier value.
-      if ((field === 1 || (partial && field === 2)) && out.has(field)) return undefined;
-      if (wire === 0) { const value = varint(); if (value < 0) return undefined; out.set(field, value); }
-      else if (wire === 2) { const len = varint(); if (len < 0 || len > buf.length - i) return undefined; out.set(field, buf.subarray(i, i + len)); i += len; }
-      else return undefined;
+      if (key === undefined || key < 8 || key > 0xffffffff) return false;
+      const field = Math.floor(Number(key) / 8), wire = Number(key) % 8;
+      if (field === 1 && wire !== (partial ? 0 : 2)) return false;
+      if (partial && field === 2 && wire !== 2) return false;
+
+      if (wire === 0) {
+        const value = varint();
+        if (value === undefined) return false;
+        if (partial && field === 1) {
+          if (rejected !== undefined || value > Number.MAX_SAFE_INTEGER) return false;
+          rejected = Number(value);
+        }
+      } else if (wire === 2) {
+        const length = varint();
+        if (length === undefined || length > buf.length - i) return false;
+        const bytes = buf.subarray(i, i + Number(length));
+        i += Number(length);
+        if (!partial && field === 1) {
+          if (!readFields(bytes, true)) return false;
+        } else if (partial && field === 2) {
+          if (hasMessage || !isUtf8(bytes)) return false;
+          hasMessage = true;
+        }
+      } else return false;
     }
-    return out;
+    return true;
   };
-  const top = fields(body);
-  if (top === undefined) return -1;
-  const partial = top.get(1);
-  if (partial === undefined) return 0;
-  if (typeof partial === "number") return -1;
-  const inner = fields(partial, true);
-  if (inner === undefined) return -1;
-  const message = inner.get(2);
-  if (typeof message === "number") return -1;
-  const rejected = inner.get(1);
-  return rejected === undefined ? 0 : typeof rejected === "number" ? rejected : -1;
+  return readFields(body, false) ? rejected ?? 0 : -1;
 }
 
 export interface NeatlogsSinkOptions { config: NeatlogsConfig; fetchImpl?: typeof fetch; onSent?: (r: { traceId: string; status: number; rejectedSpans: number }) => void }
