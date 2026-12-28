@@ -80,6 +80,48 @@ test("Space-drag pans over a personal stub after focus returns without pointer r
 });
 
 for (const grab of [false, true]) {
+  test(`implicit capture loss interrupts a pinch and allows a fresh gesture (grabStubs=${grab})`, () => {
+    const b = board(grab);
+    b.pointer("pointerdown", 1, 0, 0);
+    b.pointer("pointerdown", 2, 20, 0);
+    // The browser implicitly captures the second touch on the board.
+    b.captures.add(2);
+    b.pointer("pointermove", 2, 30, 0);
+    const before = b.paint();
+    // A bubbling transfer event must not interrupt while the board has capture.
+    b.pointer("lostpointercapture", 2, 30, 0);
+    assert.equal(b.camera.panning.current, true);
+    b.captures.delete(2);
+    b.pointer("lostpointercapture", 2, 30, 0);
+    assert.equal(b.camera.panning.current, false);
+    assert.equal(b.area.dataset.panning, undefined);
+    assert.equal(b.captures.size, 0);
+    b.pointer("pointermove", 1, 10, 0);
+    b.pointer("pointerup", 1, 10, 0);
+    assert.equal(b.paint(), before);
+    assert.equal(b.area.send("click", { detail: 0, target: b.link }).defaultPrevented, undefined);
+    b.pointer("pointerdown", 3, 0, 0);
+    b.pointer("pointermove", 3, 10, 0);
+    assert.notEqual(b.paint(), before);
+    b.pointer("pointerup", 3, 10, 0);
+    b.cleanup();
+  });
+
+  test(`loss after a pinch pointer is released preserves handoff (grabStubs=${grab})`, () => {
+    const b = board(grab);
+    b.pointer("pointerdown", 1, 0, 0);
+    b.pointer("pointerdown", 2, 20, 0);
+    b.pointer("pointerup", 2, 20, 0);
+    b.pointer("lostpointercapture", 2, 20, 0);
+    assert.equal(b.camera.panning.current, true);
+    const before = b.paint();
+    b.pointer("pointermove", 1, 10, 0);
+    assert.notEqual(b.paint(), before);
+    b.pointer("pointerup", 1, 10, 0);
+    assert.equal(b.area.send("click", { detail: 1 }).defaultPrevented, true);
+    b.cleanup();
+  });
+
   test(`blur resets mouse pan and permits a clean pan (grabStubs=${grab})`, () => {
     const b = board(grab);
     b.area.send("pointerenter");

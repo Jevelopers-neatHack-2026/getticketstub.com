@@ -461,7 +461,7 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
     };
     const onLostCapture = (e: PointerEvent) => {
       // A stub's loss bubbles here while the board takes capture after a pinch.
-      if (captures.has(e.pointerId) && !area.hasPointerCapture(e.pointerId)) interrupt();
+      if ((captures.has(e.pointerId) || (pinch && touchPts.has(e.pointerId))) && !area.hasPointerCapture(e.pointerId)) interrupt();
     };
     // a drag that moved is not a click
     const onClickCap = (e: MouseEvent) => {
