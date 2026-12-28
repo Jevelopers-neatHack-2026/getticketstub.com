@@ -30,7 +30,7 @@ export function WallRecovery() {
   }, [inspect]);
   if (inspection.status === "none") return null;
   if (inspection.status === "unknown" && dismissedUnknown) return null;
-  if (inspection.status === "unknown") return <section className={s.recovery} aria-label="Recover interrupted wall save">
+  if (inspection.status === "unknown") return <section className={`${s.recovery} ${s.recoveryUnknown}`} aria-label="Recover interrupted wall save">
     <p role="status">Could not check for an interrupted wall save. Browser storage may be unavailable. Your saved data has not been changed by this check.</p>
     <div className={s.recoveryActions}>
       <TearLink type="button" onClick={inspect}>Check again</TearLink>
