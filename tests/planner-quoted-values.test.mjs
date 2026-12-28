@@ -371,6 +371,30 @@ test("pending dates still compete across an unclear field boundary", () => {
   }
 });
 
+test("standalone quoted dates compete beyond an unclear assignment", () => {
+  for (const message of [
+    '2024-10-12 and set title to Encore and "October 13"',
+    '2024-10-12 and set title to Encore, then “October 13”?',
+    '“October 12” and set subtitle to Live and venue: "Hall"; ‘the 13th’',
+    'set venue to Hall and "October 12" and "October 13"',
+    'set title to Encore and date: "October 12" then "October 13"',
+  ]) {
+    assert.deepEqual(dateReply(message), [{ type: "ask_user", ...pendingDate }], message);
+  }
+});
+
+test("only complete, separate date answers compete beyond an unclear assignment", () => {
+  for (const tail of [
+    ' and "October 13', ' and "October 13 and remix"', ' with "October 13"',
+    ' and set subtitle to "October 13"', ' and venue of the stub: "October 13"',
+    ' and finish: "October 13"', ' and change venue from "October 13" to "October 14"',
+  ]) {
+    const actions = dateReply("2024-10-12 and set title to Encore" + tail);
+    assert.deepEqual(actions[0], october12, tail);
+    assert.deepEqual(actions.slice(1).map(({ type, field }) => [type, field]), [["ask_user", "title"]], tail);
+  }
+});
+
 test("a trailing date colon assignment needs no other date cue", () => {
   for (const tail of ["date: 2024-10-12", 'the date : "October 12"']) {
     assert.deepEqual(plan('set title to "Encore" and ' + tail).actions, [october12, encore], tail);
@@ -399,6 +423,21 @@ test("a separate venue edit asks for a name after a title proposal or answer", (
   assert.deepEqual(plan('title: "Encore" and keep the venue').actions, [encore]);
   assert.deepEqual(plan("keep the venue and show the back").actions, [{ type: "show_back" }]);
   assert.deepEqual(dateReply('"October 12" and change venue'), [october12, venueQuestion]);
+});
+
+test("descriptive venue edits interrupt pending answers and survive quoted edits", () => {
+  const pending = { field: "title", question: "What title?" };
+  for (const message of ["fix the event venue", "please update our new concert venue", "change the show venue", "correct the show's venue"]) {
+    assert.deepEqual(planDemo({ state, pending, message }).actions, [venueQuestion], message);
+    assert.deepEqual(plan('set title to "Encore" and ' + message).actions, [encore, venueQuestion], message);
+    assert.deepEqual(planDemo({ state, pending, message: '"Encore", then ' + message }).actions, [encore, venueQuestion], message);
+  }
+  assert.deepEqual(planDemo({ state, pending, message: "I need you to fix the event venue" }).actions, [venueQuestion]);
+  assert.deepEqual(dateReply("October 12 and fix the event venue"), [october12, venueQuestion]);
+  assert.deepEqual(plan('set title to "fix the event venue"').actions, [{ ...encore, value: "fix the event venue" }]);
+  for (const tail of ["and keep the event venue", "and change the finish to matte at the venue", "and switch to matte, keep the venue"]) {
+    assert.deepEqual(plan('set title to "Encore" ' + tail).actions, [encore], tail);
+  }
 });
 
 test("a venue question has room even when there are four proposals", () => {

@@ -114,6 +114,10 @@ const connector = String.raw`(?::\s*|\b(?:from\s+"\s+to|to\s+be(?=\s+")|should\s
 const fieldIntro = (field: string) => String.raw`\b${field}\b${description}${connector}`;
 const CHOICE = String.raw`(?:finish|style|edition|look|material)`;
 const assignment = fieldIntro(`(?:${FIELD}|${CHOICE})`);
+const assignedValue = new RegExp(`${assignment}$`, "i");
+// Allow descriptive words such as "the show's" without crossing into another clause or field.
+const venueModifier = String.raw`(?!(?:${FIELD}|${CHOICE}|and|then|also|but|keep|at|for)\s)[\p{L}\p{N}'’-]+\s+`;
+const venueRequest = new RegExp(String.raw`\b(?:fix|change|correct|set|update|switch)\s+(?:${venueModifier})*venue\b`, "iu");
 const COMMAND = String.raw`${LEAD}(?:${VERB}|(?:the\s+)?${assignment})`;
 const commandStart = new RegExp(String.raw`(?:^|${SEPARATOR})${COMMAND}`, "i");
 const nextCommand = new RegExp(String.raw`${SEPARATOR}(?=${COMMAND})`, "i");
@@ -224,11 +228,19 @@ function quotedValues(raw: string, state: StateSummary, pendingDate = false, inc
   };
   const unclear = (index: number, ambiguous: QuotedField | "unknown") => {
     const prefix = commands.slice(0, index);
-    let competingDates = false;
-    // Only explicit date clauses beyond the uncertain value can compete with a pending answer.
+    let dateCount = 0;
     // Find boundaries on the masked text so even an unfinished quote hides its contents.
     if (pendingDate) {
-      let seenDate = hasDateCandidate(prefix);
+      if (hasDateCandidate(prefix)) dateCount++;
+      // A colon can introduce a field value or a separate answer. Leave assigned
+      // literals to their own field, including date commands counted below.
+      for (const offset of spans.keys()) {
+        if (offset <= index) continue;
+        const before = masked.slice(0, offset);
+        if (!beforeAnswer.test(before) || assignedValue.test(before) || !completeDate(offset)) continue;
+        standaloneQuotedDate = true;
+        dateCount++;
+      }
       const separators = [...masked.matchAll(new RegExp(nextCommand.source, "gi"))];
       const dateCommand = new RegExp(String.raw`^${LEAD}(?:(?:fix|change|correct|set|update)\s+)?(?:the\s+)?(?:${fieldIntro("date")}|date\b\s*)`, "i");
       for (const [i, separator] of separators.entries()) {
@@ -239,15 +251,10 @@ function quotedValues(raw: string, state: StateSummary, pendingDate = false, inc
         if (!intro) continue;
         const value = clause.slice(intro[0].length);
         const candidate = value.startsWith('"') ? completeDate(begin + intro[0].length) : value.split('"')[0];
-        if (!candidate || !hasDateCandidate(candidate)) continue;
-        if (seenDate) {
-          competingDates = true;
-          break;
-        }
-        seenDate = true;
+        if (candidate && hasDateCandidate(candidate)) dateCount++;
       }
     }
-    return { commands: prefix, unresolvedDate, competingDates, values, choices, hasQuotedAssignment, standaloneQuotedDate, ambiguous };
+    return { commands: prefix, unresolvedDate, competingDates: dateCount > 1, values, choices, hasQuotedAssignment, standaloneQuotedDate, ambiguous };
   };
   let match: RegExpExecArray | null;
   while ((match = start.exec(masked))) {
@@ -370,7 +377,7 @@ function planCommands(quoted: ReturnType<typeof quotedValues>, state: StateSumma
   }
   // A mention such as "keep the venue" needs no follow-up.
   const venue = quoted.values.venue;
-  const venueEdit = /\b(fix|change|correct|set|update|switch)\s+(?:(?:the|my|our|your|his|her|its|their)\s+)?venue\b/.test(t) || /^(?:the\s+)?venue[.?!]?$/.test(t);
+  const venueEdit = venueRequest.test(t) || /^(?:the\s+)?venue[.?!]?$/.test(t);
   const usableVenue = venue && venue.trim() && venue.length <= LIMITS.value && !/[<>]/.test(venue) ? venue : undefined;
   if (usableVenue) actions.push({ type: "set_fact", field: "venue", value: usableVenue });
   // title and subtitle
@@ -480,6 +487,7 @@ const FIELD_STATEMENT = new RegExp(fieldIntro("(?:date|venue|title|subtitle)"), 
 const FIELDS = ["date", "venue", "title", "subtitle"];
 /** An explicit instruction naming a field other than the one being asked about, wherever it sits in the message. */
 export function namesOtherField(raw: string, field?: string): boolean {
+  if (field !== "venue" && venueRequest.test(raw)) return true;
   return FIELDS.filter((f) => f !== field).some((f) => new RegExp(String.raw`\b(?:fix|set|change|update|correct)\s+(?:the\s+)?${f}\b|\bthe\s+${f}\s+(?:is|was|should be)\b`, "i").test(raw));
 }
 function isInstruction(raw: string, state: StateSummary, parsed: ReturnType<typeof quotedValues>, field?: string): boolean {
