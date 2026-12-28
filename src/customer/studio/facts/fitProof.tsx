@@ -100,8 +100,8 @@ export async function checkStubLayoutFit(stub: Stub): Promise<StubLayoutFit> {
     flushSync(() => root.render(<><StubView stub={stub} size="lg" still="front" /><StubView stub={stub} size="lg" still="back" /></>));
     await document.fonts.ready;
     const [frontEl, backEl] = Array.from(host.children) as [HTMLElement | undefined, HTMLElement | undefined];
-    const frontFit = frontEl && requested.length ? measureFactFit(frontEl, requested, { face: "front", backPlan }) : [];
-    const backFit = backEl && requested.length ? measureFactFit(backEl, requested, { face: "back", backPlan }) : [];
+    const frontFit = frontEl && requested.length ? measureFactFit(frontEl, requested, { stub, face: "front", backPlan }) : [];
+    const backFit = backEl && requested.length ? measureFactFit(backEl, requested, { stub, face: "back", backPlan }) : [];
     const facts = requested.length ? combineStubFactFit(requested, frontFit, backFit, backPlan) : [];
     const clipped = [
       ...(frontEl ? measureContentClipping(frontEl) : []),
