@@ -286,3 +286,12 @@ test("rejects oversized Weezevent pages with a manual fallback", async () => {
   assert.equal(body.fallback?.url, url);
   assert.equal(pageCalls.length, 1);
 });
+
+test("preserves Weezevent error statuses for oversized bodies", async () => {
+  for (const [status, responseStatus, code] of [[404, 404, "not_found"], [403, 422, "access_restricted"], [429, 422, "access_restricted"]]) {
+    setTransport(async () => new Response("x".repeat(2_000_001), { status }));
+    const res = await POST(request("https://my.weezevent.com/REIMS2026"));
+    assert.equal(res.status, responseStatus, `HTTP ${status}`);
+    assert.equal((await res.json()).error.code, code, `HTTP ${status}`);
+  }
+});

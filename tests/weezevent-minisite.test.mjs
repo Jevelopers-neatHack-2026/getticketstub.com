@@ -134,3 +134,20 @@ test("ignores SVG declarations while traversing active HTML descendants", () => 
   assert.equal(check('<svg><metadata><link rel="canonical" href="/other"/></metadata></svg>'), "ok");
   assert.equal(check('<svg><foreignObject><link rel="canonical" href="/other"></foreignObject></svg>'), "not_event");
 });
+
+test("compares percent-encoded slug characters without accepting encoded separators", () => {
+  for (const hint of [
+    '<link rel="canonical" href="/%52EIMS%32%30%32%36">',
+    '<meta property="og:url" content="/%72eims2026?tracking=1">',
+  ]) assert.equal(check(hint), "ok", hint);
+  for (const hint of [
+    '<link rel="canonical" href="/%4fTHER">',
+    '<meta property="og:url" content="/REIMS2026%2fother">',
+    '<link rel="canonical" href="/REIMS2026%5cother">',
+    '<link rel="canonical" href="/REIMS2026%00">',
+    '<link rel="canonical" href="/REIMS2026%zz">',
+  ]) assert.equal(check(hint), "not_event", hint);
+  const otherLink = parseWeezeventUrl("https://my.weezevent.com/event-name_1");
+  assert.equal(weezeventEvent(`<link rel="canonical" href="/event%2dname%5F1">${event}`, otherLink)?.kind, "ok");
+  assert.equal(weezeventEvent(`<link rel="canonical" href="/%61pi">${event}`, otherLink)?.kind, "not_event");
+});

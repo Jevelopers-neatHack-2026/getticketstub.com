@@ -112,6 +112,11 @@ function hasContradictoryPageIdentity(html: string, link: WeezeventLink, documen
       const resolved = new URL(value, baseUrl);
       // Match providerForUrl's handling of the DNS root dot.
       if (resolved.hostname.endsWith(".")) resolved.hostname = resolved.hostname.slice(0, -1);
+      // Decode only slug characters; encoded separators and invalid escapes stay invalid.
+      resolved.pathname = resolved.pathname.replace(/%[0-9a-f]{2}/gi, (escape) => {
+        const char = String.fromCharCode(parseInt(escape.slice(1), 16));
+        return /^[a-z0-9_-]$/i.test(char) ? char : escape;
+      });
       const declared = parseWeezeventUrl(resolved);
       if (declared && (declared.kind !== "event" || declared.canonicalId !== link.canonicalId)) return true;
     } catch {

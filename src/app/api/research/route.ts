@@ -157,7 +157,7 @@ async function fetchPage(url: string, adapter?: MatchedEventAdapter): Promise<{ 
     }
     let text: string;
     try {
-      text = await readCapped(res, INTAKE_LIMITS.pageBytes, { throwOnExceed: Boolean(adapter?.failOnOversize) });
+      text = await readCapped(res, INTAKE_LIMITS.pageBytes, { throwOnExceed: res.ok && Boolean(adapter?.failOnOversize) });
     } catch (error) {
       if (error instanceof PageTooLargeError) {
         done("http_error", res.status);
