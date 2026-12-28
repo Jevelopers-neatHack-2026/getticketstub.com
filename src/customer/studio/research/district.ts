@@ -65,12 +65,20 @@ export type DistrictExtractResult =
   | { kind: "not_event"; message: string }
   | undefined;
 
-function cleanDistrictTitle(raw: string): string {
-  // Strip trailing "| Delhi", "| Mumbai", "| Dubai" city hints added by District event headings.
-  return raw.replace(/\s+\|\s+[A-Za-z][A-Za-z .'-]{1,30}$/, "").trim();
+function cleanDistrictTitle(raw: string, city: string | undefined, node: Json): string {
+  const match = raw.match(/\s+\|\s+([^|]+)$/);
+  if (!match || !city) return raw;
+  const suffix = match[1].trim();
+  const address = (firstItem(node.location) as Json | undefined)?.address;
+  // The captured Delhi address names both New Delhi and the Delhi region.
+  const delhiRegion = city.toLowerCase() === "new delhi" && suffix.toLowerCase() === "delhi" &&
+    (typeof address === "string"
+      ? /(?:^|,)\s*Delhi(?:\s+\d{5,6})?\s*(?:,|$)/i.test(address)
+      : !!address && typeof address === "object" && cleanStr((address as Json).addressRegion)?.toLowerCase() === "delhi");
+  return suffix.toLowerCase() === city.toLowerCase() || delhiRegion ? raw.slice(0, match.index).trim() : raw;
 }
 
-function inferDistrictCity(node: Json, region: "in" | "ae"): string | undefined {
+function inferDistrictCity(node: Json): string | undefined {
   const loc = firstItem(node.location) as Json | undefined;
   const addr = loc?.address;
   if (addr && typeof addr === "object") {
@@ -92,7 +100,7 @@ function inferDistrictCity(node: Json, region: "in" | "ae"): string | undefined 
       if (i > 0 && commaParts[i].length > 1 && commaParts[i].length < 40) return commaParts[i];
     }
   }
-  return region === "ae" ? "Dubai" : undefined;
+  return undefined;
 }
 
 /** Parses District Schema.org Event JSON-LD with IST/GST timezone conversion and city-hint title stripping (#194). */
@@ -103,7 +111,7 @@ export function districtEvent(html: string, link: DistrictEventLink): DistrictEx
   }
   if (analysis.kind !== "event") return undefined;
 
-  const inferredCity = inferDistrictCity(analysis.node, link.region);
+  const inferredCity = inferDistrictCity(analysis.node);
   const timeZone =
     resolveEventTimeZone({
       country: link.region === "ae" ? "AE" : "IN",
@@ -119,7 +127,7 @@ export function districtEvent(html: string, link: DistrictEventLink): DistrictEx
   });
   if (!event) return undefined;
 
-  event.title = cleanDistrictTitle(event.title);
+  event.title = cleanDistrictTitle(event.title, inferredCity, analysis.node);
   if (inferredCity && (!event.city || /\d{4,6}|^(Delhi|India|United Arab Emirates)$/i.test(event.city) || event.city.includes(" - "))) {
     event.city = inferredCity;
     const cityFact = event.facts.find((f) => f.id === "city");
