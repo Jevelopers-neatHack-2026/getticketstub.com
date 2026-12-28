@@ -1,7 +1,7 @@
 "use client";
 // "Download": the stub as a PNG, exactly as the studio draws it (exportStub.tsx), front or back. Used in the editor tray
 // (desktop inspector and phone), the wall lamp and the memory page. Progress and failures use the shared honest pattern.
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { PaperButton, TearLink } from "@/customer/desk/Desk";
 import { ProgressNote, useProgress } from "@/customer/feedback-messages/progress";
 import { reportEvent } from "@/customer/feedback-messages/report";
@@ -35,8 +35,17 @@ export function DownloadStub({ stub, context, children, hint = true }: Props) {
   const { state, run, reset, busy } = useProgress();
   const [done, setDone] = useState("");
   const [last, setLast] = useState<StubSide>("front");
+  const [delivering, setDelivering] = useState(false);
+  const attempt = useRef(0);
+  const deliveryOpen = useRef(false);
+
+  useEffect(() => () => { attempt.current++; }, []);
 
   async function download(side: StubSide) {
+    // A native share sheet cannot be recalled or safely opened twice.
+    if (deliveryOpen.current) return;
+    const mine = ++attempt.current;
+    const current = () => attempt.current === mine;
     setLast(side);
     setDone("");
     const startedAt = Date.now();
@@ -45,6 +54,7 @@ export function DownloadStub({ stub, context, children, hint = true }: Props) {
       try {
         blob = await renderStubPng(stub, side);
       } catch (e) {
+        if (!current()) throw e;
         const code = errorCode(e);
         flow("stub_download", { side, context, method: "none", result: "failed", error_code: code });
         if (getAccountState().status === "in" && isOnServer(stub.id)) {
@@ -52,7 +62,17 @@ export function DownloadStub({ stub, context, children, hint = true }: Props) {
         }
         throw e;
       }
-      const method = await deliverPng(blob, stubFileName(stub, side));
+      if (!current()) return undefined;
+      deliveryOpen.current = true;
+      setDelivering(true);
+      let method: Delivery;
+      try {
+        method = await deliverPng(blob, stubFileName(stub, side));
+      } finally {
+        deliveryOpen.current = false;
+        if (current()) setDelivering(false);
+      }
+      if (!current()) return undefined;
       flow("stub_download", { side, context, method, result: "generated" });
       if (method !== "cancelled" && getAccountState().status === "in" && isOnServer(stub.id)) {
         reportEvent("artifact_downloaded", { side, context, method, durationMs: Math.max(0, Date.now() - startedAt) }, stub.id);
@@ -60,6 +80,7 @@ export function DownloadStub({ stub, context, children, hint = true }: Props) {
       setDone(DONE[method]);
       return method;
     });
+    if (!current()) return;
     if (delivery === "cancelled") reset(); // closing the share sheet is not an error and not a save
     else if (delivery) play("success");
   }
@@ -67,16 +88,16 @@ export function DownloadStub({ stub, context, children, hint = true }: Props) {
   return (
     <div className={s.root} data-download-root>
       <div className={s.row}>
-        <PaperButton type="button" disabled={busy} data-download="front" onClick={() => download("front")}>
+        <PaperButton type="button" disabled={busy || delivering} data-download="front" onClick={() => download("front")}>
           Download PNG
         </PaperButton>
-        <TearLink type="button" disabled={busy} data-download="back" onClick={() => download("back")}>
+        <TearLink type="button" disabled={busy || delivering} data-download="back" onClick={() => download("back")}>
           Back side
         </TearLink>
         {children}
       </div>
       {hint && state.phase === "idle" ? <p className={s.hint}>The stub as printed, at 3x size, with its edges.</p> : null}
-      <ProgressNote state={state} labels={{ sending: "Drawing your stub…", done: done || "Saved" }} onRetry={() => download(last)} />
+      <ProgressNote state={state} labels={{ sending: "Drawing your stub…", done: done || "Saved" }} onRetry={delivering ? undefined : () => download(last)} />
     </div>
   );
 }

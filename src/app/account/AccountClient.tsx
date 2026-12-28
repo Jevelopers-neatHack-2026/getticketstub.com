@@ -2,25 +2,19 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { Field, MarkLegend, PaperButton, PaperSheet, Rule, SourceMark, Stamp, Stamped, TearLink } from "@/customer/desk/Desk";
+import { Field, PaperButton, PaperSheet, Rule, SourceMark, Stamp, Stamped, TearLink } from "@/customer/desk/Desk";
 import { EMAIL_RE, api } from "@/customer/account/api";
 import { codeOf } from "@/customer/feedback-messages/messages";
 import { FeedbackNote, ProgressNote, useProgress } from "@/customer/feedback-messages/progress";
 import { openSignIn } from "@/customer/account/signin";
 import { refreshAccount, useAccount } from "@/customer/account/useAccount";
-import { MATERIALS, formatMoney } from "@/customer/studio/types";
 import type { Order } from "@/customer/pages/commerce";
 import { PageShell } from "@/customer/pages/ui";
 import { useMounted } from "@/customer/pages/useMounted";
 import { errorCode, flow } from "@/customer/flows/events";
 import { ProjectHistory } from "./ProjectHistory";
+import { OrderHistory } from "./OrderHistory";
 import s from "./account.module.css";
-
-const dateOf = (iso: string) => {
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
-};
-const materialLabel = (id: string) => MATERIALS.find((m) => m.id === id)?.label ?? id;
 
 export default function AccountClient() {
   const router = useRouter();
@@ -138,31 +132,8 @@ export default function AccountClient() {
           ) : orders.length === 0 ? (
             <p className={s.muted}>No orders yet. When you print a stub, the receipt lands here.</p>
           ) : (
-            <ul className={s.orders}>
-              {orders.map((o) => (
-                <li key={o.id} className={s.order}>
-                  <p className={s.orderHead}>
-                    <span className={s.num}>{dateOf(o.createdAt)}</span>
-                    <span className={s.num}>
-                      {formatMoney(o.totalMinor)}
-                      <SourceMark p="sandbox" />
-                    </span>
-                  </p>
-                  <ul className={s.lines}>
-                    {o.lines.map((l, i) => (
-                      <li key={i}>
-                        {l.title}{" "}
-                        <span className={s.muted}>
-                          · {materialLabel(l.material)}, {l.finish}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                </li>
-              ))}
-            </ul>
+            <OrderHistory orders={orders} />
           )}
-          {Array.isArray(orders) && orders.length > 0 ? <MarkLegend marks={["sandbox"]} /> : null}
         </section>
 
         <Rule kind="perf" />
