@@ -80,13 +80,13 @@ export interface TurnInput {
 }
 
 /**
- * Plans one turn with the live model. Returns undefined when no model is configured (the caller uses the rules).
+ * Plans one turn with the live model. Returns undefined when the caller should use the rules.
  * Provider errors are thrown for the caller to map to the error envelope.
  */
 export async function liveTurn({ req, signal, observe }: TurnInput): Promise<Turn | undefined> {
   // A core not_found means duplicate rows, information omitted from the model's state summary.
   // Give a reliable follow-up instead of asking for a different value that cannot resolve the conflict.
-  if (req.message === undefined && req.results?.some(ambiguousCoreField)) return rulesTurn(req);
+  if (req.message === undefined && req.results?.some(ambiguousCoreField)) return undefined;
   const first = await generateText({ capability: "agent", system: SYSTEM, prompt: userPrompt(req), maxTokens: 500, signal, observe });
   if (!first) return undefined;
   const a = check(first.value);

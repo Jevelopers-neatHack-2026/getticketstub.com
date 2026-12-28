@@ -822,6 +822,43 @@ test("validateAgentActionAgainstControls never throws FactIdentityMappingError o
   }
 });
 
+for (const mode of ["rules", "live"]) {
+  for (const remixFirst of [true, false]) {
+    test(`${mode} follow-up keeps remix recovery when the conflict comes ${remixFirst ? "last" : "first"}`, async () => {
+      const action = { type: "remix_art", vibe: "neon" };
+      const remix = { action, status: "failed", code: "provider_unavailable" };
+      const conflict = { action: { type: "set_fact", field: "venue", value: "Hall" }, status: "rejected", code: "not_found" };
+      const input = request({ results: remixFirst ? [remix, conflict] : [conflict, remix] });
+      let plan;
+      if (mode === "live") {
+        live();
+        globalThis.fetch = () => { assert.fail("unexpected provider call"); };
+        plan = await (await agent.POST(post(input))).json();
+        assert.equal(plan.provenance, "rules");
+      } else {
+        plan = planDemo(input);
+      }
+      assert.match(plan.reply, /review the conflicting venue rows/i);
+      assert.match(plan.reply, /art service did not respond/i);
+      assert.doesNotMatch(plan.reply, /other changes also/i);
+      assert.deepEqual(plan.actions, [{ ...action, procedural: true }, action]);
+    });
+  }
+}
+
+test("long applied results leave room for both conflict and remix recovery", () => {
+  const plan = planDemo(request({ results: [
+    { action: { type: "set_fact", field: "date", value: "2024-10-11" }, status: "rejected", code: "not_found" },
+    { action: { type: "remix_art" }, status: "failed", code: "art_limit" },
+    { action: { type: "set_text", field: "title", value: "x".repeat(120) }, status: "applied" },
+    { action: { type: "set_text", field: "subtitle", value: "y".repeat(100) }, status: "applied" },
+  ] }));
+  assert.match(plan.reply, /conflicting date rows/i);
+  assert.match(plan.reply, /daily art limit/i);
+  assert.match(plan.reply, /other changes went through/i);
+  assert.deepEqual(plan.actions, [{ type: "remix_art", procedural: true }, { type: "remix_art" }]);
+});
+
 test("live follow-ups explain ambiguous core rows without asking for another value", async () => {
   live();
   globalThis.fetch = () => { assert.fail("ambiguous follow-up should use the rules planner"); };
@@ -832,6 +869,10 @@ test("live follow-ups explain ambiguous core rows without asking for another val
     assert.equal(res.status, 200);
     const body = await res.json();
     assert.equal(body.provenance, "rules");
+    const event = sink.events.findLast((e) => e.name === "api_request");
+    assert.equal(event.fields.dependency, "none");
+    assert.equal(event.fields.fallback, "rules");
+    assert.equal(sink.events.some((e) => e.name === "provider_attempt"), false);
     assert.match(body.reply, new RegExp(`unique ${field} fact`, "i"));
     assert.match(body.reply, new RegExp(`review the conflicting ${field} rows`, "i"));
     assert.deepEqual(body.actions, []);

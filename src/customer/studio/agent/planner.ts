@@ -224,34 +224,43 @@ export function ambiguousCoreField(result: ActionResult): "date" | "venue" | "ti
   return undefined;
 }
 
+function remixRecovery({ action, code }: ActionResult, progress = ""): AgentPlan | undefined {
+  if (action.type !== "remix_art" || action.procedural) return undefined;
+  const reason = REASON_WORDS[code ?? ""] ?? "something went wrong";
+  const retry: Action = { type: "remix_art", ...(action.vibe ? { vibe: action.vibe } : {}) };
+  return {
+    reply: `The art was not remixed: ${reason}.${progress} I can use procedural art instead, which needs no art service, or try the remix again.`,
+    actions: [{ ...retry, procedural: true }, retry],
+  };
+}
+
 function fromResults(results: ActionResult[], state: StateSummary): AgentPlan {
   const done = results.filter((r) => r.status === "applied");
   const failed = results.filter((r) => r.status !== "applied");
+  const summary = done.map((r) => describeDone(r.action, state)).join("; ");
   const where = `Your stub is ${editionLabel(state.edition)}, ${state.material}, ${state.finish}, with ${state.versions} ${state.versions === 1 ? "version" : "versions"}.`;
   if (!failed.length) {
     const recovered = done.some((r) => r.action.type === "remix_art" && r.action.procedural);
-    const summary = done.map((r) => describeDone(r.action, state)).join("; ");
     if (recovered) return { reply: `Recovered: ${summary}. It is procedural art, labelled simulated. ${where} Say “remix the art” to try generated art again.`, actions: [] };
     return { reply: `Done: ${summary}. ${where}`, actions: [] };
   }
   const conflicts = [...new Set(failed.map(ambiguousCoreField).filter((field) => field !== undefined))];
+  const applied = done.length ? ` ${summary} went through.` : "";
   if (conflicts.length) {
-    const summary = done.map((r) => describeDone(r.action, state)).join("; ");
-    const applied = done.length ? (summary.length <= 220 ? ` ${summary} went through.` : " Other changes went through.") : "";
-    const otherFailures = failed.some((r) => !ambiguousCoreField(r)) ? " Other changes also could not be applied." : "";
-    return { reply: `I could not identify a unique ${conflicts.join(", ")} fact to change. Please review the conflicting ${conflicts.join(", ")} rows on your stub.${applied}${otherFailures}`, actions: [] };
+    const remix = failed.find((r) => r.action.type === "remix_art" && !r.action.procedural);
+    const fields = conflicts.join(", ");
+    const conflict = `I could not identify a unique ${fields} fact to change. Please review the conflicting ${fields} rows on your stub.`;
+    const otherFailures = failed.some((r) => r !== remix && !ambiguousCoreField(r)) ? " Other changes also could not be applied." : "";
+    const recovery = remix && remixRecovery(remix);
+    const reply = conflict + otherFailures + (recovery ? ` ${recovery.reply}` : "");
+    const progress = reply.length + applied.length <= LIMITS.reply ? applied : " Other changes went through.";
+    return { reply: reply + progress, actions: recovery?.actions ?? [] };
   }
   const first = failed[0];
+  const recovery = remixRecovery(first, ` Your stub is unchanged.${applied}`);
+  if (recovery) return recovery;
   const reason = REASON_WORDS[first.code ?? ""] ?? "something went wrong";
-  const applied = done.length ? ` ${done.map((r) => describeDone(r.action, state)).join("; ")} went through.` : "";
   const a = first.action;
-  if (a.type === "remix_art" && !a.procedural) {
-    const retry: Action = { type: "remix_art", ...(a.vibe ? { vibe: a.vibe } : {}) };
-    return {
-      reply: `The art was not remixed: ${reason}. Your stub is unchanged.${applied} I can use procedural art instead, which needs no art service, or try the remix again.`,
-      actions: [{ type: "remix_art", procedural: true, ...(a.vibe ? { vibe: a.vibe } : {}) }, retry],
-    };
-  }
   if (a.type === "set_fact" || a.type === "set_text") {
     return { reply: `I could not apply that: ${reason}. Your stub is unchanged.${applied}`, actions: [a.type === "set_fact" ? (a.field === "date" || a.field === "venue" ? ask(a.field === "date" ? "Which date was it? Give a day, month and year." : "Where was it?", undefined, a.field) : ask("What should it say instead?")) : ask("What should it say instead?", undefined, a.field)] };
   }
