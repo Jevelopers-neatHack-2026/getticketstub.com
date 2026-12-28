@@ -133,9 +133,11 @@ test("OpenRouter image discovery and generation preserve bytes, MIME and usage",
     assert.equal(url, "https://openrouter.ai/api/v1/images");
     const body = JSON.parse(init.body); assert.equal(body.provider.allow_fallbacks, false);
     assert.equal(body.n, 1); assert.equal(body.size, undefined);
+    assert.match(body.prompt, /Mood: photo\./);
     return response({ data: [{ b64_json: png, media_type: "image/png" }], usage: { cost: 0.01 } });
   };
-  const result = await (await art.POST(req({ event }))).json();
+  const result = await (await art.POST(req({ event, vibe: "photo" }))).json();
+  assert.equal(result.vibe, undefined, "a generated image is not an uploaded photo");
   assert.equal(result.src, `data:image/png;base64,${png}`); assert.equal(result.provenance, "live");
   assert.equal(result.providerMetadata.usage.costUsd, 0.01); assert.equal(calls.length, 2);
 });

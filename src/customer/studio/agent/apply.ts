@@ -5,7 +5,7 @@ import { factKey } from "../facts/identity";
 // setMaterial, setFinish, addArtVersion), so versions, kept facts and the correction history come out the same as when
 // a person makes the change. The action is validated again here: what arrives from a model is never trusted.
 import { addArtVersion, setEdition, setFinish, setMaterial, setFactValue, setHidden, toggleKept } from "../editor/ops";
-import { currentVersion } from "../types";
+import { currentVersion, remixVibe } from "../types";
 import type { ArtLayer, Stub } from "../types";
 import { parseAction, sourceFactForAgent } from "./protocol";
 import type { Action } from "./protocol";
@@ -63,5 +63,5 @@ export function withArt(stub: Stub, art: ArtLayer): Stub {
 }
 
 export function proceduralArt(vibe?: string): ArtLayer {
-  return { kind: "procedural", seed: Math.floor(Math.random() * 2_147_483_647), vibe, provenance: "simulated" };
+  return { kind: "procedural", seed: Math.floor(Math.random() * 2_147_483_647), vibe: remixVibe(vibe), provenance: "simulated" };
 }

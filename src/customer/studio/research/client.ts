@@ -1,7 +1,7 @@
 import { sourceEvent } from "../facts/identity";
 // Browser-side calls to the research, art and agent routes. Errors carry user-facing copy.
 import type { ArtLayer, EventData, Stub } from "../types";
-import { currentVersion } from "../types";
+import { currentVersion, remixVibe } from "../types";
 import { normalizeEventFacts } from "../facts/identity";
 import { codeOf, messageFor } from "@/customer/feedback-messages/messages";
 import { track, type EventParams } from "@/customer/analytics/track";
@@ -221,7 +221,7 @@ export async function remixArtNoted(stub: Stub, vibe?: string, opts: { simulate?
   }
   if (res.status === 429 && (data as { error?: { code?: string } })?.error?.code === "art_limit") {
     const d = data as { art?: ArtLayer; retryAt?: number };
-    const art: ArtLayer = d.art?.kind === "procedural" ? d.art : { kind: "procedural", seed, vibe, provenance: "simulated" };
+    const art: ArtLayer = d.art?.kind === "procedural" ? d.art : { kind: "procedural", seed, vibe: remixVibe(vibe), provenance: "simulated" };
     reportCall("art", started, { status: res.status, result: "fallback", code: "art_limit", mode: "fallback" });
     return { art, limitNote: ART_LIMIT_NOTE, retryAt: d.retryAt };
   }

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { generateImage, imageProviderConfigured, providerFailure } from "@/server/ai/providers";
 import { buildArtPrompt } from "@/customer/studio/research/artPrompt";
-import type { ArtLayer, Edition, EventData, EventType, Fact } from "@/customer/studio/types";
+import { remixVibe, type ArtLayer, type Edition, type EventData, type EventType, type Fact } from "@/customer/studio/types";
 import { ensureDevice, getRequestContext, requireCapability } from "@/server/context";
 import { requestIdOf } from "@/server/events";
 import { hashToken } from "@/server/crypto";
@@ -88,7 +88,8 @@ export const POST = observeRoute("art", async (req: Request) => {
   // Only the fields the art prompt reads, each checked, so a malformed request field can't break the prompt build
   // (and spend the art allowance) before the image call.
   const event = promptEvent(body.event);
-  const vibe = typeof body.vibe === "string" && body.vibe.trim() ? body.vibe.trim().slice(0, 120) : undefined;
+  const promptVibe = typeof body.vibe === "string" && body.vibe.trim() ? body.vibe.trim().slice(0, 120) : undefined;
+  const vibe = remixVibe(promptVibe);
   const seed = typeof body.seed === "number" && Number.isFinite(body.seed) ? Math.floor(body.seed) : freshSeed();
 
   const device = ensureDevice(req);
@@ -139,7 +140,7 @@ export const POST = observeRoute("art", async (req: Request) => {
 
   if (saving) {
     try {
-      const result = await generateImage(buildArtPrompt(event, vibe), req.signal, providerObserver());
+      const result = await generateImage(buildArtPrompt(event, promptVibe), req.signal, providerObserver());
       if (result) {
         annotate({ dependency: "provider" });
         const art: ArtLayer = { kind: "image", src: result.value, seed, vibe, provenance: "live", providerMetadata: result.metadata };
@@ -162,7 +163,7 @@ export const POST = observeRoute("art", async (req: Request) => {
     }
   }
 
-  if (body.first && body.edition === "researched" && !vibe) {
+  if (body.first && body.edition === "researched" && !promptVibe) {
     const art: ArtLayer = { kind: "image", src: "/brand/mockup-art-glasgow.webp", seed, provenance: "simulated" };
     annotate({ dependency: "fixture", fallback: "simulated" });
     await recordEvent(req, "art_ready", { provider: "simulated" }, { ctx: rc });

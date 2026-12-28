@@ -308,12 +308,11 @@ test("version IDs stay tied to saved art through verification and revalidation",
 });
 
 // Mount the hook and inspect the panel's React elements without rendering the desk controls.
-async function mountHistory(t) {
+async function mountHistory(t, stub = makeStub("history", `/api/files/${shaOf(PNG_1X1)}.png`, dataUrlFor(PNG_2X2))) {
   const { createRoot } = await import("react-dom/client");
   const { useArtifactResolutions } = await import("../src/customer/studio/versions/useArtifactResolutions.ts");
   const { refreshAccount } = await import("../src/customer/account/useAccount.ts");
   const { api } = await import("../src/customer/account/api.ts");
-  const stub = makeStub("history", `/api/files/${shaOf(PNG_1X1)}.png`, dataUrlFor(PNG_2X2));
   const requests = [];
   let accountId = "a";
   t.mock.method(api, "me", async () => ({ id: accountId }));
@@ -341,6 +340,7 @@ async function mountHistory(t) {
     const props = elements(VersionsPanel({ stub: current, onChange, layout: "side", ...lookup }));
     history.select = props.find((p) => p["aria-label"]?.startsWith("Select version "))?.onClick;
     history.message = props.find((p) => p["data-announce"] === "change").children;
+    history.resolutions = lookup.resolutions;
     history.result = lookup.resolutions["history-v0"];
     return null;
   }
@@ -362,6 +362,29 @@ test("signed-in account changes cancel pending verification and discard complete
   assert.equal(h.requests.length, 3);
   await React.act(async () => h.requests[2].refuse());
   assert.equal(h.result.status, "forbidden");
+});
+
+test("returning to an account waits for fresh verification before showing or reusing artwork", async (t) => {
+  const { setEdition } = await import("../src/customer/studio/editor/ops.ts");
+  const stub = makeStub("history", `/api/files/${shaOf(PNG_1X1)}.png`, dataUrlFor(PNG_1X1));
+  stub.versions[0].art.seed = stub.versions[1].art.seed;
+  const h = await mountHistory(t, stub);
+  const selected = () => setEdition(stub, "researched", h.resolutions).currentVersionId;
+  await React.act(async () => h.requests[0].succeed());
+  assert.equal(h.result.status, "resolved");
+  assert.equal(selected(), "history-v0");
+
+  await h.switchTo("b");
+  await h.switchTo("a");
+  assert.equal(h.requests[1].signal.aborted, true);
+  assert.equal(h.requests.length, 3);
+  assert.equal(h.result, undefined);
+  assert.notEqual(selected(), "history-v0");
+  await React.act(async () => h.requests[1].succeed());
+  assert.equal(h.result, undefined);
+  await React.act(async () => h.requests[2].refuse());
+  assert.equal(h.result.status, "forbidden");
+  assert.notEqual(selected(), "history-v0");
 });
 
 test("selecting during verification announces the latest artwork result", async (t) => {

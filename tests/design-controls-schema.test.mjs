@@ -580,3 +580,28 @@ test("regenerating after an upload produces reusable procedural art across style
     assert.equal(artLabel(currentVersion(restored).art).text, "Procedural art (sample)");
   }
 });
+
+test("custom art vibe options cannot mark a procedural remix as an upload", async () => {
+  const stub = makeStub();
+  const schema = localStudioControlSchema(scope, "brief-apply", { brief: "b1", design: stub.currentVersionId, composition: "c1" }, stub);
+  const options = schema.controls.find((c) => c.id === "art_vibe").options;
+  options.push({ value: "own-asset", label: "Custom" }, { value: "photo", label: "Photographic" });
+  const validSchema = validateControlSchema(schema, { requireStudioAllowlist: true }).schema;
+  for (const marker of ["own-asset", "photo"]) {
+    const activeDraft = buildDefaultControlDraft(validSchema);
+    activeDraft.selections.art_vibe = marker;
+    const local = applyControlDraftToStub(stub, validSchema, activeDraft, { allowArtworkUpdates: true });
+    assert.equal(local.ok, true);
+    assert.equal(currentVersion(local.stub).art.vibe, undefined);
+    const outcome = await submitDesignControlsApply({
+      stub, validSchema, activeDraft, usingOverride: true, onChange() {},
+      generation: {
+        async start({ vibe }) {
+          assert.equal(vibe, undefined);
+          return { started: true, op: { phase: "applied" } };
+        },
+      },
+    });
+    assert.equal(outcome.kind, "applied");
+  }
+});

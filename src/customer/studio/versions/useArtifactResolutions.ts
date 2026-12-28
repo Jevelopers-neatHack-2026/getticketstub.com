@@ -10,23 +10,26 @@ export function useArtifactResolutions(stub: Stub | null) {
   const signedIn = account.status === "in";
   const accountId = account.account?.id;
   const [tick, setTick] = useState(0);
-  const [state, setState] = useState<{ key: string; map: ArtifactResolutions } | null>(null);
   const stubRef = useRef(stub);
   useEffect(() => { stubRef.current = stub; }, [stub]);
   const key = useMemo(() => {
     const artwork = stub?.versions.filter((v) => !v.id.startsWith("preview-")).map((v) => [v.id, v.art]);
     return JSON.stringify([account.status, accountId, tick, stub?.id, artwork]);
   }, [stub, account.status, accountId, tick]);
+  // A key can recur (A → B → A) while the intervening request is still pending.
+  // Object identity ties the result to this occurrence of the key.
+  const generation = useMemo(() => ({ key }), [key]);
+  const [state, setState] = useState<{ generation: typeof generation; map: ArtifactResolutions } | null>(null);
   const needsResolution = !!stub?.versions.some((v) => !v.id.startsWith("preview-") && (artUnavailable(v.art) || (!!v.art.src && !v.art.src.startsWith("data:") && !v.art.src.startsWith("/brand/"))));
   useEffect(() => {
     const current = stubRef.current;
     if (!current || !needsResolution || account.status === "loading") return;
     const ac = new AbortController();
     void resolveStubVersionArtifacts(current, { signedIn, signal: ac.signal }).then((map) => {
-      if (!ac.signal.aborted) setState({ key, map });
+      if (!ac.signal.aborted) setState({ generation, map });
     });
     return () => ac.abort();
-  }, [key, needsResolution, signedIn, account.status, tick]);
+  }, [generation, needsResolution, signedIn, account.status]);
   useEffect(() => {
     if (!signedIn || !needsResolution) return;
     const retry = () => setTick((n) => n + 1);
@@ -34,7 +37,6 @@ export function useArtifactResolutions(stub: Stub | null) {
     return () => window.removeEventListener(WALL_SYNCED, retry);
   }, [signedIn, needsResolution]);
   const retryArtifacts = useCallback(() => setTick((n) => n + 1), []);
-  // A retry or a changed artwork set must not reuse a previous verification.
-  const resolutions = state?.key === key ? state.map : {};
+  const resolutions = state?.generation === generation ? state.map : {};
   return { resolutions, retryArtifacts };
 }
