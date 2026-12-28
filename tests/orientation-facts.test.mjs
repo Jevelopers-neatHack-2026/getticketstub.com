@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { launchBrowser } from '../scripts/lib/cdp.mjs';
-import { factsSheetOpen, factsActionInSheet, factsPanelDismissed, factsFocusReturned } from '../scripts/lib/orientation-facts.mjs';
+import { factsSheetOpen, factsActionInSheet, factsPanelDismissed, factsFocusReturned, continueAfterFacts } from '../scripts/lib/orientation-facts.mjs';
 
 const browser = await launchBrowser();
 try {
@@ -50,6 +50,43 @@ try {
       return {interactive, inert, wrongTrigger, wrongFocus, rightFocus, hidden: dismissed(document, trigger, region)};
     })()`);
     assert.deepEqual(result, { interactive: false, inert: true, wrongTrigger: false, wrongFocus: false, rightFocus: true, hidden: true });
+  });
+  await test('CSS hiding must also prevent descendants from receiving focus', async () => {
+    const states = await page.eval(`(() => {
+      document.body.innerHTML = '<button aria-controls="facts" aria-expanded="false">Facts</button><div id="facts" hidden style="display:block"><button>Fix</button></div>';
+      const region = document.getElementById('facts');
+      const dismissed = () => (${factsPanelDismissed.toString()})(document, document.querySelector('button'), region);
+      const overriddenHidden = dismissed();
+      region.style.visibility = 'hidden';
+      const invisible = dismissed();
+      region.firstElementChild.style.visibility = 'visible';
+      return [overriddenHidden, invisible, dismissed()];
+    })()`);
+    assert.deepEqual(states, [false, true, false]);
+  });
+  await test('aria-hidden alone leaves Fix reachable after collapsing Facts', async () => {
+    const dismissed = await page.eval(`(() => {
+      document.body.innerHTML = '<aside aria-label="Inspector"><button aria-controls="facts" aria-expanded="false">Facts</button><div id="facts" aria-hidden="true" style="height:0;overflow:hidden"><button>Fix</button></div><button>Versions</button></aside>';
+      const trigger = document.querySelector('button');
+      trigger.focus();
+      window.__factsRegion = document.getElementById('facts');
+      return (${factsPanelDismissed.toString()})(document, trigger, window.__factsRegion);
+    })()`);
+    assert.equal(dismissed, false);
+    assert.equal(await continueAfterFacts(page), false);
+    assert.equal(await page.eval('document.activeElement.textContent'), 'Fix');
+  });
+  await test('continuation stops at a leaked Tab stop even before a visible editor button', async () => {
+    await page.eval(`
+      document.body.innerHTML = '<aside aria-label="Inspector"><button>Facts</button><div id="facts" aria-hidden="true"><input></div><button>Versions</button></aside>';
+      window.__factsRegion = document.getElementById('facts');
+      document.querySelector('button').focus();
+    `);
+    assert.equal(await continueAfterFacts(page), false);
+    assert.equal(await page.eval('document.activeElement.tagName'), 'INPUT');
+    await page.eval('document.querySelector("button").focus(); window.__factsRegion.inert = true');
+    assert.equal(await continueAfterFacts(page), true);
+    assert.equal(await page.eval('document.activeElement.textContent'), 'Versions');
   });
 } finally {
   await browser.close();

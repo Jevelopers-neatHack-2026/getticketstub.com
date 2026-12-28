@@ -18,10 +18,35 @@ export function factsActionInSheet(doc, element) {
 
 export function factsPanelDismissed(doc, trigger, region) {
   if (!trigger || !region || trigger.getAttribute('aria-controls') !== region.id || trigger.getAttribute('aria-expanded') !== 'false') return false;
-  const style = doc.defaultView.getComputedStyle(region);
-  return !!region.closest('[inert], [hidden], [aria-hidden="true"]') || style.display === 'none' || style.visibility === 'hidden';
+  if (region.closest('[inert]')) return true;
+  for (let node = region; node; node = node.parentElement) {
+    if (doc.defaultView.getComputedStyle(node).display === 'none') return true;
+  }
+  // Descendants can override inherited visibility and remain tabbable.
+  return [region, ...region.querySelectorAll('*')].every(
+    (node) => doc.defaultView.getComputedStyle(node).visibility === 'hidden',
+  );
 }
 
 export function factsFocusReturned(doc, trigger) {
   return !!trigger && doc.activeElement === trigger;
+}
+
+export async function continueAfterFacts(page) {
+  for (let i = 0; i < 90; i++) {
+    await page.key('Tab');
+    const result = await page.eval(`(() => {
+      const e = document.activeElement;
+      // A later valid stop must never mask focus entering the dismissed panel or sheet.
+      if (window.__factsRegion?.contains(e)) return false;
+      if (!e || e.tagName !== 'BUTTON' || /^Facts/.test(e.textContent.trim())) return null;
+      if (!e.closest('figure[data-edition], [aria-label="Inspector"], [aria-label="Print your stub"]')) return null;
+      const r = e.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight &&
+          r.right > 0 && r.left < innerWidth && getComputedStyle(e).visibility !== 'hidden') return true;
+      return null;
+    })()`);
+    if (result !== null) return result;
+  }
+  return false;
 }

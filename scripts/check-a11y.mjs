@@ -13,7 +13,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { launchBrowser, chromePath } from "./lib/cdp.mjs";
 import { contrastRows } from "./lib/contrast.mjs";
-import { factsSheetOpen, factsActionInSheet, factsPanelDismissed, factsFocusReturned } from "./lib/orientation-facts.mjs";
+import { factsSheetOpen, factsActionInSheet, factsPanelDismissed, factsFocusReturned, continueAfterFacts } from "./lib/orientation-facts.mjs";
 
 const base = (process.argv[2] ?? "http://127.0.0.1:3000").replace(/\/$/, "");
 const evidenceDir = process.argv[3] ? resolve(process.argv[3]) : null;
@@ -201,6 +201,7 @@ try {
         } else {
           await page.key("Enter");
           opened = await page.waitFor(`(${factsSheetOpen.toString()})(document)`, 3000);
+          if (opened) await page.eval(`window.__factsRegion = document.activeElement.closest('[role="dialog"]'); 0`);
           control = await tabTo(`(${factsActionInSheet.toString()})(document, e)`);
           await page.key("Escape");
           dismissed = await page.waitFor(noDialog, 3000);
@@ -209,7 +210,7 @@ try {
       }
       check(`orientation ${label}: Facts ${state.desktop ? "panel" : "sheet"} and a control are keyboard reachable`, reached && opened && control, JSON.stringify({ reached, opened, control }));
       check(`orientation ${label}: Facts can be dismissed and focus returns to its entry`, dismissed && returned, JSON.stringify({ dismissed, returned }));
-      const continued = await tabTo(`e.tagName === "BUTTON" && !!e.closest('figure[data-edition], [aria-label="Inspector"], [aria-label="Print your stub"]') && !(${facts}) && (() => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth && s.visibility !== "hidden"; })()`);
+      const continued = reached && await continueAfterFacts(page);
       check(`orientation ${label}: keyboard focus continues to a visible editor control`, continued);
       evidence.orientation.push({ label, ...state, layout, cutOff, reached, opened, control, dismissed, returned, continued });
     }
