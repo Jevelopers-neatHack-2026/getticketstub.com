@@ -32,6 +32,7 @@ export function mergeCorrections(primary: Correction[] | undefined, secondary: C
   if (!primary?.length && !secondary?.length) return primary;
   const originalPrimary = primary;
   primary = repairStoredUndos(primary, facts);
+  secondary = repairStoredUndos(secondary, facts);
   const seen = new Set((primary ?? []).map((c) => c.id));
   const extra = (secondary ?? []).filter((c) => !seen.has(c.id));
   const history = [...(primary ?? []), ...extra];
@@ -75,7 +76,7 @@ export function repairStoredUndos(history: Correction[] | undefined, facts: Fact
       // A mixed legacy/keyed pair may refer to a key that no longer exists on this peer.
       const key = c.clientEntityKey ?? target.clientEntityKey;
       if (key && (!c.clientEntityKey || !target.clientEntityKey) &&
-          facts.some((f) => f.id === c.factId) && !facts.some((f) => f.clientEntityKey === key)) {
+          !facts.some((f) => f.clientEntityKey === key)) {
         ordered.push({ ...c, unresolvedIdentity: true });
         continue;
       }
