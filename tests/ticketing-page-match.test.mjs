@@ -800,3 +800,85 @@ test("expanded and aliased ItemList properties refuse dated listing previews", (
     }
   }
 });
+
+for (const provider of providers) {
+  for (const name of ["Structured Event", ""]) {
+    test(`${provider.name}: links nested IDs to their owning declarations before ${name ? "mapping" : "preview"}`, () => {
+      const link = provider.parse(provider.requested);
+      const nested = {
+        "@context": { details: "@nest" },
+        details: [{ "@nest": { "@context": { "@base": "https://example.org/events/", ref: "@id" }, ref: "festival" } }],
+      };
+      for (const [identity, reference] of [
+        [{ "@nest": { "@id": "#festival" } }, { "@id": "#festival" }],
+        [nested, { "@id": "https://example.org/events/festival" }],
+        [{ "@id": "https://example.org/events/festival" }, nested],
+      ]) {
+        const selected = page({ name, url: provider.requested, ...identity });
+        const extract = (url) => provider.extract(selected +
+          `<script type="application/ld+json">${JSON.stringify({ ...reference, url })}</script>`, link);
+        assert.equal(extract(provider.otherEvent).kind, "not_event");
+        assert.equal(extract(provider.matching).event.title, name || "Summer Festival");
+      }
+    });
+  }
+
+  test(`${provider.name}: checks nested primary events before a dated preview`, () => {
+    const link = provider.parse(provider.requested);
+    const extract = (properties) => provider.extract(page({ "@type": "WebPage", ...properties }), link);
+    for (const [url, kind] of [[provider.otherEvent, "not_event"], [provider.matching, "ok"]]) {
+      const primary = { "@type": "Event", url, name: "Nested event" };
+      for (const properties of [
+        { "@nest": { mainEntity: primary } },
+        { "@context": { groups: "@nest" }, groups: [
+          { mainEntity: { "@type": "Event", url: provider.requested } },
+          { "@context": { focus: "https://schema.org/mainEntity" }, focus: { "@set": [primary] } },
+        ] },
+        { "@nest": {
+          "@context": { "@base": "https://example.org/events/", focus: { "@id": "https://schema.org/mainEntity", "@type": "@id" } },
+          focus: "festival",
+        }, about: { ...primary, "@id": "https://example.org/events/festival" } },
+      ]) {
+        const result = extract(properties);
+        assert.equal(result.kind, kind);
+        if (kind === "ok") assert.equal(result.event.title, "Summer Festival");
+      }
+    }
+  });
+
+  test(`${provider.name}: matching URLs for one resolved ID select a single event in either order`, () => {
+    const link = provider.parse(provider.requested);
+    const id = "urn:example:summer";
+    const exact = { url: provider.requested, "@id": id };
+    const alias = { url: provider.matching, "@id": id };
+    const supplement = `<script type="application/ld+json">${JSON.stringify({ "@id": id, url: provider.otherEvent })}</script>`;
+    for (const ordered of [[exact, alias], [alias, exact]]) {
+      const html = listing(ordered);
+      assert.equal(provider.extract(html, link).kind, "ok");
+      assert.equal(provider.extract(html + supplement, link).kind, "not_event");
+    }
+    const partial = { ...alias, name: "" };
+    const result = provider.extract(listing([partial, exact]), link);
+    assert.equal(result.event.title, "Structured Event");
+    const anonymous = { url: [provider.matching, provider.otherEvent] };
+    assert.equal(provider.extract(listing([exact, alias, anonymous]), link).kind, "not_event");
+    const nested = (ref) => ({ "@context": { group: "@nest", ex: "urn:example:" }, group: { "@id": ref } });
+    assert.equal(provider.extract(listing([exact, { url: provider.matching, ...nested("ex:summer") }]), link).kind, "ok");
+    for (const url of [provider.requested, provider.matching]) {
+      assert.equal(provider.extract(listing([exact, { url, ...nested("ex:winter") }]), link).kind, "not_event");
+    }
+  });
+}
+
+test("nested types, graph entries, list properties and URL references retain their owner's context", () => {
+  const link = parseTicketSpiceUrl("https://alpha.ticketspice.com/summer");
+  const conflict = { "@type": "Event", url: "/winter" };
+  for (const properties of [
+    { "@type": undefined, "@nest": { "@context": { show: "https://schema.org/Event" }, "@type": "show" }, url: "/winter" },
+    { "@type": "WebPage", "@nest": { "@graph": [conflict] } },
+    { "@type": "ItemList", "@nest": { itemListElement: [{ "@nest": { item: conflict } }] } },
+    { url: { "@nest": { "@context": { ref: "@id" }, ref: "/winter" } } },
+  ]) {
+    assert.equal(ticketSpiceEvent(page(properties), link).kind, "not_event", JSON.stringify(properties));
+  }
+});

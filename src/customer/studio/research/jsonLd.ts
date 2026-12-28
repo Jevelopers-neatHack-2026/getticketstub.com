@@ -146,10 +146,8 @@ export function jsonLdKeywordValues(node: Json, keyword: string): unknown[] {
   return values;
 }
 
-// Preserve property and array order for the distinct key. Each nested reference
-// uses its own context, while list and set entries inherit the property's coercion.
-export function* jsonLdEventIdentities(node: Json, pageUrl: string) {
-  const pending: { value: unknown; owner: Json; isId: boolean }[] = [];
+// @nest groups supply properties of the enclosing node, each in its own context.
+function* propertyGroups(node: Json): Generator<Json> {
   const nested: unknown[] = [node];
   while (nested.length) {
     const value = nested.pop();
@@ -157,11 +155,20 @@ export function* jsonLdEventIdentities(node: Json, pageUrl: string) {
       for (let i = value.length - 1; i >= 0; i--) nested.push(value[i]);
     } else if (value && typeof value === "object") {
       const owner = value as Json;
-      for (const [identity, isId] of schemaProperties(owner, "url")) pending.push({ value: identity, owner, isId });
-      for (const id of jsonLdKeywordValues(owner, "@id")) pending.push({ value: id, owner, isId: true });
+      yield owner;
       const groups = jsonLdKeywordValues(owner, "@nest");
       for (let i = groups.length - 1; i >= 0; i--) nested.push(groups[i]);
     }
+  }
+}
+
+// Preserve property and array order for the distinct key. Each nested reference
+// uses its own context, while list and set entries inherit the property's coercion.
+export function* jsonLdEventIdentities(node: Json, pageUrl: string) {
+  const pending: { value: unknown; owner: Json; isId: boolean }[] = [];
+  for (const owner of propertyGroups(node)) {
+    for (const [value, isId] of schemaProperties(owner, "url")) pending.push({ value, owner, isId });
+    for (const value of jsonLdKeywordValues(owner, "@id")) pending.push({ value, owner, isId: true });
   }
   pending.reverse();
   while (pending.length) {
@@ -172,11 +179,12 @@ export function* jsonLdEventIdentities(node: Json, pageUrl: string) {
     } else if (Array.isArray(value)) {
       for (let i = value.length - 1; i >= 0; i--) pending.push({ value: value[i], owner, isId });
     } else if (value && typeof value === "object") {
-      const object = value as Json;
-      for (const key of ["@list", "@set", "@value", "@id"]) {
-        const iri = key === "@id" || (key !== "@value" && isId);
-        for (const child of jsonLdKeywordValues(object, key).reverse()) {
-          pending.push({ value: child, owner: object, isId: iri });
+      for (const object of [...propertyGroups(value as Json)].reverse()) {
+        for (const key of ["@list", "@set", "@value", "@id"]) {
+          const iri = key === "@id" || (key !== "@value" && isId);
+          for (const child of jsonLdKeywordValues(object, key).reverse()) {
+            pending.push({ value: child, owner: object, isId: iri });
+          }
         }
       }
     }
@@ -196,6 +204,13 @@ const EVENT_TYPES =
 const ITEM_LIST_TYPE = /(^|:)ItemList$/;
 
 function hasSchemaType(node: Json, pattern: RegExp): boolean {
+  for (const group of propertyGroups(node)) {
+    if (groupHasSchemaType(group, pattern)) return true;
+  }
+  return false;
+}
+
+function groupHasSchemaType(node: Json, pattern: RegExp): boolean {
   return jsonLdKeywordValues(node, "@type").some((value) => {
     const types = Array.isArray(value) ? value : [value];
     const context = nodeContexts.get(node);
@@ -219,12 +234,16 @@ function collectNodes(value: unknown, out: Json[], itemListOut?: Json[]): void {
   if (!value || typeof value !== "object") return;
   const node = value as Json;
   if (itemListOut && hasSchemaType(node, ITEM_LIST_TYPE)) {
-    for (const [elements] of schemaProperties(node, "itemListElement")) collectItemListEvents(elements, itemListOut);
+    for (const group of propertyGroups(node)) {
+      for (const [elements] of schemaProperties(group, "itemListElement")) collectItemListEvents(elements, itemListOut);
+    }
     return;
   }
   out.push(node);
-  for (const graph of jsonLdKeywordValues(node, "@graph")) collectNodes(graph, out, itemListOut);
-  if (node.subEvent) collectNodes(node.subEvent, out, itemListOut);
+  for (const group of propertyGroups(node)) {
+    for (const graph of jsonLdKeywordValues(group, "@graph")) collectNodes(graph, out, itemListOut);
+    if (group.subEvent) collectNodes(group.subEvent, out, itemListOut);
+  }
 }
 
 function collectItemListEvents(value: unknown, out: Json[]): void {
@@ -238,7 +257,9 @@ function collectItemListEvents(value: unknown, out: Json[]): void {
     out.push(obj);
     return;
   }
-  for (const [item] of schemaProperties(obj, "item")) collectItemListEvents(item, out);
+  for (const group of propertyGroups(obj)) {
+    for (const [item] of schemaProperties(group, "item")) collectItemListEvents(item, out);
+  }
 }
 
 function parseJsonLdBlocks(html: string): unknown[] {
@@ -380,9 +401,29 @@ function nodeMatchesTargets(node: Json, pageUrl: string, targets: Set<string>): 
 
 // Entity identity keeps fragments and queries, and can be a non-HTTP IRI such as a URN.
 function resolvedId(node: Json, pageUrl: string): string | undefined {
-  const id = jsonLdKeywordValues(node, "@id").find((value) => typeof value === "string");
-  if (id === undefined) return undefined;
-  return resolveJsonLdUrl(id.trim(), node, pageUrl, true);
+  for (const group of propertyGroups(node)) {
+    const id = jsonLdKeywordValues(group, "@id").find((value) => typeof value === "string");
+    if (id !== undefined) return resolveJsonLdUrl(id.trim(), group, pageUrl, true);
+  }
+}
+
+// A provider can recognize several ticket paths for one entity. After splitting
+// by ID, each group has at most one explicit ID, possibly after a partial copy.
+function mergeProviderAliases(matches: Json[][], pageUrl: string, requestedTarget?: string): Json[][] {
+  if (matches.length < 2) return matches;
+  let sharedId: string | undefined;
+  for (const group of matches) {
+    const id = group.map((node) => resolvedId(node, pageUrl)).find(Boolean);
+    if (!id || (sharedId && sharedId !== id)) return matches;
+    sharedId = id;
+  }
+
+  // Keep the named declaration at the requested path first for fact mapping.
+  // Anonymous copies in every group must still participate in validation.
+  const named = matches.filter(([node]) => eventField(node, "name"));
+  const preferred = named.find(([node]) => eventDistinctKey(node, pageUrl) === requestedTarget) ?? named[0];
+  if (!preferred) return [matches.flat()];
+  return [[preferred, ...matches.filter((group) => group !== preferred)].flat()];
 }
 
 // An entity's type and properties may be spread across separate declarations.
@@ -407,7 +448,9 @@ function primaryEventDeclarations(nodes: Json[], byId: Map<string, Json[]>, page
   const entities: Json[] = [];
   const pending: { value: unknown; owner: Json; isId: boolean }[] = [];
   for (const page of pages) {
-    for (const [value, isId] of schemaProperties(page, "mainEntity")) pending.push({ value, owner: page, isId });
+    for (const owner of propertyGroups(page)) {
+      for (const [value, isId] of schemaProperties(owner, "mainEntity")) pending.push({ value, owner, isId });
+    }
   }
   while (pending.length) {
     const { value, owner, isId } = pending.pop()!;
@@ -427,8 +470,10 @@ function primaryEventDeclarations(nodes: Json[], byId: Map<string, Json[]>, page
       continue;
     }
     const node = value as Json;
-    for (const key of ["@list", "@set"]) {
-      for (const item of jsonLdKeywordValues(node, key)) pending.push({ value: item, owner: node, isId });
+    for (const group of propertyGroups(node)) {
+      for (const key of ["@list", "@set"]) {
+        for (const item of jsonLdKeywordValues(group, key)) pending.push({ value: item, owner: group, isId });
+      }
     }
     entities.push(node);
   }
@@ -452,27 +497,34 @@ export function analyzeJsonLdEvents(html: string, pageUrl: string, requestedUrl 
   const blocks = parseJsonLdBlocks(html);
   // Index every declaration separately from selection, including nested entities.
   const initial = initialContext(htmlDocumentBase(html, pageUrl));
-  const pending: { value: unknown; context: LocalContext }[] = blocks.map((value) => ({ value, context: initial }));
+  const entities: Json[] = [];
+  const pending: { value: unknown; context: LocalContext; nested?: boolean }[] = blocks.map((value) => ({ value, context: initial }));
   while (pending.length) {
-    const { value, context } = pending.pop()!;
+    const { value, context, nested } = pending.pop()!;
     if (!value || typeof value !== "object") continue;
     if (Array.isArray(value)) {
       for (const item of value) {
-        if (item && typeof item === "object") pending.push({ value: item, context });
+        if (item && typeof item === "object") pending.push({ value: item, context, nested });
       }
       continue;
     }
     const node = value as Json;
     const effective = localContext(node["@context"], context);
     nodeContexts.set(node, effective);
+    if (!nested) entities.push(node);
+    for (const [key, child] of Object.entries(node)) {
+      if (key === "@context" || !child || typeof child !== "object") continue;
+      const isGroup = key === "@nest" || lookupTerm(effective, key)?.iri === "@nest";
+      pending.push({ value: child, context: effective, nested: isGroup });
+    }
+  }
+  // Resolve only after the contexts of all nested properties are available.
+  for (const node of entities) {
     const id = resolvedId(node, pageUrl);
     if (id) {
       const entries = byResolvedId.get(id) ?? [];
       entries.push(node);
       byResolvedId.set(id, entries);
-    }
-    for (const [key, child] of Object.entries(node)) {
-      if (key !== "@context") pending.push({ value: child, context: effective });
     }
   }
 
@@ -505,6 +557,7 @@ export function analyzeJsonLdEvents(html: string, pageUrl: string, requestedUrl 
         }
         return false;
       });
+      matches = mergeProviderAliases(matches, pageUrl, requestedTarget);
     } else if (requestedTarget && requestedTarget !== normalizePathUrl(pageUrl, pageUrl)) {
       const requestedTargets = new Set([requestedTarget]);
       matches = events.filter(([node]) => nodeMatchesTargets(node, pageUrl, requestedTargets));
