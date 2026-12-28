@@ -63,7 +63,7 @@ export interface MatchedEventAdapter {
   destinationAllowed?: (url: URL) => boolean;
   /** Optional custom refusal when an internal redirect lands on a non-event page for the same provider. */
   redirectNotEventMessage?: (url: URL) => string | undefined;
-  extract: (html: string, url: string) => AdapterExtractResult;
+  extract: (html: string, finalUrl: string) => AdapterExtractResult;
 }
 
 export type AdapterMatch =
@@ -1034,7 +1034,7 @@ const oztixAdapter: ResearchAdapter = {
           const next = parseOztixUrl(destination);
           return next?.kind === "not_event" ? next.message : undefined;
         },
-        extract: (html) => oztixEvent(html, parsed),
+        extract: (html, finalUrl) => oztixEvent(html, parsed, finalUrl),
       },
     };
   },

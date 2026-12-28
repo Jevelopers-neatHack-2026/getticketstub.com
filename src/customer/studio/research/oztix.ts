@@ -115,7 +115,7 @@ function inferType(types: string[], text: string): EventType {
 }
 
 /** Compare only identities expressed in the same Oztix URL format. */
-function hasConflictingIdentity(node: Json, link: OztixEventLink): boolean {
+function hasConflictingIdentity(node: Json, link: OztixEventLink, pageUrl: string): boolean {
   const isOutlet = (url: string) => /^\/outlet\/event\//i.test(new URL(url).pathname);
   const requestedOutlet = isOutlet(link.url);
   const conflicts = (raw: unknown): boolean => {
@@ -123,7 +123,7 @@ function hasConflictingIdentity(node: Json, link: OztixEventLink): boolean {
     if (raw && typeof raw === "object") return conflicts((raw as Json)["@id"]);
     if (typeof raw !== "string" || !raw.trim()) return false;
     try {
-      const identity = parseOztixUrl(new URL(raw.trim(), link.url));
+      const identity = parseOztixUrl(new URL(raw.trim(), pageUrl));
       return identity?.kind === "event" && isOutlet(identity.url) === requestedOutlet &&
         identity.id.toLowerCase() !== link.id.toLowerCase();
     } catch {
@@ -140,14 +140,14 @@ export type OztixExtractResult =
   | undefined;
 
 /** Extract Oztix structured Event JSON-LD if present; never let the JS shell title become a stub. */
-export function oztixEvent(html: string, link: OztixEventLink): OztixExtractResult {
-  const analysis = analyzeJsonLdEvents(html, link.url);
+export function oztixEvent(html: string, link: OztixEventLink, pageUrl = link.url): OztixExtractResult {
+  const analysis = analyzeJsonLdEvents(html, pageUrl);
   if (analysis.kind === "multi_event") {
     return { kind: "not_event", message: OZTIX_NOT_EVENT_MESSAGE };
   }
   if (analysis.kind === "event") {
     const node = analysis.node;
-    if (hasConflictingIdentity(node, link)) {
+    if (hasConflictingIdentity(node, link, pageUrl)) {
       return { kind: "not_event", message: OZTIX_NOT_EVENT_MESSAGE };
     }
     const rawName = str(node.name);

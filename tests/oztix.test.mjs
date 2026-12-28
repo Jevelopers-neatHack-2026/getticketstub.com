@@ -190,3 +190,30 @@ test("Oztix checks comparable JSON-LD identities before extracting dated facts",
     else assert.equal(result.event, undefined);
   }
 });
+
+for (const [requested, identity, expectedStatus] of [
+  ["https://www.oztix.com.au/events/desired-show", { "@id": "#event" }, 422],
+  ["https://tickets.oztix.com.au/outlet/event/ABCD-1234", { url: "another-show" }, 200],
+]) {
+  test(`Oztix resolves relative identities at the redirect destination for ${requested}`, async () => {
+    const destination = "https://www.oztix.com.au/events/another-show";
+    const node = { "@type": "Event", name: "Another Show", startDate: "2027-02-20", ...identity };
+    setTransport(async (url) => {
+      pageCalls.push(url.href);
+      if (url.href === requested) return Response.redirect(destination);
+      return new Response(`<script type="application/ld+json">${JSON.stringify(node)}</script>`);
+    });
+
+    const res = await POST(request(requested));
+    const body = await res.json();
+    assert.deepEqual(pageCalls, [requested, destination]);
+    assert.equal(res.status, expectedStatus);
+    if (expectedStatus === 422) {
+      assert.equal(body.error.code, "unsupported_url");
+      assert.equal(body.facts, undefined);
+    } else {
+      assert.equal(body.dateISO, "2027-02-20");
+      assert.equal(body.sourceUrl, requested);
+    }
+  });
+}
