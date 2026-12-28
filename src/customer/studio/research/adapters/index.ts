@@ -784,6 +784,7 @@ const eplusAdapter: ResearchAdapter = {
         id: "eplus",
         url: parsed.url,
         sourceName: "eplus",
+        failOnOversize: true,
         destinationAllowed: (destination) => {
           const next = parseEplusUrl(destination);
           // A changed path, including a trailing slash, changes the base for relative URLs.

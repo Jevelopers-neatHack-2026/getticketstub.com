@@ -1,7 +1,7 @@
 import { parse, type DefaultTreeAdapterMap } from "parse5";
 import type { EventData, EventType, Fact } from "../types";
 import { localCalendarDate } from "./dates";
-import { decodeHtmlEntities, findJsonLdEvents } from "./jsonLd";
+import { decodeHtmlEntities, jsonLdEventsFromBlocks } from "./jsonLd";
 import { cleanEventName } from "./names";
 
 const HOSTS = new Set(["eplus.jp", "www.eplus.jp"]);
@@ -107,7 +107,9 @@ export type EplusExtractResult =
   | { kind: "not_event"; message: string }
   | undefined;
 
-function documentBase(html: string, documentUrl: string): string {
+function readDocument(html: string, documentUrl: string) {
+  const blocks: unknown[] = [];
+  let baseUrl: string | undefined;
   const nodes: DefaultTreeAdapterMap["node"][] = [parse(html)];
   while (nodes.length) {
     const node = nodes.pop()!;
@@ -115,33 +117,49 @@ function documentBase(html: string, documentUrl: string): string {
     if ("childNodes" in node) {
       for (let i = node.childNodes.length - 1; i >= 0; i--) nodes.push(node.childNodes[i]);
     }
-    if (!("tagName" in node) || node.namespaceURI !== "http://www.w3.org/1999/xhtml" || node.tagName !== "base") continue;
+    if (!("tagName" in node) || node.namespaceURI !== "http://www.w3.org/1999/xhtml") continue;
+    if (node.tagName === "script") {
+      const type = node.attrs.find((attr) => attr.name === "type")?.value;
+      if (type?.trim().toLowerCase() !== "application/ld+json") continue;
+      const text = node.childNodes.map((child) => "value" in child ? child.value : "").join("");
+      try {
+        blocks.push(JSON.parse(text.trim()));
+      } catch {
+        // Ignore malformed JSON-LD blocks.
+      }
+    }
+    if (node.tagName !== "base" || baseUrl !== undefined) continue;
     const href = node.attrs.find((attr) => attr.name === "href");
     if (!href) continue;
     try {
       const base = new URL(href.value, documentUrl);
-      return base.protocol === "data:" || base.protocol === "javascript:" ? documentUrl : base.href;
+      baseUrl = base.protocol === "data:" || base.protocol === "javascript:" ? documentUrl : base.href;
     } catch {
-      return documentUrl;
+      baseUrl = documentUrl;
     }
   }
-  return documentUrl;
+  return { baseUrl: baseUrl ?? documentUrl, blocks };
+}
+
+function resolveReference(raw: string, baseUrl: string): URL | undefined {
+  try {
+    if (/^(?:www\.)?eplus\.jp\.?(?=[:/?#]|$)/i.test(raw)) return new URL(`https://${raw}`);
+    return new URL(raw, baseUrl);
+  } catch {
+    return undefined;
+  }
 }
 
 /** Extract eplus event performances with explicit multi-performance choice and Tokyo local dates. */
 export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.url): EplusExtractResult {
-  const allNodes = findJsonLdEvents(html);
+  const { blocks, baseUrl } = readDocument(html, pageUrl);
+  const allNodes = jsonLdEventsFromBlocks(blocks);
   if (allNodes.length === 0) return undefined;
 
-  const baseUrl = documentBase(html, pageUrl);
   const parseReference = (raw: string): EplusUrlMatch | undefined => {
     if (!raw || raw.startsWith("#")) return undefined;
-    if (/^(?:www\.)?eplus\.jp\.?(?=[:/?#]|$)/i.test(raw)) return parseEplusUrl(raw);
-    try {
-      return parseEplusUrl(new URL(raw, baseUrl));
-    } catch {
-      return undefined;
-    }
+    const url = resolveReference(raw, baseUrl);
+    return url && parseEplusUrl(url);
   };
   const compatible = (a: EplusEventLink, b: EplusEventLink): boolean => {
     if (a.code !== b.code) return false;
@@ -150,10 +168,30 @@ export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.ur
       /^P003\d{4}$/.test(parent) && new RegExp(`^${parent}P021\\d{3}$`).test(child);
     return parentOf(a.perf, b.perf) || parentOf(b.perf, a.perf);
   };
-  const matches: Json[] = [];
-  const grouped: Json[] = [];
+  // A second definition may supply a URL without repeating the Event type.
+  // Keep the full resolved ID (including its fragment) as the identity key.
+  const identity = (node: Json) => {
+    const id = node["@id"];
+    if (typeof id !== "string" || !id.trim()) return node;
+    return resolveReference(id.trim(), baseUrl)?.href ?? id.trim();
+  };
+  const definitions = new Map<string | Json, Json[]>();
+  for (const event of allNodes) definitions.set(identity(event), []);
+  const pending = [...blocks];
+  while (pending.length) {
+    const value = pending.pop();
+    if (!value || typeof value !== "object") continue;
+    if (!Array.isArray(value)) {
+      const node = value as Json;
+      definitions.get(identity(node))?.push(node);
+    }
+    for (const child of Object.values(value)) {
+      if (child && typeof child === "object") pending.push(child);
+    }
+  }
+
   let hasReferences = false;
-  for (const node of allNodes) {
+  const classify = (nodes: Json[]) => {
     const refs: EplusEventLink[] = [];
     const addReference = (ref: EplusEventLink) => {
       if (!compatible(ref, link) || refs.some((other) => !compatible(ref, other))) return false;
@@ -161,35 +199,47 @@ export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.ur
       return true;
     };
 
-    const id = node["@id"];
-    if (id != null && (typeof id !== "string" || id.trim())) {
-      hasReferences = true;
-      if (typeof id !== "string") continue;
-      const parsed = parseReference(id.trim());
-      if (parsed?.kind === "event" && !addReference(parsed)) continue;
-    }
-
-    const urls = Array.isArray(node.url) ? node.url : [node.url];
-    const valid = urls.every((value: unknown) => {
-      if (value == null || (typeof value === "string" && !value.trim())) return true;
-      // Even an unsupported URL prevents fallback to unidentified events on this page.
-      hasReferences = true;
-      let raw: unknown = value;
-      if (typeof value === "object") {
-        const ref = value as Json;
-        if ("@id" in ref && "@value" in ref) return false;
-        raw = ref["@id"] ?? ref["@value"];
+    for (const node of nodes) {
+      const id = node["@id"];
+      if (id != null && (typeof id !== "string" || id.trim())) {
+        hasReferences = true;
+        if (typeof id !== "string") return;
+        const parsed = parseReference(id.trim());
+        if (parsed?.kind === "event" && !addReference(parsed)) return;
       }
-      const parsed = typeof raw === "string" ? parseReference(raw.trim()) : undefined;
-      return parsed?.kind === "event" && addReference(parsed);
-    });
-    if (!valid || !refs.length) continue;
-    if (link.perf && /^P003\d{4}$/.test(link.perf) && refs.some((ref) => ref.perf && ref.perf !== link.perf)) {
-      // A child reference is more specific than a group reference on the same node.
-      grouped.push(node);
-    } else if (!link.perf || refs.some((ref) => ref.perf === link.perf)) {
-      matches.push(node);
+
+      const urls = Array.isArray(node.url) ? node.url : [node.url];
+      const valid = urls.every((value: unknown) => {
+        if (value == null || (typeof value === "string" && !value.trim())) return true;
+        // Even an unsupported URL prevents fallback to unidentified events on this page.
+        hasReferences = true;
+        let raw: unknown = value;
+        if (typeof value === "object") {
+          const ref = value as Json;
+          if ("@id" in ref && "@value" in ref) return false;
+          raw = ref["@id"] ?? ref["@value"];
+        }
+        const parsed = typeof raw === "string" ? parseReference(raw.trim()) : undefined;
+        return parsed?.kind === "event" && addReference(parsed);
+      });
+      if (!valid) return;
     }
+    if (!refs.length) return;
+    if (link.perf && /^P003\d{4}$/.test(link.perf) && refs.some((ref) => ref.perf && ref.perf !== link.perf)) {
+      // A child reference is more specific than a group reference on the same event.
+      return "grouped";
+    } else if (!link.perf || refs.some((ref) => ref.perf === link.perf)) {
+      return "exact";
+    }
+  };
+  const ranks = new Map<string | Json, ReturnType<typeof classify>>();
+  for (const [key, nodes] of definitions) ranks.set(key, classify(nodes));
+  const matches: Json[] = [];
+  const grouped: Json[] = [];
+  for (const node of allNodes) {
+    const rank = ranks.get(identity(node));
+    if (rank === "exact") matches.push(node);
+    if (rank === "grouped") grouped.push(node);
   }
   const selectPerformances = (nodes: Json[]) => {
     const datedPerformances = nodes.flatMap((node) => {

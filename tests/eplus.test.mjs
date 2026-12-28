@@ -326,3 +326,15 @@ test("eplus catalogue /sf/event is refused without fetching, saved catalogue HTM
   assert.equal(body.fallback.provider, "eplus");
   assert.equal(pageCalls.length, 1);
 });
+
+test("eplus refuses a partial page when the exact performance lies beyond the byte limit", async () => {
+  const script = (name, url) => `<script type="application/ld+json">${JSON.stringify({
+    "@type": "Event", name, url, startDate: "2028-02-01",
+  })}</script>`;
+  const page = script("Child", "1234567890-P0030001P021001") + " ".repeat(2_000_000)
+    + script("Exact", "1234567890-P0030001");
+  setTransport(async () => new Response(page));
+  const res = await POST(request("https://eplus.jp/sf/detail/1234567890-P0030001"));
+  assert.equal(res.status, 422);
+  assert.equal((await res.json()).error.code, "too_large");
+});

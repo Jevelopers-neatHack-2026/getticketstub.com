@@ -76,8 +76,12 @@ function parseJsonLdBlocks(html: string): unknown[] {
 
 /** Entity-encoded MIME attributes occur on TICKETINO and are valid HTML. */
 export function findJsonLdEvents(html: string): Json[] {
+  return jsonLdEventsFromBlocks(parseJsonLdBlocks(html));
+}
+
+export function jsonLdEventsFromBlocks(blocks: unknown[]): Json[] {
   const nodes: Json[] = [];
-  for (const block of parseJsonLdBlocks(html)) collectNodes(block, nodes);
+  for (const block of blocks) collectNodes(block, nodes);
   return nodes.filter((node) => hasSchemaType(node, EVENT_TYPES));
 }
 

@@ -239,3 +239,33 @@ test("one event cannot advertise two different children of the same group", () =
     assert.equal(eplusEvent(html(node(children, "2028-09-01")), requested), undefined);
   }
 });
+
+test("inactive scripts cannot outrank a live child even after the document base", () => {
+  const live = html(node(link("-P0030001P021001").url, "2028-02-01"));
+  const inactive = html(node("?ref=detail", "2028-02-03", "Wrong"));
+  for (const tag of ["template", "noscript", "textarea"]) {
+    const page = `<base href="${link().url}">${live}<${tag}>${inactive}</${tag}>`;
+    assert.equal(eplusEvent(page, link())?.event.dateISO, "2028-02-01", tag);
+  }
+});
+
+test("split definitions of one resolved ID share URL conflicts in either order", () => {
+  const dated = { ...node(undefined, "2028-02-03", "Wrong"), "@id": path("P0030001") + "#event" };
+  const child = node(path("P0030001P021001"), "2028-02-01");
+  for (const id of [dated["@id"], link().url + "#event", "#event"]) {
+    const conflict = { "@type": "Event", "@id": id, url: path("P0030002") };
+    for (const entries of [[dated, conflict], [conflict, dated]]) {
+      const result = eplusEvent(html({ "@graph": [...entries, child] }), link());
+      assert.equal(result?.event.dateISO, "2028-02-01", id);
+    }
+  }
+});
+
+test("untyped URL definitions across scripts affect only the same fragment", () => {
+  const dated = { ...node(undefined, "2028-02-03"), "@id": "#first" };
+  const other = { "@id": "#second", url: path("P0030002") };
+  const definition = { "@id": link().url + "#first", url: path("P0030001P021001") };
+  const sibling = node(path("P0030001P021002"), "2028-02-01");
+  const result = eplusEvent(html(dated, sibling) + html(other, definition), link());
+  assert.deepEqual(result?.event.facts.find((f) => f.id === "date").alternatives, ["2028-02-01", "2028-02-03"]);
+});
