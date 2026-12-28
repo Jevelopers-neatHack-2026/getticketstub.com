@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import "./analytics-hooks.mjs";
 const { attemptClaim } = await import("../src/app/claim/[set]/claim-draft.ts");
 const { newStub, PALE_HOURS } = await import("../src/customer/studio/fixtures.ts");
-const { upsertStub, readWall } = await import("../src/customer/studio/store.ts");
+const { upsertStub, readWall, WALL_STORAGE_KEY, WALL_META_KEY } = await import("../src/customer/studio/store.ts");
 
 function fixture(friends = [{ name: "First", seat: "A1", claimed: true }, { name: "Guest", seat: "A2", claimed: false }]) {
   const source = newStub(structuredClone(PALE_HOURS), "source");
@@ -17,11 +17,11 @@ function fixture(friends = [{ name: "First", seat: "A1", claimed: true }, { name
     removeItem(key) { bytes.delete(key); },
   };
   globalThis.window = new EventTarget();
-  const lock = { current: false };
+  const state = { busy: false };
   const ports = { save: upsertStub, encode: (s) => JSON.stringify(s), navigate: (url) => routes.push(url), feedback: (v) => vibrations.push(v),
     flow: (name, params) => events.push({ name, params }), setBusy: (v) => busy.push(v), setError: (v) => errors.push(v), announce: (v) => announcements.push(v) };
-  const claim = (name) => attemptClaim({ name, set: "sample", event: source.event, source, lock }, ports);
-  return { source, bytes, events, routes, vibrations, busy, errors, announcements, claim, lock, ports, block: (v) => { blocked = v; } };
+  const claim = (name, set = "sample", sender = source) => attemptClaim({ name, set, event: sender.event, source: sender, state }, ports);
+  return { source, bytes, events, routes, vibrations, busy, errors, announcements, claim, state, ports, block: (v) => { blocked = v; } };
 }
 
 test("failed wall write keeps the claim retryable; success preserves seat and design", () => {
@@ -30,7 +30,7 @@ test("failed wall write keeps the claim retryable; success preserves seat and de
   f.block(true);
   assert.equal(f.claim("  Ada  "), "storage_failed");
   assert.equal(f.routes.length, 0); assert.equal(f.vibrations.length, 0);
-  assert.deepEqual(f.busy, [true, false]); assert.equal(f.lock.current, false);
+  assert.deepEqual(f.busy, [true, false]); assert.equal(f.state.busy, false);
   assert.match(f.errors.at(-1).message, /sav/i);
   assert.equal(f.events.some((e) => e.name === "claim_complete"), false);
   f.block(false);
@@ -39,6 +39,7 @@ test("failed wall write keeps the claim retryable; success preserves seat and de
   const saved = readWall().stubs[0];
   assert.equal(saved.personal.friends[0].name, "Ada"); assert.equal(saved.personal.friends[0].seat, "A2");
   assert.deepEqual(saved.versions, f.source.versions); assert.equal(saved.currentVersionId, f.source.currentVersionId);
+  assert.equal(attempts[0].id, attempts[1].id);
   assert.deepEqual(attempts[0].personal.friends, attempts[1].personal.friends);
   assert.deepEqual(attempts[0].versions, attempts[1].versions);
   assert.deepEqual(JSON.parse(f.routes[0].slice(3)).personal.friends, saved.personal.friends);
@@ -46,10 +47,55 @@ test("failed wall write keeps the claim retryable; success preserves seat and de
   assert.equal(JSON.stringify(f.events).includes("Ada"), false);
 });
 
+test("retry replaces a claim left on the wall after metadata and rollback failures", () => {
+  const f = fixture();
+  const storage = globalThis.localStorage;
+  const failures = [];
+  globalThis.localStorage = {
+    ...storage,
+    setItem(key, value) {
+      if (key !== WALL_META_KEY) return storage.setItem(key, value);
+      failures.push(key);
+      throw new DOMException("metadata blocked", "SecurityError");
+    },
+    removeItem(key) {
+      if (key !== WALL_STORAGE_KEY) return storage.removeItem(key);
+      failures.push(key);
+      throw new DOMException("rollback blocked", "SecurityError");
+    },
+  };
+  try {
+    assert.equal(f.claim("Ada"), "storage_failed");
+  } finally {
+    globalThis.localStorage = storage;
+  }
+  assert.deepEqual(failures, [WALL_META_KEY, WALL_STORAGE_KEY]);
+  const [partial] = readWall().stubs;
+  assert.equal(partial.personal.friends[0].name, "Ada");
+  assert.equal(f.routes.length, 0);
+
+  assert.equal(f.claim("  Ada Lovelace  ", "sample", structuredClone(f.source)), "claimed");
+  const { stubs } = readWall();
+  assert.equal(stubs.length, 1);
+  assert.equal(stubs[0].id, partial.id);
+  assert.equal(stubs[0].personal.friends[0].name, "Ada Lovelace");
+  assert.equal(JSON.parse(f.routes[0].slice(3)).id, partial.id);
+});
+
+test("a different set or sender does not reuse a failed claim ID", () => {
+  const f = fixture();
+  const ids = [];
+  f.ports.save = (stub) => { ids.push(stub.id); return false; };
+  assert.equal(f.claim("Ada"), "storage_failed");
+  assert.equal(f.claim("Ada", "other"), "storage_failed");
+  assert.equal(f.claim("Ada", "other", { ...f.source, id: "another" }), "storage_failed");
+  assert.equal(new Set(ids).size, 3);
+});
+
 test("blank names do not write or navigate", () => {
   const f = fixture(); assert.equal(f.claim("  "), "invalid");
   assert.equal(f.bytes.size, 0); assert.equal(f.routes.length, 0); assert.equal(f.vibrations.length, 0);
-  assert.match(f.errors.at(-1).message, /name/i); assert.equal(f.lock.current, false);
+  assert.match(f.errors.at(-1).message, /name/i); assert.equal(f.state.busy, false);
 });
 
 test("only a missing name marks the field invalid, including across retries", () => {

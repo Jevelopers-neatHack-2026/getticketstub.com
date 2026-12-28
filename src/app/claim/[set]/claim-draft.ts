@@ -14,16 +14,21 @@ type ClaimPorts = {
   announce: (message: string) => void;
 };
 
+export type ClaimState = {
+  busy: boolean;
+  retry?: { set: string; sourceId?: string; id: string };
+};
+
 type ClaimInput = {
   name: string;
   set: string;
   event: Stub["event"];
   source?: Stub;
-  lock: { current: boolean };
+  state: ClaimState;
 };
 
-export function attemptClaim({ name, set, event, source, lock }: ClaimInput, ports: ClaimPorts): "busy" | "invalid" | "storage_failed" | "claimed" {
-  if (lock.current) return "busy";
+export function attemptClaim({ name, set, event, source, state }: ClaimInput, ports: ClaimPorts): "busy" | "invalid" | "storage_failed" | "claimed" {
+  if (state.busy) return "busy";
   const trimmed = name.trim();
   if (!trimmed) {
     ports.flow("claim_invalid", { flow: "set", reason: "name_missing" });
@@ -32,13 +37,15 @@ export function attemptClaim({ name, set, event, source, lock }: ClaimInput, por
     ports.announce(message);
     return "invalid";
   }
-  lock.current = true;
+  state.busy = true;
   ports.setBusy(true);
   ports.setError(null);
   const friends = source?.personal.friends ?? [];
   const openIdx = friends.findIndex((friend) => !friend.claimed);
   const seat = openIdx >= 0 ? (friends[openIdx].seat ?? `Seat ${openIdx + 2}`) : undefined;
-  const stub = newStub(event);
+  // A failed metadata write and rollback can leave this ID on the wall.
+  const retry = state.retry;
+  const stub = newStub(event, retry?.set === set && retry.sourceId === source?.id ? retry.id : undefined);
   if (source) {
     stub.versions = source.versions;
     stub.currentVersionId = source.currentVersionId;
@@ -49,7 +56,8 @@ export function attemptClaim({ name, set, event, source, lock }: ClaimInput, por
   stub.setId = set;
   stub.torn = true;
   if (!ports.save(stub)) {
-    lock.current = false;
+    state.retry = { set, sourceId: source?.id, id: stub.id };
+    state.busy = false;
     ports.setBusy(false);
     const message = "We couldn't save your stub to this device. Check your browser storage and try again.";
     ports.setError({ message, nameInvalid: false });

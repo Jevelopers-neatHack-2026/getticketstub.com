@@ -14,7 +14,7 @@ import { formatDate, isStub } from "@/customer/pages/share";
 import { useMounted } from "@/customer/pages/useMounted";
 import { flow } from "@/customer/flows/events";
 import { announce } from "@/customer/a11y/announce";
-import { attemptClaim, type ClaimError } from "./claim-draft";
+import { attemptClaim, type ClaimError, type ClaimState } from "./claim-draft";
 import s from "./claim.module.css";
 
 export default function ClaimClient({ set, from }: { set: string; from?: string }) {
@@ -31,7 +31,7 @@ export default function ClaimClient({ set, from }: { set: string; from?: string 
   const [name, setName] = useState("");
   const [error, setError] = useState<ClaimError | null>(null);
   const [claiming, setClaiming] = useState(false);
-  const claimLock = useRef(false);
+  const claimState = useRef<ClaimState>({ busy: false });
   const here = mounted ? window.location.href : "";
 
   // Seat: only what the sender's list actually says. With no list there is no seat to print.
@@ -72,7 +72,7 @@ export default function ClaimClient({ set, from }: { set: string; from?: string 
 
   function claim() {
     attemptClaim(
-      { name, set, event: event!, source, lock: claimLock },
+      { name, set, event: event!, source, state: claimState.current },
       { save: upsertStub, encode: encodeStub, navigate: (url) => router.push(url), feedback: haptic, flow, setBusy: setClaiming, setError, announce },
     );
   }
