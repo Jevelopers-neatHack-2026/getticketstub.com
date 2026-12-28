@@ -442,3 +442,118 @@ test("URL node context overrides stay local to each identifier", () => {
   assert.equal(fatsomaEvent(show([external, disabled]), link)?.kind, "ok");
   assert.equal(fatsomaEvent(show([external, disabled, local]), link)?.kind, "not_event");
 });
+
+test("a shared tour URL does not hide the venue identified by the Fatsoma page", () => {
+  for (const key of ["https://schema.org/url", "s:url", "tour", "url"]) {
+    const show = (venue, id) => html({
+      "@context": { s: "https://schema.org/", tour: "s:url" },
+      "@id": id, [key]: "https://example.org/tour", location: { name: venue },
+    });
+    const east = show("East Hall", link.url);
+    const west = show("West Hall", "https://example.org/west");
+    for (const page of [west + east, east + west]) {
+      assert.equal(fatsomaEvent(page, link)?.event?.venue, "East Hall", key);
+    }
+  }
+});
+
+test("copies sharing a Fatsoma event URL retain conflicting IDs even after a slug change", () => {
+  const copy = (id) => html({ "@id": id, "https://schema.org/url": "/e/7724m810/new-slug" });
+  const show = copy(link.url);
+  const conflict = copy("/e/b2he728o");
+  for (const page of [show + conflict, conflict + show]) {
+    assert.equal(fatsomaEvent(page, link)?.kind, "not_event");
+  }
+  assert.equal(fatsomaEvent(show + copy("#show"), link)?.kind, "ok");
+});
+
+test("aliased nests keep URLs on the event with the active terms and base", () => {
+  const context = { "@vocab": "https://schema.org/", details: "@nest" };
+  const show = (url) => html({ "@context": context, details: { url } });
+  assert.equal(fatsomaEvent(show("https://www.fatsoma.com/e/b2he728o"), link)?.kind, "not_event");
+  const other = html({ name: "Recommendation", url: "/e/b2he728o" });
+  assert.equal(fatsomaEvent(other + show(link.url), link)?.event?.title, "Example Show");
+  const nested = (more) => html({
+    "@context": context,
+    details: [
+      { "@context": { details: "https://example.org/details" }, details: { url: "/e/b2he728o" } },
+      { "@context": { "@base": "/e/", more: { "@id": "@nest" } }, more },
+    ],
+  });
+  assert.equal(fatsomaEvent(nested({ url: "7724m810" }), link)?.kind, "ok");
+  assert.equal(fatsomaEvent(nested({ url: "b2he728o" }), link)?.kind, "not_event");
+});
+
+test("declared URL index maps select a page and check every entry", () => {
+  const other = html({ name: "Recommendation", url: "/e/b2he728o" });
+  for (const [key, container] of [["url", "@index"], ["links", ["@index", "@set"]]]) {
+    const show = (fr) => html({
+      "@context": {
+        "@base": "/e/",
+        [key]: { "@id": "https://schema.org/url", "@type": "@id", "@container": container },
+      },
+      [key]: { en: link.url, fr },
+    });
+    assert.equal(fatsomaEvent(show("https://www.fatsoma.com/e/b2he728o"), link)?.kind, "not_event");
+    assert.equal(fatsomaEvent(show(["7724m810", { "@id": "b2he728o" }]), link)?.kind, "not_event");
+    assert.equal(fatsomaEvent(other + show(["7724m810"]), link)?.event?.title, "Example Show");
+  }
+  assert.equal(fatsomaEvent(html({ url: { en: "/e/b2he728o" } }), link)?.kind, "ok");
+});
+
+test("URL terms resolve chains in either order and isolate cycles", () => {
+  const terms = { showLink: "eventLink", eventLink: { "@id": "s:url" }, s: "https://schema.org/" };
+  const other = html({ name: "Recommendation", url: "/e/b2he728o" });
+  for (const context of [terms, Object.fromEntries(Object.entries(terms).reverse())]) {
+    const show = (showLink) => html({
+      "@context": { ...context, loop: "cycle", cycle: "loop" }, loop: "/e/b2he728o", showLink,
+    });
+    assert.equal(fatsomaEvent(show("/e/b2he728o"), link)?.kind, "not_event");
+    assert.equal(fatsomaEvent(other + show(link.url), link)?.event?.title, "Example Show");
+  }
+});
+
+test("explicit url overrides apply to selection and validation within their scope", () => {
+  for (const url of ["https://example.org/other", null, { "@id": null }]) {
+    const context = { url };
+    const show = html({ "@context": context, "@id": link.url, url: "/e/b2he728o" });
+    const other = html({ "@context": context, name: "Other", "@id": "/e/b2he728o", url: link.url });
+    assert.equal(fatsomaEvent(show, link)?.kind, "ok");
+    assert.equal(fatsomaEvent(other + show, link)?.event?.title, "Example Show");
+    const reset = { "@context": null, url: "/e/b2he728o" };
+    assert.equal(fatsomaEvent(html({ "@context": context, "@nest": reset }), link)?.kind, "not_event");
+  }
+});
+
+test("index labels cannot attach a recommendation's URL to the selected subject", () => {
+  const show = html({ "@id": "urn:example:show", url: link.url });
+  const other = html({
+    name: "Recommendation",
+    "@context": { ref: "@id", links: { "@id": "https://schema.org/url", "@container": "@index" } },
+    links: { ref: "urn:example:show", url: "/e/b2he728o" },
+  });
+  assert.equal(fatsomaEvent(other + show, link)?.event?.title, "Example Show");
+});
+
+test("a subEvent key aliased to @nest does not create a second event", () => {
+  const page = html({
+    "@context": { subEvent: "@nest" },
+    subEvent: { "@type": "Event", url: link.url },
+  });
+  assert.equal(fatsomaEvent(page, link)?.event?.title, "Example Show");
+});
+
+test("a scalar URL and a normalized ID still identify copies of the same event", () => {
+  const first = html({ url: link.url });
+  const second = html({ "@id": link.url + "/?ref=listing" });
+  assert.equal(fatsomaEvent(first + second, link)?.kind, "ok");
+});
+
+test("a compact index term can use a prefix declared later in the same context", () => {
+  const show = (url) => html({
+    "@context": { "s:url": { "@type": "@id", "@container": "@index" }, s: "https://schema.org/" },
+    "s:url": { en: url },
+  });
+  assert.equal(fatsomaEvent(show("/e/b2he728o"), link)?.kind, "not_event");
+  assert.equal(fatsomaEvent(show(link.url), link)?.kind, "ok");
+});

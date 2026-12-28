@@ -55,14 +55,21 @@ export function jsonLdBase(context: unknown, inherited: string | undefined, docu
   return base;
 }
 
-type Terms = Map<string, { id: string; prefix: boolean }>;
+type Term = { id: string; prefix: boolean; indexed: boolean };
+type Terms = Map<string, Term>;
 type Description = { node: Json; base: string | undefined; terms: Terms };
 
-function expandCompactId(raw: string, terms: Terms): string {
+function compactPrefix(raw: string): string | undefined {
   const colon = raw.indexOf(":");
-  if (colon < 1 || raw.startsWith("_:") || raw.startsWith("//", colon + 1)) return raw;
-  const term = terms.get(raw.slice(0, colon));
-  return term?.prefix ? term.id + raw.slice(colon + 1) : raw;
+  if (colon < 1 || raw.startsWith("_:") || raw.startsWith("//", colon + 1)) return undefined;
+  return raw.slice(0, colon);
+}
+
+function expandCompactId(raw: string, terms: Terms): string {
+  const prefix = compactPrefix(raw);
+  if (!prefix) return raw;
+  const term = terms.get(prefix);
+  return term?.prefix ? term.id + raw.slice(prefix.length + 1) : raw;
 }
 
 function jsonLdTerms(context: unknown, inherited: Terms): Terms {
@@ -74,23 +81,30 @@ function jsonLdTerms(context: unknown, inherited: Terms): Terms {
       continue;
     }
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
-    const keys = Object.keys(entry).filter((key) => !key.startsWith("@"));
-    for (const key of keys) {
-      const value = entry[key];
-      const definition = value && typeof value === "object" ? value as Json : undefined;
-      const id = typeof value === "string" ? value : definition?.["@id"];
-      if (typeof id !== "string") {
-        terms.delete(key);
-        continue;
+    // Resolve each local dependency before its users, including forward
+    // references. A disabled mapping shadows inherited terms and breaks cycles.
+    const pending = new Set(Object.keys(entry).filter((key) => !key.startsWith("@")));
+    for (const key of pending) {
+      const chain: { key: string; id: string; definition?: Json }[] = [];
+      let name = key;
+      while (pending.delete(name)) {
+        const value = entry[name];
+        const definition = value && typeof value === "object" ? value as Json : undefined;
+        let id: unknown = value;
+        if (definition) id = "@id" in definition ? definition["@id"] : name;
+        terms.set(name, { id: "", prefix: false, indexed: false });
+        if (typeof id !== "string") break;
+        chain.push({ key: name, id, definition });
+        name = pending.has(id) ? id : compactPrefix(id) ?? id;
       }
-      const explicit = definition?.["@prefix"];
-      const prefix = typeof explicit === "boolean" ? explicit : /[:/?#@[\]]$/.test(id);
-      terms.set(key, { id, prefix });
-    }
-    // A term can refer to a prefix declared later in the same context.
-    for (const key of keys) {
-      const term = terms.get(key);
-      if (term) term.id = expandCompactId(term.id, terms);
+      for (const { key, id, definition } of chain.reverse()) {
+        const expanded = id === key ? expandCompactId(id, terms) : propertyName(id, terms);
+        const explicit = definition?.["@prefix"];
+        const prefix = typeof explicit === "boolean" ? explicit : /[:/?#@[\]]$/.test(expanded);
+        const container = definition?.["@container"];
+        const indexed = Array.isArray(container) ? container.includes("@index") : container === "@index";
+        terms.set(key, { id: expanded, prefix, indexed });
+      }
     }
   }
   return terms;
@@ -98,6 +112,14 @@ function jsonLdTerms(context: unknown, inherited: Terms): Terms {
 
 function propertyName(key: string, terms: Terms): string {
   return terms.get(key)?.id ?? expandCompactId(key, terms);
+}
+
+// Index labels are data, even when they coincide with active property names.
+function unwrapIndexMap(key: string, value: unknown, terms: Terms): unknown {
+  if (terms.get(key)?.indexed && value && typeof value === "object" && !Array.isArray(value)) {
+    return Object.values(value);
+  }
+  return value;
 }
 
 function descriptionId(parts: Description[]): { id: string | undefined } | undefined {
@@ -116,12 +138,13 @@ function descriptionId(parts: Description[]): { id: string | undefined } | undef
 function descriptionParts(node: Json, inherited: string | undefined, documentBase: string, terms: Terms): Description[] {
   const parts = [{ node, base: jsonLdBase(node["@context"], inherited, documentBase), terms: jsonLdTerms(node["@context"], terms) }];
   for (const part of parts) {
-    const nest = part.node["@nest"];
-    if (!nest) continue;
-    for (const value of Array.isArray(nest) ? nest : [nest]) {
-      if (!value || typeof value !== "object" || Array.isArray(value)) continue;
-      const child = value as Json;
-      parts.push({ node: child, base: jsonLdBase(child["@context"], part.base, documentBase), terms: jsonLdTerms(child["@context"], part.terms) });
+    for (const [key, nest] of Object.entries(part.node)) {
+      if (propertyName(key, part.terms) !== "@nest") continue;
+      for (const value of Array.isArray(nest) ? nest : [nest]) {
+        if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+        const child = value as Json;
+        parts.push({ node: child, base: jsonLdBase(child["@context"], part.base, documentBase), terms: jsonLdTerms(child["@context"], part.terms) });
+      }
     }
   }
   return parts;
@@ -156,9 +179,11 @@ function indexDescriptions(blocks: unknown[], documentBase: string) {
     descriptions.set(node, { parts, subject });
     for (const { node: part, base, terms } of parts) {
       for (const [key, child] of Object.entries(part)) {
-        if (!child || typeof child !== "object" || key === "@context" || key === "@value" || key === "@nest") continue;
+        if (!child || typeof child !== "object") continue;
+        const property = propertyName(key, terms);
+        if (property === "@context" || property === "@value" || property === "@nest") continue;
         let childGraph = graph;
-        if (key === "@graph") {
+        if (property === "@graph") {
           if (id) {
             childGraph = namedGraphs.get(id) ?? new Map();
             namedGraphs.set(id, childGraph);
@@ -166,7 +191,7 @@ function indexDescriptions(blocks: unknown[], documentBase: string) {
             childGraph = new Map();
           }
         }
-        pending.push({ value: child, base, terms, graph: childGraph, root: false });
+        pending.push({ value: unwrapIndexMap(key, child, terms), base, terms, graph: childGraph, root: false });
       }
     }
   }
@@ -279,38 +304,36 @@ function extractPageIdentityUrls(html: string, pageUrl: string, documentBase: st
   return targets;
 }
 
-type IdentityReference = { raw: string; base: string | undefined; direct: boolean };
+type IdentityReference = { raw: string; base: string | undefined; kind: "url" | "id" | "member" };
 
 // Generic callers use only scalar url then @id, both for grouping and page matching.
 function* pageReferences(node: Json, base: string): Iterable<IdentityReference> {
-  for (const value of [node.url, node["@id"]]) {
-    if (typeof value === "string" && value.trim()) yield { raw: value.trim(), base, direct: true };
+  for (const key of ["url", "@id"]) {
+    const value = node[key];
+    if (typeof value === "string" && value.trim()) yield { raw: value.trim(), base, kind: key === "url" ? "url" : "id" };
   }
 }
 
 // Keep scalar URLs ahead of IDs and collections for performance deduplication.
 export function* jsonLdIdentityReferences(parts: Description[], documentBase: string): Iterable<IdentityReference> {
-  type Pending = Pick<Description, "base" | "terms"> & { value: unknown; literal?: boolean };
+  type Pending = Pick<Description, "base" | "terms"> & { value: unknown; kind?: "url" | "id"; literal?: boolean };
   const pending: Pending[] = [];
   const ids: Pending[] = [];
   for (const { node, base, terms } of parts) {
-    if ("url" in node) pending.push({ value: node.url, base, terms });
-  }
-  for (const { node, base, terms } of parts) {
     for (const [key, value] of Object.entries(node)) {
-      if (key === "url") continue;
       const property = propertyName(key, terms);
-      if (/^https?:\/\/schema\.org\/url$/.test(property)) pending.push({ value, base, terms });
-      if (property === "@id") ids.push({ value, base, terms });
+      if (property === "url" || /^https?:\/\/schema\.org\/url$/.test(property)) {
+        pending.push({ value: unwrapIndexMap(key, value, terms), base, terms, kind: "url" });
+      }
+      if (property === "@id") ids.push({ value, base, terms, kind: "id" });
     }
   }
   for (const id of ids) pending.push(id);
-  const directCount = pending.length;
-  for (const [index, { value, base, terms, literal }] of pending.entries()) {
+  for (const { value, base, terms, literal, kind } of pending) {
     if (typeof value === "string") {
       const raw = literal ? value.trim() : expandCompactId(value.trim(), terms);
       // An empty reference identifies the active base unless it was cleared.
-      if (raw || base) yield { raw, base, direct: index < directCount };
+      if (raw || base) yield { raw, base, kind: kind ?? "member" };
       continue;
     }
     if (!value || typeof value !== "object") continue;
@@ -329,15 +352,30 @@ export function* jsonLdIdentityReferences(parts: Description[], documentBase: st
   }
 }
 
-function eventDistinctKey(node: Json, references: Iterable<IdentityReference>): string {
-  // Preserve scalar URL/ID precedence. Otherwise compare the complete set
-  // of resolved values so array and @set order cannot split a performance.
+type AnalysisOptions = {
+  resolveLocalBases: boolean;
+  requestedUrl?: string;
+  isEventUrl?: (url: URL) => boolean;
+};
+
+function eventDistinctKey(node: Json, references: Iterable<IdentityReference>, isEventUrl?: AnalysisOptions["isEventUrl"]): string {
+  // A provider event URL identifies copies even when their IDs disagree.
+  // For a shared tour URL prefer the subject ID, then fall back to the URL.
   const identities = new Set<string>();
-  for (const { raw, base, direct } of references) {
+  let fallback: string | undefined;
+  for (const { raw, base, kind } of references) {
     const u = URL.parse(raw, base);
-    identities.add(u ? `${u.origin.toLowerCase()}${u.pathname.replace(/\/+$/, "") || "/"}${u.hash}` : raw);
-    if (direct) break;
+    const identity = u ? `${u.origin.toLowerCase()}${u.pathname.replace(/\/+$/, "") || "/"}${u.hash}` : raw;
+    if (kind === "url" && isEventUrl && !(u && isEventUrl(u))) {
+      fallback ??= identity;
+      continue;
+    }
+    if (kind === "member" && fallback !== undefined) break;
+    identities.add(identity);
+    if (kind !== "member") break;
   }
+  // Compare whole collections independent of array or @set order.
+  if (!identities.size && fallback !== undefined) identities.add(fallback);
   // A page URL can represent several performances, so it is not sufficient
   // identity on its own. Keep missing details distinct rather than guessing.
   return JSON.stringify([
@@ -370,12 +408,12 @@ export type JsonLdAnalysis<T = Partial<EventBases>> =
  * - Rejects multi-event pages and ItemList event listings unless exactly one standalone
  *   Event matches the page URL / canonical URL / @id.
  */
-export function analyzeJsonLdEvents(html: string, pageUrl: string, options: { resolveLocalBases: true; requestedUrl?: string }): JsonLdAnalysis<EventBases>;
-export function analyzeJsonLdEvents(html: string, pageUrl: string, options?: { resolveLocalBases: boolean; requestedUrl?: string }): JsonLdAnalysis;
+export function analyzeJsonLdEvents(html: string, pageUrl: string, options: AnalysisOptions & { resolveLocalBases: true }): JsonLdAnalysis<EventBases>;
+export function analyzeJsonLdEvents(html: string, pageUrl: string, options?: AnalysisOptions): JsonLdAnalysis;
 export function analyzeJsonLdEvents(
   html: string,
   pageUrl: string,
-  options?: { resolveLocalBases: boolean; requestedUrl?: string },
+  options?: AnalysisOptions,
 ): JsonLdAnalysis {
   const standalone: Json[] = [];
   const itemListEvents: Json[] = [];
@@ -393,9 +431,12 @@ export function analyzeJsonLdEvents(
     return { kind: "event", node, documentBase, copies: [...subjects].flat() };
   };
 
+  // A key such as subEvent can be remapped to @nest, in which case its
+  // contents belong to the parent and have no standalone description.
+  const nodes = standalone.filter((node) => (!descriptions || descriptions.has(node)) && hasSchemaType(node, EVENT_TYPES));
+
   // A performance can have several descriptions with different first URLs.
   // Join both matching identity keys and matching graph subjects transitively.
-  const nodes = standalone.filter((node) => hasSchemaType(node, EVENT_TYPES));
   const parent = nodes.map((_, i) => i);
   const root = (i: number): number => {
     while (parent[i] !== i) i = parent[i];
@@ -405,7 +446,7 @@ export function analyzeJsonLdEvents(
   const keys = new Map<string, number>();
   const subjects = new Map<Description[], Map<string, number>>();
   nodes.forEach((node, i) => {
-    const key = eventDistinctKey(node, referencesFor(node));
+    const key = eventDistinctKey(node, referencesFor(node), options?.isEventUrl);
     const previous = keys.get(key);
     if (previous !== undefined) join(previous, i);
     else keys.set(key, i);
