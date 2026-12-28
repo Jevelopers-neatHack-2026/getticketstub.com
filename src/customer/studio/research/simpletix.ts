@@ -6,6 +6,7 @@ import {
   titleFromSlug,
   type TailExtractOutcome,
 } from "./adapters/tail";
+import { hasMismatchedTailIdentity } from "./adapters/tailIdentity";
 
 const SERVICE_HOSTS = new Set([
   "simpletix.com",
@@ -88,6 +89,9 @@ export function simpleTixEvent(html: string, link: SimpleTixEventLink): TailExtr
     return { kind: "not_event", message: SIMPLETIX_NOT_EVENT_MESSAGE };
   }
   if (analysis.kind === "event") {
+    if (hasMismatchedTailIdentity(analysis.node, link, parseSimpleTixUrl)) {
+      return { kind: "not_event", message: SIMPLETIX_NOT_EVENT_MESSAGE };
+    }
     const event = mapTailSchemaEvent(analysis.node, {
       sourceName: "SimpleTix",
       canonicalUrl: link.url,

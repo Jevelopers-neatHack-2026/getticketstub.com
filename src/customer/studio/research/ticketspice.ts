@@ -6,6 +6,7 @@ import {
   titleFromSlug,
   type TailExtractOutcome,
 } from "./adapters/tail";
+import { hasMismatchedTailIdentity } from "./adapters/tailIdentity";
 
 const ROOT_AND_SERVICE_HOSTS = new Set([
   "ticketspice.com",
@@ -87,6 +88,9 @@ export function ticketSpiceEvent(html: string, link: TicketSpiceEventLink): Tail
     return { kind: "not_event", message: TICKETSPICE_NOT_EVENT_MESSAGE };
   }
   if (analysis.kind === "event") {
+    if (hasMismatchedTailIdentity(analysis.node, link, parseTicketSpiceUrl)) {
+      return { kind: "not_event", message: TICKETSPICE_NOT_EVENT_MESSAGE };
+    }
     const event = mapTailSchemaEvent(analysis.node, {
       sourceName: "TicketSpice",
       canonicalUrl: link.url,

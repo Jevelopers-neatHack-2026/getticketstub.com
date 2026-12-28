@@ -1,0 +1,82 @@
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.startsWith(".") && context.parentURL) {
+      for (const suffix of [".ts", "/index.ts", ""]) {
+        const url = new URL(`${specifier}${suffix}`, context.parentURL);
+        if (existsSync(fileURLToPath(url))) return { url: url.href, shortCircuit: true };
+      }
+    }
+    return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (url.endsWith(".ts")) {
+      return {
+        format: "module",
+        shortCircuit: true,
+        source: ts.transpileModule(readFileSync(fileURLToPath(url), "utf8"), {
+          compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+        }).outputText,
+      };
+    }
+    return nextLoad(url, context);
+  },
+});
+
+const { parseEventCreateUrl, eventCreateEvent } = await import("../src/customer/studio/research/eventcreate.ts");
+const { parseTicketSpiceUrl, ticketSpiceEvent } = await import("../src/customer/studio/research/ticketspice.ts");
+const { parseSimpleTixUrl, simpleTixEvent } = await import("../src/customer/studio/research/simpletix.ts");
+
+const providers = [
+  { name: "TicketSpice", parse: parseTicketSpiceUrl, extract: ticketSpiceEvent,
+    requested: "https://alpha.ticketspice.com/summer", otherTenant: "https://beta.ticketspice.com/summer",
+    otherEvent: "/winter", matching: "/summer/register?ref=ad", alias: "http://alpha.ticketspice.com/SUMMER?utm_source=test" },
+  { name: "SimpleTix", parse: parseSimpleTixUrl, extract: simpleTixEvent,
+    requested: "https://alpha.simpletix.com/e/summer", otherTenant: "https://beta.simpletix.com/e/summer",
+    otherEvent: "/e/winter", matching: "/event/summer/register?ref=ad", alias: "http://alpha.simpletix.com/event/SUMMER?utm_source=test" },
+  { name: "EventCreate", parse: parseEventCreateUrl, extract: eventCreateEvent,
+    requested: "https://summer.eventcreate.com/", otherTenant: "https://winter.eventcreate.com/",
+    otherEvent: "//winter.eventcreate.com/register", matching: "/register?ref=ad", alias: "http://summer.eventcreate.com/checkout?utm_source=test" },
+];
+
+const preview = '<meta property="og:title" content="Summer Festival"><meta property="og:description" content="July 13, 2026">';
+function page(properties) {
+  return `${preview}<script type="application/ld+json">${JSON.stringify({
+    "@type": "Event", name: "Structured Event", startDate: "2026-10-03", ...properties,
+  })}</script>`;
+}
+
+for (const provider of providers) {
+  test(`${provider.name}: rejects recognizable conflicting event declarations without OG recovery`, () => {
+    const link = provider.parse(provider.requested);
+    assert.equal(link.kind, "event");
+    for (const properties of [
+      { url: provider.otherTenant }, { "@id": provider.otherTenant },
+      { url: provider.otherEvent }, { "@id": provider.otherEvent },
+      { url: provider.matching, "@id": provider.otherTenant },
+      { url: provider.otherTenant, "@id": provider.matching },
+      { url: provider.otherTenant, name: "" },
+    ]) {
+      assert.equal(provider.extract(page(properties), link).kind, "not_event", JSON.stringify(properties));
+    }
+  });
+
+  test(`${provider.name}: preserves matching aliases, fragments and missing identities`, () => {
+    const link = provider.parse(provider.requested);
+    for (const properties of [
+      {}, { "@id": "#event" }, { url: provider.matching }, { "@id": provider.alias },
+      { url: provider.matching, "@id": "#event" },
+      { url: "https://example.org/unrecognized" },
+    ]) {
+      const result = provider.extract(page(properties), link);
+      assert.equal(result.kind, "ok", JSON.stringify(properties));
+      assert.equal(result.event.title, "Structured Event");
+    }
+  });
+}

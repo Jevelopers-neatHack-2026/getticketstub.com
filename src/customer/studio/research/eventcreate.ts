@@ -6,6 +6,7 @@ import {
   titleFromSlug,
   type TailExtractOutcome,
 } from "./adapters/tail";
+import { hasMismatchedTailIdentity } from "./adapters/tailIdentity";
 
 const EXCLUDED_HOSTS = new Set([
   "eventcreate.com",
@@ -74,6 +75,9 @@ export function eventCreateEvent(html: string, link: EventCreateLink): TailExtra
     return { kind: "not_event", message: EVENTCREATE_NOT_EVENT_MESSAGE };
   }
   if (analysis.kind === "event") {
+    if (hasMismatchedTailIdentity(analysis.node, link, parseEventCreateUrl)) {
+      return { kind: "not_event", message: EVENTCREATE_NOT_EVENT_MESSAGE };
+    }
     const event = mapTailSchemaEvent(analysis.node, {
       sourceName: "EventCreate",
       canonicalUrl: link.url,
