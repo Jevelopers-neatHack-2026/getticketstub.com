@@ -1,3 +1,4 @@
+import { html as htmlSpec, parse } from "parse5";
 import type { EventData, EventType, Fact } from "../types";
 import { australianTimeZone } from "./australianZones";
 import { localCalendarDate } from "./dates";
@@ -122,11 +123,30 @@ function decodeUnreserved(path: string): string {
   });
 }
 
+function documentBaseUrl(html: string, pageUrl: string): string {
+  if (!/<base\b/i.test(html)) return pageUrl;
+  // Walk in document order, excluding inert template contents and foreign elements.
+  const pending = parse(html).childNodes.slice().reverse();
+  while (pending.length) {
+    const node = pending.pop()!;
+    if (!("tagName" in node)) continue;
+    if (node.tagName === "base" && node.namespaceURI === htmlSpec.NS.HTML) {
+      const href = node.attrs.find((attr) => attr.name === "href")?.value;
+      if (href !== undefined) {
+        const base = URL.parse(href, pageUrl);
+        return base && !["javascript:", "data:"].includes(base.protocol) ? base.href : pageUrl;
+      }
+    }
+    for (let i = node.childNodes.length - 1; i >= 0; i--) pending.push(node.childNodes[i]);
+  }
+  return pageUrl;
+}
+
 // Apply local contexts in order without dereferencing remote contexts.
-function localBase(context: unknown, base: string | undefined, pageUrl: string): string | undefined {
+function localBase(context: unknown, base: string | undefined, documentBase: string): string | undefined {
   for (const entry of Array.isArray(context) ? context : [context]) {
     if (entry === null) {
-      base = pageUrl;
+      base = documentBase;
     } else if (entry && typeof entry === "object") {
       const raw = (entry as Json)["@base"];
       if (raw === null) base = undefined;
@@ -137,7 +157,7 @@ function localBase(context: unknown, base: string | undefined, pageUrl: string):
 }
 
 /** Compare only identities expressed in the same Oztix URL format. */
-function hasConflictingIdentity(node: Json, link: OztixEventLink, pageUrl: string, parents: WeakMap<Json, Json>): boolean {
+function hasConflictingIdentity(node: Json, link: OztixEventLink, documentBase: string, parents: WeakMap<Json, Json>): boolean {
   const isOutlet = (url: string) => /^\/outlet\/event\//i.test(new URL(url).pathname);
   const requestedOutlet = isOutlet(link.url);
   const requestedId = decodeUnreserved(link.id).toLowerCase();
@@ -145,14 +165,14 @@ function hasConflictingIdentity(node: Json, link: OztixEventLink, pageUrl: strin
   for (let current: Json | undefined = node; current; current = parents.get(current)) {
     contexts.push(current["@context"]);
   }
-  let eventBase: string | undefined = pageUrl;
-  for (const context of contexts.reverse()) eventBase = localBase(context, eventBase, pageUrl);
+  let eventBase: string | undefined = documentBase;
+  for (const context of contexts.reverse()) eventBase = localBase(context, eventBase, documentBase);
 
   const conflicts = (raw: unknown, base: string | undefined): boolean => {
     if (Array.isArray(raw)) return raw.some((item) => conflicts(item, base));
     if (raw && typeof raw === "object") {
       const value = raw as Json;
-      const nestedBase = localBase(value["@context"], base, pageUrl);
+      const nestedBase = localBase(value["@context"], base, documentBase);
       return ["@id", "@value", "@set", "@list"].some((key) => conflicts(value[key], nestedBase));
     }
     if (typeof raw !== "string") return false;
@@ -163,7 +183,8 @@ function hasConflictingIdentity(node: Json, link: OztixEventLink, pageUrl: strin
     return identity?.kind === "event" && isOutlet(identity.url) === requestedOutlet &&
       identity.id.toLowerCase() !== requestedId;
   };
-  return conflicts(node.url, eventBase) || conflicts(node["@id"], eventBase);
+  return ["url", "http://schema.org/url", "https://schema.org/url", "@id"]
+    .some((key) => conflicts(node[key], eventBase));
 }
 
 export type OztixExtractResult =
@@ -181,7 +202,7 @@ export function oztixEvent(html: string, link: OztixEventLink, pageUrl = link.ur
   }
   if (analysis.kind === "event") {
     const node = analysis.node;
-    if (hasConflictingIdentity(node, link, pageUrl, parents)) {
+    if (hasConflictingIdentity(node, link, documentBaseUrl(html, pageUrl), parents)) {
       return { kind: "not_event", message: OZTIX_NOT_EVENT_MESSAGE };
     }
     const rawName = str(node.name);

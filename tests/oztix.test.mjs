@@ -193,17 +193,18 @@ test("Oztix checks comparable JSON-LD identities before extracting dated facts",
   }
 });
 
-for (const [requested, identity, expectedStatus] of [
+for (const [requested, identity, expectedStatus, markup = ""] of [
+  ["https://www.oztix.com.au/events/desired-show", { "@id": "#event" }, 200, '<base href="desired-show">'],
   ["https://www.oztix.com.au/events/desired-show", { "@id": "#event" }, 422],
   ["https://tickets.oztix.com.au/outlet/event/ABCD-1234", { url: "another-show" }, 200],
 ]) {
-  test(`Oztix resolves relative identities at the redirect destination for ${requested}`, async () => {
+  test(`Oztix resolves relative identities at the redirect destination for ${requested}${markup ? " with a relative base" : ""}`, async () => {
     const destination = "https://www.oztix.com.au/events/another-show";
     const node = { "@type": "Event", name: "Another Show", startDate: "2027-02-20", ...identity };
     setTransport(async (url) => {
       pageCalls.push(url.href);
       if (url.href === requested) return Response.redirect(destination);
-      return new Response(`<script type="application/ld+json">${JSON.stringify(node)}</script>`);
+      return new Response(`${markup}<script type="application/ld+json">${JSON.stringify(node)}</script>`);
     });
 
     const res = await POST(request(requested));
@@ -245,7 +246,18 @@ for (const [slug, url, expectedStatus] of [
 const desired = "https://www.oztix.com.au/events/desired-show";
 const other = "https://www.oztix.com.au/events/other-show";
 const legacy = "https://tickets.oztix.com.au/outlet/event/ABCD-1234";
-for (const [label, requested, identity, status, context] of [
+for (const [label, requested, identity, status, context, markup = ""] of [
+  ["qualified HTTPS URL", desired, { url: desired, "https://schema.org/url": { "@id": other } }, 422],
+  ["qualified HTTP URL", desired, { "@id": desired, "http://schema.org/url": [desired, { "@value": other }] }, 422],
+  ["document base", desired, { "@id": "#event" }, 422, null, `<base href="${other}">`],
+  ["reset to document base", desired, {
+    url: { "@context": null, "@id": "#event" },
+  }, 422, { "@base": desired }, "<base href='other-show'>"],
+  ["first active base href", desired, { "@id": "#event" }, 422, null,
+    `<!-- <base href="${desired}"> --><script>const text = '<base href="${desired}">'</script>
+     <base target="_blank"><BASE data-href="desired-show" HREF=other&#45;show><base href="${desired}">`],
+  ["matching document base", desired, { "@id": "#event" }, 200, null,
+    `<base href="${desired}"><base href="${other}">`],
   ["matching escaped outlet", legacy, { url: "/outlet/event/%41BCD%2d1234" }, 200],
   ["conflicting escaped outlet", legacy, { url: "/outlet/event/OTHER%2D5678" }, 422],
   ["escaped route segment", desired, { "@id": "/%65vents/other-show" }, 422],
@@ -268,7 +280,7 @@ for (const [label, requested, identity, status, context] of [
     const block = context ? { "@context": context, "@graph": [event] } : event;
     setTransport(async (url) => {
       pageCalls.push(url.href);
-      return new Response(`<script type="application/ld+json">${JSON.stringify(block)}</script>`);
+      return new Response(`${markup}<script type="application/ld+json">${JSON.stringify(block)}</script>`);
     });
     const res = await POST(request(requested));
     const body = await res.json();
