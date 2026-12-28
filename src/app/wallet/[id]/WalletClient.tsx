@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import {
   api,
   ApiError,
@@ -18,6 +18,7 @@ import { getStub } from "@/customer/studio/store";
 import { currentVersion, type Stub } from "@/customer/studio/types";
 import { handoffReducer, initialHandoff, visibleHandoff } from "./handoff-state";
 import { initialRevocations, revocationReducer, visibleRevocation } from "./revocation-state";
+import { createOverviewReader } from "./overview-reader";
 import s from "./wallet.module.css";
 
 type Provider = "apple" | "google";
@@ -56,32 +57,27 @@ export default function WalletClient({ id }: { id: string }) {
   const { pending: revoking, note: revokeNote } = visibleRevocation(revocations, { stubId: id, provider });
   const [handoffState, dispatchHandoff] = useReducer(handoffReducer, initialHandoff);
   const handoffRequest = useRef(0);
+  const [overviewReader] = useState(() => createOverviewReader(api.walletOverview, (stubId, value) => {
+    setOverviewRecord({ stubId, value });
+  }));
+
+  useLayoutEffect(() => {
+    overviewReader.select(id);
+    return () => overviewReader.select(null);
+  }, [id, overviewReader]);
 
   if (mounted && (stub === undefined || loadedId !== id)) {
     setLoadedId(id);
     setStub(getStub(id) ?? null);
   }
 
-  const refreshOverview = useCallback(async (stubId: string) => {
-    try {
-      const next = await api.walletOverview(stubId);
-      setOverviewRecord({ stubId, value: next });
-    } catch {
-      setOverviewRecord({ stubId, value: null });
-    }
-  }, []);
+  const refreshOverview = useCallback((stubId: string) => overviewReader.read(stubId), [overviewReader]);
 
   useEffect(() => {
-    if (!mounted || !stub) return;
-    let alive = true;
-    api
-      .walletOverview(stub.id)
-      .then((next) => alive && setOverviewRecord({ stubId: stub.id, value: next }))
-      .catch(() => alive && setOverviewRecord({ stubId: stub.id, value: null }));
-    return () => {
-      alive = false;
-    };
-  }, [mounted, stub]);
+    if (!mounted || !stub || stub.id !== id) return;
+    void refreshOverview(stub.id);
+    return () => overviewReader.invalidate();
+  }, [mounted, stub, id, refreshOverview, overviewReader]);
 
   const invalidateHandoff = useCallback(() => {
     dispatchHandoff({ type: "invalidate", request: ++handoffRequest.current });
