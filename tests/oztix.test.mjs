@@ -153,3 +153,34 @@ test("Oztix uses the venue region for UTC start and end dates", async () => {
   assert.equal(event("unknown").dateISO, "2026-01-02");
   assert.equal(event("WA", "2026-01-01T23:00:00+08:00", "2026-01-02").dateISO, "2026-01-01");
 });
+
+test("Oztix checks comparable JSON-LD identities before extracting dated facts", async () => {
+  const { oztixEvent } = await import("../src/customer/studio/research/oztix.ts");
+  const storefront = "https://www.oztix.com.au/events/desired-show";
+  const outlet = "https://tickets.oztix.com.au/outlet/event/ABCD-1234";
+  const cases = [
+    [storefront, {}, "ok"],
+    [storefront, { url: "https://oztix.com.au/tickets/DESIRED-SHOW?ref=1#event" }, "ok"],
+    [storefront, { "@id": "/events/desired-show#event" }, "ok"],
+    [outlet, { url: "https://www.oztix.com.au/outlet/event/abcd-1234" }, "ok"],
+    [outlet, { "@id": "/outlet/event/abcd-1234?ref=1" }, "ok"],
+    [storefront, { url: "/events/unrelated-show" }, "not_event"],
+    [storefront, { "@id": "https://oztix.com.au/tickets/unrelated-show#event" }, "not_event"],
+    [outlet, { url: "/outlet/event/OTHER-5678" }, "not_event"],
+    [outlet, { "@id": "https://oztix.com.au/outlet/event/OTHER-5678" }, "not_event"],
+    [storefront, { url: "/events/desired-show", "@id": "/events/unrelated-show" }, "not_event"],
+    [storefront, { url: "https://tickets.oztix.com.au/outlet/event/OTHER-5678" }, "ok"],
+    [outlet, { url: "https://www.oztix.com.au/events/unrelated-show" }, "ok"],
+    [storefront, { url: "https://example.org/events/unrelated-show", "@id": "#event" }, "ok"],
+    [storefront, { url: "https://www.oztix.com.au/search" }, "ok"],
+  ];
+  for (const [requested, identity, expected] of cases) {
+    const link = parseOztixUrl(requested);
+    const node = { "@type": "Event", name: "Unrelated Summer Festival", startDate: "2027-02-20", ...identity };
+    const html = `<script type="application/ld+json">${JSON.stringify(node)}</script>`;
+    const result = oztixEvent(html, link);
+    assert.equal(result?.kind, expected, JSON.stringify([requested, identity]));
+    if (expected === "ok") assert.ok(result.event.facts.some((fact) => fact.id === "date"));
+    else assert.equal(result.event, undefined);
+  }
+});

@@ -114,6 +114,22 @@ function inferType(types: string[], text: string): EventType {
   return "generic";
 }
 
+/** Compare only identities expressed in the same Oztix URL format. */
+function hasConflictingIdentity(node: Json, link: OztixEventLink): boolean {
+  const isOutlet = (url: string) => /^\/outlet\/event\//i.test(new URL(url).pathname);
+  const requestedOutlet = isOutlet(link.url);
+  return [node.url, node["@id"]].some((raw) => {
+    if (typeof raw !== "string" || !raw.trim()) return false;
+    try {
+      const identity = parseOztixUrl(new URL(raw.trim(), link.url));
+      return identity?.kind === "event" && isOutlet(identity.url) === requestedOutlet &&
+        identity.id.toLowerCase() !== link.id.toLowerCase();
+    } catch {
+      return false;
+    }
+  });
+}
+
 export type OztixExtractResult =
   | { kind: "ok"; event: EventData }
   | { kind: "not_event"; message: string }
@@ -128,6 +144,9 @@ export function oztixEvent(html: string, link: OztixEventLink): OztixExtractResu
   }
   if (analysis.kind === "event") {
     const node = analysis.node;
+    if (hasConflictingIdentity(node, link)) {
+      return { kind: "not_event", message: OZTIX_NOT_EVENT_MESSAGE };
+    }
     const rawName = str(node.name);
     const title = rawName ? cleanEventName(rawName) : undefined;
     const loc = Array.isArray(node.location) ? node.location[0] : node.location;
