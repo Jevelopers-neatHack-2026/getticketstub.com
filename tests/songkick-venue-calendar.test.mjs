@@ -27,6 +27,7 @@ registerHooks({
 });
 
 const { parseSongkickUrl, songkickEvent } = await import("../src/customer/studio/research/songkick.ts");
+const { resolveEventTimeZone } = await import("../src/customer/studio/research/adapters/timezones.ts");
 const link = parseSongkickUrl("https://www.songkick.com/concerts/123-example");
 const venue = (address) => ({ "@type": "Place", name: "Example Hall", address });
 const eventFor = (overrides) => {
@@ -78,6 +79,52 @@ test("unknown venue UTC date requires confirmation", () => {
   assert.equal(fact(event, "date").confidence, 0.5);
   assert.deepEqual(fact(event, "date").alternatives, ["2026-09-18", "2026-09-19", "2026-09-20"]);
   assert.notEqual(fact(event, "date").kept, true);
+});
+
+test("missing country does not interpret a region as a country or an ambiguous US state", () => {
+  for (const address of [
+    { addressLocality: "Indianapolis", addressRegion: "IN" },
+    { addressRegion: "WA" },
+  ]) {
+    const event = eventFor({ startDate: "2026-07-18T23:30:00Z", location: venue(address) });
+    dateIs(event, "2026-07-18");
+    assert.equal(fact(event, "date").confidence, 0.5);
+    assert.deepEqual(fact(event, "date").alternatives, ["2026-07-17", "2026-07-18", "2026-07-19"]);
+    assert.notEqual(fact(event, "date").kept, true);
+  }
+});
+
+test("Tennessee dates use city evidence and otherwise require confirmation", () => {
+  for (const [city, expected] of [["Knoxville", "2026-07-18"], ["Nashville", "2026-07-17"]]) {
+    const event = eventFor({ startDate: "2026-07-18T04:30:00Z", location: venue({ addressLocality: city, addressRegion: "TN", addressCountry: "US" }) });
+    dateIs(event, expected);
+    assert.equal(fact(event, "date").confidence, 0.9);
+    assert.equal(fact(event, "date").alternatives, undefined);
+  }
+  const event = eventFor({ startDate: "2026-07-18T04:30:00Z", location: venue({ addressRegion: "TN", addressCountry: "US" }) });
+  dateIs(event, "2026-07-18");
+  assert.equal(fact(event, "date").confidence, 0.5);
+  assert.deepEqual(fact(event, "date").alternatives, ["2026-07-17", "2026-07-18", "2026-07-19"]);
+  assert.notEqual(fact(event, "date").kept, true);
+});
+
+test("multi-zone US states do not provide a region-only zone", () => {
+  for (const region of ["OR", "OREGON", "NV", "NEVADA", "AZ", "ARIZONA", "TX", "TEXAS", "TN", "TENNESSEE", "FL", "FLORIDA", "MI", "MICHIGAN", "AK", "ALASKA"]) {
+    assert.equal(resolveEventTimeZone({ country: "US", region }), undefined, region);
+  }
+});
+
+test("country keys only resolve country fields, and multi-zone countries need local evidence", () => {
+  for (const key of ["IN", "INDIA", "GB", "UK", "FR", "JP", "AE"]) {
+    assert.equal(resolveEventTimeZone({ city: key }), undefined, key);
+    assert.equal(resolveEventTimeZone({ region: key }), undefined, key);
+  }
+  for (const country of ["BR", "NZ", "NEW ZEALAND"]) {
+    assert.equal(resolveEventTimeZone({ country }), undefined, country);
+  }
+  assert.equal(resolveEventTimeZone({ country: "BR", city: "Rio" }), "America/Sao_Paulo");
+  assert.equal(resolveEventTimeZone({ country: "NZ", city: "Auckland" }), "Pacific/Auckland");
+  assert.equal(resolveEventTimeZone({ country: "IN" }), "Asia/Kolkata");
 });
 
 test("date-only and nonzero offset dates remain their written calendar day", () => {

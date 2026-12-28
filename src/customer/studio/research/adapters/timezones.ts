@@ -3,28 +3,19 @@ import { isValidTimeZone } from "../dates";
 const US_REGION_TZ: Record<string, string> = {
   CA: "America/Los_Angeles",
   CALIFORNIA: "America/Los_Angeles",
-  OR: "America/Los_Angeles",
-  OREGON: "America/Los_Angeles",
   WA: "America/Los_Angeles",
   WASHINGTON: "America/Los_Angeles",
-  NV: "America/Los_Angeles",
-  NEVADA: "America/Los_Angeles",
   CO: "America/Denver",
   COLORADO: "America/Denver",
-  AZ: "America/Phoenix",
-  ARIZONA: "America/Phoenix",
   UT: "America/Denver",
   NM: "America/Denver",
   IL: "America/Chicago",
   ILLINOIS: "America/Chicago",
-  TX: "America/Chicago",
-  TEXAS: "America/Chicago",
   MN: "America/Chicago",
   MINNESOTA: "America/Chicago",
   WI: "America/Chicago",
   MO: "America/Chicago",
   LA: "America/Chicago",
-  TN: "America/Chicago",
   NY: "America/New_York",
   "NEW YORK": "America/New_York",
   MA: "America/New_York",
@@ -33,16 +24,12 @@ const US_REGION_TZ: Record<string, string> = {
   NJ: "America/New_York",
   CT: "America/New_York",
   DC: "America/New_York",
-  FL: "America/New_York",
-  FLORIDA: "America/New_York",
   GA: "America/New_York",
   VA: "America/New_York",
   NC: "America/New_York",
   MD: "America/New_York",
   OH: "America/New_York",
-  MI: "America/New_York",
   HI: "Pacific/Honolulu",
-  AK: "America/Anchorage",
 };
 
 const AU_REGION_TZ: Record<string, string> = {
@@ -58,13 +45,17 @@ const AU_REGION_TZ: Record<string, string> = {
   TAS: "Australia/Hobart",
 };
 
-const CITY_OR_COUNTRY_TZ: Record<string, string> = {
+const CITY_TZ: Record<string, string> = {
   "LOS ANGELES": "America/Los_Angeles",
   "SAN FRANCISCO": "America/Los_Angeles",
   SEATTLE: "America/Los_Angeles",
   "NEW YORK": "America/New_York",
   BROOKLYN: "America/New_York",
   CHICAGO: "America/Chicago",
+  NASHVILLE: "America/Chicago",
+  MEMPHIS: "America/Chicago",
+  KNOXVILLE: "America/New_York",
+  CHATTANOOGA: "America/New_York",
   AUSTIN: "America/Chicago",
   MINNEAPOLIS: "America/Chicago",
   DENVER: "America/Denver",
@@ -74,8 +65,6 @@ const CITY_OR_COUNTRY_TZ: Record<string, string> = {
   VANCOUVER: "America/Vancouver",
   AUCKLAND: "Pacific/Auckland",
   WELLINGTON: "Pacific/Auckland",
-  NZ: "Pacific/Auckland",
-  "NEW ZEALAND": "Pacific/Auckland",
   SYDNEY: "Australia/Sydney",
   MELBOURNE: "Australia/Melbourne",
   BRISBANE: "Australia/Brisbane",
@@ -85,24 +74,15 @@ const CITY_OR_COUNTRY_TZ: Record<string, string> = {
   EDINBURGH: "Europe/London",
   GLASGOW: "Europe/London",
   BIRMINGHAM: "Europe/London",
-  GB: "Europe/London",
-  UK: "Europe/London",
-  "UNITED KINGDOM": "Europe/London",
   BERLIN: "Europe/Berlin",
-  DE: "Europe/Berlin",
   PARIS: "Europe/Paris",
   REIMS: "Europe/Paris",
   LYON: "Europe/Paris",
   MARSEILLE: "Europe/Paris",
-  FR: "Europe/Paris",
-  FRANCE: "Europe/Paris",
   RIO: "America/Sao_Paulo",
   "RIO DE JANEIRO": "America/Sao_Paulo",
-  BR: "America/Sao_Paulo",
   SEOUL: "Asia/Seoul",
-  KR: "Asia/Seoul",
   TOKYO: "Asia/Tokyo",
-  JP: "Asia/Tokyo",
   "NEW DELHI": "Asia/Kolkata",
   DELHI: "Asia/Kolkata",
   MUMBAI: "Asia/Kolkata",
@@ -114,10 +94,23 @@ const CITY_OR_COUNTRY_TZ: Record<string, string> = {
   KOLKATA: "Asia/Kolkata",
   GURUGRAM: "Asia/Kolkata",
   NOIDA: "Asia/Kolkata",
-  IN: "Asia/Kolkata",
-  INDIA: "Asia/Kolkata",
   DUBAI: "Asia/Dubai",
   "ABU DHABI": "Asia/Dubai",
+};
+
+// Country-only fallbacks must not share keys with city or region names.
+// Countries with multiple time zones are deliberately omitted.
+const COUNTRY_TZ: Record<string, string> = {
+  GB: "Europe/London",
+  UK: "Europe/London",
+  "UNITED KINGDOM": "Europe/London",
+  DE: "Europe/Berlin",
+  FR: "Europe/Paris",
+  FRANCE: "Europe/Paris",
+  KR: "Asia/Seoul",
+  JP: "Asia/Tokyo",
+  IN: "Asia/Kolkata",
+  INDIA: "Asia/Kolkata",
   AE: "Asia/Dubai",
   UAE: "Asia/Dubai",
   "UNITED ARAB EMIRATES": "Asia/Dubai",
@@ -158,17 +151,17 @@ export function resolveEventTimeZone(opts: {
   const region = opts.region?.trim().toUpperCase();
   const city = opts.city?.trim().toUpperCase();
 
-  if (region && (!country || country === "US" || country === "USA" || country === "UNITED STATES")) {
+  if (region && (country === "US" || country === "USA" || country === "UNITED STATES" || country === "UNITED STATES OF AMERICA")) {
     if (US_REGION_TZ[region]) return US_REGION_TZ[region];
   }
   if (region && (country === "AU" || country === "AUSTRALIA")) {
     if (AU_REGION_TZ[region]) return AU_REGION_TZ[region];
   }
   for (const place of [city, region]) {
-    const zone = place && CITY_OR_COUNTRY_TZ[place];
+    const zone = place && CITY_TZ[place];
     if (zone && (!country || ZONE_COUNTRIES[zone]?.includes(country))) return zone;
   }
-  // Australia spans several time zones and has no country-only entry.
-  if (country && CITY_OR_COUNTRY_TZ[country]) return CITY_OR_COUNTRY_TZ[country];
+  // Only countries with a reliable country-wide zone have a fallback.
+  if (country && COUNTRY_TZ[country]) return COUNTRY_TZ[country];
   return undefined;
 }
