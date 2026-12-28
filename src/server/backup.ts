@@ -141,8 +141,11 @@ function isManifest(value: unknown, id: string): value is BackupManifest {
   const db = value.database;
   if (!isBackupFile(db) || db.name !== "ticketstub.sqlite" || !isRecord(db) || typeof db.integrity !== "string" ||
       !isRecord(db.tables) || !Object.values(db.tables).every(isCount)) return false;
-  return Array.isArray(value.files) && value.files.every((file: unknown) => isBackupFile(file) && FILE_NAME.test(file.name) && file.sha256 === file.name.slice(0, 64)) &&
-    Array.isArray(value.missing) && value.missing.every((name: unknown) => typeof name === "string" && FILE_NAME.test(name));
+  if (!Array.isArray(value.files) || !value.files.every((file: unknown) => isBackupFile(file) && FILE_NAME.test(file.name) && file.sha256 === file.name.slice(0, 64)) ||
+      !Array.isArray(value.missing) || !value.missing.every((name: unknown) => typeof name === "string" && FILE_NAME.test(name))) return false;
+  if (value.ok && (db.integrity !== "ok" || value.missing.length > 0)) return false;
+  if (value.downloadable && (db.bytes >= DOWNLOAD_LIMIT_BYTES || value.files.some((file: BackupFile) => file.bytes >= DOWNLOAD_LIMIT_BYTES))) return false;
+  return true;
 }
 
 /** Finished backups, newest first. Unfinished `.partial` folders are skipped. */

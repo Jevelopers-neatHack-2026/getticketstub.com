@@ -37,7 +37,7 @@ registerHooks({
 const dir = mkdtempSync(join(tmpdir(), "ticketstub-backup-test-"));
 process.env.TICKETSTUB_DB = join(dir, "ticketstub.sqlite");
 process.env.TICKETSTUB_FILES = join(dir, "files");
-const { createBackup, listBackups, backupsDir, withBackupLock, BackupBusy, backupDue, runScheduledBackup } = await import("../src/server/backup.ts");
+const { createBackup, listBackups, backupsDir, withBackupLock, BackupBusy, backupDue, runScheduledBackup, DOWNLOAD_LIMIT_BYTES } = await import("../src/server/backup.ts");
 const { backupEveryDays } = await import("../src/server/backup-schedule.ts");
 const backupRoute = await import("../src/app/api/admin/backup/route.ts");
 
@@ -225,6 +225,60 @@ test("backup ids require the writer's lowercase six-digit hex suffix", (t) => {
     writeFileSync(join(backupsDir(dbFile), id, "manifest.json"), JSON.stringify({ ...backup, id }));
   }
   assert.deepEqual(listBackups(dbFile).map((m) => m.id), [backup.id]);
+});
+
+test("contradictory positive flags cannot hide a due scheduled backup", (t) => {
+  const cases = [
+    ["missing art", (m) => { m.missing = [`${"0".repeat(64)}.png`]; }],
+    ["bad integrity", (m) => { m.database.integrity = "corrupt"; }],
+    ...[DOWNLOAD_LIMIT_BYTES, DOWNLOAD_LIMIT_BYTES + 1].flatMap((bytes) => [
+      [`database size ${bytes}`, (m) => { m.database.bytes = bytes; }],
+      [`art size ${bytes}`, (m) => { m.files[0].bytes = bytes; }],
+    ]),
+  ];
+  for (const [label, mutate] of cases) {
+    const root = mkdtempSync(join(tmpdir(), "backup-flags-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const dbFile = join(root, "db.sqlite");
+    const db = new DatabaseSync(dbFile);
+    db.exec("CREATE TABLE items (id INTEGER)");
+    db.close();
+    const filesDir = join(root, "art");
+    mkdirSync(filesDir);
+    writeFileSync(join(filesDir, `${sha(PNG)}.png`), PNG);
+    const older = createBackup({ dbFile, filesDir, now: new Date("2026-01-01T00:00:00.000Z") });
+    const newer = createBackup({ dbFile, filesDir, now: new Date("2026-01-02T00:00:00.000Z") });
+    const manifest = join(backupsDir(dbFile), newer.id, "manifest.json");
+    symlinkSync(join(root, "absent"), join(backupsDir(dbFile), "dangling"));
+    mutate(newer);
+    writeFileSync(manifest, JSON.stringify(newer));
+    assert.deepEqual(listBackups(dbFile).map((m) => m.id), [older.id], label);
+    const now = new Date("2026-01-08T00:00:00.000Z");
+    assert.equal(backupDue(dbFile, now.getTime(), 7 * DAY), true, label);
+    assert.ok(runScheduledBackup({ dbFile, filesDir, everyMs: 7 * DAY, now }), label);
+  }
+});
+
+test("conservative flags and sizes below the download limit remain visible", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "backup-conservative-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dbFile = join(root, "db.sqlite");
+  const db = new DatabaseSync(dbFile);
+  db.exec("CREATE TABLE items (id INTEGER)");
+  db.close();
+  const filesDir = join(root, "art");
+  mkdirSync(filesDir);
+  writeFileSync(join(filesDir, `${sha(PNG)}.png`), PNG);
+  const backup = createBackup({ dbFile, filesDir });
+  const manifest = join(backupsDir(dbFile), backup.id, "manifest.json");
+  backup.database.bytes = DOWNLOAD_LIMIT_BYTES - 1;
+  backup.files[0].bytes = DOWNLOAD_LIMIT_BYTES - 1;
+  writeFileSync(manifest, JSON.stringify(backup));
+  assert.equal(listBackups(dbFile)[0].downloadable, true);
+  backup.ok = false;
+  backup.downloadable = false;
+  writeFileSync(manifest, JSON.stringify(backup));
+  assert.deepEqual(listBackups(dbFile).map(({ ok, downloadable }) => ({ ok, downloadable })), [{ ok: false, downloadable: false }]);
 });
 
 test("only invalid entries leave a scheduled backup due", (t) => {
