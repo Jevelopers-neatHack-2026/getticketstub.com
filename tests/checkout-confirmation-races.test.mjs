@@ -17,7 +17,7 @@ const deferred = () => { let resolve, reject; const promise = new Promise((a, b)
 const descendants = (n) => Array.isArray(n) ? n.flatMap(descendants) : !n || typeof n !== "object" ? [] : [n, ...descendants(n.props?.children)];
 const text = (n) => typeof n === "string" || typeof n === "number" ? String(n) : Array.isArray(n) ? n.map(text).join("") : n?.props ? text(n.props.children) : "";
 
-async function setup({ serverAuthIds = [], digitalApproval = false, realFlow = false } = {}) {
+async function setup({ serverAuthIds = [], digitalApproval = false, realFlow = false, authorizationReply, standingReply } = {}) {
   let index = 0, dirty = false, now = realFlow ? Date.now() : Date.parse("2026-10-25T00:00:00Z"), interval, unmounted = false, writesAfterUnmount = 0;
   const cells = [], effects = [], requests = [], revocations = [], orders = [];
   let signedIn = true;
@@ -61,7 +61,7 @@ async function setup({ serverAuthIds = [], digitalApproval = false, realFlow = f
     "@/customer/cart/cartStore": { addToCartAndFly() {} }, "@/customer/pages/useMounted": { useMounted: () => true, nowMs: () => now },
     "@/customer/flows/events": { flow() {}, major: (n) => n / 100, variantId: (...v) => v.join("_") },
     "@/customer/account/Receipt": { ...primitives, useReceiptEmail: () => ({ email: "owner@example.test", signedIn, savingOff: false, problem: "" }), askToSignIn() {} },
-    "@/customer/account/useOrderFlow": { useOrderFlow: () => flow, fetchOrderStanding: async () => standing, toBoundAuthorization: (view) => view.bound,
+    "@/customer/account/useOrderFlow": { useOrderFlow: () => flow, fetchOrderStanding: async () => { if (standingReply) await standingReply.promise; return standing; }, toBoundAuthorization: (view) => view.bound,
       revokeOrderConfirmation: (...args) => { const d = deferred(); revocations.push({ ...d, args }); return d.promise; } },
   };
   const issued = [], posted = [];
@@ -86,6 +86,10 @@ async function setup({ serverAuthIds = [], digitalApproval = false, realFlow = f
       const body = JSON.parse(options.body);
       if (path === "/api/order-authorizations") {
         issued.push(body);
+        const reply = Array.isArray(authorizationReply) ? authorizationReply.shift() : authorizationReply;
+        if (reply && await reply.promise === "deny") {
+          return { ok: false, status: 403, json: async () => ({ error: { code: "authorization_invalid", message: "Pay denied" } }) };
+        }
         const a = { id: `auth-${issued.length}`, actionId: "action", provider: body.provider,
           issuedAt: new Date(now).toISOString(), expiresAt: new Date(now + 3600000).toISOString(),
           project: { id: body.stubId }, terms: { orderRef: body.orderRef, options: { material: "print", finish: "matte", size, quantity: 1 },
@@ -351,4 +355,71 @@ test("a stale revocation does not reset a newer confirmation's attempt", async (
   assert.equal(e.posted.length, 1);
   assert.equal(e.posted[0].attemptId, e.issued[1].orderRef.slice(4));
   assert.equal(e.posted[0].orderAuthorization.authorizationId, "auth-2");
+});
+
+for (const condition of ["material", "expiry", "unmount", "denial", "expired denial", "current denial"]) {
+  test(`Pay checks the current quote after authorization resolves (${condition})`, async () => {
+    const authorizationReply = deferred();
+    const e = await setup({ realFlow: true, authorizationReply });
+    const pay = () => e.find((n) => n.type === "Stamp");
+    pay().props.onClick();
+    assert.equal(e.issued.length, 1);
+    if (condition === "material" || condition === "denial") e.change("digital");
+    if (condition === "expiry" || condition === "expired denial") e.advance(900000, false);
+    if (condition === "unmount") e.unmount();
+    authorizationReply.resolve(condition.includes("denial") ? "deny" : "allow");
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(e.posted.length, 0);
+    if (condition === "unmount") return;
+    assert.ok(pay(), "checkout must remain unpaid");
+    assert.equal(active(e), undefined);
+    assert.equal(pageText(e).includes("Pay denied"), condition === "current denial");
+  });
+}
+
+for (const changed of [true, false]) {
+  test(`Pay waiting for approval data respects the initiating quote (changed=${changed})`, async () => {
+    const standingReply = deferred();
+    const e = await setup({ realFlow: true, standingReply });
+    e.find((n) => n.type === "Stamp").props.onClick();
+    if (changed) e.change("digital");
+    standingReply.resolve();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(e.issued.length, changed ? 0 : 1);
+    assert.equal(e.posted.length, changed ? 0 : 1);
+  });
+}
+
+test("Pay after a change of approval starts a fresh attempt", async () => {
+  const authorizationReply = deferred();
+  const e = await setup({ realFlow: true, authorizationReply });
+  const pay = () => e.find((n) => n.type === "Stamp").props.onClick();
+  pay();
+  await e.signInAgain("replacement");
+  authorizationReply.resolve("allow");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(e.posted.length, 0);
+  pay();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(e.posted.length, 1);
+  assert.equal(e.issued[1].approvalId, "replacement");
+  assert.notEqual(e.issued[1].idempotencyKey, e.issued[0].idempotencyKey);
+});
+
+test("an older Pay reply cannot release a newer request sharing its attempt key", async () => {
+  const first = deferred(), second = deferred();
+  const e = await setup({ realFlow: true, authorizationReply: [first, second] });
+  const pay = () => e.find((n) => n.type === "Stamp");
+  const click = pay().props.onClick;
+  click();
+  click();
+  assert.equal(e.issued[0].idempotencyKey, e.issued[1].idempotencyKey);
+  first.resolve("deny");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(pay().props.disabled, true);
+  assert.doesNotMatch(pageText(e), /Pay denied/);
+  second.resolve("allow");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(e.posted.length, 1);
+  assert.equal(pay(), undefined);
 });

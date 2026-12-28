@@ -223,7 +223,15 @@ export default function CheckoutClient({ id }: { id: string }) {
   // become current again just because the visible terms happen to match.
   useCheckoutCommitEffect(() => {
     authAttempt.current++;
-  }, [id, terms, quoteAt, expired, receipt.signedIn, receipt.savingOff]);
+  }, [id, quoteTerms, quoteAt, expired, receipt.signedIn, receipt.savingOff]);
+
+  // Pay can be waiting for the first standing read. Only a subsequent
+  // change of approval supersedes the attempt that requested that read.
+  const hadStanding = useRef(false);
+  useCheckoutCommitEffect(() => {
+    if (hadStanding.current) authAttempt.current++;
+    hadStanding.current = standingReady;
+  }, [standingReady, matchingApproval?.approval.id]);
 
   const hydratedServerAuth = useMemo(() => {
     if (!stub || !destination || !matchingApproval || !serverAuths || typeof toBoundAuthorization !== "function") return null;
@@ -493,7 +501,10 @@ export default function CheckoutClient({ id }: { id: string }) {
       return;
     }
 
+    const attempt = ++authAttempt.current;
+    const isCurrent = () => authMounted.current && authAttempt.current === attempt && Date.now() < expiresAt;
     const runWithStanding = (resolvedApprovals: ApprovalInfo[] | null, resolvedAuths: ServerOrderAuthView[] | null) => {
+      if (!isCurrent()) return;
       if (!canAuthorizeSandbox && !physical) {
         // Live-mode direct digital delivery proceeds without a sandbox fulfillment authorization.
         setPaid(true);
@@ -536,10 +547,10 @@ export default function CheckoutClient({ id }: { id: string }) {
       }
 
       if (activeMatch && destination) {
-        if (validBoundAuth) setPaid(true);
         flow("add_payment_info", { payment_type: "card", capability: "sandbox" });
         placeOrder(orderDraft, onPlaced, {
           requireAuthorization: true,
+          isCurrent,
           stubId: stub.id,
           approvalId: activeMatch.approval.id,
           expectedVersionId: stub.currentVersionId,
