@@ -7,7 +7,8 @@ const { isSavingOff } = await import("../src/customer/account/saving.ts");
 const originalFetch = globalThis.fetch;
 after(() => { globalThis.fetch = originalFetch; });
 const composition = { edition: "classic", material: "print", finish: "matte", size: "classic" };
-const row = () => ({ approval: { id: "apr_123", purpose: "print.compose", issuedAt: "2026-01-01T00:00:00.000Z", expiresAt: "2027-01-01T00:00:00.000Z", project: { kind: "stub", id: "s1" }, binding: { versionId: "v1", composition } }, status: "active", revokedAt: null, summary: null, drift: null });
+const at = offset => new Date(Date.now() + offset).toISOString();
+const row = () => ({ approval: { id: "apr_123", purpose: "print.compose", issuedAt: at(-60_000), expiresAt: at(60_000), project: { kind: "stub", id: "s1" }, binding: { versionId: "v1", composition } }, status: "active", revokedAt: null, summary: null, drift: null });
 const respond = (body, status = 200) => { globalThis.fetch = async () => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } }); };
 const safeFailure = async (action, code = "unavailable") => assert.rejects(action, e => e instanceof ApiError && e.code === code && !JSON.stringify(e).includes("secret-token") && !e.message.includes("secret-token"));
 
@@ -49,7 +50,7 @@ test("conflicts and saving-off remain recoverable without reflecting response da
 test("history and issue reject active approvals that are revoked or drifting", async () => {
   const noDrift = { version: false, art: false, design: false, facts: false, composition: false };
   const contradictions = [
-    { ...row(), revokedAt: "2026-02-01T00:00:00.000Z" },
+    { ...row(), revokedAt: at(-1_000) },
     ...Object.keys(noDrift).map(key => ({ ...row(), drift: { ...noDrift, [key]: true } })),
   ];
   for (const bad of contradictions) {
@@ -58,10 +59,39 @@ test("history and issue reject active approvals that are revoked or drifting", a
     respond({ ...bad, created: true });
     await safeFailure(() => api.approve("s1", "v1"));
   }
-  respond({ approvals: [{ ...row(), drift: noDrift }, { ...row(), status: "revoked", revokedAt: "2026-02-01T00:00:00.000Z" }] });
+  respond({ approvals: [{ ...row(), drift: noDrift }, { ...row(), status: "revoked", revokedAt: at(-1_000) }] });
   assert.equal((await api.approvals("s1")).length, 2);
   respond({ ...row(), drift: noDrift, created: true });
   assert.equal((await api.approve("s1", "v1")).created, true);
+});
+
+for (const endpoint of ["history", "issue"]) {
+  test(endpoint + " requires active approvals to expire after both now and issuance", async t => {
+    const now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    for (const [issued, expires] of [[-2, -1], [-1, 0], [1, 1], [2, 1]]) {
+      const record = row();
+      record.approval.issuedAt = at(issued);
+      record.approval.expiresAt = at(expires);
+      if (endpoint === "history") {
+        respond({ approvals: [row(), record] });
+        await safeFailure(() => api.approvals("s1"));
+      } else {
+        for (const created of [true, false]) {
+          respond({ ...record, created });
+          await safeFailure(() => api.approve("s1", "v1"));
+        }
+      }
+    }
+  });
+}
+
+test("history keeps past approvals marked expired", async () => {
+  const record = row();
+  record.approval.expiresAt = at(-1_000);
+  record.status = "expired";
+  respond({ approvals: [record] });
+  assert.deepEqual(await api.approvals("s1"), [record]);
 });
 
 test("history and issue reject unreadable approval timestamps", async () => {

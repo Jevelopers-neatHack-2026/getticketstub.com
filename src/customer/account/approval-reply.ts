@@ -27,6 +27,7 @@ function readRow(value: unknown, stubId: string): ApprovalInfo | null {
       !("summary" in value)) return null;
   const drift = value.drift;
   if (value.status === "active" && (value.revokedAt !== null ||
+      Date.parse(a.expiresAt) <= Math.max(Date.now(), Date.parse(a.issuedAt)) ||
       (object(drift) && driftFields.some((key) => drift[key] === true)))) return null;
   const summary = value.summary === null ? null : parseSummary(JSON.stringify(value.summary));
   return { ...value, summary } as unknown as ApprovalInfo;
