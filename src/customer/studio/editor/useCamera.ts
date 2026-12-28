@@ -547,6 +547,15 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
     let space = false;
     let hover = false;
     const drag = { id: -1, x: 0, y: 0, moved: 0, kind: "" };
+    // A finger can still click after a pinch is interrupted and another pointer taps.
+    // Each guard holds a timer ID once the pointer lifts, or zero while held.
+    const clickGuards = new Map<number, number>();
+    const clearClickGuard = (id: number) => {
+      const timer = clickGuards.get(id);
+      if (timer) window.clearTimeout(timer);
+      return clickGuards.delete(id);
+    };
+    let lastUp = -1;
     const touches = new Map<number, { x: number; y: number }>();
     let pinch: { d: number; s: number; mx: number; my: number; wx: number; wy: number } | null = null;
     const setMode = () => {
@@ -577,9 +586,9 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
       for (const id of ids) releaseCapture(id);
     };
     const onDown = (e: PointerEvent) => {
+      clearClickGuard(e.pointerId);
       const middle = e.button === 1;
       if (!middle && miniEl?.contains(e.target as Node)) return;
-      if (drag.id === -1 && !pinch) drag.moved = 0;
       if (e.pointerType === "touch") {
         touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
         if (touches.size === 2) {
@@ -591,7 +600,7 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
           pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, s: cam.current.s, mx, my, wx: (mx - cam.current.x) / cam.current.s, wy: (my - cam.current.y) / cam.current.s };
           panning.current = true;
           area.dataset.panning = "true";
-          drag.moved = 99;
+          for (const id of touches.keys()) clickGuards.set(id, 0);
           return;
         }
       }
@@ -613,6 +622,10 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
       anchor.current = null;
       tgt.current = { ...cam.current };
     };
+    const trackMovement = (dx: number, dy: number) => {
+      drag.moved += Math.abs(dx) + Math.abs(dy);
+      if (drag.moved > 4) clickGuards.set(drag.id, 0);
+    };
     const onMove = (e: PointerEvent) => {
       if (e.pointerType === "touch" && touches.has(e.pointerId)) {
         const prev = touches.get(e.pointerId)!;
@@ -627,7 +640,7 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
           return;
         }
         if (drag.id === e.pointerId) {
-          drag.moved += Math.abs(e.clientX - prev.x) + Math.abs(e.clientY - prev.y);
+          trackMovement(e.clientX - prev.x, e.clientY - prev.y);
           jump(bound({ ...cam.current, x: cam.current.x + (e.clientX - prev.x), y: cam.current.y + (e.clientY - prev.y) }));
         }
         return;
@@ -637,34 +650,45 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
       const dy = e.clientY - drag.y;
       drag.x = e.clientX;
       drag.y = e.clientY;
-      drag.moved += Math.abs(dx) + Math.abs(dy);
+      trackMovement(dx, dy);
       jump(bound({ ...cam.current, x: cam.current.x + dx, y: cam.current.y + dy }));
     };
     const onUp = (e: PointerEvent) => {
       touches.delete(e.pointerId);
-      if (pinch && touches.size < 2) {
+      if (pinch && touches.size === 1) {
+        // Hand the pan to the remaining finger, releasing any displaced mouse.
         pinch = null;
-        drag.id = -1;
-        if (!touches.size) stop();
-        else {
-          // the finger left standing carries on as a pan
-          const [[id, p]] = [...touches.entries()];
-          drag.id = id;
-          drag.x = p.x;
-          drag.y = p.y;
-        }
+        const [[id, p]] = [...touches.entries()];
+        if (drag.id !== -1 && drag.id !== id) releaseCapture(drag.id);
+        drag.id = id;
+        drag.x = p.x;
+        drag.y = p.y;
+        drag.moved = 0;
+        clickGuards.set(id, 0);
         return;
       }
       if (e.pointerId !== drag.id) return;
       drag.id = -1;
-      stop();
+      if (!pinch) stop();
       releaseCapture(e.pointerId);
     };
-    // a drag that moved is not a click; a plain click on the empty mat still deselects
-    const onClickCap = (e: MouseEvent) => {
+    // Watch for release outside the mat too. Allow delayed touch clicks,
+    // then retire the guard even if the browser never sends a click.
+    const onPointerEnd = (e: PointerEvent) => {
+      const id = e.pointerId;
+      if (e.type === "pointercancel") {
+        clearClickGuard(id);
+        return;
+      }
+      if (e.isPrimary !== false) lastUp = id;
+      if (clickGuards.has(id)) {
+        clickGuards.set(id, window.setTimeout(() => clickGuards.delete(id), 1000));
+      }
+    };
+    const onClickCap = (e: PointerEvent) => {
       if (e.detail === 0) return;
-      if (drag.moved > 4) {
-        drag.moved = 0;
+      // Older browsers dispatch click as a MouseEvent without a pointer ID.
+      if (clearClickGuard(e.pointerId ?? lastUp)) {
         e.stopPropagation();
         e.preventDefault();
       }
@@ -819,6 +843,12 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
       if (miniEl?.contains(e.target as Node)) return;
       onCancel(e);
     };
+    const onDocumentLost = (e: PointerEvent) => {
+      // Removing a capture target sends loss directly to the document.
+      if (e.target !== document) return;
+      if (e.pointerId === mdrag.id) onMiniLost(e);
+      else onLost(e);
+    };
     if (miniEl) {
       miniEl.addEventListener("pointerdown", onMiniDown);
       miniEl.addEventListener("pointermove", onMiniMove);
@@ -839,6 +869,9 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
     area.addEventListener("pointerup", onUp);
     area.addEventListener("pointercancel", onCancel);
     area.addEventListener("lostpointercapture", onLost);
+    document.addEventListener("lostpointercapture", onDocumentLost);
+    document.addEventListener("pointerup", onPointerEnd, true);
+    document.addEventListener("pointercancel", onPointerEnd, true);
     area.addEventListener("click", onClickCap, true);
     area.addEventListener("auxclick", noMiddle);
     area.addEventListener("mousedown", noMiddle);
@@ -857,6 +890,10 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
       area.removeEventListener("pointerup", onUp);
       area.removeEventListener("pointercancel", onCancel);
       area.removeEventListener("lostpointercapture", onLost);
+      document.removeEventListener("lostpointercapture", onDocumentLost);
+      document.removeEventListener("pointerup", onPointerEnd, true);
+      document.removeEventListener("pointercancel", onPointerEnd, true);
+      for (const id of clickGuards.keys()) clearClickGuard(id);
       area.removeEventListener("click", onClickCap, true);
       area.removeEventListener("auxclick", noMiddle);
       area.removeEventListener("mousedown", noMiddle);

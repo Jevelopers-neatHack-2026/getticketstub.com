@@ -36,6 +36,10 @@ class Element {
 
 function setup(onCancel = () => {}) {
   const area = new Element(), body = new Element(), world = new Element(), mini = new Element(), win = new Element();
+  const doc = new Element();
+  doc.body = new Element();
+  doc.querySelector = () => null;
+  area.parent = doc;
   mini.parent = area;
   const fig = new Element(); fig.dataset.edition = 'test'; fig.getBoundingClientRect = () => ({ left: 200, top: 150, width: 400, height: 300 });
   body.querySelector = () => fig;
@@ -44,13 +48,13 @@ function setup(onCancel = () => {}) {
   win.dispatchEvent = () => {}; win.matchMedia = () => ({ matches: true }); win.setTimeout = () => 1; win.clearTimeout = () => {};
   const effects = []; let nextFrame = 0; const frames = new Map();
   const react = { useRef: value => ({ current: value }), useCallback: fn => fn, useEffect: fn => effects.push(fn) };
-  const context = { exports: {}, require: () => react, window: win, document: { body: new Element(), querySelector: () => null }, navigator: { platform: '' }, performance: { now: () => 2000 }, Event: class {}, ResizeObserver: class { constructor(fn) { this.fn = fn; } observe() { this.fn(); } disconnect() {} }, requestAnimationFrame: fn => { frames.set(++nextFrame, fn); return nextFrame; }, cancelAnimationFrame: id => frames.delete(id) };
+  const context = { exports: {}, require: () => react, window: win, document: doc, navigator: { platform: '' }, performance: { now: () => 2000 }, Event: class {}, ResizeObserver: class { constructor(fn) { this.fn = fn; } observe() { this.fn(); } disconnect() {} }, requestAnimationFrame: fn => { frames.set(++nextFrame, fn); return nextFrame; }, cancelAnimationFrame: id => frames.delete(id) };
   vm.runInNewContext(source, context);
   let cancels = 0;
   const api = context.exports.useCamera({ enabled: true, matRef: { current: mat }, areaRef: { current: area }, layoutKey: '', inchesWide: () => 2, numClass: '', onCancelGesture: id => { cancels++; onCancel(id); } });
   const cleanups = effects.map(fn => fn()).filter(Boolean);
   const flush = () => { const work = [...frames.values()]; frames.clear(); work.forEach(fn => fn(2016)); };
-  return { area, mini, win, world, api, flush, cancels: () => cancels, cleanup: () => cleanups.reverse().forEach(fn => fn()) };
+  return { area, mini, win, doc, world, api, flush, cancels: () => cancels, cleanup: () => cleanups.reverse().forEach(fn => fn()) };
 }
 const pointer = (id, x, y, pointerType = 'mouse') => ({ pointerId: id, clientX: x, clientY: y, pointerType });
 
@@ -65,7 +69,7 @@ test('blur abandons mouse drag and allows keyboard click and a new pan', () => {
   assert.equal(h.area.emit('click', { detail: 0 }).prevented, undefined);
   h.area.emit('pointerdown', pointer(2, 100, 100)); h.area.emit('pointermove', pointer(2, 120, 100));
   assert.equal(h.api.panning.current, true); h.area.emit('pointerup', pointer(2, 120, 100));
-  assert.equal(h.area.emit('click').prevented, true);
+  assert.equal(h.area.emit('click', { pointerId: 2 }).prevented, true);
   h.cleanup();
 });
 
@@ -210,6 +214,22 @@ test('capture loss preserves pan click suppression until a fresh press', () => {
   h.cleanup();
 });
 
+test('a moved touch pan keeps its click guard across a mouse tap after capture loss', () => {
+  const h = setup();
+  const touch = pointer(7, 130, 100, 'touch');
+  const mouse = pointer(1, 100, 100);
+  h.area.emit('pointerdown', pointer(7, 100, 100, 'touch'));
+  h.area.emit('pointermove', touch);
+  h.area.emit('lostpointercapture', touch);
+  h.area.emit('pointerdown', mouse);
+  h.area.emit('pointerup', mouse);
+  assert.equal(h.area.emit('click', mouse).prevented, undefined);
+  h.area.emit('pointerup', touch);
+  // Older browsers deliver a MouseEvent without a pointer ID.
+  assert.equal(h.area.emit('click', { pointerId: undefined }).prevented, true);
+  h.cleanup();
+});
+
 test('a keyboard click during a live pan does not consume pointer click suppression', () => {
   const h = setup();
   h.area.emit('pointerdown', pointer(1, 0, 0));
@@ -244,7 +264,7 @@ const stageSource = ts.transpileModule(gestures + '\nstageHandlers;', {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText;
 
-function startSwipe(type) {
+function setupStage() {
   let cancelGesture;
   const h = setup(id => cancelGesture(id));
   const stub = new Element();
@@ -260,13 +280,128 @@ function startSwipe(type) {
   for (const name of ['Down', 'Move', 'Up', 'Cancel']) {
     h.area.addEventListener('pointer' + name.toLowerCase(), handlers['onPointer' + name]);
   }
+  h.doc.addEventListener('click', handlers.onClickCapture, true);
+  return { ...h, stub };
+}
+
+function startSwipe(type) {
+  const h = setupStage();
+  const { stub } = h;
   stub.emit('pointerdown', pointer(1, 100, 100, type));
   stub.emit('pointermove', pointer(1, 120, 100, type));
   assert.equal(h.area.hasPointerCapture(1), true);
   if (type === 'touch') stub.emit('lostpointercapture', pointer(1, 120, 100, type));
   assert.match(stub.style.transform, /^translateX\(20px\)/);
-  return { ...h, stub };
+  return h;
 }
+
+test('document capture loss after toolbar removal and an outside lift leaves a fresh one-finger pan', () => {
+  const h = setup();
+  const button = new Element();
+  button.parent = h.area;
+  button.closest = selector => selector.includes("[role='toolbar']") ? button : null;
+  const touch = pointer(7, 100, 100, 'touch');
+  button.emit('pointerdown', touch);
+  button.setPointerCapture(7);
+  button.parent = null;
+  button.releasePointerCapture(7);
+  h.doc.emit('lostpointercapture', touch);
+  h.doc.emit('pointerup', touch);
+
+  h.area.emit('pointerdown', pointer(8, 200, 100, 'touch'));
+  assert.equal(h.area.hasPointerCapture(8), true);
+  h.doc.emit('lostpointercapture', pointer(9, 200, 100, 'touch'));
+  h.flush();
+  const before = h.world.style.transform;
+  h.area.emit('pointermove', pointer(8, 250, 100, 'touch'));
+  h.flush();
+  assert.notEqual(h.world.style.transform, before);
+  assert.equal(h.api.read().s, 1);
+  h.cleanup();
+  for (const type of ['lostpointercapture', 'pointerup', 'pointercancel']) {
+    assert.equal(h.doc.listeners.get(type).length, 0);
+  }
+});
+
+test('document capture loss clears a removed minimap drag independently of the mat', () => {
+  const h = setup();
+  h.area.emit('pointerdown', { ...pointer(10, 50, 50), button: 1 });
+  const touch = pointer(7, 20, 20, 'touch');
+  h.mini.emit('pointerdown', touch);
+  h.mini.parent = null;
+  h.mini.releasePointerCapture(7);
+  h.doc.emit('lostpointercapture', touch);
+  assert.equal(h.mini.dataset.dragging, undefined);
+  assert.equal(h.area.hasPointerCapture(10), true);
+  assert.equal(h.api.panning.current, true);
+  h.cleanup();
+});
+
+for (const interruption of ['pointercancel', 'lostpointercapture', 'blur']) {
+  test(`a mouse and keyboard click after pinch ${interruption} leave the primary touch click suppressed`, () => {
+    const h = setupStage();
+    const primary = pointer(7, 100, 100, 'touch');
+    const second = pointer(8, 250, 100, 'touch');
+    const mouse = pointer(1, 180, 100);
+    h.stub.emit('pointerdown', primary);
+    h.stub.emit('pointerdown', pointer(8, 200, 100, 'touch'));
+    h.stub.emit('pointermove', second);
+    assert.equal(h.api.read().s, 1.5);
+    if (interruption === 'blur') h.win.emit('blur');
+    else h.stub.emit(interruption, second);
+
+    h.stub.emit('pointerdown', mouse);
+    h.stub.emit('pointerup', mouse);
+    assert.equal(h.stub.emit('click', mouse).prevented, undefined);
+    assert.equal(h.stub.emit('click', { detail: 0 }).prevented, undefined);
+    h.stub.emit('pointerup', primary);
+    // Both fingers can lift before the browser dispatches the primary click.
+    if (interruption === 'blur') h.stub.emit('pointerup', second);
+    const click = h.stub.emit('click', primary);
+    assert.equal(click.prevented, true);
+    assert.equal(click.stopped, true);
+
+    h.stub.emit('pointerdown', primary);
+    h.stub.emit('pointerup', primary);
+    assert.equal(h.stub.emit('click', primary).prevented, undefined);
+    h.cleanup();
+  });
+}
+
+for (const end of ['blur', 'cleanup']) {
+  test(`${end} leaves no capture after a held mouse pan gives way to a one-finger pan`, () => {
+    const h = setup();
+    h.area.emit('pointerdown', { ...pointer(10, 50, 50), button: 1 });
+    h.area.emit('pointerdown', pointer(1, 100, 100, 'touch'));
+    h.area.setPointerCapture(1);
+    h.area.emit('pointerdown', pointer(2, 200, 100, 'touch'));
+    h.area.emit('pointerup', pointer(2, 200, 100, 'touch'));
+    assert.equal(h.area.hasPointerCapture(1), true);
+    h.flush();
+    const before = h.world.style.transform;
+    h.area.emit('pointermove', pointer(1, 140, 100, 'touch'));
+    h.flush();
+    assert.notEqual(h.world.style.transform, before);
+    if (end === 'blur') h.win.emit('blur');
+    else h.cleanup();
+    assert.equal(h.area.captures.size, 0);
+    assert.equal(h.api.panning.current, false);
+    if (end === 'blur') h.cleanup();
+  });
+}
+
+test('a normal mouse release during a pinch keeps the camera panning', () => {
+  const h = setup();
+  h.area.emit('pointerdown', { ...pointer(10, 50, 50), button: 1 });
+  h.area.emit('pointerdown', pointer(1, 100, 100, 'touch'));
+  h.area.emit('pointerdown', pointer(2, 200, 100, 'touch'));
+  h.area.emit('pointerup', { ...pointer(10, 50, 50), button: 1 });
+  assert.equal(h.area.hasPointerCapture(10), false);
+  assert.equal(h.api.panning.current, true);
+  h.area.emit('pointermove', pointer(2, 250, 100, 'touch'));
+  assert.equal(h.api.read().s, 1.5);
+  h.cleanup();
+});
 
 for (const interruption of ['pointercancel', 'lostpointercapture']) {
   for (const finger of [1, 2]) {
