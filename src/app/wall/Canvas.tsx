@@ -91,6 +91,7 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
 
     const viewport = window.visualViewport;
     const cart = fs === "off" ? document.querySelector("[data-cart-button]") : null;
+    const sidebar = fs === "off" ? document.querySelector('aside[aria-label="TicketStub"]') : null;
     const demo = fs === "off" ? document.querySelector("[data-demo-pill]") : null;
     // Outside the frame the notice needs its own space in the page grid.
     // Keep the focused stub still, accounting for browser scroll anchoring.
@@ -151,8 +152,11 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
       const expand = useViewport || edge - left < Math.min(160, vw);
       const floating = expand && typeof message.showPopover === "function";
       if (expand) {
-        left = vx;
         edge = vx + vw;
+        // Keep the fixed navigation (including Sound) visible when the
+        // top layer can still fit a readable column beside it.
+        const railEdge = sidebar?.getBoundingClientRect().right ?? vx;
+        left = edge - railEdge >= 160 ? Math.max(vx, railEdge) : vx;
       }
       if (!floating) returnToStage();
       else if (message.popover !== "manual") {
@@ -293,25 +297,27 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
         // Even without fixed controls, one extra line can put the pair over the height limit.
         if (canExpand) return positionNotice(revealFocus, true);
       }
-      if (!outside && stub && fs !== "off") {
-        // Fullscreen has no page margin to borrow. Give the notice the bottom
-        // strip and move the camera only on refusal or focus, never during a pan.
-        const top = Math.max(vy, controls.bottom);
+      if (!outside && stub) {
+        // In fullscreen or when the page cannot fit the pair, use the lowest
+        // available row. Only a refusal or focus change may pan the camera.
+        const { x, min, max } = columns[0];
+        const y = Math.max(vy, Math.min(lastRow, Math.max(min, max)));
+        const visibleTop = Math.max(min, board.top);
+        const top = Math.max(visibleTop, controls.bottom);
         const needed = stub.bottom - stub.top + 2 * ring;
-        if (lastRow - top < needed && canExpand) return positionNotice(revealFocus, true);
-        const y = Math.max(vy, lastRow);
-        message.style.translate = `${left - baseX}px ${y - baseY}px`;
-        if (revealFocus) {
-          const beside = y - top < needed && controls.left - left >= stub.right - stub.left + 2 * ring;
-          const dx = beside ? (left + controls.left - stub.left - stub.right) / 2 : 0;
-          const dy = ((beside ? vy : top) + y - stub.top - stub.bottom) / 2;
+        if (y - top < needed && canExpand) return positionNotice(revealFocus, true);
+        message.style.translate = `${x - baseX}px ${y - baseY}px`;
+        if (revealFocus && (stub.top - ring < top || stub.bottom + ring > y)) {
+          const start = Math.max(left, board.left);
+          const beside = y - top < needed && controls.left - start >= stub.right - stub.left + 2 * ring;
+          const dx = beside ? (start + controls.left - stub.left - stub.right) / 2 : 0;
+          const dy = ((beside ? visibleTop : top) + y - stub.top - stub.bottom) / 2;
           cam.panBy(dx, dy);
         }
         return;
       }
       const { x, min, max, start, bottom } = outside ?? columns[0];
-      const preferTop = stub && stub.top - start > bottom + height - stub.bottom;
-      let y = Math.min(boardLimit, preferTop ? start : Math.max(start, bottom));
+      let y = Math.min(boardLimit, Math.max(start, bottom));
       if (above >= vy) y = above;
       else if (below <= lastRow) y = below;
       y = Math.max(min, Math.min(y, max));
@@ -361,6 +367,7 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
     }
     if (cart) sizes.observe(cart);
     if (demo) sizes.observe(demo);
+    if (sidebar) sizes.observe(sidebar);
     return () => {
       revealRef.current = null;
       overlays.disconnect();

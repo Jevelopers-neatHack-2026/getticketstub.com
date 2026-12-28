@@ -133,7 +133,7 @@ function canvasHarness(native, board) {
   return { render, stage, window, cam, target: () => target, async enter() { const t = render(); t.props.onKeyDown({ key: 'F', target: { closest: () => null }, preventDefault() {} }); await Promise.resolve(); render(); }, exit() { const t = render(); nodes(t).find(n => n.props?.['aria-label'] === 'Exit fullscreen').props.onClick(); render(); }, unmount() { cells.forEach(c => c?.cleanup?.()); }, nodes };
 }
 
-function shortWall(narrowHeight, stubY, toolbarBottom = 68, wall) {
+function shortWall(narrowHeight, stubY, toolbarBottom = 68, wall, popovers = false) {
   const headerHeight = 500;
   let scroll = headerHeight, cap = 340;
   const header = {};
@@ -144,11 +144,16 @@ function shortWall(narrowHeight, stubY, toolbarBottom = 68, wall) {
     getBoundingClientRect: () => ({ left: 0, right: 340, top: areaTop(), bottom: areaTop() + 440 }),
     querySelector: () => stub,
   });
-  const message = { style: { setProperty(_, value) { cap = parseFloat(value); } }, offsetLeft: 18, get offsetWidth() { return Math.min(340, cap); }, get offsetHeight() { return cap < 200 ? narrowHeight : 63; }, get offsetTop() { return 440 - 18 - this.offsetHeight; } };
+  const message = { style: { setProperty(_, value) { cap = parseFloat(value); } }, offsetLeft: 18, get offsetWidth() { return Math.min(340, cap); }, get offsetHeight() { return cap < 200 ? narrowHeight : 63; }, get offsetTop() { return (this.open ? 160 : 440) - 18 - this.offsetHeight; } };
+  if (popovers) {
+    message.showPopover = () => { message.open = true; };
+    message.hidePopover = () => { message.open = false; };
+  }
   const h = canvasHarness(false, { area, message });
   parent.children.push(h.stage);
   h.stage.parentElement = parent;
   h.stage.querySelector = () => ({ getBoundingClientRect: () => ({ left: 230, bottom: areaTop() + toolbarBottom }) });
+  h.cam.panBy = (_, dy) => { stubY += dy; };
   h.cam.scale = () => 0.2;
   h.window.innerWidth = 340; h.window.innerHeight = 160;
   h.window.visualViewport = Object.assign(new EventTarget(), { width: 340, height: 160, offsetLeft: 0, offsetTop: 0 });
@@ -168,6 +173,21 @@ test('short viewport wraps beside the focused stub at the actual camera scale', 
   assert.ok(box.top >= 0 && box.bottom <= 160);
   assert.ok(box.right <= focus.left - 1.2 || box.left >= focus.right + 1.2);
 });
+
+for (const popovers of [false, true]) {
+  test(`a refused arrow reveals focus between toolbar and notice when neither column fits (popover ${popovers})`, () => {
+    const wall = harness();
+    wall.refuse();
+    wall.key('ArrowDown');
+    const { area, stub, bounds } = shortWall(180, 105, 68, wall, popovers);
+    const focus = stub.getBoundingClientRect();
+    area.changed(); // The camera transform triggers placement again.
+    assert.deepEqual(stub.getBoundingClientRect(), focus);
+    assert.ok(focus.top - 1.2 >= 68);
+    assert.ok(focus.bottom + 1.2 <= bounds().top);
+    assert.ok(bounds().bottom <= 160);
+  });
+}
 
 test('short viewport reserves space and scrolls notice and focus together when columns cannot fit', () => {
   const wall = shortWall(180, 65, 125);
@@ -734,8 +754,18 @@ test('a floating error stays hidden through mini cart closing and returns at the
   let sheet = null;
   const frame = { querySelector: selector => selector === '[aria-modal="true"]' ? sheet : null };
   const content = { parentElement: frame };
-  const { viewport, message, bounds, retry } = clippedWall(72, 0, 192, 280, { '#content': content });
+  const rail = { getBoundingClientRect: () => ({ left: 0, right: 56, top: 0, bottom: 320 }) };
+  const { viewport, message, bounds, retry } = clippedWall(72, 0, 192, 280, {
+    '#content': content,
+    'aside[aria-label="TicketStub"]': rail,
+  });
+  function checkSound() {
+    const sound = { right: 52, top: viewport.height - 60 };
+    assert.ok(bounds().left >= sound.right || bounds().bottom <= sound.top, 'Sound remains visible');
+    assert.ok(bounds().right <= viewport.width);
+  }
   assert.ok(message.open);
+  checkSound();
   sheet = { phase: 'open' };
   frame.changed?.();
   assert.equal(message.open, false);
@@ -748,6 +778,7 @@ test('a floating error stays hidden through mini cart closing and returns at the
   sheet = null;
   frame.changed();
   assert.ok(message.open && !message.hidden);
+  checkSound();
   assert.equal(bounds().bottom, viewport.height);
   retry();
   assert.equal(frame.changed, undefined);
