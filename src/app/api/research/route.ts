@@ -517,6 +517,11 @@ function adapterFallback(url: URL, adapter?: MatchedEventAdapter, suggestedTitle
   return fallback;
 }
 
+function redirectRefusal(req: Request, error: unknown) {
+  if (error instanceof AdapterRedirectNotEventError) return intakeRefusal(req, 422, "unsupported_url", error.message);
+  if (error instanceof RestrictedRedirectError) return restricted(req, error.destination);
+}
+
 async function restricted(
   req: Request,
   url: URL,
@@ -740,8 +745,10 @@ export const POST = route(observeRoute("research", async (req: Request) => {
         const html = await fetchPage(url.toString());
         const t = metaContent(html, "og:title") ?? titleTag(html);
         if (t) e.facts.push({ id: "page", label: t.slice(0, 40), value: t, source: "event page (title)", sourceUrl: url.toString(), confidence: 0.9, provenance: "live" });
-      } catch {
-        /* fixture stands on its own */
+      } catch (error) {
+        const refusal = redirectRefusal(req, error);
+        if (refusal) return refusal;
+        // Ordinary enrichment failures leave the fixture intact.
       }
     }
     annotate({ facts: e.facts.length });
@@ -834,8 +841,8 @@ export const POST = route(observeRoute("research", async (req: Request) => {
     annotate({ facts: event.facts.length });
     return NextResponse.json(withTm(event));
   } catch (error) {
-    if (error instanceof AdapterRedirectNotEventError) return intakeRefusal(req, 422, "unsupported_url", error.message);
-    if (error instanceof RestrictedRedirectError) return restricted(req, error.destination);
+    const refusal = redirectRefusal(req, error);
+    if (refusal) return refusal;
     if (error instanceof PageTooLargeError) {
       const fallback = adapterFallback(url, adapter);
       annotate({ code: "too_large", fallback: "manual" });

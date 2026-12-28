@@ -142,3 +142,34 @@ test("adapter destination restrictions still refuse a restricted event on anothe
   assert.equal(body.fallback, undefined);
   assert.deepEqual(calls, [adapterUrl]);
 });
+
+const fixtureUrl = "https://example.com/neathack";
+for (const [destination, code] of [
+  ["https://www.axs.com/events/123/summer-show?utm_source=secret", "access_restricted"],
+  ["https://www.axs.com/artists", "unsupported_url"],
+]) {
+  test(`live fixture enrichment respects redirect policy for ${code}`, async () => {
+    transport({ [fixtureUrl]: destination });
+    const direct = await POST(request(destination));
+    const res = await POST(request(fixtureUrl));
+    const body = await res.json();
+    assert.equal(res.status, 422);
+    assert.equal(body.error.code, code);
+    assert.deepEqual(body, await direct.json());
+    assert.equal(body.facts, undefined);
+    assert.deepEqual(calls, [fixtureUrl]);
+  });
+}
+
+test("live fixture facts survive an ordinary enrichment failure", async () => {
+  setTransport(async (url) => {
+    calls.push(url.href);
+    return new Response(null, { status: 404 });
+  });
+  const res = await POST(request(fixtureUrl));
+  const body = await res.json();
+  assert.equal(res.status, 200);
+  assert.match(body.title, /neathack/i);
+  assert.ok(body.facts.length > 0);
+  assert.deepEqual(calls, [fixtureUrl]);
+});
