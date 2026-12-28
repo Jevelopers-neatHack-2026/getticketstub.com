@@ -16,7 +16,7 @@ const refuse = (code: "invalid_value" | "not_found" | "unchanged"): Applied => (
 
 /** Weather available to the chat shortcut, including a customer answer to a pending row. */
 export function eligibleWeather(stub: Stub) {
-  const fact = stub.event.facts.find((f) => f.id === "weather");
+  const fact = sourceFactForAgent(stub.event.facts, "weather");
   return fact && isFactEligible(stub, fact) ? fact : undefined;
 }
 

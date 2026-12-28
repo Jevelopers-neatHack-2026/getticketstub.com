@@ -81,7 +81,17 @@ export function toggleKept(stub: Stub, factId: string): Stub {
   if (isCoreFact(target) || !isFactEligible(stub, target)) return stub;
   const adding = !isFactIncluded(stub, target);
   const facts = stub.event.facts.map((f) => (f === target ? { ...f, kept: adding } : f));
-  const hiddenFields = adding ? stub.personal.hiddenFields.filter((id) => id !== factKey(target) && id !== target.id && id !== "facts") : stub.personal.hiddenFields;
+  if (!adding) return { ...stub, event: { ...stub.event, facts } };
+
+  // A group or legacy source hide may also cover siblings. Keep those rows hidden by key.
+  const hidden = new Set(stub.personal.hiddenFields);
+  const groupHidden = hidden.delete("facts");
+  const sourceHidden = hidden.delete(target.id);
+  hidden.delete(factKey(target));
+  for (const f of stub.event.facts) {
+    if (f !== target && ((groupHidden && !isCoreFact(f)) || (sourceHidden && f.id === target.id))) hidden.add(factKey(f));
+  }
+  const hiddenFields = [...hidden];
   return { ...stub, event: { ...stub.event, facts }, personal: { ...stub.personal, hiddenFields } };
 }
 

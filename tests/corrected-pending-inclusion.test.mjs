@@ -2,6 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import "./analytics-hooks.mjs";
 
+const { registerHooks } = await import("node:module");
+registerHooks({ resolve(name, context, next) {
+  if (name === "server-only") return { shortCircuit: true, url: "data:text/javascript,export {}" };
+  return next(name, context);
+} });
+
 const { newStub } = await import("../src/customer/studio/fixtures.ts");
 const { factKey } = await import("../src/customer/studio/facts/identity.ts");
 const { applyCorrection, undoCorrection } = await import("../src/customer/studio/facts/corrections.ts");
@@ -96,11 +102,6 @@ test("kept controls change a hidden answer without changing visibility", async (
 });
 
 test("sharing twice preserves only eligible answers for display without their history", async () => {
-  const { registerHooks } = await import("node:module");
-  registerHooks({ resolve(name, context, next) {
-    if (name === "server-only") return { shortCircuit: true, url: "data:text/javascript,export {}" };
-    return next(name, context);
-  } });
   const { publicStub } = await import("../src/server/project.ts");
   const share = stub => publicStub(JSON.parse(JSON.stringify(publicStub(stub))));
   const original = makeStub([pending(), pending("Unverified")]);
@@ -138,4 +139,40 @@ test("sharing long answers checks original correction before truncating", async 
     factKey(f) === second ? { ...f, value: "A".repeat(500) + " different" } : f) } };
   expectSelected(share(mismatched), []);
   assert.notEqual(first, second);
+});
+
+test("adding one answer leaves siblings under group or legacy source hides hidden", () => {
+  for (const hide of ["facts", "teams"]) {
+    let stub = makeStub([{ ...pending(), id: "teams" }, { ...pending(), id: hide === "facts" ? "winners" : "teams" }]);
+    const [a, b] = keys(stub.event.facts);
+    stub = applyCorrection(stub, { factId: a, value: "Teams" });
+    stub = applyCorrection(stub, { factId: b, value: "Winners" });
+    stub = toggleKept(setHidden(stub, hide, true), a);
+    expectSelected(stub, [a]);
+    assert.deepEqual(stub.personal.hiddenFields, [b]);
+    expectSelected(toggleKept(stub, b), [a, b]);
+  }
+});
+
+test("both public projections retain row and group hides past 50 references", async () => {
+  const { publicStub } = await import("../src/server/project.ts");
+  const { hideSelection } = await import("../src/customer/studio/editor/ops.ts");
+  const stub = makeStub(Array.from({ length: 51 }, () => pending()));
+  const key = factKey(stub.event.facts.at(-1));
+  const answered = applyCorrection(stub, { factId: key, value: "Balcony" });
+  const hidden = hideSelection(answered, "facts");
+  for (let copy of [hidden, setHidden(setHidden(hidden, key, false), "facts", true)]) {
+    for (let i = 0; i < 2; i++) {
+      copy = publicStub(JSON.parse(JSON.stringify(copy)));
+      expectSelected(copy, []);
+    }
+  }
+});
+
+test("sharing maps a hidden long source ID to the projected row", async () => {
+  const { publicStub } = await import("../src/server/project.ts");
+  const id = "a".repeat(150);
+  const stub = makeStub([{ ...pending(), id }]);
+  const answered = applyCorrection(stub, { factId: factKey(stub.event.facts[0]), value: "Balcony" });
+  expectSelected(publicStub(publicStub(setHidden(answered, id, true))), []);
 });

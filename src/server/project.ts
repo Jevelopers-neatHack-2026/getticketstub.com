@@ -28,7 +28,11 @@ function fact(f: Fact): Fact {
   };
 }
 
-function event(e: EventData, stub: Stub): EventData {
+function projectEvent(stub: Stub) {
+  const e = stub.event;
+  // Bound hides by the projected rows and groups, regardless of stale references or order.
+  const hidden = new Set(Array.isArray(stub.personal?.hiddenFields) ? stub.personal.hiddenFields : []);
+  const displayHidden = new Set(["title", "subtitle", "facts", "art", "date", "city", "venue", "seat"].filter(key => hidden.has(key)));
   const safeEvent = e && typeof e === "object" ? e : ({ type: "generic", title: "", facts: [] } as EventData);
   const validCorrections = Array.isArray(stub.corrections) && stub.corrections.every(c => c && (c.kind === "undo" || typeof c.corrected?.value === "string"));
   const originalFacts = Array.isArray(safeEvent.facts) ? safeEvent.facts.filter((x): x is Fact => !!x && typeof x === "object") : [];
@@ -38,6 +42,9 @@ function event(e: EventData, stub: Stub): EventData {
     title: String(safeEvent.title ?? "").slice(0, 300),
     facts: (Array.isArray(safeEvent.facts) ? safeEvent.facts.slice(0, 200).filter((x): x is Fact => !!x && typeof x === "object") : []).map((original) => {
       const projected = fact(original);
+      if (hidden.has(original.id) || (original.clientEntityKey && hidden.has(original.clientEntityKey))) {
+        displayHidden.add(projected.clientEntityKey ?? projected.id);
+      }
       // Check the original value and identity before the public fields are truncated.
       if (validCorrections && original.provenance === "pending" && typeof original.value === "string" && typeof (original.clientEntityKey ?? original.id) === "string" && isFactEligible(originalStub, original)) {
         projected.provenance = "customer";
@@ -79,7 +86,7 @@ function event(e: EventData, stub: Stub): EventData {
         : [],
     };
   }
-  return out;
+  return { displayEvent: out, hiddenFields: [...displayHidden] };
 }
 
 function version(v: DesignVersion): DesignVersion {
@@ -136,7 +143,7 @@ function publicOwnAsset(a: OwnAssetRecord): OwnAssetRecord | null {
 /** The part of a stub a link holder may see. No friends, note, photos or claim set. */
 export function publicStub(s: Stub): Stub {
   const p = s.personal;
-  const displayEvent = event(s.event, s);
+  const { displayEvent, hiddenFields } = projectEvent(s);
   const baseVersions = Array.isArray(s.versions)
     ? s.versions
         .slice(0, 50)
@@ -160,7 +167,7 @@ export function publicStub(s: Stub): Stub {
       titleFont: ([0, 1, 2, 3] as const).find((n) => n === p?.titleFont) ?? 0,
       titleColor: /^#[0-9a-fA-F]{3,8}$/.test(String(p?.titleColor)) ? p.titleColor : "#000000",
       foilTitle: p?.foilTitle === true,
-      hiddenFields: strs(p?.hiddenFields, 50),
+      hiddenFields,
       friends: [],
       ...(str(p?.guestName, 120) ? { guestName: str(p?.guestName, 120) } : {}),
       ...(validTypo && validTypo.ok ? { typography: validTypo.typography } : {}),

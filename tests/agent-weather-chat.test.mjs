@@ -74,3 +74,44 @@ test("add weather credits the customer and retains the lookup in history", async
   assert.equal(reply.provenance, "customer");
   assert.equal(stub.corrections[0].original.source, "Open-Meteo");
 });
+
+test("duplicate weather rows require individual controls in either order", async () => {
+  const { stub } = await chat("Add the weather", true);
+  const first = stub.event.facts[0];
+  const second = { ...first, clientEntityKey: "ce-second", value: "Pending", provenance: "pending" };
+  const pair = setHidden(setHidden({ ...stub, event: { ...stub.event, facts: [first, second] } },
+    first.clientEntityKey, true), second.clientEntityKey, true);
+  for (const sample of [pair, applyCorrection(pair, { factId: second.clientEntityKey, value: "Rain" })]) {
+    for (const facts of [sample.event.facts, sample.event.facts.toReversed()]) {
+      let changed = false;
+      messages.length = 0;
+      AgentChat({ stub: { ...sample, event: { ...sample.event, facts } }, initial: "Add the weather",
+        generation: {}, onChange() { changed = true; } });
+      await Promise.resolve();
+      assert.equal(changed, false);
+      assert.match(messages.at(-1).text, /individual.*row/i);
+    }
+  }
+});
+
+test("chat and notes credit the active answer and restore lookup marks on undo", async () => {
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { createElement } = await import("react");
+  const { AgentNotes } = await import("../src/customer/studio/agent/AgentNotes.tsx");
+  const { undoCorrection } = await import("../src/customer/studio/facts/corrections.ts");
+  const { stub } = await chat("Add the weather", true);
+  stub.event.facts[0].sourceUrl = "https://example.org/weather";
+  const generation = { version: () => 0, get: () => null };
+  for (const component of [AgentChat, AgentNotes]) {
+    const render = stub => renderToStaticMarkup(createElement(component, { stub, generation, variant: "pin", skipQuestions: true }));
+    const html = render(stub);
+    assert.match(html, /Clear skies<span[^>]*aria-label="Entered by you"/);
+    assert.match(html, />Entered by you</);
+    if (component === AgentChat) assert.match(html, />Your answer</);
+    assert.doesNotMatch(html, /Not known yet|Open-Meteo|example.org/);
+    const undone = render(undoCorrection(stub, "weather"));
+    assert.match(undone, />Not known yet</);
+    assert.doesNotMatch(undone, /Entered by you|Clear skies/);
+    if (component === AgentChat) assert.match(undone, /Open-Meteo/);
+  }
+});
