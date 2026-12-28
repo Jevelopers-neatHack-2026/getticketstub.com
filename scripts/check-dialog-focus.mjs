@@ -221,7 +221,7 @@ try {
         check(`${width}:wrap-redirect-${shift}`, await active(page), "outside");
       });
     }
-    for (const placement of ["portal", "nested", "owned-portal"]) {
+    for (const placement of ["portal", "nested", "owned-portal", "owned-portal-autofocus", "owned-portal-return"]) {
       for (const order of [["dialog", "child"], ["child", "dialog"]]) {
         const name = `${width}:${placement}-simultaneous-${order[0]}-first`;
         await withPage(width, '<button id="parent-first">parent</button>', async (page) => {
@@ -229,9 +229,11 @@ try {
             const parent = document.getElementById("dialog");
             const child = '<div id="child" role="dialog" aria-modal="true"><button id="child-first">first</button><button id="child-last">last</button></div>';
             const placement = ${JSON.stringify(placement)};
-            if (placement === "owned-portal") {
+            if (placement.startsWith("owned-portal")) {
               parent.setAttribute("aria-owns", "child");
               parent.insertAdjacentHTML("beforebegin", child);
+              if (placement !== "owned-portal") document.getElementById("child-first").focus();
+              if (placement === "owned-portal-return") document.getElementById("parent-first").focus();
             } else {
               (placement === "nested" ? parent : document.body).insertAdjacentHTML("beforeend", child);
             }
@@ -247,9 +249,25 @@ try {
           check(`${name}-open`, await active(page), "child-first");
           await page.key("Tab");
           check(`${name}-tab`, await active(page), "child-last");
+          if (placement.startsWith("owned-portal")) {
+            await page.eval('document.getElementById("parent-first").focus(); window.__cleanup(); window.__cleanup = null; true');
+            check(`${name}-restore`, await active(page), "opener");
+          }
         });
       }
     }
+    // The child may already have focus when only the parent effect is pending.
+    await withPage(width, '<button id="parent-first">parent</button>', async (page) => {
+      await page.eval(`(() => {
+        const parent = document.getElementById("dialog");
+        parent.setAttribute("aria-owns", "label child");
+        parent.insertAdjacentHTML("beforebegin", '<span id="label">label</span><div id="child" role="dialog" aria-modal="true"><button id="child-first">first</button></div>');
+        document.getElementById("child-first").focus();
+        return true;
+      })()`);
+      await start(page);
+      check(`${width}:owned-portal-autofocus-parent-only`, await active(page), "child-first");
+    });
     for (const intent of ["outside-before-frame", "portal-before-frame", "redirect-on-focus", "redirect-to-opener"]) {
       await withPage(width, '<button id="requested">requested</button><button id="valid">valid</button>', async (page) => {
         await page.eval(`(() => {
@@ -506,7 +524,7 @@ try {
       });
     }
   }
-  check("complete unique native matrix", [report.checks.length, new Set(report.checks.map((item) => item.name)).size], [376, 376]);
+  check("complete unique native matrix", [report.checks.length, new Set(report.checks.map((item) => item.name)).size], [406, 406]);
   check("no page HTTP requests", requests, 0);
   check("no page exceptions", exceptions, 0);
   check("source and runtime metadata present", /^[a-f0-9]{40}$/.test(report.revision ?? "") && /^[a-f0-9]{40}$/.test(report.tree ?? "") && report.worktreeStatus === "" && /^\d+\.\d+\.\d+$/.test(report.npm ?? ""), true);

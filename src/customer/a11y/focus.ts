@@ -16,19 +16,35 @@ const modalOpeners = new WeakMap<Element, FocusTarget>();
 const pendingOpenings = new Map<HTMLElement, () => void>();
 let openingFrame: number | undefined;
 
+// A portal can receive autofocus before either effect runs. Treat its controls
+// like DOM descendants when deciding whether a focus transition was an entry.
+function ownsFocus(root: Element, target: Element, seen = new Set<Element>()): boolean {
+  if (root.contains(target)) return true;
+  const ids = root.getAttribute("aria-owns");
+  if (!ids || seen.has(root)) return false;
+  const tree = root.getRootNode();
+  if (!(tree instanceof Document || tree instanceof ShadowRoot)) return false;
+  seen.add(root);
+  return ids.split(/\s+/).some((id) => {
+    const owned = tree.getElementById(id);
+    return owned && ownsFocus(owned, target, seen);
+  });
+}
+
 // Resolve the whole frame together. React can register children before parents.
 // Portals can identify their parent through their opener or explicit ownership.
 // For unrelated roots, use document order (portals normally append to body).
 function focusTopOpening() {
   openingFrame = undefined;
   const dialogs = [...pendingOpenings.keys()].filter((root) => root.isConnected);
-  const leaves = dialogs.filter((parent) => {
-    const owned = parent.getAttribute("aria-owns")?.split(/\s+/);
-    return !dialogs.some((child) => child !== parent && (parent.contains(child)
-      || (child.id && owned?.includes(child.id))
-      || parent.contains(modalOpeners.get(child) ?? null)));
-  });
-  const top = (leaves.length ? leaves : dialogs).sort((a, b) =>
+  const explicitLeaves = dialogs.filter((parent) =>
+    !dialogs.some((child) => child !== parent && ownsFocus(parent, child)));
+  // Inferred openers can break ties, but must never promote an explicit parent.
+  const leaves = explicitLeaves.filter((parent) => !dialogs.some((child) => {
+    const opener = modalOpeners.get(child);
+    return child !== parent && opener && parent.contains(opener) && !ownsFocus(child, opener);
+  }));
+  const top = (leaves.length ? leaves : explicitLeaves.length ? explicitLeaves : dialogs).sort((a, b) =>
     a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1).at(-1);
   const open = top && pendingOpenings.get(top);
   pendingOpenings.clear();
@@ -46,7 +62,7 @@ if (typeof document !== "undefined") {
       const modal = t.closest('[aria-modal="true"]');
       // Capture the transition before an autofocus target hides its opener from
       // the passive effect. Do not replace a parent's opener when a child returns.
-      if (modal && lastFocused?.isConnected && !modal.contains(lastFocused) && !modalOpeners.has(modal)) {
+      if (modal && lastFocused?.isConnected && !modalOpeners.has(modal) && !ownsFocus(modal, lastFocused)) {
         modalOpeners.set(modal, lastFocused);
       }
       if (!modal) lastOutside = t;
@@ -223,7 +239,8 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
     if (!active || !root) return;
     const here = isFocusTarget(document.activeElement) ? document.activeElement : null;
     const enteredFrom = modalOpeners.get(root);
-    const opener = here && !root.contains(here) ? here : enteredFrom?.isConnected ? enteredFrom : lastOutside;
+    const opener = [here, enteredFrom, lastOutside].find((target) =>
+      target?.isConnected && !ownsFocus(root, target));
     if (opener) modalOpeners.set(root, opener);
     const parentModal = opener?.closest('[aria-modal="true"]') ?? null;
     if (!root.hasAttribute("tabindex")) root.setAttribute("tabindex", "-1");
@@ -249,7 +266,7 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
     };
     pendingOpenings.set(root, () => {
       const current = document.activeElement;
-      if (isFocusTarget(current) && root.contains(current) && current !== root && availableForFocus(current)) return;
+      if (isFocusTarget(current) && ownsFocus(root, current) && current !== root && availableForFocus(current)) return;
       // Respect focus deliberately moved after the effect began, including to a portaled child modal.
       if (current && current !== here && current !== document.body) return;
       // Explicit initial targets may have tabindex=-1 (for example a heading), but must still be available.
