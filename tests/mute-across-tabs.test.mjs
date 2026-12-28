@@ -109,33 +109,35 @@ test("queued changes cannot undo a newer local mute", () => {
   }
 });
 
-test("queued toggles cannot undo a failed local mute at the same unmute revision", () => {
-  notifications = [];
-  const [, setMuted] = feedback.useMuted();
-  const mute = queueChange("ticketstub.muted", "1");
-  const unmute = queueChange("ticketstub.muted", "0:before");
-  const original = storage.setItem;
-  try {
-    storage.setItem = () => { throw new Error("quota"); };
-    setMuted(true);
-    storage.setItem = original;
-    mute();
-    unmute();
-    assert.equal(feedback.isMuted(), true);
-    assert.deepEqual(notifications, [true]);
+for (const baseline of ["0:before", "0", null]) {
+  test(`queued toggles cannot undo a failed local mute at baseline ${baseline}`, () => {
+    notifications = [];
+    const [, setMuted] = feedback.useMuted();
+    const mute = queueChange("ticketstub.muted", "1");
+    const unmute = queueChange("ticketstub.muted", baseline);
+    const original = storage.setItem;
+    try {
+      storage.setItem = () => { throw new Error("quota"); };
+      setMuted(true);
+      storage.setItem = original;
+      mute();
+      unmute();
+      assert.equal(feedback.isMuted(), true);
+      assert.deepEqual(notifications, [true]);
 
-    const laterMute = queueChange("ticketstub.muted", "1");
-    const laterUnmute = queueChange("ticketstub.muted", "0:after");
-    laterMute();
-    laterUnmute();
-    assert.equal(feedback.isMuted(), false);
-    assert.deepEqual(notifications, [true, false]);
-  } finally {
-    storage.setItem = original;
-    unsubscribe();
-    event("ticketstub.muted", "0");
-  }
-});
+      const laterMute = queueChange("ticketstub.muted", "1");
+      const laterUnmute = queueChange("ticketstub.muted", "0:after");
+      laterMute();
+      laterUnmute();
+      assert.equal(feedback.isMuted(), false);
+      assert.deepEqual(notifications, [true, false]);
+    } finally {
+      storage.setItem = original;
+      unsubscribe();
+      event("ticketstub.muted", "0");
+    }
+  });
+}
 
 test("a queued mute cancels pending audio without publishing a stale snapshot", async () => {
   notifications = [];
@@ -543,6 +545,68 @@ for (const local of [false, true]) {
       assert.equal(loops(), 1);
     } finally {
       feedback.stopPrint();
+      unsubscribe();
+      event("ticketstub.muted", "0");
+    }
+  });
+}
+
+test("a blocked getter cancels a queued mute only for the known storage area", async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(window, "localStorage");
+  try {
+    feedback.play("print");
+    await resume();
+    assert.equal(loops(), 1);
+    const mute = queueChange("ticketstub.muted", "1");
+    Object.defineProperty(window, "localStorage", { configurable: true, get() { throw new Error("blocked"); } });
+    event("ticketstub.muted", "1", {});
+    event("other", "1");
+    assert.equal(loops(), 1);
+    mute();
+    assert.equal(loops(), 0);
+    assert.equal(feedback.isMuted(), false);
+    Object.defineProperty(window, "localStorage", descriptor);
+    feedback.play("tap");
+    assert.equal(feedback.isMuted(), true);
+  } finally {
+    Object.defineProperty(window, "localStorage", descriptor);
+    feedback.stopPrint();
+    event("ticketstub.muted", "0");
+  }
+});
+
+for (const cue of ["print", "tap"]) {
+  test(`${cue} reconciles failed mute and unmute reads without another event`, async () => {
+    const original = storage.getItem;
+    const blocked = () => { throw new Error("blocked"); };
+    notifications = [];
+    feedback.useMuted();
+    sources = [];
+    try {
+      storage.getItem = blocked;
+      event("ticketstub.muted", "1");
+      assert.deepEqual(notifications, []);
+      storage.getItem = original;
+      feedback.play(cue);
+      assert.equal(feedback.isMuted(), true);
+      feedback.play("tap");
+      await resume();
+      assert.equal(sources.some((s) => s.started), false);
+      assert.deepEqual(notifications, [true]);
+
+      storage.getItem = blocked;
+      event("ticketstub.muted", "0");
+      assert.equal(feedback.isMuted(), true);
+      storage.getItem = original;
+      feedback.play(cue);
+      await resume();
+      assert.equal(feedback.isMuted(), false);
+      assert.deepEqual(notifications, [true, false]);
+      assert.equal(sources.some((s) => s.started), true);
+    } finally {
+      storage.getItem = original;
+      feedback.stopPrint();
+      await resume();
       unsubscribe();
       event("ticketstub.muted", "0");
     }

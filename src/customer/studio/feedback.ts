@@ -45,22 +45,35 @@ const MUTE_KEY = "ticketstub.muted";
 // ---------- muted state ----------
 // Keep the last successful snapshot even if storage temporarily becomes inaccessible.
 let lastStored: string | null | undefined;
-function readPreference(): string | null | undefined {
+let knownStorage: Storage | undefined;
+let retryPreference = false;
+
+function localStorageArea(): Storage | undefined {
   if (typeof window === "undefined") return undefined;
   try {
-    lastStored = window.localStorage.getItem(MUTE_KEY);
+    knownStorage = window.localStorage;
+    return knownStorage;
+  } catch {
+    return undefined;
+  }
+}
+
+function readPreference(storage: Storage | undefined): string | null | undefined {
+  try {
+    if (!storage) return undefined;
+    lastStored = storage.getItem(MUTE_KEY);
     return lastStored;
   } catch {
     return undefined;
   }
 }
 
-let muted = readPreference() === "1";
+let muted = readPreference(localStorageArea()) === "1";
 // A failed write leaves a readable but stale value behind. Keep the local
 // choice until a different stored value is observed.
 let failedWrite: { stored: string | null; local: string } | undefined;
-function readEffectivePreference(): string | null | undefined {
-  const stored = readPreference();
+function readEffectivePreference(storage: Storage | undefined): string | null | undefined {
+  const stored = readPreference(storage);
   if (stored === undefined) return undefined;
   if (failedWrite) {
     if (stored === failedWrite.stored) return failedWrite.local;
@@ -78,58 +91,80 @@ function isUnmuteRevision(value: string | null | undefined): boolean {
   return value?.startsWith("0:") ?? false;
 }
 
-function setMutedState(m: boolean) {
-  const previous = readPreference();
-  const choice = m ? "1" : `0:${Date.now()}:${Math.random()}`;
+function persistPreference(choice: string): boolean {
+  const storage = localStorageArea();
+  if (!storage) return false;
+  const previous = readPreference(storage);
+  if (choice !== "1" && isUnmuteRevision(previous)) return true;
   try {
-    const storage = window.localStorage;
-    if (m || !isUnmuteRevision(previous)) {
-      storage.setItem(MUTE_KEY, choice);
-      lastStored = choice;
-    }
-    failedWrite = undefined;
+    storage.setItem(MUTE_KEY, choice);
+    lastStored = choice;
+    return true;
   } catch {
-    failedWrite = lastStored === undefined ? undefined : { stored: lastStored, local: choice };
+    return false;
   }
+}
+
+function setMutedState(m: boolean) {
+  const choice = m ? "1" : `0:${Date.now()}:${Math.random()}`;
+  failedWrite = persistPreference(choice) || lastStored === undefined
+    ? undefined
+    : { stored: lastStored, local: choice };
+  retryPreference = false;
   muted = m;
   if (m) stopPrint();
+  listeners.forEach((l) => l());
+}
+
+function publishPreference(next: boolean) {
+  retryPreference = false;
+  if (next === muted) return;
+  muted = next;
   listeners.forEach((l) => l());
 }
 
 // Other tabs receive storage events; the tab making a local change does not.
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("storage", (event) => {
-    let next: boolean;
-    try {
-      const storage = window.localStorage;
-      if (event.storageArea !== storage || (event.key !== MUTE_KEY && event.key !== null)) return;
-      const queuedMute = event.key === MUTE_KEY && event.newValue === "1";
-      // Only reusable values can change away and back. For a unique unmute
-      // revision, the reread decides whether the local choice is still current.
-      if (failedWrite && !isUnmuteRevision(failedWrite.stored) && event.newValue !== failedWrite.stored) {
-        failedWrite = undefined;
-      }
-      const current = readEffectivePreference();
-      if (current === undefined) {
-        // A confirmed mute cancels audio even when we can't refresh the controls.
-        if (queuedMute) stopPrint();
-        return;
-      }
-      next = current === "1";
-      // Only our revision values identify an unmute reliably. Legacy values can
-      // be reused across a whole mute cycle, so equality cannot establish order.
-      const newerThan = (preference: typeof printPreference) =>
-        isUnmuteRevision(current) && current === preference;
-      if (next || (queuedMute && !newerThan(printPreference))) stopPrint();
-      // An older loop can still be running while the latest request awaits resume.
-      else if (queuedMute && printNodes && !newerThan(printNodes.preference)) fadePrint();
-    } catch {
-      return; // storage unavailable
+    if (event.key !== MUTE_KEY && event.key !== null) return;
+    const storage = localStorageArea();
+    // A blocked getter still lets us identify events from a previously used area.
+    if (!event.storageArea || event.storageArea !== (storage ?? knownStorage)) return;
+    const queuedMute = event.key === MUTE_KEY && event.newValue === "1";
+    // A queued unmute can reveal a cycle back to "1" after a failed local
+    // unmute. For a failed mute, only a changed baseline ends the override.
+    if (
+      failedWrite && failedWrite.local !== "1" &&
+      !isUnmuteRevision(failedWrite.stored) && event.newValue !== failedWrite.stored
+    ) {
+      failedWrite = undefined;
     }
-    if (next === muted) return;
-    muted = next;
-    listeners.forEach((l) => l());
+    const current = readEffectivePreference(storage);
+    if (current === undefined) {
+      retryPreference = true;
+      if (queuedMute) stopPrint();
+      return;
+    }
+    const next = current === "1";
+    // Only our revision values identify an unmute reliably. Legacy values can
+    // be reused across a whole mute cycle, so equality cannot establish order.
+    const newerThan = (preference: typeof printPreference) =>
+      isUnmuteRevision(current) && current === preference;
+    if (next || (queuedMute && !newerThan(printPreference))) stopPrint();
+    // An older loop can still be running while the latest request awaits resume.
+    else if (queuedMute && printNodes && !newerThan(printNodes.preference)) fadePrint();
+    publishPreference(next);
   });
+}
+
+function playbackPreference(print: boolean) {
+  if (!retryPreference && (muted || !print)) return undefined;
+  const current = readEffectivePreference(localStorageArea());
+  if (retryPreference && current !== undefined) {
+    if (current === "1") stopPrint();
+    publishPreference(current === "1");
+  }
+  return current;
 }
 
 export function isMuted(): boolean {
@@ -591,7 +626,7 @@ const PRINT_MAX_S = 8;
 
 export function getPrintVoice(): PrintVoice {
   try {
-    const v = window.localStorage.getItem(VOICE_KEY) as PrintVoice | null;
+    const v = localStorageArea()?.getItem(VOICE_KEY) as PrintVoice | null | undefined;
     return v && PRINT_VOICES.includes(v) ? v : "chatter";
   } catch {
     return "chatter";
@@ -599,7 +634,7 @@ export function getPrintVoice(): PrintVoice {
 }
 export function setPrintVoice(v: PrintVoice): void {
   try {
-    window.localStorage.setItem(VOICE_KEY, v);
+    localStorageArea()?.setItem(VOICE_KEY, v);
   } catch {
     /* per-device preference only */
   }
@@ -762,25 +797,27 @@ function fadePrint(): void {
 
 /** Play a cue. Safe anywhere, any time: silently does nothing before a gesture or when muted. */
 export function play(cue: Cue, opts: PlayOptions = {}): void {
-  if (muted || typeof window === "undefined") return;
+  if (typeof window === "undefined") return;
   const name = ALIAS[cue] ?? cue;
+  const preference = playbackPreference(name === "print");
+  if (muted) return;
   try {
     const c = getCtx();
     if (!c) return;
     // A print stopped (or replaced) while the context was still resuming must not start late.
     const gen = name === "print" ? ++printGen : 0;
     if (name === "print") {
-      printPreference = readEffectivePreference();
+      printPreference = preference;
       if (printPreference === "1") return stopPrint();
     }
     const running = c.state === "running";
     const go = () => {
+      const current = running ? preference : playbackPreference(name === "print");
       if (muted || c.state !== "running") return;
       if (name === "print") {
         if (gen !== printGen) return;
         // Storage writes can be visible before their events reach this tab.
         if (!running) {
-          const current = readEffectivePreference();
           const cycled = current !== undefined && printPreference !== undefined && current !== printPreference;
           if (current === "1" || cycled) return stopPrint();
         }
