@@ -25,11 +25,11 @@ test('refused additions and removals preserve saved display and allow retry', as
   await f.actions.add([async () => 'new']);
   assert.deepEqual(f.displayed.photos, ['old']); assert.deepEqual(f.wall.photos, ['old']);
   assert.match(f.messages.at(-1).text, /try again/i); assert.equal(f.messages.some(m => m.ok), false);
-  f.actions.remove(0); assert.deepEqual(f.displayed.photos, ['old']); assert.deepEqual(f.wall.photos, ['old']);
+  f.actions.remove(0, f.displayed.photos); assert.deepEqual(f.displayed.photos, ['old']); assert.deepEqual(f.wall.photos, ['old']);
   assert.match(f.messages.at(-1).text, /try again/i); assert.equal(f.messages.some(m => m.ok), false);
   f.reject = false; await f.actions.add([async () => 'new']);
   assert.deepEqual(f.wall.photos, ['old', 'new']); assert.equal(f.messages.at(-1).ok, true);
-  f.actions.remove(0); assert.deepEqual(f.wall.photos, ['new']); assert.equal(f.messages.at(-1).ok, true);
+  f.actions.remove(0, f.displayed.photos); assert.deepEqual(f.wall.photos, ['new']); assert.equal(f.messages.at(-1).ok, true);
 });
 
 test('mixed reads save readable files, report unreadable files, and respect limits', async () => {
@@ -47,7 +47,7 @@ test('navigation and removal cancel pending reads, while newer wall edits surviv
   f.active = false; d.resolve('late'); await pending;
   assert.equal(f.writes.length, 0); assert.deepEqual(f.displayed.photos, ['old']);
   f.active = true; d = deferred(); pending = f.actions.add([() => d.promise]);
-  f.actions.remove(0); d.resolve('late'); await pending;
+  f.actions.remove(0, f.displayed.photos); d.resolve('late'); await pending;
   assert.deepEqual(f.wall.photos, []); assert.equal(f.writes.length, 1);
   d = deferred(); pending = f.actions.add([() => d.promise]);
   f.wall = { ...f.wall, title: 'newer', photos: ['peer'] }; d.resolve('new'); await pending;
@@ -91,7 +91,7 @@ test('a saved row without photos during decoding supports additions and error co
   assert.deepEqual(f.events.at(-1), { result: 'error', count: 0 });
   assert.match(f.messages.at(-1).text, /couldn't read/i);
   const writes = f.writes.length;
-  f.actions.remove(0, 'old');
+  f.actions.remove(0, ['old']);
   assert.equal(f.writes.length, writes);
   assert.match(f.messages.at(-1).text, /photos changed/i);
 });
@@ -113,7 +113,7 @@ test('a replacement with the same id cannot lose a matching photo', () => {
   const f = fixture();
   f.wall = { id: 'a', title: 'replacement', photos: ['old'] };
   f.incarnation = 2;
-  f.actions.remove(0, 'old');
+  f.actions.remove(0, ['old']);
   assert.equal(f.writes.length, 0);
   assert.deepEqual(f.wall.photos, ['old']);
   assert.equal(f.displayed.title, 'original');

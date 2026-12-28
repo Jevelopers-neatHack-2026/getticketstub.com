@@ -150,6 +150,42 @@ test("owners can retry rejected photo additions and removals on a readable wall"
 });
 
 
+test("a completed peer removal invalidates a duplicate retry and refreshes the selection", async t => {
+  localStorage.clear();
+  const stub = newStub(structuredClone(PALE_HOURS), "a");
+  stub.photos = ["same.jpg", "same.jpg"];
+  assert.ok(store.upsertStub(stub));
+  const root = createRoot(document.getElementById("root"));
+  t.after(async () => { await act(() => root.unmount()); });
+  await act(async () => root.render(createElement(MemoryPage, { token: "test", gift: false })));
+  const storage = dom.window.Storage.prototype, setItem = storage.setItem;
+  let full = true;
+  t.mock.method(storage, "setItem", function (key, value) {
+    if (full && key === store.WALL_STORAGE_KEY) throw new dom.window.DOMException("Full", "QuotaExceededError");
+    return setItem.call(this, key, value);
+  });
+  const remove = n => document.querySelector(`[aria-label="Remove photo ${n}"]`).click();
+  const retries = () => Array.from(document.querySelectorAll("button")).filter(b => b.textContent === "Try again");
+  await act(() => remove(1));
+  await act(() => remove(2));
+  assert.equal(retries().length, 2);
+  full = false;
+  assert.ok(store.upsertStub({ ...stub, photos: ["same.jpg"] }));
+  await act(() => retries()[0].click());
+  assert.deepEqual(store.getStub("a").photos, ["same.jpg"]);
+  assert.equal(document.querySelectorAll('img[src="same.jpg"]').length, 1);
+  assert.equal(retries().length, 0);
+  assert.match(document.body.textContent, /select the photo again/i);
+
+  // A peer edit can also land before the first click on a stale page.
+  assert.ok(store.upsertStub(stub));
+  await act(() => remove(1));
+  assert.deepEqual(store.getStub("a").photos, stub.photos);
+  assert.equal(document.querySelectorAll('img[src="same.jpg"]').length, 2);
+  await act(() => remove(1));
+  assert.deepEqual(store.getStub("a").photos, ["same.jpg"]);
+});
+
 test("successful photo changes retire retries whose positions can now identify another copy", async t => {
   localStorage.clear();
   const stub = newStub(structuredClone(PALE_HOURS), "a");

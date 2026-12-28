@@ -20,7 +20,7 @@ import { DownloadStub } from "@/customer/studio/download/DownloadStub";
 import { renderStoryPng, downloadBlob, photoToDataUrl } from "@/customer/pages/storyImage";
 import { useMounted } from "@/customer/pages/useMounted";
 import { EventContent, Facts } from "./EventContent";
-import { createPhotoActions, type PhotoRetry } from "./memory-photos";
+import { createPhotoActions, samePhotos, type PhotoRetry } from "./memory-photos";
 import s from "./memory.module.css";
 
 /** What printing costs: the stock plus the finish add-on, the same sum checkout shows. */
@@ -129,10 +129,14 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
       },
       write: upsertStub,
       display: (next) => setOwnedState({ id: next.id, stub: next, incarnation: photoIncarnation }),
-      retireRemovals: (fromIndex) => setPhotoFailures((prev) => prev.filter((failure) =>
-        failure.token !== token || failure.id !== photoId || failure.incarnation !== photoIncarnation ||
-        failure.retry.kind !== "remove" || failure.retry.index < fromIndex
-      )),
+      updateRemovals: (before, after, fromIndex) => setPhotoFailures((prev) => prev.flatMap((failure) => {
+        const { retry } = failure;
+        if (failure.token !== token || failure.id !== photoId || failure.incarnation !== photoIncarnation ||
+            retry.kind !== "remove") return [failure];
+        // Carry a selection forward only across our own edits that leave its position intact.
+        if (retry.index >= fromIndex || !samePhotos(retry.expected, before)) return [];
+        return [{ ...failure, retry: { ...retry, expected: after } }];
+      })),
       say: (text, ok = false, retry, operation) => {
         if (operation !== undefined) setPhotoFailures((prev) => {
           if (!retry) return prev.filter((failure) => failure.operation !== operation);
@@ -387,7 +391,7 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
                           <img src={p} alt={`Photo ${i + 1} from ${e.title}`} />
                         </div>
                         {canEditPhotos ? (
-                          <button type="button" className={d.tearLink} onClick={() => photoScope.current?.remove(i, p)} aria-label={`Remove photo ${i + 1}`}>
+                          <button type="button" className={d.tearLink} onClick={() => photoScope.current?.remove(i, photos)} aria-label={`Remove photo ${i + 1}`}>
                             Remove
                           </button>
                         ) : null}
