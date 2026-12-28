@@ -13,6 +13,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { launchBrowser, chromePath } from "./lib/cdp.mjs";
 import { contrastRows } from "./lib/contrast.mjs";
+import { factsSheetOpen, factsActionInSheet, factsPanelDismissed, factsFocusReturned } from "./lib/orientation-facts.mjs";
 
 const base = (process.argv[2] ?? "http://127.0.0.1:3000").replace(/\/$/, "");
 const evidenceDir = process.argv[3] ? resolve(process.argv[3]) : null;
@@ -186,23 +187,24 @@ try {
       const reached = await tabTo(facts);
       let opened = false, control = false, dismissed = false, returned = false;
       if (reached) {
+        await page.eval(`window.__factsTrigger = document.activeElement; window.__factsRegion = document.getElementById(window.__factsTrigger.getAttribute("aria-controls")); 0`);
         if (state.desktop) {
           const expanded = await page.eval(`document.activeElement.getAttribute("aria-expanded") === "true"`);
           if (!expanded) await page.key("Enter");
-          opened = await page.waitFor(`document.activeElement.getAttribute("aria-expanded") === "true"`, 3000);
-          control = await tabTo(`!!e.closest('[role="region"][aria-label="Facts"]') && e.tagName === "BUTTON"`);
-          if (await tabTo(facts)) {
+          opened = await page.waitFor(`document.activeElement === window.__factsTrigger && window.__factsTrigger.getAttribute("aria-expanded") === "true" && window.__factsRegion?.getAttribute("role") === "region" && window.__factsRegion?.getAttribute("aria-label") === "Facts"`, 3000);
+          control = await tabTo(`!!window.__factsRegion && window.__factsRegion.contains(e) && e.tagName === "BUTTON"`);
+          if (await tabTo(`e === window.__factsTrigger`)) {
             await page.key("Enter");
-            dismissed = await page.waitFor(`document.activeElement.getAttribute("aria-expanded") === "false"`, 3000);
-            returned = dismissed;
+            dismissed = await page.waitFor(`(${factsPanelDismissed.toString()})(document, window.__factsTrigger, window.__factsRegion)`, 3000);
+            returned = await page.eval(`(${factsFocusReturned.toString()})(document, window.__factsTrigger)`);
           }
         } else {
           await page.key("Enter");
-          opened = await page.waitFor(inDialog, 3000);
-          control = await tabTo(`!!e.closest('${OPEN_DIALOG}') && e.tagName === "BUTTON" && !(e.getAttribute("aria-label") || "").startsWith("Close ")`);
+          opened = await page.waitFor(`(${factsSheetOpen.toString()})(document)`, 3000);
+          control = await tabTo(`(${factsActionInSheet.toString()})(document, e)`);
           await page.key("Escape");
           dismissed = await page.waitFor(noDialog, 3000);
-          returned = await page.eval(`(() => { const e = document.activeElement; return !!e && (${facts}); })()`);
+          returned = await page.eval(`(${factsFocusReturned.toString()})(document, window.__factsTrigger)`);
         }
       }
       check(`orientation ${label}: Facts ${state.desktop ? "panel" : "sheet"} and a control are keyboard reachable`, reached && opened && control, JSON.stringify({ reached, opened, control }));

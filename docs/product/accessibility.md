@@ -101,7 +101,6 @@ Ratios against paper `#f4ecdd`, raised `#fbf6ec`, sunk `#ebe1cf`. Need 4.5:1 for
 
 ## Known limits
 
-- A local headless Chromium 141 run of the orientation journey found that at 1024 × 480 the inspector panel buttons extend to x=1034, 10 CSS pixels beyond the viewport. The overflow check fails there even though the Facts panel keyboard path and style retention passed. Product/frontend needs to repair and retest this clipping; this change does not alter production components.
 - Interactive edit targets on the stub (`.pickBtn`, `.chip`) enforce a 24 px minimum hit target, and every field (Title & style, Facts, Versions, Remix) is also reachable from 44 px controls on both phone (Tray sheets) and desktop (Inspector).
 - A wall stub is a picture of a ticket, so its printed words are artwork. The button's name starts with the event title and date; axe's label-in-name rule is excepted for it.
 - Headless Chrome only. Safari and Firefox focus rules differ (Safari does not focus buttons on click, which the opener-restore code allows for).
