@@ -59,3 +59,23 @@ test('omission selects first open seat and gift rechecks before handoff without 
 test('seat-only save reports success and returns to cart without a drop sound', () => {
   const h = host(0); h.render(); confirm(h); assert.equal(h.stored()[0].seats[0].decision, 'seat-only'); assert.deepEqual(h.paths, ['/cart']); assert.equal(h.events.length, 1); assert.equal(h.sounds.length, 0);
 });
+
+test('omission skips malformed entries and saves only the first open seat', () => {
+  const h = host(undefined);
+  const guest = base().seats[0];
+  h.change(([item]) => { item.seats = [null, 42, guest]; });
+  confirm(h);
+  assert.deepEqual(h.writes.map(write => write.idx), [2]);
+  assert.deepEqual(h.stored()[0].seats, [null, 42, { ...guest, decision: 'seat-only' }]);
+});
+
+test('an explicit malformed seat cannot be confirmed or replaced', () => {
+  for (const value of [42, true, 'Guest', []]) {
+    const h = host(1);
+    h.change(([item]) => { item.seats = [null, value, base().seats[0]]; });
+    const tree = h.render();
+    assert.ok(find(tree, 'EmptyState'));
+    assert.equal(find(tree, 'Stamp'), undefined);
+    assert.equal(h.writes.length, 0);
+  }
+});

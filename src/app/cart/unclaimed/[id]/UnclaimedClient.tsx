@@ -5,7 +5,7 @@ import { MarkLegend, Rule, SandboxStrip, SourceMark, Stamp } from "@/customer/de
 import { play } from "@/customer/studio/feedback";
 import { formatMoney } from "@/customer/studio/types";
 import { LeavesMark, PageShell, EmptyState, StampLink, TearAnchor, ui } from "@/customer/pages/ui";
-import { loadCart, updateSeat, type CartItem } from "@/customer/pages/commerce";
+import { loadCart, updateSeat, type CartItem, type CartSeat } from "@/customer/pages/commerce";
 import { useMounted } from "@/customer/pages/useMounted";
 import { flow } from "@/customer/flows/events";
 import s from "./unclaimed.module.css";
@@ -17,6 +17,10 @@ const TIMELINE = [
 ];
 
 type Choice = "seat-only" | "gift" | "drop";
+
+function isOpenSeat(seat: CartSeat | null | undefined): seat is CartSeat {
+  return seat !== null && typeof seat === "object" && !Array.isArray(seat) && !seat.claimed && !seat.decision;
+}
 
 export default function UnclaimedClient({ id, seatIndex }: { id: string; seatIndex?: number | null }) {
   const router = useRouter();
@@ -31,10 +35,10 @@ export default function UnclaimedClient({ id, seatIndex }: { id: string; seatInd
   if (!mounted || item === undefined) return <PageShell back={{ href: "/cart", label: "Cart" }}>{null}</PageShell>;
 
   const seats = Array.isArray(item?.seats) ? item.seats : [];
-  const idx = seatIndex === undefined ? seats.findIndex((x) => x && !x.claimed && !x.decision) : seatIndex;
+  const idx = seatIndex === undefined ? seats.findIndex(isOpenSeat) : seatIndex;
   const seat = typeof idx === "number" && Number.isSafeInteger(idx) && idx >= 0 ? seats[idx] : undefined;
 
-  if (stale || !item || !seat || seat.claimed || seat.decision) {
+  if (stale || !item || !isOpenSeat(seat)) {
     return (
       <PageShell back={{ href: "/cart", label: "Cart" }}>
         <EmptyState kind="set" title="This seat is no longer available." body="The seat may have changed, already been decided, or the link may be invalid. Return to your cart to review the current set.">
@@ -57,7 +61,7 @@ export default function UnclaimedClient({ id, seatIndex }: { id: string; seatInd
     // Compare the complete reviewed line, including the seat and refund amount, with current storage.
     const current = loadCart().find((c) => c.id === item!.id);
     if (!current || JSON.stringify(current) !== JSON.stringify(item) ||
-        !current.seats?.[idx!] || current.seats[idx!].claimed || current.seats[idx!].decision) {
+        !isOpenSeat(current.seats?.[idx!])) {
       setStale(true);
       return;
     }
