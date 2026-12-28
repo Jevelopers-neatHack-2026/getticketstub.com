@@ -200,6 +200,11 @@ test("relative event identities select only the requested performance", async ()
     assert.equal(extract(node("Conflict", { url: link.url, [field === "url" ? "@id" : "url"]: "moshtix.com.au/v2/event/other/456" })), undefined);
   }
   selected(extract(node("Requested", { url: "../requested/123", "@id": "#event" })), "Requested");
+  selected(extract(node("Requested", { url: link.url, "@id": "_:b0" })), "Requested");
+  selected(extract(node("Single blank node", { "@id": " _:b1 " })), "Single blank node");
+  assert.equal(extract(node("First", { "@id": "_:b0" }), node("Second", { "@id": "_:b1" })), undefined);
+  assert.equal(extract(node("Conflict", { url: "/v2/event/other/456", "@id": "_:b0" })), undefined);
+  assert.equal(extract(node("Blank URL", { url: "_:b0" })), undefined);
   selected(extract(node("Single fragment", { "@id": "#event" })), "Single fragment");
   assert.equal(extract(node("Other", { "@id": "#one" }), node("Requested", { "@id": "#two" })), undefined);
   assert.equal(extract(node("Conflict", { url: link.url, "@id": "/v2/event/other/456" })), undefined);
