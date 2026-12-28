@@ -108,12 +108,20 @@ export function ticketbudEvent(html: string, link: TicketbudEventLink): Ticketbu
   const dateISO = localCalendarDate(node.startDate);
   if (!title || !dateISO) return undefined;
 
-  const loc = Array.isArray(node.location) ? node.location[0] : node.location;
+  const locations = Array.isArray(node.location) ? node.location : [node.location];
+  const loc = locations.find((entry) => {
+    if (typeof entry === "string") return !!str(entry);
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
+    const candidate = entry as Json;
+    if (schemaTypes(candidate).includes("VirtualLocation")) return false;
+    const address = candidate.address && typeof candidate.address === "object" ? (candidate.address as Json) : undefined;
+    const country = address?.addressCountry;
+    return !!(str(candidate.name) || str(address?.addressLocality) || str(country && typeof country === "object" ? (country as Json).name : country));
+  });
   const place = loc && typeof loc === "object" ? (loc as Json) : undefined;
   const venue = typeof loc === "string" ? str(loc) : str(place?.name);
   const addr = place?.address && typeof place.address === "object" ? (place.address as Json) : undefined;
   const city = str(addr?.addressLocality);
-  const region = str(addr?.addressRegion);
   const country = str(
     typeof addr?.addressCountry === "object" && addr.addressCountry ? (addr.addressCountry as Json).name : addr?.addressCountry,
   );
@@ -136,12 +144,11 @@ export function ticketbudEvent(html: string, link: TicketbudEventLink): Ticketbu
   }
   if (venue) facts.push(fact("venue", venue));
   if (city) facts.push(fact("city", city));
-  else if (region) facts.push(fact("city", region));
   if (country) facts.push(fact("country", country));
 
   const type = inferType(schemaTypes(node), `${title} ${str(node.description) ?? ""}`);
   return {
     kind: "ok",
-    event: { type, title, venue, city: city ?? region, dateISO, sourceUrl: link.url, facts },
+    event: { type, title, venue, city, dateISO, sourceUrl: link.url, facts },
   };
 }
