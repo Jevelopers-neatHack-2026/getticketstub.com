@@ -46,7 +46,8 @@ function board(grabStubs) {
   area.querySelector = () => world;
   const link = { closest: (selector) => selector === "[data-stub-area]" ? link : null };
   const rafs = [];
-  const sandbox = { exports: {}, require: () => react, window: win, document: { body: {} }, navigator: { platform: "" }, performance,
+  const body = { closest: () => null };
+  const sandbox = { exports: {}, require: () => react, window: win, document: { body }, navigator: { platform: "" }, performance,
     requestAnimationFrame: (fn) => (rafs.push(fn), rafs.length), cancelAnimationFrame() {} };
   vm.runInNewContext(source, sandbox);
   let cancels = 0;
@@ -54,8 +55,29 @@ function board(grabStubs) {
   const cleanups = effects.map((fn) => fn()).filter(Boolean);
   const pointer = (type, id, x, y, pointerType = "touch", target = area) => area.send(type, { pointerId: id, pointerType, button: 0, clientX: x, clientY: y, target });
   const paint = () => { while (rafs.length) rafs.shift()(100); return world.style.transform; };
-  return { area, win, link, captures, camera, pointer, paint, cancels: () => cancels, cleanup: () => cleanups.reverse().forEach((fn) => fn()) };
+  return { area, win, body, link, captures, camera, pointer, paint, cancels: () => cancels, cleanup: () => cleanups.reverse().forEach((fn) => fn()) };
 }
+
+test("Space-drag pans over a personal stub after focus returns without pointer re-entry", () => {
+  const b = board(false);
+  b.area.send("pointerenter");
+  b.win.send("keydown", { code: "Space", target: b.body });
+  b.win.send("blur");
+  assert.equal(b.area.dataset.space, undefined);
+  b.win.send("focus");
+  assert.equal(b.win.send("keydown", { code: "Space", target: b.body }).defaultPrevented, true);
+  assert.equal(b.area.dataset.space, "true");
+  b.pointer("pointerdown", 1, 0, 0, "mouse", b.link);
+  assert.equal(b.camera.panning.current, true);
+  const before = b.paint();
+  b.pointer("pointermove", 1, 12, 0, "mouse");
+  assert.notEqual(b.paint(), before);
+  b.pointer("pointerup", 1, 12, 0, "mouse");
+  b.win.send("keyup", { code: "Space", target: b.body });
+  b.area.send("pointerleave");
+  assert.equal(b.win.send("keydown", { code: "Space", target: b.body }).defaultPrevented, undefined);
+  b.cleanup();
+});
 
 for (const grab of [false, true]) {
   test(`blur resets mouse pan and permits a clean pan (grabStubs=${grab})`, () => {
@@ -104,6 +126,23 @@ for (const grab of [false, true]) {
     const lost = b.paint();
     b.pointer("pointermove", 3, 20, 0);
     assert.equal(b.paint(), lost);
+    b.cleanup();
+  });
+
+  test(`pinch handoff survives capture transfer from a stub (grabStubs=${grab})`, () => {
+    const b = board(grab);
+    b.pointer("pointerdown", 1, 0, 0);
+    b.pointer("pointerdown", 2, 20, 0, "touch", b.link);
+    b.pointer("pointermove", 2, 30, 0, "touch", b.link);
+    assert.equal(b.area.hasPointerCapture(2), false);
+    b.pointer("pointerup", 1, 0, 0);
+    assert.equal(b.area.hasPointerCapture(2), true);
+    const before = b.paint();
+    b.pointer("lostpointercapture", 2, 30, 0, "touch", b.link);
+    b.pointer("pointermove", 2, 40, 0);
+    assert.notEqual(b.paint(), before);
+    b.pointer("pointerup", 2, 40, 0);
+    assert.equal(b.area.send("click", { detail: 1, target: b.link }).defaultPrevented, true);
     b.cleanup();
   });
 

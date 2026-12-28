@@ -460,7 +460,8 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
       if (e.pointerId === drag.id || touchPts.has(e.pointerId) || captures.has(e.pointerId)) interrupt();
     };
     const onLostCapture = (e: PointerEvent) => {
-      if (captures.has(e.pointerId)) interrupt();
+      // A stub's loss bubbles here while the board takes capture after a pinch.
+      if (captures.has(e.pointerId) && !area.hasPointerCapture(e.pointerId)) interrupt();
     };
     // a drag that moved is not a click
     const onClickCap = (e: MouseEvent) => {
@@ -522,10 +523,6 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
       hover = false;
       setMode();
     };
-    const onBlur = () => {
-      interrupt();
-      hover = false;
-    };
     const noNativeDrag = (e: Event) => e.preventDefault(); // no ghost image from a link or a picture
 
     area.addEventListener("wheel", onWheel, { passive: false });
@@ -544,7 +541,7 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
     area.addEventListener("dragstart", noNativeDrag);
     window.addEventListener("keydown", onSpaceDown);
     window.addEventListener("keyup", onSpaceUp);
-    window.addEventListener("blur", onBlur);
+    window.addEventListener("blur", interrupt);
     return () => {
       area.removeEventListener("wheel", onWheel);
       area.removeEventListener("pointerdown", onDown, true);
@@ -562,7 +559,7 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
       area.removeEventListener("dragstart", noNativeDrag);
       window.removeEventListener("keydown", onSpaceDown);
       window.removeEventListener("keyup", onSpaceUp);
-      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("blur", interrupt);
       interrupt();
     };
   }, [areaRef, zoomAt, jump, glide, zoomBy, fit]);
