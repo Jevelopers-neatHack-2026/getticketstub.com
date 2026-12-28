@@ -322,23 +322,28 @@ test("preserves Weezevent error statuses for oversized bodies", async () => {
   }
 });
 
-test("a Canadian Country object leaves London's UTC date unconfirmed", () => {
-  const link = parseWeezeventUrl("https://my.weezevent.com/synthetic-canada");
-  const html = `<script type="application/ld+json">${JSON.stringify({
-    "@type": "Event", name: "Synthetic event", startDate: "2026-07-18T23:30:00Z",
-    location: { "@type": "Place", name: "Synthetic Hall", address: {
-      "@type": "PostalAddress", addressLocality: "London", addressCountry: { "@type": "Country", name: "Canada" },
-    } },
-  })}</script>`;
-  const result = weezeventEvent(html, link);
-  assert.equal(result?.kind, "ok");
-  assert.equal(result.event.facts.find((fact) => fact.id === "country")?.value, "Canada");
-  assert.equal(result.event.dateISO, "2026-07-18");
-  const date = result.event.facts.find((fact) => fact.id === "date");
-  assert.equal(date.confidence, 0.5);
-  assert.notEqual(date.kept, true);
-  assert.deepEqual(date.alternatives, ["2026-07-17", "2026-07-18", "2026-07-19"]);
-});
+for (const [country, city, startDate] of [
+  ["Canada", "London", "2026-07-18T23:30:00Z"],
+  ["Australia", "Perth", "2026-07-18T15:00:00Z"],
+]) {
+  test(`Country object for ${country} leaves the UTC date unconfirmed in ${city}`, () => {
+    const link = parseWeezeventUrl("https://my.weezevent.com/synthetic");
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@type": "Event", name: "Synthetic event", startDate,
+      location: { "@type": "Place", name: "Synthetic Hall", address: {
+        "@type": "PostalAddress", addressLocality: city, addressCountry: { "@type": "Country", name: country },
+      } },
+    })}</script>`;
+    const result = weezeventEvent(html, link);
+    assert.equal(result?.kind, "ok");
+    assert.equal(result.event.facts.find((fact) => fact.id === "country")?.value, country);
+    assert.equal(result.event.dateISO, "2026-07-18");
+    const date = result.event.facts.find((fact) => fact.id === "date");
+    assert.equal(date.confidence, 0.5);
+    assert.notEqual(date.kept, true);
+    assert.deepEqual(date.alternatives, ["2026-07-17", "2026-07-18", "2026-07-19"]);
+  });
+}
 
 test("a German Country object prevents DE from selecting Delaware time in Berlin", () => {
   const link = parseWeezeventUrl("https://my.weezevent.com/synthetic-berlin");

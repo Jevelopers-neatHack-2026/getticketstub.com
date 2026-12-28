@@ -86,3 +86,33 @@ test("Brazil needs a supported locality or explicit zone", () => {
     assert.equal(resolveEventTimeZone({ country, city: "Manaus", explicit: "America/Manaus" }), "America/Manaus");
   }
 });
+
+test("three-letter country codes resolve supported localities", () => {
+  for (const [country, city, zone] of [
+    ["USA", "Seattle", "America/Los_Angeles"],
+    ["CAN", "Toronto", "America/Toronto"],
+    ["NZL", "Auckland", "Pacific/Auckland"],
+    ["AUS", "Melbourne", "Australia/Melbourne"],
+    [" gbr ", "London", "Europe/London"],
+    ["DEU", "Berlin", "Europe/Berlin"],
+    ["FRA", "Reims", "Europe/Paris"],
+    ["BRA", "Rio", "America/Sao_Paulo"],
+    ["KOR", "Seoul", "Asia/Seoul"],
+    ["JPN", "Tokyo", "Asia/Tokyo"],
+    ["IND", "Mumbai", "Asia/Kolkata"],
+    ["ARE", "Dubai", "Asia/Dubai"],
+  ]) {
+    assert.equal(resolveEventTimeZone({ country, city }), zone, country);
+  }
+  assert.equal(resolveEventTimeZone({ country: "CAN", city: "London" }), undefined);
+});
+
+test("Australia needs a supported region, locality or explicit zone", () => {
+  for (const country of ["AU", "Australia", "AUS"]) {
+    assert.equal(resolveEventTimeZone({ country }), undefined);
+    assert.equal(resolveEventTimeZone({ country, city: "Perth" }), undefined);
+    assert.equal(resolveEventTimeZone({ country, region: "WA" }), "Australia/Perth");
+    assert.equal(resolveEventTimeZone({ country, city: "Sydney" }), "Australia/Sydney");
+    assert.equal(resolveEventTimeZone({ country, explicit: "Australia/Perth" }), "Australia/Perth");
+  }
+});

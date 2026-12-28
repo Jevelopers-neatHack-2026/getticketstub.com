@@ -246,3 +246,23 @@ test("unsupported Brazilian cities leave UTC dates uncertain", () => {
     assert.deepEqual(date.alternatives, ["2026-07-17", "2026-07-18", "2026-07-19"]);
   }
 });
+
+for (const [country, city, currency] of [
+  ["GBR", "London", "GBP"],
+  ["FRA", "Reims", "EUR"],
+]) {
+  test(`Fatsoma converts late UTC events across midnight in ${city}, ${country}`, () => {
+    const link = parseFatsomaUrl("https://www.fatsoma.com/e/1234abcd/synthetic");
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@context": "https://schema.org", "@type": "Event", name: "Synthetic Celebration",
+      startDate: "2026-07-18T23:30:00Z", offers: { priceCurrency: currency },
+      location: { "@type": "Place", name: "The Hall", address: {
+        "@type": "PostalAddress", addressCountry: country, addressLocality: city,
+      } },
+    })}</script>`;
+    const result = fatsomaEvent(html, link);
+    assert.equal(result?.kind, "ok");
+    assert.equal(result.event.dateISO, "2026-07-19");
+    assert.equal(result.event.facts.find((fact) => fact.id === "date")?.kept, true);
+  });
+}
