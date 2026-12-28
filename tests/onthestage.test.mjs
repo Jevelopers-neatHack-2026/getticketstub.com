@@ -367,3 +367,59 @@ test("checks sibling venue and zone agreement independently", async () => {
     }
   }
 });
+
+test("only offers child dates when the show starts on a different local day", async () => {
+  const url = "https://www.onthestage.com/show/civic-theatre/summer-show";
+  const schedule = {
+    "@type": "TheaterEvent", name: "Summer Show", timeZone: "America/New_York",
+    startDate: "2026-07-02T05:00:00Z",
+    subEvent: ["02", "04"].map(day => ({
+      "@type": "TheaterEvent", name: "Summer Show", timeZone: "America/Los_Angeles",
+      startDate: `2026-07-${day}T05:00:00Z`,
+    })),
+  };
+  setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(schedule)}</script>`));
+  for (const suffix of ["", "?date=2026-07-02"]) {
+    const response = await POST(request(url + suffix));
+    assert.equal(response.status, 422);
+    assert.deepEqual((await response.json()).error.message.match(/\d{4}-\d{2}-\d{2}/g), ["2026-07-01", "2026-07-03"]);
+  }
+});
+
+test("maps the performance venue and date when all children share one local day", async () => {
+  const url = "https://www.onthestage.com/show/civic-theatre/summer-show";
+  for (const canonical of [true, false]) {
+    const schedule = {
+      "@type": "TheaterEvent", name: "Summer Show", url: canonical ? url : undefined,
+      subEvent: ["2026-07-01T21:00:00Z", "2026-07-02T03:00:00Z"].map(startDate => ({
+        "@type": "TheaterEvent", name: "Performance", startDate, timeZone: "America/Los_Angeles",
+        location: { name: "West Theatre" },
+      })),
+    };
+    setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(schedule)}</script>`));
+    for (const suffix of ["?date=2026-07-01", ""]) {
+      const response = await POST(request(url + suffix));
+      assert.equal(response.status, 200);
+      const event = await response.json();
+      assert.equal(event.dateISO, "2026-07-01");
+      assert.equal(event.venue, "West Theatre");
+      assert.equal(event.title, schedule.name);
+    }
+    assert.equal((await POST(request(url + "?performance=2026-07-02"))).status, 422);
+  }
+});
+
+test("keeps separately listed performances alongside nested dates", async () => {
+  const url = "https://www.onthestage.com/show/civic-theatre/summer-show";
+  const show = { "@type": "TheaterEvent", name: "Summer Show", startDate: "2026-07-01" };
+  const schedule = [
+    { ...show, subEvent: { ...show, startDate: "2026-07-02" } },
+    { ...show, startDate: "2026-07-03" },
+  ];
+  setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(schedule)}</script>`));
+  const prompt = await POST(request(url));
+  assert.equal(prompt.status, 422);
+  assert.deepEqual((await prompt.json()).error.message.match(/\d{4}-\d{2}-\d{2}/g), ["2026-07-02", "2026-07-03"]);
+  const selected = await POST(request(url + "?date=2026-07-03"));
+  assert.equal((await selected.json()).dateISO, "2026-07-03");
+});

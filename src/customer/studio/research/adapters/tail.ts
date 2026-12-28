@@ -101,6 +101,9 @@ export function resolveTailTimeZone(opts: {
   const region = opts.region?.trim().toUpperCase();
   const city = opts.city?.trim().toUpperCase();
   const match = city && CITY_ZONES[city];
+  if (match && region && match.regions.includes(region) && country && !match.countries.includes(country)) {
+    return undefined;
+  }
   if (match && (!country || match.countries.includes(country))) {
     if (region && !match.regions.includes(region)) return undefined;
     if (country || region || match.standalone) return match.zone;

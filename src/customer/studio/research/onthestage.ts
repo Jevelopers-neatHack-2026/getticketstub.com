@@ -76,18 +76,10 @@ export function parseOnTheStageUrl(input: string | URL): OnTheStageUrlMatch | un
   return { kind: "not_event", message: ONTHESTAGE_NOT_EVENT_MESSAGE };
 }
 
-function collectPerformanceNodes(analysisNode: Json | undefined, allSubNodes?: Json[]): Json[] {
-  const list: Json[] = [];
-  if (analysisNode) {
-    if (Array.isArray(analysisNode.subEvent)) {
-      for (const s of analysisNode.subEvent) {
-        if (s && typeof s === "object") list.push(s as Json);
-      }
-    }
-    if (list.length === 0) list.push(analysisNode);
-  }
-  if (allSubNodes) list.push(...allSubNodes);
-  return list;
+function datedChildren(node: Json): Json[] {
+  const children = Array.isArray(node.subEvent) ? node.subEvent : [node.subEvent];
+  return children.filter((child): child is Json =>
+    !!child && typeof child === "object" && !!localCalendarDate(child.startDate));
 }
 
 // Compare the fields actually supplied by each venue; a shared country alone does not
@@ -116,6 +108,33 @@ function sameVenue(a: unknown, b: unknown): boolean {
     shared.every(key => left[key] === right[key]);
 }
 
+function resolvePerformances(candidates: Json[], parent?: Json) {
+  const located = candidates.filter(n => n.location);
+  const sameSiblingVenue = located.every((node, index) =>
+    located.slice(index + 1).every(other => sameVenue(node.location, other.location)));
+  const siblingLocation = sameSiblingVenue ? located[0]?.location : undefined;
+  const siblingZones = candidates.filter(n => n.location || n.timeZone).map(n => resolveTailNodeTimeZone(n));
+  const siblingZone = siblingZones.length && siblingZones.every(zone => zone && zone === siblingZones[0])
+    ? siblingZones[0] : undefined;
+  const parentZone = parent && resolveTailNodeTimeZone(parent);
+  const explicitParentZone = parent && resolveTailTimeZone({
+    explicit: typeof parent.timeZone === "string" ? parent.timeZone : undefined,
+  });
+  return candidates.map(node => {
+    const parentCompatible = !!parent && (!node.location || !parent.location || sameVenue(node.location, parent.location));
+    const inheritedLocation = parent?.location ?? siblingLocation;
+    // A show zone is stronger than a provider default, but only follows compatible venues.
+    const inheritedZone = parentCompatible && explicitParentZone ? explicitParentZone :
+      !node.location ? (parentZone ?? siblingZone) :
+      parent?.location && sameVenue(node.location, parent.location) ? parentZone : undefined;
+    const timeZone = resolveTailTimeZone({ explicit: typeof node.timeZone === "string" ? node.timeZone : undefined }) ??
+      (parentCompatible && explicitParentZone ? explicitParentZone : undefined) ??
+      resolveTailNodeTimeZone(node) ?? inheritedZone;
+    const effective = { ...node, name: parent?.name ?? node.name, location: node.location ?? inheritedLocation, timeZone };
+    return { node: effective, timeZone, date: localCalendarDate(node.startDate, timeZone) };
+  });
+}
+
 /**
  * Extracts On The Stage theatre show data (#171). When multiple distinct performance dates exist
  * and no `?date=YYYY-MM-DD` was selected, asks the user which performance they attended instead of guessing.
@@ -128,38 +147,26 @@ export function onTheStageEvent(html: string, link: OnTheStageShowLink): TailExt
   const analysis = analyzeJsonLdEvents(html, link.canonicalUrl);
   if (analysis.kind === "multi_event" || analysis.kind === "event") {
     const multi = analysis.kind === "multi_event";
-    const candidates = multi ? findJsonLdEvents(html) : collectPerformanceNodes(analysis.node);
-    const parent = multi
-      ? candidates.find(n => Array.isArray(n.subEvent))
-      : analysis.node;
-    const located = candidates.filter(n => n.location);
-    const sameSiblingVenue = located.every((node, index) =>
-      located.slice(index + 1).every(other => sameVenue(node.location, other.location)));
-    const siblingLocation = sameSiblingVenue ? located[0]?.location : undefined;
-    const siblingZones = candidates.filter(n => n.location || n.timeZone).map(n => resolveTailNodeTimeZone(n));
-    const siblingZone = siblingZones.length && siblingZones.every(zone => zone && zone === siblingZones[0])
-      ? siblingZones[0] : undefined;
-    const parentZone = parent && resolveTailNodeTimeZone(parent);
-    const explicitParentZone = parent && resolveTailTimeZone({
-      explicit: typeof parent.timeZone === "string" ? parent.timeZone : undefined,
-    });
-    const performances = candidates.map(node => {
-      const parentCompatible = !!parent && (!node.location || !parent.location || sameVenue(node.location, parent.location));
-      const inheritedLocation = parent?.location ?? siblingLocation;
-      // A show zone is stronger than a provider default, but only follows compatible venues.
-      const inheritedZone = parentCompatible && explicitParentZone ? explicitParentZone :
-        !node.location ? (parentZone ?? siblingZone) :
-        parent?.location && sameVenue(node.location, parent.location) ? parentZone : undefined;
-      const timeZone = resolveTailTimeZone({ explicit: typeof node.timeZone === "string" ? node.timeZone : undefined }) ??
-        (parentCompatible && explicitParentZone ? explicitParentZone : undefined) ??
-        resolveTailNodeTimeZone(node) ?? inheritedZone;
-      const effective = { ...node, name: parent?.name ?? node.name, location: node.location ?? inheritedLocation, timeZone };
-      return { node: effective, timeZone, date: localCalendarDate(node.startDate, timeZone) };
-    });
+    const records = multi ? findJsonLdEvents(html) : [analysis.node];
+    // Flattening keeps the original child objects. Group them with their
+    // show exactly once so separate records cannot inherit its metadata.
+    const schedules = new Map<Json, Json[]>();
+    const nested = new Set<Json>();
+    for (const node of records) {
+      const children = datedChildren(node);
+      if (!children.length) continue;
+      schedules.set(node, children);
+      for (const child of children) nested.add(child);
+    }
+    const separate = records.filter(node => !schedules.has(node) && !nested.has(node));
+    const performances = [...schedules].flatMap(([parent, children]) => resolvePerformances(children, parent));
+    performances.push(...resolvePerformances(separate));
+    const singleShow = schedules.size === 1 && separate.length === 0;
     const dates = [...new Set(performances.map(p => p.date).filter((d): d is string => !!d))];
     const opts = { sourceName: "On The Stage", canonicalUrl: link.canonicalUrl, defaultType: "show" } as const;
-    if (link.selectedDate && (multi || dates.length >= 2)) {
-      const picked = performances.find(p => p.date === link.selectedDate);
+    const selectedDate = link.selectedDate ?? (singleShow && dates.length === 1 ? dates[0] : undefined);
+    if (selectedDate && (schedules.size || multi)) {
+      const picked = performances.find(p => p.date === selectedDate);
       const event = picked && mapTailSchemaEvent(picked.node, { ...opts, timeZoneOverride: picked.timeZone ?? null });
       if (event) return { kind: "ok", event };
     }
@@ -169,7 +176,7 @@ export function onTheStageEvent(html: string, link: OnTheStageShowLink): TailExt
         message: `This On The Stage show has multiple performances (${dates.slice(0, 4).join(", ")}). Pick the performance you attended or enter that date manually.`,
       };
     }
-    if (multi) return { kind: "not_event", message: ONTHESTAGE_NOT_EVENT_MESSAGE };
+    if (multi || schedules.size) return { kind: "not_event", message: ONTHESTAGE_NOT_EVENT_MESSAGE };
     const event = mapTailSchemaEvent(analysis.node, opts);
     if (event) return { kind: "ok", event };
   }

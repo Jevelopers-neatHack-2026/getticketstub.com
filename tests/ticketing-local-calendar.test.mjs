@@ -72,7 +72,9 @@ for (const provider of providers) {
 }
 
 test("unknown UTC location stays reviewable", () => {
-  for (const address of [{ addressCountry: "US" }, { addressCountry: "CA" }, { addressRegion: "WA" }, { addressLocality: "Toronto", addressRegion: "BC", addressCountry: "CA" }, {}]) {
+  const conflict = { addressLocality: "Vancouver", addressRegion: "BC", addressCountry: "JP" };
+  assert.equal(resolveTailNodeTimeZone(node(conflict, { timeZone: "America/Vancouver" })), "America/Vancouver");
+  for (const address of [conflict, { addressCountry: "US" }, { addressCountry: "CA" }, { addressRegion: "WA" }, { addressLocality: "Toronto", addressRegion: "BC", addressCountry: "CA" }, {}]) {
     const eventNode = node(address);
     assert.equal(resolveTailNodeTimeZone(eventNode), undefined);
     const event = mapTailSchemaEvent(eventNode, { sourceName: "Synthetic", canonicalUrl: "https://example.com/" });
