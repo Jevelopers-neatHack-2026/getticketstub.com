@@ -251,7 +251,7 @@ export function changesPrintedStub(stub: Stub, factId: string, value: string): b
   return isPrinted(f) && !!v && v !== f.value;
 }
 
-/** Assets we must not treat as allowed. Anything without an explicit "allowed" from a source reads as unknown. */
+/** All review assets; anything without an explicit recognized status reads as unknown. */
 export function reviewAssets(stub: Stub): ReviewAsset[] {
   return (stub.event.assets ?? []).map((a) => (a.status === "allowed" ? a : { ...a, status: a.status === "blocked" ? ("blocked" as const) : ("unknown" as const) }));
 }
@@ -264,9 +264,10 @@ export const ASSET_WORDS: Record<ReviewAsset["status"], string> = {
 
 export function assetExplanation(a: ReviewAsset): string {
   if (a.reason) return a.reason;
+  if (a.status === "allowed") return "A source says this image is allowed to be used.";
   return a.status === "blocked"
     ? "The page says we can't reuse this image, so it stays off your stub."
-    : "We can't confirm we have the right to use this image, so it stays off your stub. Your own photo is always fine.";
+    : "We can't confirm we have the right to use this image, so it stays off your stub.";
 }
 
 /** Derived only: immutable legacy history is never rewritten to invent its target. */

@@ -171,8 +171,16 @@ function slugKeyword(slug: string): string | undefined {
   return kw.length >= 3 ? kw : undefined;
 }
 
-/** Recognise a Ticketmaster-family event link (Ticketmaster/Live Nation, Universe, FrontGate). Returns undefined for anything else. */
+/** Distinguishes a recognized event path with a malformed slug from an unrecognized URL. */
+export const MALFORMED_EVENT_SLUG = Symbol("malformed event slug");
+
+/** Recognise a Ticketmaster-family event link. Returns undefined for unsupported or malformed links. */
 export function parseTicketmasterUrl(input: URL | string): TicketmasterUrl | undefined {
+  const result = parseTicketmasterUrlResult(input);
+  return result === MALFORMED_EVENT_SLUG ? undefined : result;
+}
+
+export function parseTicketmasterUrlResult(input: URL | string): TicketmasterUrl | undefined | typeof MALFORMED_EVENT_SLUG {
   let u: URL;
   try {
     u = typeof input === "string" ? new URL(/^https?:\/\//i.test(input) ? input : `https://${input}`) : input;
@@ -187,7 +195,12 @@ export function parseTicketmasterUrl(input: URL | string): TicketmasterUrl | und
     if (!m) return undefined;
     const clean = stripTrackingParams(u);
     if (clean.hostname.toLowerCase() === "universe.com") clean.hostname = "www.universe.com";
-    const rawSlug = decodeURIComponent(m[1] ?? "");
+    let rawSlug: string;
+    try {
+      rawSlug = decodeURIComponent(m[1] ?? "");
+    } catch {
+      return MALFORMED_EVENT_SLUG;
+    }
     const code = m[2];
     const id = code && looksLikeId(code) ? code : undefined;
     const keyword = slugKeyword(rawSlug) ?? (rawSlug.trim().length >= 3 ? rawSlug.trim() : undefined);
@@ -212,7 +225,12 @@ export function parseTicketmasterUrl(input: URL | string): TicketmasterUrl | und
     if (isApex && !/^\/events\/[^/]+\/?$/i.test(u.pathname)) return undefined;
     if (!isApex && /^\/(?:cart|checkout|login|account|support)(?:\/|$)/i.test(u.pathname)) return undefined;
     const pathSlugMatch = u.pathname.match(/^\/events?\/([^/]+?)\/?$/i);
-    const pathSlug = pathSlugMatch?.[1] ? decodeURIComponent(pathSlugMatch[1]) : undefined;
+    let pathSlug: string | undefined;
+    try {
+      pathSlug = pathSlugMatch?.[1] ? decodeURIComponent(pathSlugMatch[1]) : undefined;
+    } catch {
+      return MALFORMED_EVENT_SLUG;
+    }
     const subdomainSlug = !isApex ? host.split(".")[0] : undefined;
     const slugSource = pathSlug ?? subdomainSlug ?? "";
     const keyword = slugKeyword(slugSource) ?? (slugSource.length >= 3 ? slugSource.replace(/[-_]+/g, " ") : undefined);

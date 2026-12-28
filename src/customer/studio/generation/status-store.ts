@@ -93,13 +93,14 @@ const defaultStorage = (): Storage | undefined => {
 /** Phases worth showing again after a reload: what needs the person's attention. */
 const KEEP = new Set<GenerationPhase>(["failed", "interrupted"]);
 
-/** Save (or clear) the status record for one stub. A storage failure only loses the reminder, never the draft. */
-export function saveStatus(op: GenerationOp | null, stubId: string, storage: Storage | undefined = defaultStorage()): void {
+/** A new run may replace an earlier reminder; later writes must still own the persisted run. */
+function writeStatus(op: GenerationOp | null, stubId: string, storage: Storage | undefined, owner?: string): void {
   if (!storage || !text(stubId, 256)) return;
   try {
     const all = read(storage);
     // Never erase or normalize unknown reminder bytes, including another project's malformed record.
     if (!all || Object.entries(all).some(([id, saved]) => !valid(saved, id)) || op && !valid(op, stubId)) return;
+    if (owner !== undefined && (!Object.hasOwn(all, stubId) || (all[stubId] as Record_).runId !== owner)) return;
     let next;
     if (op && (op.phase === "pending" || op.phase === "ready" || KEEP.has(op.phase))) {
       // A computed own property also handles an identifier such as "__proto__" without a setter.
@@ -112,6 +113,21 @@ export function saveStatus(op: GenerationOp | null, stubId: string, storage: Sto
   } catch {
     /* storage unavailable: the status lasts for this visit */
   }
+}
+
+/** Start a run (or explicitly clear a project). Storage failure only loses the reminder, never the draft. */
+export function saveStatus(op: GenerationOp | null, stubId: string, storage: Storage | undefined = defaultStorage()): void {
+  writeStatus(op, stubId, storage);
+}
+
+/** Update or clear only the reminder still owned by this run. */
+export function updateStatus(op: GenerationOp, storage: Storage | undefined = defaultStorage()): void {
+  writeStatus(op, op.stubId, storage, op.runId);
+}
+
+/** Dismiss only the reminder still owned by this run. */
+export function dismissStatus(stubId: string, runId: string, storage: Storage | undefined = defaultStorage()): void {
+  writeStatus(null, stubId, storage, runId);
 }
 
 /** The status left for a stub by an earlier page. A pending or ready record becomes interrupted. */

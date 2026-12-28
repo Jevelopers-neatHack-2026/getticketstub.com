@@ -10,6 +10,7 @@ import a11y from "@/customer/a11y/a11y.module.css";
 import { SoundIcon } from "@/customer/desk/icons";
 import { AccountLine } from "@/customer/account/AccountLine";
 import { AccountRoot } from "@/customer/account/AccountRoot";
+import { openSignIn } from "@/customer/account/signin";
 import { useAccount } from "@/customer/account/useAccount";
 import { sharePath } from "@/customer/account/share";
 import { CartCorner } from "@/customer/cart/CartCorner";
@@ -58,6 +59,7 @@ export function NavFrame({ children, notice }: { children: ReactNode; notice?: R
   const drawer = drawerPath === path;
   const full = desktop ? open : drawer;
   const swipe = useRef<{ x: number; y: number } | null>(null);
+  const handleRef = useRef<HTMLButtonElement>(null);
   const navRef = useRef<HTMLElement>(null);
 
   // Groups open for the route you're on; the chevron overrides by hand until you go somewhere new inside them.
@@ -75,12 +77,43 @@ export function NavFrame({ children, notice }: { children: ReactNode; notice?: R
 
   // The rail's flyout: the children of a folded group, on hover or focus.
   const [fly, setFly] = useState<{ key: string; top: number } | null>(null);
+  const [flyFull, setFlyFull] = useState(full);
+  if (flyFull !== full || (!show && fly)) {
+    setFlyFull(full);
+    setFly(null);
+  }
   const flyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const flyGroup = useRef<HTMLElement | null>(null);
+  const hoveredFly = useRef<{ key: string; el: HTMLElement } | null>(null);
+  const restoringFocus = useRef(false);
+
+  const cancelFlyTimer = () => {
+    if (flyTimer.current !== null) clearTimeout(flyTimer.current);
+    flyTimer.current = null;
+  };
+
+  useEffect(() => () => cancelFlyTimer(), []);
+  useEffect(() => {
+    if (full || !show) {
+      cancelFlyTimer();
+      flyGroup.current = null;
+      hoveredFly.current = null;
+    }
+  }, [full, show]);
 
   const closeDrawer = () => {
     if (!drawer) return;
     setDrawerPath(null);
     play("close", { emphasis: "subtle" });
+  };
+
+  const saveWall = () => {
+    if (!desktop && drawer) {
+      // The save button disappears with the drawer. Restore focus to its handle on dismissal.
+      handleRef.current?.focus({ preventScroll: true });
+      closeDrawer();
+    }
+    openSignIn({ reason: "save" });
   };
 
   useEffect(() => {
@@ -130,7 +163,21 @@ export function NavFrame({ children, notice }: { children: ReactNode; notice?: R
 
   const rowKey = (e: KeyboardEvent<HTMLElement>) => {
     const t = e.target as HTMLElement;
-    if (e.key === "Escape") return setFly(null);
+    if (e.key === "Escape") {
+      if (fly) {
+        cancelFlyTimer();
+        const group = flyGroup.current;
+        if (group?.contains(document.activeElement)) {
+          restoringFocus.current = true;
+          group.querySelector<HTMLElement>("[data-row-link]")?.focus();
+          restoringFocus.current = false;
+        }
+        flyGroup.current = null;
+        hoveredFly.current = null;
+        setFly(null);
+      }
+      return;
+    }
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       const rows = [...(navRef.current?.querySelectorAll<HTMLElement>("[data-row-link]") ?? [])].filter((el) => el.offsetParent !== null);
       const i = rows.indexOf(t);
@@ -148,14 +195,27 @@ export function NavFrame({ children, notice }: { children: ReactNode; notice?: R
     }
   };
 
-  const openFly = (key: string, el: HTMLElement) => {
-    if (full) return;
-    if (flyTimer.current) clearTimeout(flyTimer.current);
+  const openFly = (key: string, el: HTMLElement, pointer = false) => {
+    if (full || restoringFocus.current) return;
+    if (pointer && flyGroup.current !== el && flyGroup.current?.contains(document.activeElement)) return;
+    cancelFlyTimer();
+    flyGroup.current = el;
     setFly({ key, top: Math.min(el.getBoundingClientRect().top, window.innerHeight - 80) });
   };
-  const closeFly = () => {
-    if (flyTimer.current) clearTimeout(flyTimer.current);
-    flyTimer.current = setTimeout(() => setFly(null), 120);
+  const closeFly = (key: string, el: HTMLElement) => {
+    if (flyGroup.current !== el) return;
+    cancelFlyTimer();
+    flyTimer.current = setTimeout(() => {
+      flyTimer.current = null;
+      if (el.contains(document.activeElement)) return;
+      const hovered = hoveredFly.current;
+      if (hovered) {
+        openFly(hovered.key, hovered.el);
+        return;
+      }
+      if (flyGroup.current === el) flyGroup.current = null;
+      setFly((current) => current?.key === key ? null : current);
+    }, 120);
   };
 
   const linkFor = (n: RouteNode, depth: number, withIcon: boolean) => {
@@ -183,6 +243,9 @@ export function NavFrame({ children, notice }: { children: ReactNode; notice?: R
               void sharePath(stub).then((p) => router.push(p));
             }
           }
+          cancelFlyTimer();
+          flyGroup.current = null;
+          hoveredFly.current = null;
           setFly(null);
         }}
       >
@@ -292,6 +355,7 @@ export function NavFrame({ children, notice }: { children: ReactNode; notice?: R
               </Link>
               <button
                 type="button"
+                ref={handleRef}
                 className={f.handle}
                 aria-label={full ? (desktop ? "Fold the sidebar to a rail" : "Close the menu") : desktop ? "Open the sidebar" : "Open the menu"}
                 title={full ? (desktop ? "Fold to a rail" : "Close the menu") : desktop ? "Open the sidebar" : "Open the menu"}
@@ -320,12 +384,19 @@ export function NavFrame({ children, notice }: { children: ReactNode; notice?: R
                     <li
                       className={f.top}
                       onPointerEnter={(e) => {
-                        if (e.pointerType === "mouse" && hasFly) openFly(n.key, e.currentTarget);
+                        if (e.pointerType === "mouse" && hasFly) {
+                          hoveredFly.current = { key: n.key, el: e.currentTarget };
+                          openFly(n.key, e.currentTarget, true);
+                        }
                       }}
-                      onPointerLeave={(e) => e.pointerType === "mouse" && closeFly()}
+                      onPointerLeave={(e) => {
+                        if (e.pointerType !== "mouse") return;
+                        if (hoveredFly.current?.el === e.currentTarget) hoveredFly.current = null;
+                        closeFly(n.key, e.currentTarget);
+                      }}
                       onFocus={(e) => hasFly && openFly(n.key, e.currentTarget)}
                       onBlur={(e) => {
-                        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) closeFly();
+                        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) closeFly(n.key, e.currentTarget);
                       }}
                     >
                       {full ? (
@@ -350,7 +421,7 @@ export function NavFrame({ children, notice }: { children: ReactNode; notice?: R
               </ul>
             </nav>
             <div className={f.foot}>
-              {full ? <AccountLine /> : null}
+              {full ? <AccountLine onSave={saveWall} /> : null}
               <button
                 type="button"
                 className={f.item}
