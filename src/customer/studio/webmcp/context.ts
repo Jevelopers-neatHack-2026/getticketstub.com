@@ -2,6 +2,7 @@
 // Reactive bridge connecting mounted intake (/ and /make) and studio editor (/studio/[id])
 // state to the WebMCP tool registration lifecycle without duplicating domain logic.
 import { useEffect, useSyncExternalStore } from "react";
+import { isFactIncluded } from "../facts/inclusion";
 import { currentVersion, type Stub } from "../types";
 import type { WebMcpIntakeHandler, WebMcpProjectSnapshot } from "./types";
 
@@ -32,7 +33,7 @@ export function projectSnapshotOf(stub: Stub): WebMcpProjectSnapshot {
     currentVersionId: stub.currentVersionId,
     torn: stub.torn,
     factCount: facts.length,
-    keptFactCount: facts.filter((f) => f.kept).length,
+    keptFactCount: facts.filter((f) => isFactIncluded(stub, f)).length,
     ...(stub.updatedAt !== undefined ? { updatedAt: stub.updatedAt } : {}),
   };
 }
@@ -79,12 +80,10 @@ export function useWebMcpBridge(): WebMcpBridgeState {
 /** Synchronizes the active studio stub with WebMCP while mounted. */
 export function useRegisterWebMcpProject(stub: Stub | null): void {
   const snap = stub ? projectSnapshotOf(stub) : null;
-  const key = snap
-    ? `${snap.stubId}|${snap.title}|${snap.edition}|${snap.material}|${snap.finish}|${snap.currentVersionId}|${snap.torn}|${snap.factCount}|${snap.keptFactCount}`
-    : "";
+  const key = JSON.stringify(snap);
   useEffect(() => {
     setWebMcpProject(snap);
-    return () => setWebMcpProject(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` captures every snapshot field deterministically
   }, [key]);
+  useEffect(() => () => setWebMcpProject(null), []);
 }

@@ -1,7 +1,7 @@
 "use client";
 // Organizer mode: a locked design that attendees claim within, plus a client-side CSV guest list parser.
 import { NEATHACK, newStub } from "@/customer/studio/fixtures";
-import type { Edition, EventData, OwnAssetPlacement, OwnAssetRecord, Stub, TypographyField, TypographySettings } from "@/customer/studio/types";
+import { EDITIONS, TYPOGRAPHY_FIELDS, type Edition, type EventData, type OwnAssetPlacement, type OwnAssetRecord, type Stub, type TypographyField, type TypographySettings } from "@/customer/studio/types";
 import { CURATED_FONT_CATALOG_VERSION } from "@/customer/studio/stub/fonts";
 import { flow } from "@/customer/flows/events";
 
@@ -94,11 +94,64 @@ function fromB64Url(s: string): string {
 export function encodeDesign(d: OrganizerDesign): string {
   return toB64Url(JSON.stringify(d));
 }
+// Links are untrusted JSON. Check the shapes consumed by the preview without rewriting
+// the payload, so older version-one links and their optional features remain intact.
+function record(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function optional(value: unknown, check: (value: unknown) => boolean): boolean {
+  return value === undefined || check(value);
+}
+const string = (value: unknown): boolean => typeof value === "string";
+const number = (value: unknown): boolean => typeof value === "number" && Number.isFinite(value);
+const bool = (value: unknown): boolean => typeof value === "boolean";
+const oneOf = (value: unknown, choices: readonly string[]): boolean => typeof value === "string" && choices.includes(value);
+const typographyFields = (value: unknown): boolean => Array.isArray(value) && value.every((field) => oneOf(field, TYPOGRAPHY_FIELDS));
+
+function typographyMap(value: unknown): boolean {
+  return record(value) && Object.entries(value).every(([field, entry]) =>
+    oneOf(field, TYPOGRAPHY_FIELDS) && record(entry) &&
+    optional(entry.familyId, string) && optional(entry.fontVersion, string) &&
+    optional(entry.fallbackFamilyId, string) && optional(entry.sizePt, number));
+}
+function typographySettings(value: unknown): boolean {
+  return record(value) && string(value.catalogVersion) && typographyMap(value.fields) &&
+    optional(value.defaults, typographyMap) && optional(value.lockedFields, typographyFields);
+}
+function ownAsset(value: unknown): boolean {
+  if (!record(value) || !record(value.usagePermission)) return false;
+  const permission = value.usagePermission;
+  return string(value.id) && number(value.version) && string(value.assetHash) && string(value.name) &&
+    oneOf(value.mime, ["image/png", "image/jpeg", "image/webp"]) && number(value.width) && number(value.height) &&
+    number(value.bytes) && bool(value.hasTransparency) && string(value.src) && value.origin === "user_provided" &&
+    bool(permission.granted) && bool(permission.ownerDeclaredRights) &&
+    oneOf(permission.scope, ["organizer_event", "personal_stub"]) && string(permission.recordedAt) &&
+    bool(permission.generativeRefAllowed) && bool(value.lowPrintRes) &&
+    oneOf(value.status, ["active", "removed", "revoked"]) && string(value.createdAt) && optional(value.replacedAt, string);
+}
+function assetPlacement(value: unknown): boolean {
+  if (!record(value) || !record(value.crop)) return false;
+  return string(value.assetId) && number(value.assetVersion) && string(value.assetHash) &&
+    oneOf(value.role, ["artwork", "background", "overlay"]) && number(value.xPct) && number(value.yPct) &&
+    number(value.scalePct) && oneOf(value.crop.mode, ["contain", "cover", "crop"]) &&
+    number(value.crop.x) && number(value.crop.y) && number(value.crop.zoom);
+}
+function organizerDesign(value: unknown): value is OrganizerDesign {
+  if (!record(value) || !record(value.locks)) return false;
+  return value.v === 1 && string(value.setId) && string(value.organizer) && string(value.title) &&
+    oneOf(value.edition, EDITIONS) && Array.isArray(value.allowed) && value.allowed.length === 2 &&
+    value.allowed.every((edition) => oneOf(edition, EDITIONS)) &&
+    bool(value.locks.logo) && bool(value.locks.title) && optional(value.locks.typographyFields, typographyFields) &&
+    optional(value.typography, typographySettings) &&
+    optional(value.ownAssets, (assets) => Array.isArray(assets) && assets.every(ownAsset)) &&
+    optional(value.assetOverlay, assetPlacement);
+}
+
 export function decodeDesign(token: string | undefined): OrganizerDesign | null {
   if (!token) return null;
   try {
-    const d = JSON.parse(fromB64Url(token)) as OrganizerDesign;
-    return d && d.v === 1 && Array.isArray(d.allowed) ? d : null;
+    const d: unknown = JSON.parse(fromB64Url(token));
+    return organizerDesign(d) ? d : null;
   } catch {
     return null;
   }
@@ -116,29 +169,35 @@ export interface ColumnMap {
   extra: number; // -1 when none
 }
 
-/** Simple CSV: one row per line, comma separated, double quotes allowed around a cell. */
+/** Comma-separated records, including quoted cells that span lines. */
 export function parseCsv(text: string): GuestList {
-  const lines = text.replace(/^﻿/, "").split(/\r?\n/).filter((l) => l.trim().length > 0);
-  const split = (line: string) => {
-    const out: string[] = [];
-    let cur = "";
-    let quoted = false;
-    for (let i = 0; i < line.length; i++) {
-      const ch = line[i];
-      if (ch === '"') {
-        if (quoted && line[i + 1] === '"') {
-          cur += '"';
-          i++;
-        } else quoted = !quoted;
-      } else if (ch === "," && !quoted) {
-        out.push(cur.trim());
-        cur = "";
-      } else cur += ch;
-    }
-    out.push(cur.trim());
-    return out;
-  };
-  const [head = [], ...rows] = lines.map(split);
+  const input = text.replace(/^﻿/, "");
+  const records: string[][] = [];
+  let row: string[] = [];
+  let cell = "";
+  let quoted = false;
+  let recordStart = 0;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (ch === '"') {
+      if (quoted && input[i + 1] === '"') {
+        cell += '"';
+        i++;
+      } else quoted = !quoted;
+    } else if (ch === "," && !quoted) {
+      row.push(cell.trim());
+      cell = "";
+    } else if (ch === "\n" && !quoted) {
+      if (input.slice(recordStart, i).trim()) records.push([...row, cell.trim()]);
+      row = [];
+      cell = "";
+      recordStart = i + 1;
+    } else cell += ch;
+  }
+  // Never expose the completed prefix of a malformed file as an orderable roster.
+  if (quoted) return { headers: [], rows: [] };
+  if (input.slice(recordStart).trim()) records.push([...row, cell.trim()]);
+  const [head = [], ...rows] = records;
   return { headers: head, rows: rows.filter((r) => r.some((c) => c)) };
 }
 

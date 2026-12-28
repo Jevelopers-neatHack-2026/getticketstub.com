@@ -315,13 +315,14 @@ export default function OrganizerClient() {
   }
 
   function go(i: number) {
+    if (i === 3 && !batchAssetCheck.ok) i = 2;
     reportStepMove(step, i);
     if (i === 2 && list) flow("organizer_check", mappedCounts(list, map.name));
     setStep(i);
     play("select", { direction: i > step ? "forward" : "back" });
   }
 
-  const canNext = step === 0 || (step === 1 && n > 0) || step === 2;
+  const canNext = step === 0 || (step === 1 && n > 0) || (step === 2 && batchAssetCheck.ok);
   const claimPath = `/organizer/claim?d=${encodeDesign(design)}`;
   const physical = material !== "digital";
   const sizes = sizesFor(material);
@@ -339,7 +340,7 @@ export default function OrganizerClient() {
   const materialLabel = MATERIALS.find((m) => m.id === material)?.label ?? material;
   const finishLabel = FINISHES.find((f) => f.id === finish)?.label ?? finish;
   const verb = physical ? "Print" : "Send";
-  const canPlaceBulk = gate.ok && !orderProgress.busy && (participants.length === 0 || bulkQuote.valid);
+  const canPlaceBulk = batchAssetCheck.ok && gate.ok && !orderProgress.busy && (participants.length === 0 || bulkQuote.valid);
   const stickerAvailability = useMemo(
     () => evaluateTicketStickerAvailability({ format: stickerFormat }),
     [stickerFormat],
@@ -364,6 +365,7 @@ export default function OrganizerClient() {
     setRecoveryError(null);
   }
   function retryOrder() {
+    if (!batchAssetCheck.ok) { go(2); return; }
     if (heldOrder) void orderProgress.run(() => resendOrder(heldOrder)).then(settleOrder);
   }
 
@@ -399,6 +401,7 @@ export default function OrganizerClient() {
   }
 
   function startRun() {
+    if (!batchAssetCheck.ok) { go(2); return; }
     if (!canPlaceBulk) return;
     if (!ordered) {
       const hasBulk = bulkQuote.valid && bulkQuote.shipments.length > 0;
@@ -448,6 +451,7 @@ export default function OrganizerClient() {
 
   /** Publishing keeps the guest links on the server, so it needs an account. Signed out, the sheet opens first. */
   async function publishClaims() {
+    if (!batchAssetCheck.ok) { go(2); return; }
     if (acct !== "in") {
       try {
         const draft: Draft = { at: Date.now(), design, list, fileName, map, material, finish, sizePick, publish };
@@ -1190,7 +1194,7 @@ export default function OrganizerClient() {
                     </div>
                   ) : (
                     <>
-                      <Stamp block disabled={publishProgress.busy || n === 0 || savingOff} onClick={() => void publishClaims()}>
+                      <Stamp block disabled={!batchAssetCheck.ok || publishProgress.busy || n === 0 || savingOff} onClick={() => void publishClaims()}>
                         {publishProgress.busy ? "Publishing" : savingOff ? "Saving is off on this preview" : acct === "in" ? `Publish ${n} guest ${n === 1 ? "link" : "links"}` : "Sign in to publish"}
                       </Stamp>
                       <ProgressNote
@@ -1202,6 +1206,7 @@ export default function OrganizerClient() {
                       <TearLink
                         type="button"
                         onClick={() => {
+                          if (!batchAssetCheck.ok) { go(2); return; }
                           // one shared link made on this device: nothing goes to the server
                           flow("organizer_publish", { mode: "links", result: "local", guest_count: n });
                           setPublished(true);

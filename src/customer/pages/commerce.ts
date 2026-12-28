@@ -233,13 +233,13 @@ export function updateSeat(itemId: string, seatIndex: number, patch: Partial<Car
 }
 
 const storeOf = (key: string) => (key === CART_KEY ? "cart" : "orders");
-function read<T>(key: string): T[] {
+function read<T>(key: string): T[] | null {
   try {
     const raw = localStorage.getItem(key);
     return raw ? (JSON.parse(raw) as T[]) : [];
   } catch (e) {
     storageFailure(storeOf(key), "read", e);
-    return [];
+    return null;
   }
 }
 /** True when stored. A failure is reported (store and reason only, never the records). */
@@ -257,15 +257,15 @@ function write<T>(key: string, value: T[]): boolean {
 /** Thrown when an order names a variant the gate won't let through (live mode and a preview, or an unavailable finish). */
 export class OrderBlocked extends Error {}
 
-export const loadOrders = () => read<Order>(ORDERS_KEY);
+export const loadOrders = () => read<Order>(ORDERS_KEY) ?? [];
 /** The sandbox record, as addOrder() returns it, and whether it reached this device's storage. */
 export function addOrderStored(order: Omit<Order, "id" | "mode" | "createdAt">): { order: Order; stored: boolean } {
   const mode = runtimeMode();
   const lines = order.lines.map((l) => {
     const v = variantFor(l.material, l.size, l.finish);
-    // The screens already hold back an unavailable choice in demo mode; live mode is blocked here too, whatever called us.
+    // Enforce the same availability decision for every caller and runtime mode.
     const gate = orderGate(v, mode);
-    if (mode === "live" && !gate.ok) throw new OrderBlocked(gate.message);
+    if (!gate.ok) throw new OrderBlocked(gate.message);
     return { ...l, variantStatus: v?.status };
   });
   const full: Order = { currency: "USD", ...order, lines, capabilityVersion: CAPABILITY_VERSION, id: `sbx_${Math.random().toString(36).slice(2, 10)}`, mode: "sandbox", createdAt: new Date().toISOString() };
@@ -280,7 +280,9 @@ export function addOrder(order: Omit<Order, "id" | "mode" | "createdAt">): Order
   return addOrderStored(order).order;
 }
 
-export const loadCart = () => read<CartItem>(CART_KEY);
+/** A failed refresh must be distinguishable from a genuinely empty cart. */
+export const tryLoadCart = () => read<CartItem>(CART_KEY);
+export const loadCart = () => tryLoadCart() ?? [];
 /** True when the cart was stored. */
 export function saveCart(items: CartItem[]): boolean {
   const ok = write(CART_KEY, items);
