@@ -17,6 +17,7 @@ import { haptic } from "@/customer/studio/feedback";
 import { getStub } from "@/customer/studio/store";
 import { currentVersion, type Stub } from "@/customer/studio/types";
 import { handoffReducer, initialHandoff, visibleHandoff } from "./handoff-state";
+import { initialRevocations, revocationReducer, visibleRevocation } from "./revocation-state";
 import s from "./wallet.module.css";
 
 type Provider = "apple" | "google";
@@ -51,8 +52,8 @@ export default function WalletClient({ id }: { id: string }) {
   const [loadedId, setLoadedId] = useState(id);
   const [outcome, setOutcome] = useState<OutcomeState>(null);
   const [busy, setBusy] = useState(false);
-  const [revoking, setRevoking] = useState(false);
-  const [revokeNote, setRevokeNote] = useState<string | null>(null);
+  const [revocations, dispatchRevocation] = useReducer(revocationReducer, initialRevocations);
+  const { pending: revoking, note: revokeNote } = visibleRevocation(revocations, { stubId: id, provider });
   const [handoffState, dispatchHandoff] = useReducer(handoffReducer, initialHandoff);
   const handoffRequest = useRef(0);
 
@@ -133,7 +134,7 @@ export default function WalletClient({ id }: { id: string }) {
 
   const handleAdd = async () => {
     haptic([20]);
-    setRevokeNote(null);
+    dispatchRevocation({ type: "clear", selection: { stubId: stub.id, provider } });
 
     if (!canAttemptLive) {
       flow("wallet_select", { provider, capability: "simulated" });
@@ -196,19 +197,19 @@ export default function WalletClient({ id }: { id: string }) {
   };
 
   const handleRevoke = async () => {
+    const selection = { stubId: stub.id, provider };
     invalidateHandoff();
-    setRevoking(true);
-    setRevokeNote(null);
+    dispatchRevocation({ type: "start", selection });
+    let note: string;
     try {
-      await api.revokeWalletPass(stub.id, provider);
-      setRevokeNote("Server pass record marked revoked. Copies already saved in Wallet stay on your device until you remove them there.");
-      await refreshOverview(stub.id);
+      await api.revokeWalletPass(selection.stubId, selection.provider);
+      note = "Server pass record marked revoked. Copies already saved in Wallet stay on your device until you remove them there.";
+      await refreshOverview(selection.stubId);
     } catch (err) {
       const code = err instanceof ApiError ? err.code : "unknown";
-      setRevokeNote(messageFor(code).message);
-    } finally {
-      setRevoking(false);
+      note = messageFor(code).message;
     }
+    dispatchRevocation({ type: "finish", selection, note });
   };
 
   return (
@@ -287,7 +288,6 @@ export default function WalletClient({ id }: { id: string }) {
                 if (v !== provider) invalidateHandoff();
                 setProvider(v);
                 setOutcome(null);
-                setRevokeNote(null);
               }}
             />
             <Stamp block disabled={busy} onClick={() => void handleAdd()}>
