@@ -22,7 +22,7 @@ const item = (id, material = "digital", seats = [seat()]) => ({
   quoteId: `quote-${id}`, addedAt: "2026-10-25T00:00:00Z",
 });
 function host(initialItems, { signedIn = true, mode = "demo", mini = false } = {}) {
-  let stored = initialItems, index = 0, dirty = false, pendingGuest, refuseSave = false;
+  let stored = initialItems, index = 0, dirty = false, pendingGuest, refuseSave = false, refuseRead = false;
   const cells = [], effects = [], listeners = new Map(), orders = [], torn = [], events = [], signIns = [], navigations = [];
   const react = {
     useState(initial) {
@@ -45,13 +45,18 @@ function host(initialItems, { signedIn = true, mode = "demo", mini = false } = {
     "next/navigation": { usePathname: () => "/", useRouter: () => ({ push: (path) => navigations.push(path) }) },
     "./cartStore": { useMiniCartOpen: () => true, useCartItems: () => stored, closeMiniCart() {} },
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
-    "@/customer/pages/commerce": { ...commerce, loadCart: () => stored, saveCart: (items) => { if (!refuseSave) stored = items; listeners.get(commerce.CART_EVENT)?.(); return !refuseSave; } },
+    "@/customer/pages/commerce": {
+      ...commerce,
+      loadCart: () => refuseRead ? [] : stored,
+      tryLoadCart: () => refuseRead ? null : stored,
+      saveCart: (items) => { if (!refuseSave) stored = items; listeners.get(commerce.CART_EVENT)?.(); return !refuseSave; },
+    },
     "@/customer/pages/capabilities": { ...capabilities, runtimeMode: () => mode },
     "@/customer/studio/types": { formatMoney: (minor) => `$${(minor / 100).toFixed(2)}` },
     "@/customer/studio/store": { getStub: (id) => ({ id }), upsertStub: (stub) => torn.push(stub.id) },
     "@/customer/studio/feedback": { haptic() {}, play() {} },
     "@/customer/pages/useMounted": { useMounted: () => true },
-    "@/customer/account/Receipt": { ...primitives, useReceiptEmail: () => receipt,
+    "@/customer/account/Receipt": { AfterPay: "AfterPay", useReceiptEmail: () => receipt,
       askToSignIn: (_, continuation) => { signIns.push(continuation); if (signedIn) return false; pendingGuest = continuation; return true; } },
     "@/customer/account/useOrderFlow": { useOrderFlow: () => ({ placed: null, progress: {}, retry() {},
       place: (draft, after) => orders.push({ draft, after }) }) },
@@ -71,6 +76,7 @@ function host(initialItems, { signedIn = true, mode = "demo", mini = false } = {
   }
   return { render, orders, torn, events, signIns, navigations,
     refuseSave(value) { refuseSave = value; },
+    refuseRead(value) { refuseRead = value; },
     stored() { return stored; },
     update(items) { stored = items; listeners.get(commerce.CART_EVENT)?.(); return render(); },
     continueAsGuest() { pendingGuest?.(); },
@@ -153,10 +159,11 @@ test("mini cart counts only the valid retained seat in a mixed malformed array",
 });
 
 
-test("refused last-line removal preserves the cart and seat decisions until a successful retry", () => {
+for (const refuseRead of [false, true]) test(`refused last-line removal preserves the cart and seat decisions until retry (reads blocked: ${refuseRead})`, () => {
   const line = item("last", "digital", [seat(), seat("drop"), seat("gift")]);
   const env = host([line]);
   let tree = env.render();
+  env.refuseRead(refuseRead);
   env.refuseSave(true);
   find(tree, "TearLink").props.onClick();
   tree = env.render();
@@ -168,6 +175,7 @@ test("refused last-line removal preserves the cart and seat decisions until a su
   assert.equal(find(tree, "Stamp").props.children[1], "$18.00");
   assert.ok(descendants(tree).some((node) => node.props?.["data-announce"] !== undefined && /try again/i.test(node.props.children)));
   assert.equal(env.events.filter((e) => e.name === "remove_from_cart").length, 0);
+  env.refuseRead(false);
   env.refuseSave(false);
   find(tree, "TearLink").props.onClick();
   tree = env.render();
@@ -202,4 +210,35 @@ test("refused removal of the physical line preserves shipping and successful ret
   assert.equal(find(tree, "Stamp").props.children[1], "$9.00");
   assert.equal(descendants(tree).some((node) => node.props?.["data-announce"] !== undefined && /try again/i.test(node.props.children)), false);
   assert.equal(env.events.filter((e) => e.name === "remove_from_cart").length, 1);
+});
+
+test("payment locks removal immediately and keeps the receipt read-only", () => {
+  const env = host([item("first"), item("second")]);
+  const tree = env.render();
+  const remove = find(tree, "TearLink").props.onClick;
+  env.refuseSave(true);
+  remove();
+  env.refuseSave(false);
+  find(env.render(), "Stamp").props.onClick();
+  remove();
+  assert.equal(env.stored().length, 2);
+  assert.equal(find(env.render(), "TearLink"), undefined);
+  env.orders[0].after();
+  remove();
+  remove();
+  const receipt = env.render();
+  assert.equal(env.stored().length, 0);
+  assert.ok(find(receipt, "AfterPay"));
+  assert.equal(find(receipt, "TearLink"), undefined);
+  assert.equal(descendants(receipt).some((node) => node.props?.["data-announce"] && /try again/i.test(node.props.children)), false);
+  assert.equal(env.events.filter((e) => e.name === "remove_from_cart").length, 0);
+});
+
+test("a saved removal updates the cart even when the event cannot read it back", () => {
+  const env = host([item("first"), item("second")]);
+  const tree = env.render();
+  env.refuseRead(true);
+  find(tree, "TearLink").props.onClick();
+  assert.equal(find(env.render(), "h2")?.props.children, "second");
+  assert.equal(env.stored().length, 1);
 });

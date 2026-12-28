@@ -9,7 +9,7 @@ import { CartLineSpec } from "@/customer/studio/editor/MaterialPicker";
 import { PageShell, EmptyState, PaperLink, StampLink, TearAnchor, ui } from "@/customer/pages/ui";
 import { AfterPay, PayResumeNote, ReceiptField, askToSignIn, useReceiptEmail } from "@/customer/account/Receipt";
 import { useOrderFlow } from "@/customer/account/useOrderFlow";
-import { CART_EVENT, SANDBOX_LABEL, billableSeats, cartItemState, cartMarks, cartTotals, loadCart, saveCart, type CartItem, type CartSeat } from "@/customer/pages/commerce";
+import { CART_EVENT, SANDBOX_LABEL, billableSeats, cartItemState, cartMarks, cartTotals, loadCart, saveCart, tryLoadCart, type CartItem, type CartSeat } from "@/customer/pages/commerce";
 import { CAPABILITY_VERSION, orderGate, runtimeMode, variantFor } from "@/customer/pages/capabilities";
 import { useMounted } from "@/customer/pages/useMounted";
 import { flow, major, variantId } from "@/customer/flows/events";
@@ -59,7 +59,8 @@ export default function CartClient() {
     if (!loaded) return;
     const sync = () => {
       if (paidRef.current) return;
-      const cart = loadCart();
+      const cart = tryLoadCart();
+      if (cart === null) return;
       setItems(cart);
       setStubs(Object.fromEntries(cart.map((c) => [c.stubId, getStub(c.stubId)])));
     };
@@ -72,10 +73,12 @@ export default function CartClient() {
   }, [loaded]);
 
   function remove(id: string) {
+    if (paidRef.current) return;
     const gone = items.find((c) => c.id === id);
     if (!gone) return;
     const next = items.filter((c) => c.id !== id);
     if (saveCart(next)) {
+      setItems(next);
       setRemoveError("");
       flow("remove_from_cart", { currency: "USD", value: major(gone.unitMinor * billableSeats(gone)), item_id: variantId(gone.material, gone.finish, gone.size), quantity: billableSeats(gone), context: "cart" });
     } else {
@@ -117,6 +120,7 @@ export default function CartClient() {
     }
     paidRef.current = true;
     setPaid(true);
+    setRemoveError("");
     // a sandbox card: nothing is charged. placeOrder reports the order once the server answers.
     flow("add_payment_info", { payment_type: "card", capability: "sandbox" });
     const totals = cartTotals(items);
@@ -182,9 +186,11 @@ export default function CartClient() {
                             {billable > 1 ? <span className={s.each}>{`${billable} × ${formatMoney(item.unitMinor)}`}</span> : null}
                             <strong>{formatMoney(item.unitMinor * billable)}</strong>
                           </p>
-                          <TearLink type="button" onClick={() => remove(item.id)}>
-                            Remove
-                          </TearLink>
+                          {paid ? null : (
+                            <TearLink type="button" onClick={() => remove(item.id)}>
+                              Remove
+                            </TearLink>
+                          )}
                         </div>
                       </div>
                       {Array.isArray(item.seats) && item.seats.length > 1 ? (
