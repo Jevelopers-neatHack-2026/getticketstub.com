@@ -120,6 +120,9 @@ function frenchRegionTimeZone(region: string): string | undefined {
   if (/^(RE|LRE|974|(LA )?REUNION)$/.test(key)) return "Indian/Reunion";
   if (/^(YT|MAY|976|MAYOTTE)$/.test(key)) return "Indian/Mayotte";
   if (/^(IDF|ILE DE FRANCE|75|PARIS)$/.test(key)) return "Europe/Paris";
+  if (/^(GES|GRAND EST|51|MARNE)$/.test(key)) return "Europe/Paris";
+  if (/^(ARA|AUVERGNE RHONE ALPES|69|RHONE|69M|METROPOLE DE LYON)$/.test(key)) return "Europe/Paris";
+  if (/^(PACA?|PROVENCE ALPES COTE D['’ ]AZUR|13|BOUCHES DU RHONE)$/.test(key)) return "Europe/Paris";
   return undefined;
 }
 

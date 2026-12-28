@@ -279,3 +279,38 @@ test("Weezevent accepts both country representations and respects overseas regio
     assert.equal(event.facts.find((f) => f.id === "date").confidence, 0.5);
   }
 });
+
+test("Weezevent keeps mainland French festival dates with or without the matching region", () => {
+  const link = parseWeezeventUrl("https://my.weezevent.com/synthetic-festival");
+  const festival = (addressLocality, addressRegion) => {
+    const node = {
+      "@type": "Festival", name: "Summer Festival",
+      startDate: "2026-07-17T23:00:00Z", endDate: "2026-07-19T23:00:00Z",
+      location: { "@type": "Place", name: "Festival Hall", address: {
+        addressLocality, addressRegion, addressCountry: "FR",
+      } },
+    };
+    const result = weezeventEvent(`<script type="application/ld+json">${JSON.stringify(node)}</script>`, link);
+    assert.equal(result?.kind, "ok");
+    return result.event;
+  };
+
+  for (const [city, regions] of [
+    ["Reims", [undefined, "Grand Est", "FR-GES", "Marne", "51"]],
+    ["Lyon", ["Auvergne-Rhône-Alpes", "FR-ARA", "Rhône", "Métropole de Lyon", "69", "FR-69M"]],
+    ["Marseille", ["Provence-Alpes-Côte d’Azur", "Provence-Alpes-Côte d'Azur", "FR-PAC", "PACA", "Bouches-du-Rhône", "13"]],
+    ["Paris", ["Île-de-France", "FR-IDF"]],
+  ]) {
+    for (const region of regions) {
+      const { dateISO, facts } = festival(city, region);
+      assert.equal(dateISO, "2026-07-18", region);
+      assert.equal(facts.find((f) => f.id === "date")?.kept, true, region);
+      assert.equal(facts.find((f) => f.id === "date_range")?.value, "2026-07-18 – 2026-07-20", region);
+    }
+  }
+  for (const [city, region] of [["Reims", "Guadeloupe"], ["Reims", "Unknown"], ["Cayenne", "Grand Est"]]) {
+    const { facts } = festival(city, region);
+    assert.equal(facts.find((f) => f.id === "date")?.confidence, 0.5, region);
+    assert.equal(facts.find((f) => f.id === "date_range"), undefined, region);
+  }
+});

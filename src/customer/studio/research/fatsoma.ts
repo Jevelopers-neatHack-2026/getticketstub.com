@@ -67,12 +67,27 @@ function cleanFatsomaTitle(raw: string): string {
   return stripped.length >= 3 ? stripped : raw.trim();
 }
 
+const TITLE_STATE = /,\s*(NJ|NY|MA|PA|CT|CA|TX|FL|IL|WA)\b/i;
+
+function titleStateForCity(title: string, city: string): string | undefined {
+  const locality = city.toUpperCase().replace(/\s+/g, " ");
+  const normalizedTitle = title.toUpperCase().replace(/\s+/g, " ");
+  let state: string | undefined;
+  for (const match of normalizedTitle.matchAll(/,\s*([A-Z]{2})\b/g)) {
+    const before = normalizedTitle.slice(0, match.index).trimEnd();
+    if (!before.endsWith(locality) || /[\p{L}\p{N}_-]$/u.test(before.slice(0, -locality.length))) continue;
+    // A second state for this city is ambiguous, even if we cannot resolve that state.
+    if (!TITLE_STATE.test(match[0]) || (state && state !== match[1])) return undefined;
+    state = match[1];
+  }
+  return state;
+}
+
 function inferFatsomaTimeZone(node: Json): string | undefined {
   const { country, region, city } = physicalLocation(node).address;
   const title = cleanStr(node.name) ?? "";
-  const stateMatch = /,\s*(NJ|NY|MA|PA|CT|CA|TX|FL|IL|WA)\b/i.exec(title);
   // A title like "Toronto, CA" can end in a country code. Only fill a missing US state.
-  const titleState = country && isUSCountry(country) ? stateMatch?.[1] : undefined;
+  const titleState = !region && city && country && isUSCountry(country) ? titleStateForCity(title, city) : undefined;
   const resolved = resolveEventTimeZone({ country, region: region ?? titleState, city });
   if (resolved) return resolved;
 
@@ -81,7 +96,7 @@ function inferFatsomaTimeZone(node: Json): string | undefined {
     return "Europe/London";
   }
   // Only use currency when there are no unresolved location hints.
-  if (country || region || city || stateMatch) return undefined;
+  if (country || region || city || TITLE_STATE.test(title)) return undefined;
   const offers = Array.isArray(node.offers) ? node.offers : node.offers ? [node.offers] : [];
   const gbpOffer = offers.some((o) => o && typeof o === "object" && (o as Json).priceCurrency === "GBP");
   if (gbpOffer) return "Europe/London";

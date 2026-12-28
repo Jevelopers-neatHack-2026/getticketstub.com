@@ -186,18 +186,20 @@ test("Fatsoma uses the venue address before a GBP offer", () => {
   assert.equal(parse({}).facts.find((f) => f.id === "date").confidence, 0.9);
 });
 
-test("Fatsoma only interprets a title abbreviation as a state with US country evidence", () => {
+function fatsomaTitleDate(name, address) {
   const link = parseFatsomaUrl("https://www.fatsoma.com/e/b2he728o");
-  const dateFor = (titlePlace, address) => {
-    const node = {
-      "@type": "Event", name: `Summer Show in ${titlePlace}`, startDate: "2026-07-18T05:30:00Z",
-      location: { "@type": "Place", name: "Example Hall", address },
-      offers: { "@type": "Offer", priceCurrency: "GBP" },
-    };
-    const result = fatsomaEvent(`<script type="application/ld+json">${JSON.stringify(node)}</script>`, link);
-    assert.equal(result?.kind, "ok");
-    return result.event.facts.find((f) => f.id === "date");
+  const node = {
+    "@type": "Event", name, startDate: "2026-07-18T05:30:00Z",
+    location: { "@type": "Place", name: "Example Hall", address },
+    offers: { "@type": "Offer", priceCurrency: "GBP" },
   };
+  const result = fatsomaEvent(`<script type="application/ld+json">${JSON.stringify(node)}</script>`, link);
+  assert.equal(result?.kind, "ok");
+  return result.event.facts.find((f) => f.id === "date");
+}
+
+test("Fatsoma only interprets a title abbreviation as a state with US country evidence", () => {
+  const dateFor = (titlePlace, address) => fatsomaTitleDate(`Summer Show in ${titlePlace}`, address);
   for (const date of [
     dateFor("Toronto, CA", { addressLocality: "Toronto" }),
     dateFor("Perth, WA", { addressLocality: "Perth", addressRegion: "WA" }),
@@ -214,4 +216,36 @@ test("Fatsoma only interprets a title abbreviation as a state with US country ev
   const canada = dateFor("Toronto, CA", { addressLocality: "Toronto", addressCountry: "CA" });
   assert.equal(canada.value, "2026-07-18");
   assert.equal(canada.kept, true);
+});
+
+test("Fatsoma pairs the title state with the venue city regardless of place order", () => {
+  const name = "Guests from Oakland, CA live in Brooklyn, NY";
+  const brooklyn = { addressLocality: "Brooklyn", addressCountry: "US" };
+  for (const [title, address, expected] of [
+    [name, brooklyn, "2026-07-18"],
+    [name, { addressLocality: "Oakland", addressCountry: "US" }, "2026-07-17"],
+    ["From Brooklyn, NY to Los  Angeles, CA", { addressLocality: "Los Angeles", addressCountry: "US" }, "2026-07-17"],
+    ["Brooklyn, NY tour | BROOKLYN, ny", brooklyn, "2026-07-18"],
+    ["Brooklyn, CA", { ...brooklyn, addressRegion: "NY" }, "2026-07-18"],
+  ]) {
+    const date = fatsomaTitleDate(title, address);
+    assert.equal(date.value, expected, title);
+    assert.equal(date.kept, true, title);
+  }
+});
+
+test("Fatsoma leaves missing, unrelated and conflicting title places for confirmation", () => {
+  const brooklyn = { addressLocality: "Brooklyn", addressCountry: "US" };
+  for (const [title, address] of [
+    ["Guests from Oakland, CA live in Brooklyn", brooklyn],
+    ["Summer Show in Oakland, CA", { addressCountry: "US" }],
+    ["Summer Show in Eastbrooklyn, CA", brooklyn],
+    ["Brooklyn, CA and Brooklyn, NY", brooklyn],
+    ["Oakland, MI and Oakland, CA", { addressLocality: "Oakland", addressCountry: "US" }],
+  ]) {
+    const date = fatsomaTitleDate(title, address);
+    assert.equal(date.confidence, 0.5, title);
+    assert.notEqual(date.kept, true, title);
+    assert.ok(date.alternatives.includes("2026-07-17"), title);
+  }
 });
