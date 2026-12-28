@@ -55,6 +55,8 @@ const initialCases = [
   ["heading-initial", '<h2 id="heading" tabindex="-1">Title</h2><button id="valid">valid</button>', "#heading", "heading"],
   ["plain-heading", '<h2 id="heading">Title</h2><button id="valid">valid</button>', "#heading", "valid"],
   ["refuses-focus", '<button id="requested">requested</button><button id="refused">refused</button><button id="valid">valid</button>', "#requested", "valid"],
+  ["blurs-on-focus", '<button id="requested">requested</button><button id="valid">valid</button>', "#requested", "valid"],
+  ["blurs-on-focus-empty", '<button id="requested">requested</button>', "#requested", "dialog"],
   ["plain-heading-empty", '<h2 id="heading">Title</h2>', "#heading", "dialog"],
   ["self-initial", '<button id="valid">valid</button>', "self", "dialog"],
   ["empty-fallback", '<button id="hidden" style="visibility:hidden">hidden</button>', null, "dialog"],
@@ -168,6 +170,7 @@ try {
     for (const [name, html, initial, expected] of initialCases) {
       await withPage(width, html, async (page) => {
         if (name === "refuses-focus") await page.eval('document.getElementById("requested").focus = () => {}; document.getElementById("refused").focus = () => {}; true');
+        if (name.startsWith("blurs-on-focus")) await page.eval('document.getElementById("requested").addEventListener("focus", function () { this.blur(); }); true');
         await start(page, initial);
         check(`${width}:${name}`, await active(page), expected);
         if (["plain-heading", "refuses-focus", "plain-heading-empty"].includes(name)) {
@@ -181,11 +184,12 @@ try {
         }
       });
     }
-    for (const intent of ["outside-before-frame", "portal-before-frame", "redirect-on-focus"]) {
+    for (const intent of ["outside-before-frame", "portal-before-frame", "redirect-on-focus", "redirect-to-opener"]) {
       await withPage(width, '<button id="requested">requested</button><button id="valid">valid</button>', async (page) => {
         await page.eval(`(() => {
           const requested = document.getElementById("requested");
           if (${JSON.stringify(intent)} === "redirect-on-focus") requested.addEventListener("focus", () => document.getElementById("outside").focus());
+          if (${JSON.stringify(intent)} === "redirect-to-opener") requested.addEventListener("focus", () => document.getElementById("opener").focus());
           window.__focus.useDialogFocus({ current: document.getElementById("dialog") }, true, "#requested");
           if (${JSON.stringify(intent)} === "outside-before-frame") document.getElementById("outside").focus();
           if (${JSON.stringify(intent)} === "portal-before-frame") {
@@ -195,7 +199,7 @@ try {
           return true;
         })()`);
         await page.eval("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))");
-        check(`${width}:${intent}`, await active(page), intent === "portal-before-frame" ? "portal" : "outside");
+        check(`${width}:${intent}`, await active(page), intent === "portal-before-frame" ? "portal" : intent === "redirect-to-opener" ? "opener" : "outside");
       });
     }
     for (const test of traversalCases) {
@@ -436,7 +440,7 @@ try {
       });
     }
   }
-  check("complete unique native matrix", [report.checks.length, new Set(report.checks.map((item) => item.name)).size], [312, 312]);
+  check("complete unique native matrix", [report.checks.length, new Set(report.checks.map((item) => item.name)).size], [318, 318]);
   check("no page HTTP requests", requests, 0);
   check("no page exceptions", exceptions, 0);
   check("source and runtime metadata present", /^[a-f0-9]{40}$/.test(report.revision ?? "") && /^[a-f0-9]{40}$/.test(report.tree ?? "") && report.worktreeStatus === "" && /^\d+\.\d+\.\d+$/.test(report.npm ?? ""), true);

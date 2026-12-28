@@ -221,10 +221,18 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
         root,
       ];
       for (const target of new Set(candidates)) {
-        const before = document.activeElement;
-        target.focus({ preventScroll: true });
-        // A focus handler may redirect elsewhere; that is an intentional move too.
-        if (document.activeElement !== before || document.activeElement === target) return;
+        let redirected = false;
+        const onFocus = (event: FocusEvent) => { if (event.target !== target) redirected = true; };
+        document.addEventListener("focus", onFocus, true);
+        try {
+          target.focus({ preventScroll: true });
+        } finally {
+          document.removeEventListener("focus", onFocus, true);
+        }
+        const focused = document.activeElement;
+        // A blur leaves no focused control; a redirect to another control is intentional,
+        // even when it returns focus to the element active before this attempt.
+        if (focused && focused !== document.body && (focused === target || redirected)) return;
       }
     });
     let restoreHidden: (() => void) | null = null;
