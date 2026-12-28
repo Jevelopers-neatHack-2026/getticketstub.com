@@ -23,7 +23,7 @@ export function WebMcpMount({ config }: { config: WebMcpConfig | null }) {
 
     const controller = new AbortController();
     const verifySession = async (): Promise<boolean> => {
-      await refreshAccount();
+      if (!await refreshAccount()) return false;
       const latest = getAccountState();
       return latest.status === "in" && latest.account.id === accountId;
     };

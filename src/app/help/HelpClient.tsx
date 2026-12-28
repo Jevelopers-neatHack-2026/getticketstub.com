@@ -65,19 +65,40 @@ export default function HelpClient() {
 
   // /help#ticketmaster-links opens that card and scrolls to it.
   useEffect(() => {
+    let frame: number | undefined;
+    const cancel = () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      frame = undefined;
+    };
     const go = () => {
-      const id = decodeURIComponent(window.location.hash.slice(1));
+      cancel();
+      let id: string;
+      try {
+        id = decodeURIComponent(window.location.hash.slice(1));
+      } catch {
+        return;
+      }
       if (!id || !FAQ_GROUPS.some((g) => g.items.some((i) => i.id === id))) return;
       setQuery("");
       setHits(null);
       setOpen((cur) => new Set(cur).add(id));
       const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
       // after the card has been laid out (and the filter cleared)
-      requestAnimationFrame(() => requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView({ block: "start", behavior: still ? "auto" : "smooth" })));
+      frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(() => {
+          frame = undefined;
+          const card = document.getElementById(id);
+          card?.scrollIntoView({ block: "start", behavior: still ? "auto" : "smooth" });
+          card?.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
+        });
+      });
     };
     go();
     window.addEventListener("hashchange", go);
-    return () => window.removeEventListener("hashchange", go);
+    return () => {
+      window.removeEventListener("hashchange", go);
+      cancel();
+    };
   }, []);
 
   const toggle = (id: string) => {
