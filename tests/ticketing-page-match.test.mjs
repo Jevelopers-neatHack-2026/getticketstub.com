@@ -62,6 +62,9 @@ for (const provider of providers) {
       { url: provider.matching, "@id": provider.otherTenant },
       { url: provider.otherTenant, "@id": provider.matching },
       { url: provider.otherTenant, name: "" },
+      { url: [provider.matching, provider.otherTenant] },
+      { url: [{ "@id": provider.otherTenant }] },
+      { url: [provider.otherTenant], name: "" },
     ]) {
       assert.equal(provider.extract(page(properties), link).kind, "not_event", JSON.stringify(properties));
     }
@@ -73,6 +76,7 @@ for (const provider of providers) {
       {}, { "@id": "#event" }, { url: provider.matching }, { "@id": provider.alias },
       { url: provider.matching, "@id": "#event" },
       { url: "https://example.org/unrecognized" },
+      { url: [provider.matching, { "@id": provider.alias }, "#event"] },
     ]) {
       const result = provider.extract(page(properties), link);
       assert.equal(result.kind, "ok", JSON.stringify(properties));

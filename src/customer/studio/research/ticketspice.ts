@@ -78,17 +78,17 @@ export function parseTicketSpiceUrl(input: string | URL): TicketSpiceUrlMatch | 
 }
 
 /** Extracts Schema.org or OpenGraph TicketSpice event data, rejecting marketing pages and falling back cleanly on JS shells. */
-export function ticketSpiceEvent(html: string, link: TicketSpiceEventLink): TailExtractOutcome {
+export function ticketSpiceEvent(html: string, link: TicketSpiceEventLink, documentUrl = link.url): TailExtractOutcome {
   if (/<title[^>]*>[^<]*TicketSpice\s*(?:\||—|-)?\s*Event Ticketing/i.test(html)) {
     return { kind: "not_event", message: TICKETSPICE_NOT_EVENT_MESSAGE };
   }
 
-  const analysis = analyzeTailHtml(html, link.url);
+  const analysis = analyzeTailHtml(html, documentUrl);
   if (analysis.kind === "multi_event") {
     return { kind: "not_event", message: TICKETSPICE_NOT_EVENT_MESSAGE };
   }
   if (analysis.kind === "event") {
-    if (hasMismatchedTailIdentity(analysis.node, link, parseTicketSpiceUrl)) {
+    if (hasMismatchedTailIdentity(analysis.node, link, parseTicketSpiceUrl, documentUrl)) {
       return { kind: "not_event", message: TICKETSPICE_NOT_EVENT_MESSAGE };
     }
     const event = mapTailSchemaEvent(analysis.node, {

@@ -65,17 +65,17 @@ export function parseEventCreateUrl(input: string | URL): EventCreateUrlMatch | 
 }
 
 /** Parses Schema.org Event or OpenGraph event data on `{event}.eventcreate.com`, rejecting marketing HTML cleanly. */
-export function eventCreateEvent(html: string, link: EventCreateLink): TailExtractOutcome {
+export function eventCreateEvent(html: string, link: EventCreateLink, documentUrl = link.url): TailExtractOutcome {
   if (/<title[^>]*>[^<]*EventCreate\s*[-|]/i.test(html) && !/"@type"\s*:\s*"[A-Za-z]*Event"/i.test(html)) {
     return { kind: "not_event", message: EVENTCREATE_NOT_EVENT_MESSAGE };
   }
 
-  const analysis = analyzeTailHtml(html, link.url);
+  const analysis = analyzeTailHtml(html, documentUrl);
   if (analysis.kind === "multi_event") {
     return { kind: "not_event", message: EVENTCREATE_NOT_EVENT_MESSAGE };
   }
   if (analysis.kind === "event") {
-    if (hasMismatchedTailIdentity(analysis.node, link, parseEventCreateUrl)) {
+    if (hasMismatchedTailIdentity(analysis.node, link, parseEventCreateUrl, documentUrl)) {
       return { kind: "not_event", message: EVENTCREATE_NOT_EVENT_MESSAGE };
     }
     const event = mapTailSchemaEvent(analysis.node, {

@@ -79,17 +79,17 @@ export function parseSimpleTixUrl(input: string | URL): SimpleTixUrlMatch | unde
 }
 
 /** Parses SimpleTix event metadata while rejecting directory (`<title>Embed</title>`) and storefront shells. */
-export function simpleTixEvent(html: string, link: SimpleTixEventLink): TailExtractOutcome {
+export function simpleTixEvent(html: string, link: SimpleTixEventLink, documentUrl = link.url): TailExtractOutcome {
   if (/<title[^>]*>\s*(?:Embed|SimpleTix)\s*<\/title>/i.test(html)) {
     return { kind: "not_event", message: SIMPLETIX_NOT_EVENT_MESSAGE };
   }
 
-  const analysis = analyzeTailHtml(html, link.url);
+  const analysis = analyzeTailHtml(html, documentUrl);
   if (analysis.kind === "multi_event") {
     return { kind: "not_event", message: SIMPLETIX_NOT_EVENT_MESSAGE };
   }
   if (analysis.kind === "event") {
-    if (hasMismatchedTailIdentity(analysis.node, link, parseSimpleTixUrl)) {
+    if (hasMismatchedTailIdentity(analysis.node, link, parseSimpleTixUrl, documentUrl)) {
       return { kind: "not_event", message: SIMPLETIX_NOT_EVENT_MESSAGE };
     }
     const event = mapTailSchemaEvent(analysis.node, {
