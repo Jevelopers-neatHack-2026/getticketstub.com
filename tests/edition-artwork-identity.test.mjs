@@ -165,9 +165,18 @@ test("reopening a legacy demo remix of an upload preserves its identity across s
   assert.match(selectedSummary(restored).text, /procedural art/);
 });
 
-for (const [event, marker] of [[PALE_HOURS, "own-asset"], [PALE_HOURS, "photo"], [HARBOUR_GAME, "own-asset"]]) {
-  test(`reopening a legacy Ask fallback for ${marker} on ${event.title} reuses the procedural remix`, () => {
-    const initial = newStub(event, "legacy-ask");
+const generated = { kind: "image", src: "data:image/png;base64,AAAA", seed: 7, vibe: "neon", provenance: "live" };
+
+for (const [event, marker, parentArt] of [
+  [PALE_HOURS, "own-asset"],
+  [PALE_HOURS, "photo"],
+  [HARBOUR_GAME, "own-asset"],
+  [PALE_HOURS, "own-asset", generated],
+  [PALE_HOURS, "photo", generated],
+]) {
+  test(`reopening a legacy Ask fallback for ${marker} on ${parentArt ? "a live generated image" : event.title} reuses the procedural remix`, () => {
+    const base = newStub(event, "legacy-ask");
+    const initial = parentArt ? withArt(base, parentArt) : base;
     const request = { schema: AGENT_SCHEMA, state: summarize(initial) };
     const [action] = planDemo({ ...request, message: `make it look like ${marker}` }).actions;
     const [fallback] = planDemo({ ...request, results: [{ action, status: "failed", code: "network" }] }).actions;
@@ -176,7 +185,8 @@ for (const [event, marker] of [[PALE_HOURS, "own-asset"], [PALE_HOURS, "photo"],
     const remix = withArt(initial, { kind: "procedural", seed: 8, vibe: fallback.vibe, provenance: "simulated" });
     const saved = JSON.stringify(setEdition(remix, "classic"));
     const draft = JSON.parse(saved);
-    const [, original, copy] = draft.versions;
+    assert.equal(draft.versions.length, initial.versions.length + 2);
+    const [original, copy] = draft.versions.slice(-2);
     assert.equal(original.art.vibe, marker);
     for (const result of [previewEdition(draft, "researched"), setEdition(draft, "researched")]) {
       assert.equal(result.currentVersionId, original.id);
@@ -189,6 +199,17 @@ for (const [event, marker] of [[PALE_HOURS, "own-asset"], [PALE_HOURS, "photo"],
     assert.equal(JSON.stringify(draft), saved);
   });
 }
+
+test("sharing drops the generated image but keeps its legacy Ask remix reusable", () => {
+  const initial = withArt(newStub(PALE_HOURS, "legacy-shared"), generated);
+  const remix = withArt(initial, { kind: "procedural", seed: 8, vibe: "own-asset", provenance: "simulated" });
+  const shared = decodeStub(encodeStub(setEdition(remix, "classic")));
+  const [, parent, original, copy] = shared.versions;
+  assert.match(compareVersions(shared, parent.id, original.id)[0].text, /cannot be compared/);
+  assert.equal(compareVersions(shared, original.id, copy.id)[0].text, "Art: the same.");
+  assert.equal(previewEdition(shared, "researched").currentVersionId, original.id);
+  assert.equal(setEdition(shared, "researched").currentVersionId, original.id);
+});
 
 test("a bundled parent does not make ambiguous or stripped uploads reusable", () => {
   const initial = newStub(PALE_HOURS, "legacy-upload");
@@ -222,14 +243,16 @@ test("an unknown or released demo image cannot establish an Ask fallback", () =>
   }
 });
 
-test("an uploaded parent alone cannot establish a procedural remix", () => {
-  for (const fields of [{ seed: 7 }, { assetId: "asset-a" }, { assetVersion: 1 }, { unavailable: true }]) {
-    const child = { kind: "procedural", seed: 8, vibe: "own-asset", provenance: "simulated", ...fields };
-    const input = { ...stub(art, art), versions: [version("upload", "classic", art), version("current", "classic", child, "upload")] };
-    assert.match(selectedSummary(input).text, /image not kept/);
-    assert.equal(setEdition(setEdition(input, "minimal"), "classic").versions.length, 4);
-  }
-});
+for (const parent of [art, generated]) {
+  test(`a ${parent.provenance} parent alone cannot establish a procedural remix`, () => {
+    for (const fields of [{ seed: parent.seed }, { assetId: "asset-a" }, { assetVersion: 1 }, { unavailable: true }]) {
+      const child = { kind: "procedural", seed: 8, vibe: "own-asset", provenance: "simulated", ...fields };
+      const input = { ...stub(parent, parent), versions: [version("parent", "classic", parent), version("current", "classic", child, "parent")] };
+      assert.match(selectedSummary(input).text, /image not kept/);
+      assert.equal(setEdition(setEdition(input, "minimal"), "classic").versions.length, 4);
+    }
+  });
+}
 
 test("sharing strips the live photo but preserves edition reuse for its legacy procedural remix", async () => {
   const { resolveStubVersionArtifacts } = await import("../src/customer/studio/versions/retention.ts");

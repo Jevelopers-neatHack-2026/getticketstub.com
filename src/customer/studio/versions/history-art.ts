@@ -22,11 +22,12 @@ export function historyArt(stub: Stub, version: DesignVersion): ArtLayer {
     const parent = stub.versions.find((v) => v.id === child.parentId);
     if (!parent) break;
     const prior = parent.art;
-    // Share links drop inline photos without setting unavailable, but keep their live provenance.
-    const photoParent = prior.vibe === "photo" &&
-      (prior.kind === "image" || prior.unavailable === true || (prior.provenance === "live" && !prior.src));
+    // Live provenance identifies a generated image or photo even after sharing drops its source.
+    // Only the procedural remix can be recovered from this evidence.
+    const photoParent = prior.vibe === "photo" && (prior.kind === "image" || prior.unavailable === true);
+    const uploadParent = prior.provenance === "customer" || (prior.kind === "image" && isUpload(prior));
     const demoParent = isDemoArt(prior) && prior.vibe !== "own-asset" && prior.vibe !== "photo";
-    if (demoParent || photoParent || prior.provenance === "customer" || (prior.kind === "image" && isUpload(prior))) {
+    if (prior.provenance === "live" || demoParent || photoParent || uploadParent) {
       if (Number.isFinite(prior.seed) && prior.seed !== a.seed) return { ...version.art, vibe: undefined };
       break;
     }
