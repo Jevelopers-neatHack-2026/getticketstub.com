@@ -128,8 +128,8 @@ function hasCategoryCanonical(html: string, pageUrl: string): boolean {
   const active = html.replace(/<!--[\s\S]*?(?:-->|$)/g, "").replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "");
   for (const tag of active.matchAll(/<link\b[^>]*>/gi)) {
     const attributes = new Map<string, string>();
-    for (const attr of tag[0].matchAll(/\s+([^\s=/>]+)\s*=\s*(["'])(.*?)\2/g)) {
-      attributes.set(attr[1].toLowerCase(), decodeHtmlEntities(attr[3]));
+    for (const attr of tag[0].matchAll(/\s+([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'`=<>]+))/g)) {
+      attributes.set(attr[1].toLowerCase(), decodeHtmlEntities(attr[2] ?? attr[3] ?? attr[4]));
     }
     if (!attributes.get("rel")?.split(/\s+/).some((rel) => rel.toLowerCase() === "canonical")) continue;
     const href = attributes.get("href");

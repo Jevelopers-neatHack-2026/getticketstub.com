@@ -106,6 +106,9 @@ test("a same-provider category canonical rejects a featured dated event", async 
     '<link rel="canonical" href="https://puntoticket.com/%74eatro">',
     '<link href="/ToDoS?direct=true&amp;x=1" rel="canonical">',
     '<link REL="alternate canonical" HREF="https://www.puntoticket.com/musica">',
+    '<link rel=canonical href=/teatro>',
+    '<link href=/ToDoS?direct=true&amp;x=1 rel="alternate canonical">',
+    '<link rel=canonical href="/musica">',
   ]) {
     setTransport(async () => new Response(`${tag}${concert}`));
     const res = await POST(request("https://www.puntoticket.com/featured-concert"));
