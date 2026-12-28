@@ -73,6 +73,10 @@ function extractPostalCity(node: Json): string | undefined {
   return raw === raw.toUpperCase() ? raw.charAt(0).toUpperCase() + raw.slice(1).toLowerCase() : raw;
 }
 
+function hasHtmlToken(value: string | undefined, token: string): boolean {
+  return value?.toLowerCase().split(/[\t\n\f\r ]+/).includes(token) ?? false;
+}
+
 function hasContradictoryPageIdentity(html: string, link: WeezeventLink, documentUrl: string): boolean {
   let baseUrl = documentUrl;
   let foundBase = false;
@@ -91,14 +95,15 @@ function hasContradictoryPageIdentity(html: string, link: WeezeventLink, documen
     if (tag === "base" && !foundBase && attrs.has("href")) {
       foundBase = true;
       try {
-        baseUrl = new URL(attrs.get("href")!, documentUrl).href;
+        const base = new URL(attrs.get("href")!, documentUrl);
+        // HTML ignores these schemes but still counts the first base href.
+        if (base.protocol !== "data:" && base.protocol !== "javascript:") baseUrl = base.href;
       } catch {
         // An invalid first base falls back to the document URL.
       }
     }
-    const isCanonical = tag === "link" &&
-      (attrs.get("rel") ?? "").toLowerCase().split(/\s+/).includes("canonical");
-    const isOgUrl = tag === "meta" && attrs.get("property")?.toLowerCase() === "og:url";
+    const isCanonical = tag === "link" && hasHtmlToken(attrs.get("rel"), "canonical");
+    const isOgUrl = tag === "meta" && hasHtmlToken(attrs.get("property"), "og:url");
     const value = attrs.get(isCanonical ? "href" : isOgUrl ? "content" : "");
     if (value !== undefined) declarations.push(value);
   }

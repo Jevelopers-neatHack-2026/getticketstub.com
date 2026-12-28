@@ -99,3 +99,23 @@ test("resolves empty canonical href against the active base", () => {
   assert.equal(check("<base href='https://my.weezevent.com/other'><link rel='canonical' href=''>"), "not_event");
   assert.equal(check("<base href='https://my.weezevent.com/other'><link rel='canonical'>"), "ok");
 });
+
+test("matches og:url anywhere in a decoded HTML whitespace-separated property list", () => {
+  for (const property of ["og:url schema:url", " og:url ", "schema:url&#9;OG&colon;URL&#12;other"]) {
+    assert.equal(check(`<meta property="${property}" content="/other-event">`), "not_event", property);
+  }
+});
+
+test("non-breaking spaces do not separate identity tokens", () => {
+  assert.equal(check('<link rel="alternate&nbsp;canonical" href="/other-event">'), "ok");
+  assert.equal(check('<meta property="og:url&nbsp;other" content="/other-event">'), "ok");
+});
+
+for (const href of ["data:text/plain,example", "JavaScript:void(0)"]) {
+  test(`falls back to the document URL and ignores later bases after ${href}`, () => {
+    const bases = `<base href="${href}"><base href="https://example.org/">`;
+    assert.equal(check(`${bases}<link rel="canonical" href="/other-event">`), "not_event");
+    assert.equal(check(`${bases}<meta property="og:url" content="/other-event">`), "not_event");
+    assert.equal(check(`${bases}<link rel="canonical" href="/REIMS2026">`), "ok");
+  });
+}
