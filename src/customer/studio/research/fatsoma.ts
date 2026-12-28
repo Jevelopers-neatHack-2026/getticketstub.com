@@ -102,6 +102,18 @@ export function fatsomaEvent(html: string, link: FatsomaEventLink): FatsomaExtra
   }
   if (analysis.kind !== "event") return undefined;
 
+  for (const reference of [analysis.node.url, analysis.node["@id"]]) {
+    if (typeof reference !== "string" || !reference.trim()) continue;
+    try {
+      const identity = parseFatsomaUrl(new URL(reference.trim(), link.url));
+      if (identity?.kind === "event" && identity.code !== link.code) {
+        return { kind: "not_event", message: FATSOMA_NOT_EVENT_MESSAGE };
+      }
+    } catch {
+      // An unparseable identifier does not establish a Fatsoma event identity.
+    }
+  }
+
   const timeZone = inferFatsomaTimeZone(analysis.node);
   const event = mapSchemaOrgEvent(analysis.node, {
     sourceName: "Fatsoma",
