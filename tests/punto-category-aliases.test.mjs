@@ -49,7 +49,7 @@ delete process.env.OPENAI_API_KEY;
 delete process.env.TICKETMASTER_API_KEY;
 
 const { POST } = await import("../src/app/api/research/route.ts");
-const { setTransport } = await import("../src/server/intake-url.ts");
+const { INTAKE_LIMITS, setTransport } = await import("../src/server/intake-url.ts");
 const { parsePuntoticketUrl } = await import("../src/customer/studio/research/puntoticket.ts");
 
 const request = (url) =>
@@ -189,4 +189,12 @@ test("relative canonical and base URLs use the final redirect URL", async () => 
     assert.ok(body.facts.filter((f) => f.id !== "weather").every((f) => f.sourceUrl === url), tags);
     assert.deepEqual(calls, [url, `${url}/`]);
   }
+});
+
+test("rejects a featured event when the category canonical falls beyond the page limit", async () => {
+  const prefix = concert.padEnd(INTAKE_LIMITS.pageBytes, " ");
+  setTransport(async () => new Response(`${prefix}<link rel="canonical" href="/teatro">`));
+  const res = await POST(request("https://www.puntoticket.com/featured-concert"));
+  assert.equal(res.status, 422);
+  assert.equal((await res.json()).error.code, "too_large");
 });

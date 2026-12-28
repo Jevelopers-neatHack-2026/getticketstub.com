@@ -654,6 +654,7 @@ const puntoticketAdapter: ResearchAdapter = {
         id: "puntoticket",
         url: parsed.url,
         sourceName: "Punto Ticket",
+        failOnOversize: true,
         destinationAllowed: (destination) => {
           const next = parsePuntoticketUrl(destination);
           return next?.kind === "event";
