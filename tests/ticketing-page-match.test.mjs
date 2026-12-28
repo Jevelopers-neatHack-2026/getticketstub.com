@@ -429,3 +429,122 @@ test("empty IDs distinguish events with the same name under different bases", as
   assert.equal(result.node["@context"]["@base"], url);
   assert.equal(result.declarations.length, 1);
 });
+
+test("generic selection keeps different event IDs sharing a ticket URL in either order", async () => {
+  const { analyzeJsonLdEvents } = await import("../src/customer/studio/research/jsonLd.ts");
+  for (const key of ["url", "http://schema.org/url", "https://schema.org/url"]) {
+    const events = [
+      { name: "Winter", "@id": "/winter", [key]: "/tickets" },
+      { name: "Summer", "@id": "/summer", [key]: "/tickets" },
+    ];
+    for (const ordered of [events, [...events].reverse()]) {
+      const result = analyzeJsonLdEvents(listing(ordered), "https://example.org/summer");
+      assert.equal(result.kind, "event");
+      assert.equal(result.node.name, "Summer");
+      assert.deepEqual(result.declarations, [result.node]);
+      assert.equal(analyzeJsonLdEvents(listing(ordered), "https://example.org/tickets").kind, "multi_event");
+    }
+  }
+});
+
+test("expanded mainEntity properties are all checked before a dated preview", () => {
+  const link = parseTicketSpiceUrl("https://alpha.ticketspice.com/summer");
+  const primary = (path) => ({ "@type": "https://schema.org/Event", "https://schema.org/url": path });
+  const extract = (props) => ticketSpiceEvent(preview + `<script type="application/ld+json">${JSON.stringify({
+    "@type": "https://schema.org/WebPage", ...props,
+  })}</script>`, link);
+  const matching = {
+    mainEntity: primary("/summer"),
+    "http://schema.org/mainEntity": primary("/summer"),
+    "https://schema.org/mainEntity": primary("/summer"),
+  };
+  assert.equal(extract(matching).kind, "ok");
+  for (const key of Object.keys(matching)) {
+    assert.equal(extract({ [key]: primary("/winter") }).kind, "not_event");
+    assert.equal(extract({ ...matching, [key]: { "@set": [primary("/winter")] } }).kind, "not_event");
+  }
+});
+
+for (const provider of providers) {
+  test(`${provider.name}: local Schema.org prefixes and terms identify events before mapping or preview`, () => {
+    const link = provider.parse(provider.requested);
+    const context = {
+      "@vocab": "https://schema.org/", tickets: "schema:url",
+      booking: { "@id": "http://schema.org/url" }, schema: "https://schema.org/",
+      other: "https://example.org/",
+    };
+    for (const name of ["Summer", ""]) {
+      const event = { "@context": context, "@type": "schema:Event", name, url: provider.matching };
+      for (const key of ["schema:url", "tickets", "booking"]) {
+        assert.equal(provider.extract(page({ ...event, [key]: provider.otherTenant }), link).kind, "not_event", key);
+        const result = provider.extract(page({ ...event, [key]: provider.alias, "other:url": provider.otherTenant }), link);
+        assert.equal(result.kind, "ok");
+        assert.equal(result.event.title, name || "Summer Festival");
+      }
+    }
+  });
+}
+
+test("compact primary declarations inherit aliases and honor local ID coercion and overrides", () => {
+  const link = parseSimpleTixUrl("https://alpha.simpletix.com/e/summer");
+  const extract = (override) => simpleTixEvent(preview + `<script type="application/ld+json">${JSON.stringify({
+    "@context": [
+      { s: { "@id": "http://schema.org/", "@prefix": true }, "@base": "https://beta.simpletix.com/" },
+      { primary: "s:mainEntity", tickets: { "@id": "s:url", "@type": "@id" } },
+    ],
+    "@type": "s:WebPage", primary: { "@context": override, "@type": "s:Event", tickets: "/e/summer" },
+  })}</script>`, link);
+  assert.equal(extract(undefined).kind, "not_event");
+  for (const override of [null, { tickets: "https://example.org/url" }, { tickets: "s:url" }, { "@base": link.url }]) {
+    assert.equal(extract(override).kind, "ok");
+  }
+});
+
+test("selection distinguishes events by inherited compact URL properties", async () => {
+  const { analyzeJsonLdEvents } = await import("../src/customer/studio/research/jsonLd.ts");
+  const html = `<script type="application/ld+json">${JSON.stringify({
+    "@context": { s: "https://schema.org/", tickets: "s:url" },
+    "@graph": ["/winter", "/summer"].map((tickets) => ({ "@type": "s:Event", name: "Festival", tickets })),
+  })}</script>`;
+  const result = analyzeJsonLdEvents(html, "https://example.org/summer");
+  assert.equal(result.kind, "event");
+  assert.equal(result.node.tickets, "/summer");
+});
+
+test("the first active HTML base sets the document base for embedded identities", () => {
+  const link = parseSimpleTixUrl("https://alpha.simpletix.com/e/summer");
+  const beta = '<BASE data-href="/" HREF=//beta.simpletix.com/e/&#115;ummer>';
+  const alpha = '<base href="https://alpha.simpletix.com/">';
+  const inactive = `<!--${alpha}--><script>const tag = '${alpha}'</script><template>${alpha}</template><base target="_blank">`;
+  for (const name of ["Summer", ""]) {
+    for (const identity of [{ "@id": "/e/summer" }, { "@id": "#festival" }, { url: "/e/summer" }, { url: { "@id": "/e/summer" } }]) {
+      const html = page({ name, ...identity });
+      assert.equal(simpleTixEvent(inactive + beta + alpha + html, link).kind, "not_event");
+      assert.equal(simpleTixEvent(alpha + beta + html, link).kind, "ok");
+    }
+    const event = { name, "@id": "/e/summer" };
+    assert.equal(simpleTixEvent(beta + page({ ...event, "@context": { "@base": link.url } }), link).kind, "ok");
+    assert.equal(simpleTixEvent(beta + page({ ...event, "@context": [{ "@base": link.url }, null] }), link).kind, "not_event");
+  }
+});
+
+test("Schema.org aliases can refer to other local terms regardless of order", () => {
+  const link = parseSimpleTixUrl("https://alpha.simpletix.com/e/summer");
+  const context = { booking: "tickets", tickets: { "@id": "s:url" }, s: "https://schema.org/" };
+  for (const definitions of [context, [context, { second: "booking" }]]) {
+    const key = Array.isArray(definitions) ? "second" : "booking";
+    assert.equal(simpleTixEvent(page({ "@context": definitions, [key]: "/e/winter" }), link).kind, "not_event");
+    assert.equal(simpleTixEvent(page({ "@context": definitions, [key]: "/e/summer" }), link).kind, "ok");
+  }
+});
+
+test("a shared expanded ticket URL cannot mask distinct short URLs", async () => {
+  const { analyzeJsonLdEvents } = await import("../src/customer/studio/research/jsonLd.ts");
+  const events = ["/winter", "/summer"].map((url) => ({ "https://schema.org/url": "/tickets", url }));
+  for (const ordered of [events, [...events].reverse()]) {
+    const result = analyzeJsonLdEvents(listing(ordered), "https://example.org/summer");
+    assert.equal(result.kind, "event");
+    assert.equal(result.node.url, "/summer");
+    assert.deepEqual(result.declarations, [result.node]);
+  }
+});

@@ -266,7 +266,7 @@ function extract(html: string, url: string, adapter?: MatchedEventAdapter, docum
     if (res.kind === "ok") return { kind: "ok", parser: "schema_org", event: res.event, text, dateConfidence: res.dateConfidence ?? 0.9 };
     // "fallback_title": continue into the standard low-confidence title parser below.
   }
-  const analysis = analyzeJsonLdEvents(html, url);
+  const analysis = analyzeJsonLdEvents(html, documentUrl, url);
   if (analysis.kind === "multi_event") return { kind: "multi_event" };
   const node = analysis.kind === "event" ? analysis.node : undefined;
   const facts: Fact[] = [];
