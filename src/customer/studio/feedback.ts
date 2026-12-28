@@ -47,6 +47,9 @@ const MUTE_KEY = "ticketstub.muted";
 let lastStored: string | null | undefined;
 let knownStorage: Storage | undefined;
 let retryPreference = false;
+// A mute event is evidence to silence audio even when its current value cannot
+// yet be read; keep the published snapshot unchanged until reconciliation.
+let unresolvedMute = false;
 
 function localStorageArea(): Storage | undefined {
   if (typeof window === "undefined") return undefined;
@@ -111,6 +114,7 @@ function setMutedState(m: boolean) {
     ? undefined
     : { stored: lastStored, local: choice };
   retryPreference = false;
+  unresolvedMute = false;
   muted = m;
   if (m) stopPrint();
   listeners.forEach((l) => l());
@@ -118,6 +122,7 @@ function setMutedState(m: boolean) {
 
 function publishPreference(next: boolean) {
   retryPreference = false;
+  unresolvedMute = false;
   if (next === muted) return;
   muted = next;
   listeners.forEach((l) => l());
@@ -142,7 +147,10 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
     const current = readEffectivePreference(storage);
     if (current === undefined) {
       retryPreference = true;
-      if (queuedMute) stopPrint();
+      if (queuedMute) {
+        unresolvedMute = true;
+        stopPrint();
+      }
       return;
     }
     const next = current === "1";
@@ -800,7 +808,7 @@ export function play(cue: Cue, opts: PlayOptions = {}): void {
   if (typeof window === "undefined") return;
   const name = ALIAS[cue] ?? cue;
   const preference = playbackPreference(name === "print");
-  if (muted) return;
+  if (muted || unresolvedMute) return;
   try {
     const c = getCtx();
     if (!c) return;
@@ -813,7 +821,7 @@ export function play(cue: Cue, opts: PlayOptions = {}): void {
     const running = c.state === "running";
     const go = () => {
       const current = running ? preference : playbackPreference(name === "print");
-      if (muted || c.state !== "running") return;
+      if (muted || unresolvedMute || c.state !== "running") return;
       if (name === "print") {
         if (gen !== printGen) return;
         // Storage writes can be visible before their events reach this tab.

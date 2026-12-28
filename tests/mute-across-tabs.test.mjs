@@ -575,7 +575,61 @@ test("a blocked getter cancels a queued mute only for the known storage area", a
   }
 });
 
+test("a pending tap stays silent if a remote mute arrives before resume and reads fail", async () => {
+  const original = storage.getItem;
+  try {
+    sources = [];
+    FakeAudioContext.last.state = "suspended";
+    feedback.play("tap");
+    storage.getItem = () => { throw new Error("blocked"); };
+    event("ticketstub.muted", "1");
+    await resume();
+    assert.equal(sources.some((s) => s.started), false);
+  } finally {
+    storage.getItem = original;
+    await resume();
+    event("ticketstub.muted", "0");
+  }
+});
+
 for (const cue of ["print", "tap"]) {
+  test(`${cue} stays silent after a remote mute while reads fail, until recovery or a local choice`, async () => {
+    const original = storage.getItem;
+    const [, setMuted] = feedback.useMuted();
+    notifications = [];
+    try {
+      sources = [];
+      storage.getItem = () => { throw new Error("blocked"); };
+      event("ticketstub.muted", "1");
+      event("ticketstub.muted", "0"); // An unreadable later event does not establish the current value.
+      feedback.play(cue);
+      await resume();
+      assert.equal(sources.some((s) => s.started), false);
+      assert.equal(feedback.isMuted(), false);
+      assert.deepEqual(notifications, []);
+
+      storage.getItem = original;
+      feedback.play(cue);
+      await resume();
+      assert.equal(sources.some((s) => s.started), true);
+      feedback.stopPrint();
+
+      sources = [];
+      storage.getItem = () => { throw new Error("blocked"); };
+      event("ticketstub.muted", "1");
+      setMuted(false);
+      feedback.play(cue);
+      await resume();
+      assert.equal(sources.some((s) => s.started), true);
+    } finally {
+      storage.getItem = original;
+      feedback.stopPrint();
+      await resume();
+      unsubscribe();
+      event("ticketstub.muted", "0");
+    }
+  });
+
   test(`${cue} reconciles failed mute and unmute reads without another event`, async () => {
     const original = storage.getItem;
     const blocked = () => { throw new Error("blocked"); };
