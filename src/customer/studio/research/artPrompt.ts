@@ -18,18 +18,26 @@ function weatherClause(event: EventData): { weather: string; negatives: string[]
     if (!value || /^(?:not known yet|unknown|pending|n\/a)$/i.test(value)) continue;
     const label = typeof fact.label === "string" ? fact.label : "";
     const text = `${label}; ${value}`.toLowerCase();
-    // Split clauses so a negation cannot accidentally assert its weather term.
-    for (const clause of text.split(/[,;:·]|(?<!\d)\.|\.(?!\d)/)) {
-      const negated = /\b(?:no|not|without|never|neither)\b|\b[a-z]+-free\b/.test(clause);
-      const target = negated ? denied : conditions;
-      if (/\bsnow(?:y|fall|ing)?\b/.test(clause)) target.add("snow");
-      if (/\b(?:rain(?:y|fall|ing)?|drizzle|showers?)\b/.test(clause)) target.add("rain");
-      if (/\b(?:dry|clear|sun(?:ny|shine)?)\b/.test(clause)) target.add("clear");
-      if (!negated) {
-        for (const match of clause.matchAll(/(-?\d+(?:\.\d+)?)\s*°\s*c\b/g)) {
-          const c = Number(match[1]);
-          if (c <= 5) temperatures.add("cold");
-          else if (c >= 22) temperatures.add("warm");
+    // Carry negation across comma-separated weather list items, but not across
+    // independent clauses such as a following temperature.
+    for (const sentence of text.split(/[;:·]|(?<!\d)\.|\.(?!\d)/)) {
+      let negatedList = false;
+      for (const clause of sentence.split(",")) {
+        const explicitNegation = /\b(?:no|not|without|never|neither)\b|\b[a-z]+-free\b/.test(clause);
+        const listItem = /^\s*(?:(?:and|or|nor)\s+)?(?:(?:light|heavy|scattered|occasional)\s+)*(?:snow\w*|rain\w*|showers?\b|drizzle\b|hail\b|sleet\b|dry\b|clear\b|sun\w*)/.test(clause);
+        const negated: boolean = explicitNegation || (negatedList && listItem);
+        negatedList = negated;
+        const target = negated ? denied : conditions;
+        if (/\bsnow(?:y|fall|ing|storms?)?\b/.test(clause)) target.add("snow");
+        const withoutSnowShowers = clause.replace(/\bsnow\s+showers?\b/g, "snow");
+        if (/\b(?:rain(?:y|fall|ing)?|drizzle|showers?)\b/.test(withoutSnowShowers)) target.add("rain");
+        if (/\b(?:dry|clear|sun(?:ny|shine)?)\b/.test(clause)) target.add("clear");
+        if (!negated) {
+          for (const match of clause.matchAll(/(-?\d+(?:\.\d+)?)\s*°\s*c\b/g)) {
+            const c = Number(match[1]);
+            if (c <= 5) temperatures.add("cold");
+            else if (c >= 22) temperatures.add("warm");
+          }
         }
       }
     }
@@ -59,7 +67,9 @@ function weatherClause(event: EventData): { weather: string; negatives: string[]
       negatives.push("summer clothing", "bare arms");
     } else {
       weather = `warm ${weather}`;
-      negatives.push("winter coats", "snow", "frost");
+      negatives.push("winter coats");
+      if (!(conditions.has("snow") && denied.has("snow"))) negatives.push("snow");
+      negatives.push("frost");
     }
   }
   return { weather: weather.trim(), negatives };

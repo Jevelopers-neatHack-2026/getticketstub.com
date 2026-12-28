@@ -30,6 +30,28 @@ test('negation does not assert the negated condition or conflict with positive e
   for (const rows of [[fact('rain'), fact('no rain')], [fact('snow'), fact('no snow')]]) assert.equal(prompt(rows), prompt([]));
 });
 
+test('comma-separated negated weather lists do not assert later items', () => {
+  for (const text of ['No rain, snow, or hail', 'no rain, heavy snow, or hail', 'no rain, snow, showers', 'without snow, rain or sunshine']) {
+    assert.equal(prompt([fact(text)]), prompt([]), text);
+  }
+  assert.match(prompt([fact('no rain, 25°C')]), /warm /);
+});
+
+test('warm weather does not exclude disputed snow in either order', () => {
+  const snow = fact('snow'); const denied = fact('no snow, 25°C');
+  for (const rows of [[snow, denied], [denied, snow]]) {
+    assert.doesNotMatch(prompt(rows).split('\n').find(line => line.startsWith('Avoid:')), /\bsnow\b/);
+  }
+});
+
+test('snow compounds are snowy on their own and unresolved against rain', () => {
+  for (const text of ['snowstorm', 'snowstorms', 'snow showers', 'snow shower']) {
+    const snow = fact(text); const rain = fact('rain');
+    assert.match(prompt([snow]), /snowy/, text);
+    for (const rows of [[snow, rain], [rain, snow]]) assert.equal(prompt(rows), prompt([]), text);
+  }
+});
+
 test('pending and uninformative rows do not mask usable evidence', () => {
   const pending = fact('rain', { provenance: 'pending' });
   assert.doesNotMatch(prompt([pending]), weatherWords);
