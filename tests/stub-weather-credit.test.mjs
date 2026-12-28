@@ -219,6 +219,8 @@ test("a weather value the person corrected is not credited to Open-Meteo; a conf
   const show = (st) => count(renderToStaticMarkup(createElement(StubView, { stub: st })));
   const corrected = applyCorrection(stub, { factId: "weather", value: "Sunny, 25°C", now: new Date("2026-10-11T12:00:00Z") });
   assert.equal(show(corrected), 0);
+  const retyped = applyCorrection(corrected, { factId: "weather", value: weather().value });
+  assert.equal(show(applyCorrection(retyped, { factId: "weather", value: weather().value })), 0);
   assert.equal(show(undoCorrection(corrected, "weather", new Date("2026-10-11T12:01:00Z"))), 1);
   assert.equal(show(applyCorrection(stub, { factId: "weather", value: weather().value })), 1);
 });
@@ -275,12 +277,20 @@ test("both faces credit restored live weather after successive legacy undos", as
   const restored = undoCorrection(partial, "weather");
   assert.equal(restored.event.facts[0].value, weather().value);
   assert.equal(credits(restored), 2);
+  const confirm = st => applyCorrection(st, { factId: "weather", value: st.event.facts[0].value });
+  assert.equal(credits(confirm(partial)), 0);
+  const confirmed = confirm(restored);
+  const faces = renderToStaticMarkup(createElement(StubView, { stub: confirmed })).split('class="face back"');
+  assert.deepEqual(faces.map(count), [1, 1]);
+  assert.equal(credits(confirm(confirmed)), 2);
+  assert.equal(credits({ ...confirmed, event: partial.event }), 0);
   // A stale peer can display the intermediate snapshot with the same completed history.
   assert.equal(credits({ ...restored, event: partial.event }), 0);
   // The undo must also have restored the printed label.
   const mismatched = structuredClone(restored);
   mismatched.corrections.at(-1).corrected.label = weather().value;
   assert.equal(credits(mismatched), 0);
+  assert.equal(credits(confirm(mismatched)), 0);
 });
 
 test("retyping the original weather in a legacy draft restores credit only after both undos", async () => {
