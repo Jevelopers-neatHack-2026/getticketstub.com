@@ -506,6 +506,9 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
     // wheel
     const dev = { kind: (isMac() ? "pad" : "wheel") as Device, at: 0 };
     const onWheel = (e: WheelEvent) => {
+      const dock = (e.target as Element | null)?.closest?.<HTMLElement>("[data-dock]");
+      const toolbar = dock?.firstElementChild;
+      if (toolbar && (toolbar.scrollWidth > toolbar.clientWidth || toolbar.scrollHeight > toolbar.clientHeight)) return;
       e.preventDefault();
       const now = performance.now();
       const gap = now - dev.at;

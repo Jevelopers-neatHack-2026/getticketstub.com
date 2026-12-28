@@ -123,6 +123,72 @@ test("Buddhist-era year 2569 in page text never produces a year 2569 date", asyn
   assert.equal((await res.json()).error.code, "unreadable_link");
 });
 
+const structuredConcert = (startDate, endDate) => `<!DOCTYPE html>
+<html><head><script type="application/ld+json">${JSON.stringify({
+  "@context": "https://schema.org",
+  "@type": "MusicEvent",
+  name: "Bangkok Midnight Concert",
+  startDate,
+  endDate,
+  location: { "@type": "Place", name: "Bangkok Concert Hall", address: { "@type": "PostalAddress", addressLocality: "Bangkok" } },
+})}</script></head><body></body></html>`;
+
+const structuredUrl = "https://www.thaiticketmajor.com/concert/midnight-concert.html";
+
+for (const [description, startDate] of [
+  ["Buddhist-era structured start", "2569-11-07T19:00:00"],
+  ["impossible Gregorian day", "2026-02-30T19:00:00"],
+]) {
+  test(`${description} cannot produce a dated event`, async () => {
+    setTransport(async () => new Response(structuredConcert(startDate, "2026-11-08T23:00:00")));
+    const res = await POST(request(structuredUrl));
+    assert.equal(res.status, 422);
+    const body = await res.json();
+    assert.equal(body.error.code, "unreadable_link");
+    assert.equal(body.dateISO, undefined);
+  });
+}
+
+for (const [description, endDate] of [
+  ["Buddhist-era structured end", "2569-11-08T23:00:00"],
+  ["reversed interval", "2026-11-06T23:00:00"],
+]) {
+  test(`${description} retains only the valid start`, async () => {
+    setTransport(async () => new Response(structuredConcert("2026-11-07T19:00:00", endDate)));
+    const res = await POST(request(structuredUrl));
+    assert.equal(res.status, 200);
+    const event = await res.json();
+    assert.equal(event.title, "Bangkok Midnight Concert");
+    assert.equal(event.venue, "Bangkok Concert Hall");
+    assert.equal(event.dateISO, "2026-11-07");
+    const date = event.facts.find((f) => f.id === "date");
+    assert.equal(date.label, "7 Nov 2026");
+    assert.equal(date.value, "2026-11-07");
+    assert.equal(date.confidence, 0.9);
+    assert.equal(date.source, "ThaiTicketMajor");
+    assert.equal(date.alternatives, undefined);
+    assert.equal(event.facts.find((f) => f.id === "date_range"), undefined);
+  });
+}
+
+test("UTC interval across Bangkok midnight on New Year's Eve offers both local dates", async () => {
+  setTransport(async () => new Response(structuredConcert("2026-12-31T16:30:00Z", "2026-12-31T18:00:00Z")));
+  const res = await POST(request(structuredUrl));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.dateISO, "2026-12-31");
+  const date = event.facts.find((f) => f.id === "date");
+  assert.equal(date.label, "31 Dec 2026");
+  assert.equal(date.value, "2026-12-31");
+  assert.equal(date.confidence, 0.7);
+  assert.equal(date.source, "ThaiTicketMajor");
+  assert.deepEqual(date.alternatives, ["2026-12-31", "2027-01-01"]);
+  const range = event.facts.find((f) => f.id === "date_range");
+  assert.equal(range.label, "31 Dec 2026 – 1 Jan 2027");
+  assert.equal(range.value, "2026-12-31 – 2027-01-01");
+  assert.equal(range.source, "ThaiTicketMajor");
+});
+
 test("booking search is refused without fetching, saved search HTML never yields a stub, and 404/403 yield expected codes", async () => {
   let res = await POST(request("https://booking.thaiticketmajor.com/search/?q=Bangkok"));
   assert.equal(res.status, 422);

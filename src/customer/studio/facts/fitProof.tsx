@@ -1,5 +1,4 @@
 "use client";
-import { factKey } from "./identity";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { useEffect, useState } from "react";
@@ -101,8 +100,8 @@ export async function checkStubLayoutFit(stub: Stub): Promise<StubLayoutFit> {
     flushSync(() => root.render(<><StubView stub={stub} size="lg" still="front" /><StubView stub={stub} size="lg" still="back" /></>));
     await document.fonts.ready;
     const [frontEl, backEl] = Array.from(host.children) as [HTMLElement | undefined, HTMLElement | undefined];
-    const frontFit = frontEl && requested.length ? measureFactFit(frontEl, requested, { face: "front", backPlan }) : [];
-    const backFit = backEl && requested.length ? measureFactFit(backEl, requested, { face: "back", backPlan }) : [];
+    const frontFit = frontEl && requested.length ? measureFactFit(frontEl, requested, { stub, face: "front", backPlan }) : [];
+    const backFit = backEl && requested.length ? measureFactFit(backEl, requested, { stub, face: "back", backPlan }) : [];
     const facts = requested.length ? combineStubFactFit(requested, frontFit, backFit, backPlan) : [];
     const clipped = [
       ...(frontEl ? measureContentClipping(frontEl) : []),
@@ -142,32 +141,39 @@ export async function checkTypographyFit(stub: Stub): Promise<StubTypographyInsp
   }
 }
 
-export function useStubLayoutFit(stub: Stub): StubLayoutFit | null {
-  const [checked, setChecked] = useState<{ stub: Stub; result: StubLayoutFit } | null>(null);
+type ProofState<T> =
+  | { status: "checking"; retry: () => void }
+  | { status: "failed"; retry: () => void }
+  | { status: "ready"; result: T; retry: () => void };
+
+function useLocalProof<T>(stub: Stub, measure: (stub: Stub) => Promise<T>): ProofState<T> {
+  const [attempt, setAttempt] = useState(0);
+  const [checked, setChecked] = useState<{ stub: Stub; attempt: number; outcome: { status: "ready"; result: T } | { status: "failed" } } | null>(null);
   useEffect(() => {
     let live = true;
-    void checkStubLayoutFit(stub).then(
-      (result) => {
-        if (live) setChecked({ stub, result });
-      },
-      () => {
-        if (!live) return;
-        const backPlan = planBackFacts(stub);
-        const facts: FactFit[] = includedExtraFacts(stub).map((f) => ({
-          id: factKey(f),
-          label: f.label,
-          state: "blocked",
-          visibleOn: "none",
-          reasons: ["front_overflow"],
-        }));
-        setChecked({ stub, result: { facts, backPlan, clipped: [] } });
-      },
+    void measure(stub).then(
+      (result) => { if (live) setChecked({ stub, attempt, outcome: { status: "ready", result } }); },
+      () => { if (live) setChecked({ stub, attempt, outcome: { status: "failed" } }); },
     );
-    return () => {
-      live = false;
-    };
-  }, [stub]);
-  return checked?.stub === stub ? checked.result : null;
+    return () => { live = false; };
+  }, [stub, attempt, measure]);
+  const retry = () => setAttempt((n) => n + 1);
+  if (checked?.stub !== stub || checked.attempt !== attempt) return { status: "checking", retry };
+  return { ...checked.outcome, retry };
+}
+
+export function useStubLayoutProof(stub: Stub): ProofState<StubLayoutFit> {
+  return useLocalProof(stub, checkStubLayoutFit);
+}
+
+export function useTypographyProof(stub: Stub): ProofState<StubTypographyInspection> {
+  return useLocalProof(stub, checkTypographyFit);
+}
+
+// Compatibility for consumers that only use successful results.
+export function useStubLayoutFit(stub: Stub): StubLayoutFit | null {
+  const proof = useStubLayoutProof(stub);
+  return proof.status === "ready" ? proof.result : null;
 }
 
 export function useFactFit(stub: Stub): FactFit[] | null {
@@ -175,23 +181,18 @@ export function useFactFit(stub: Stub): FactFit[] | null {
 }
 
 export function useTypographyFit(stub: Stub): StubTypographyInspection | null {
-  const [checked, setChecked] = useState<{ stub: Stub; result: StubTypographyInspection } | null>(null);
-  useEffect(() => {
-    let live = true;
-    void checkTypographyFit(stub).then((result) => { if (live) setChecked({ stub, result }); }, () => {
-      if (live) setChecked({ stub, result: inspectStubTypography(stub) });
-    });
-    return () => { live = false; };
-  }, [stub]);
-  return checked?.stub === stub ? checked.result : null;
+  const proof = useTypographyProof(stub);
+  return proof.status === "ready" ? proof.result : null;
 }
 
 export function FactFitNotice({ stub }: { stub: Stub }) {
-  const report = useStubLayoutFit(stub);
+  const proof = useStubLayoutProof(stub);
   const hasExtra = includedExtraFacts(stub).length > 0;
-  if (!report) {
+  if (proof.status === "failed") return <div role="status"><p>Could not check the local layout. Try the check again.</p><button type="button" onClick={proof.retry}>Retry layout check</button></div>;
+  if (proof.status === "checking") {
     return hasExtra ? <p role="status">Checking selected facts against both faces…</p> : null;
   }
+  const report = proof.result;
   const summary = summarizeFactFitWarnings(report.facts, report.backPlan, report.clipped);
   if (!hasExtra && !summary.advisoryMessages.length) return null;
   return (
@@ -209,8 +210,10 @@ export function FactFitNotice({ stub }: { stub: Stub }) {
 }
 
 export function TypographyFitNotice({ stub }: { stub: Stub }) {
-  const report = useTypographyFit(stub);
-  if (!report) return <p role="status">Checking typography fit and font coverage…</p>;
+  const proof = useTypographyProof(stub);
+  if (proof.status === "failed") return <div role="status"><p>Could not check typography locally. Try the check again.</p><button type="button" onClick={proof.retry}>Retry typography check</button></div>;
+  if (proof.status === "checking") return <p role="status">Checking typography fit and font coverage…</p>;
+  const report = proof.result;
   if (!report.findings.length && !report.recordedFallbacks.length) return null;
   return (
     <div role="status">

@@ -16,12 +16,20 @@ export interface Placed {
   code?: string;
   /** The id of this checkout attempt. A retry sends it again, so the server answers with the order it already made. */
   attemptId: string;
+  /** Original request terms, retained in memory for reconciliation after a lost response. */
+  request?: Draft;
   /** The provider's hosted checkout, when the server is taking payment for this order. The browser goes there next. */
   checkoutUrl?: string;
 }
 
-type Draft = Omit<Order, "id" | "mode" | "createdAt">;
+type Draft = Omit<Order, "id" | "mode" | "createdAt" | "payment">;
 const METHOD = { "apple-pay": "apple_pay", "google-pay": "google_pay", card: "card", "gift-print": "gift_print", "organizer-print": "organizer_print" } as const satisfies Record<Order["method"], string>;
+
+/** Only request fields cross the boundary; local receipt and payment state never do. */
+function requestTerms(order: Draft): Draft {
+  const { stubIds, lines, capabilityVersion, totalMinor, currency, quoteId, method, email, handoff, bulk } = order;
+  return { stubIds, lines, capabilityVersion, totalMinor, currency, quoteId, method, email, handoff, bulk };
+}
 
 /**
  * One `sandbox_order` per order attempt, once it is known where the receipt lives. Never a purchase and never revenue:
@@ -61,6 +69,7 @@ export function goToCheckout(p: Placed): boolean {
 export const newAttemptId = () => crypto.randomUUID().replaceAll("-", "");
 
 export async function placeOrder(draft: Draft, attemptId = newAttemptId()): Promise<Placed> {
+  const request = structuredClone(requestTerms(draft));
   let made: { order: Order; stored: boolean };
   try {
     made = addOrderStored(draft);
@@ -73,25 +82,25 @@ export async function placeOrder(draft: Draft, attemptId = newAttemptId()): Prom
   // Signed out with no email there is nobody to send a receipt to, and with saving off nobody to keep it: the order stays on this device.
   if (isSavingOff()) {
     reportOrder(draft, "local", made.stored, "storage_unavailable");
-    return { order: local, receipt: false, attemptId };
+    return { order: local, receipt: false, attemptId, request };
   }
   try {
-    const { order, checkoutUrl } = await api.order(draft, attemptId);
+    const { order, checkoutUrl } = await api.order(request, attemptId);
     if (checkoutUrl) {
       // Not an order until the provider confirms the payment: no sandbox_order (the server counted a checkout_started),
       // no local record, and a receipt only once it is paid.
       dropOrder(local.id);
-      return { order, receipt: false, checkoutUrl, attemptId };
+      return { order, receipt: false, checkoutUrl, attemptId, request };
     }
     reportOrder(draft, "server", made.stored);
-    return { order, receipt: !!draft.email, attemptId };
+    return { order, receipt: !!draft.email, attemptId, request };
   } catch (e) {
     const code = codeOf(e);
     // An unconfirmed payable checkout keeps no local order; the same attempt must be reconciled on retry.
     const unpaid = isPayable(draft);
     if (unpaid) dropOrder(local.id);
     reportOrder(draft, "local", made.stored && !unpaid, e);
-    return { order: local, receipt: false, code, attemptId };
+    return { order: local, receipt: false, code, attemptId, request };
   }
 }
 
@@ -99,12 +108,13 @@ export async function placeOrder(draft: Draft, attemptId = newAttemptId()): Prom
 export async function resendOrder(placed: Placed): Promise<Placed> {
   if (isSavingOff()) return placed;
   const { order } = placed;
+  const request = placed.request ?? requestTerms(order);
   try {
-    const { order: sent, checkoutUrl } = await api.order({ stubIds: order.stubIds, lines: order.lines, capabilityVersion: order.capabilityVersion, totalMinor: order.totalMinor, currency: order.currency, quoteId: order.quoteId, method: order.method, email: order.email }, placed.attemptId);
+    const { order: sent, checkoutUrl } = await api.order(request, placed.attemptId);
     flow("sandbox_order_retry", { result: "server" });
-    return checkoutUrl ? { order: sent, receipt: false, checkoutUrl, attemptId: placed.attemptId } : { order: sent, receipt: !!order.email, attemptId: placed.attemptId };
+    return checkoutUrl ? { order: sent, receipt: false, checkoutUrl, attemptId: placed.attemptId, request } : { order: sent, receipt: !!order.email, attemptId: placed.attemptId, request };
   } catch (e) {
     flow("sandbox_order_retry", { result: "local", error_code: errorCode(e) });
-    return { order, receipt: false, code: codeOf(e), attemptId: placed.attemptId };
+    return { order, receipt: false, code: codeOf(e), attemptId: placed.attemptId, request };
   }
 }
