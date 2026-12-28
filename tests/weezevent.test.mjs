@@ -321,3 +321,36 @@ test("preserves Weezevent error statuses for oversized bodies", async () => {
     assert.equal((await res.json()).error.code, code, `HTTP ${status}`);
   }
 });
+
+test("a Canadian Country object leaves London's UTC date unconfirmed", () => {
+  const link = parseWeezeventUrl("https://my.weezevent.com/synthetic-canada");
+  const html = `<script type="application/ld+json">${JSON.stringify({
+    "@type": "Event", name: "Synthetic event", startDate: "2026-07-18T23:30:00Z",
+    location: { "@type": "Place", name: "Synthetic Hall", address: {
+      "@type": "PostalAddress", addressLocality: "London", addressCountry: { "@type": "Country", name: "Canada" },
+    } },
+  })}</script>`;
+  const result = weezeventEvent(html, link);
+  assert.equal(result?.kind, "ok");
+  assert.equal(result.event.facts.find((fact) => fact.id === "country")?.value, "Canada");
+  assert.equal(result.event.dateISO, "2026-07-18");
+  const date = result.event.facts.find((fact) => fact.id === "date");
+  assert.equal(date.confidence, 0.5);
+  assert.notEqual(date.kept, true);
+  assert.deepEqual(date.alternatives, ["2026-07-17", "2026-07-18", "2026-07-19"]);
+});
+
+test("a German Country object prevents DE from selecting Delaware time in Berlin", () => {
+  const link = parseWeezeventUrl("https://my.weezevent.com/synthetic-berlin");
+  const html = `<script type="application/ld+json">${JSON.stringify({
+    "@type": "Event", name: "Synthetic event", startDate: "2026-07-18T23:30:00Z",
+    location: { "@type": "Place", name: "Synthetic Hall", address: {
+      "@type": "PostalAddress", addressLocality: "Berlin", addressRegion: "DE",
+      addressCountry: { "@type": "Country", name: "Germany" },
+    } },
+  })}</script>`;
+  const result = weezeventEvent(html, link);
+  assert.equal(result?.kind, "ok");
+  assert.equal(result.event.dateISO, "2026-07-19");
+  assert.equal(result.event.facts.find((fact) => fact.id === "date")?.kept, true);
+});

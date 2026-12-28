@@ -1,6 +1,6 @@
 import type { EventData } from "../types";
 import { analyzeJsonLdEvents } from "./jsonLd";
-import { cleanStr, coerceHttpUrl, firstItem, mapSchemaOrgEvent, type Json } from "./adapters/schemaOrg";
+import { cleanStr, coerceHttpUrl, firstItem, mapSchemaOrgEvent, readAddressCountry, type Json } from "./adapters/schemaOrg";
 import { normalizeEventCountry, resolveEventTimeZone } from "./adapters/timezones";
 
 const FATSOMA_HOSTS = new Set(["fatsoma.com", "www.fatsoma.com"]);
@@ -70,7 +70,7 @@ function cleanFatsomaTitle(raw: string): string {
 function inferFatsomaTimeZone(node: Json): string | undefined {
   const loc = firstItem(node.location) as Json | undefined;
   const addr = loc?.address as Json | undefined;
-  const country = cleanStr(addr?.addressCountry);
+  const country = readAddressCountry(addr?.addressCountry);
   const region = cleanStr(addr?.addressRegion);
   const city = cleanStr(addr?.addressLocality);
   const resolved = resolveEventTimeZone({ country, region, city });
