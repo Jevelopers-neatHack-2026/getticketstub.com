@@ -308,7 +308,7 @@ test("version IDs stay tied to saved art through verification and revalidation",
 });
 
 // Mount the hook and inspect the panel's React elements without rendering the desk controls.
-async function mountHistory(t, stub = makeStub("history", `/api/files/${shaOf(PNG_1X1)}.png`, dataUrlFor(PNG_2X2))) {
+async function mountHistory(t, stub = makeStub("history", `/api/files/${shaOf(PNG_1X1)}.png`, dataUrlFor(PNG_2X2)), pageSize) {
   const { createRoot } = await import("react-dom/client");
   const { useArtifactResolutions } = await import("../src/customer/studio/versions/useArtifactResolutions.ts");
   const { refreshAccount } = await import("../src/customer/account/useAccount.ts");
@@ -337,7 +337,9 @@ async function mountHistory(t, stub = makeStub("history", `/api/files/${shaOf(PN
   function Probe() {
     const [current, onChange] = React.useState(stub);
     const lookup = useArtifactResolutions(current);
-    const props = elements(VersionsPanel({ stub: current, onChange, layout: "side", ...lookup }));
+    const props = elements(VersionsPanel({ stub: current, onChange, layout: "side", pageSize, ...lookup }));
+    history.summary = props.find((p) => p["data-version-page-summary"]);
+    history.jump = props.find((p) => p.children === "Jump to selected")?.onClick;
     history.select = props.find((p) => p["aria-label"]?.startsWith("Select version "))?.onClick;
     history.message = props.find((p) => p["data-announce"] === "change").children;
     history.resolutions = lookup.resolutions;
@@ -398,4 +400,21 @@ test("selecting during verification announces the latest artwork result", async 
   await h.switchTo("b");
   await React.act(async () => h.requests[1].refuse());
   assert.match(h.message, /refused.*sample/);
+});
+
+test("jumping during artwork verification announces the saved ID and focuses the page summary once", async (t) => {
+  const stub = makeStub("history", `/api/files/${shaOf(PNG_1X1)}.png`, dataUrlFor(PNG_2X2));
+  stub.currentVersionId = stub.versions[0].id;
+  const hash = versions.versionHash(stub.versions[0]);
+  const h = await mountHistory(t, stub, 1);
+  const focus = t.mock.fn();
+  assert.equal(h.summary.tabIndex, -1);
+  h.summary.ref.current = { focus };
+  await React.act(async () => h.jump());
+  assert.equal(focus.mock.callCount(), 1);
+  assert.equal(h.message, `Jumped to page 2, showing selected version #${hash}.`);
+  await React.act(async () => h.requests[0].succeed());
+  assert.equal(h.result.status, "resolved");
+  assert.equal(focus.mock.callCount(), 1);
+  assert.equal(h.message, `Jumped to page 2, showing selected version #${hash}.`);
 });
