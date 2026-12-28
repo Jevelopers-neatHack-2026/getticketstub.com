@@ -135,20 +135,21 @@ export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.ur
     const id = parseReference(rawId);
     const conflict = id?.kind === "event" &&
       (!compatible(id, link) || (parsed?.kind === "event" && !compatible(id, parsed)));
-    return { node, rawUrl, parsed, conflict };
+    const identifiers = [parsed, id].filter((value): value is EplusEventLink => value?.kind === "event");
+    return { node, rawUrl, parsed, identifiers, conflict };
   });
-  const matchingCode = advertised.filter(({ parsed, conflict }) => !conflict && parsed?.kind === "event" && parsed.code === link.code);
+  const matchingCode = advertised.filter(({ identifiers, conflict }) => !conflict && identifiers.some((value) => value.code === link.code));
   let nodes: Json[];
   if (link.perf) {
-    const exact = matchingCode.filter(({ parsed }) => parsed?.kind === "event" && parsed.perf === link.perf);
+    const exact = matchingCode.filter(({ identifiers }) => identifiers.some((value) => value.code === link.code && value.perf === link.perf));
     // The saved eplus capture uses P021 performance children beneath a P003 group.
     const grouped = /^P003\d{4}$/.test(link.perf)
-      ? matchingCode.filter(({ parsed }) => parsed?.kind === "event" &&
-          parsed.perf?.startsWith(`${link.perf}P021`) && /^P003\d{4}P021\d{3}$/.test(parsed.perf))
+      ? matchingCode.filter(({ identifiers }) => identifiers.some((value) => value.code === link.code &&
+          value.perf?.startsWith(`${link.perf}P021`) && /^P003\d{4}P021\d{3}$/.test(value.perf)))
       : [];
     const selected = exact.length ? exact : grouped;
     if (selected.length) nodes = selected.map(({ node }) => node);
-    else if (advertised.every(({ rawUrl }) => !rawUrl)) nodes = advertised.filter(({ conflict }) => !conflict).map(({ node }) => node);
+    else if (advertised.every(({ rawUrl, identifiers }) => !rawUrl && identifiers.length === 0)) nodes = advertised.map(({ node }) => node);
     else return undefined;
   } else {
     nodes = advertised.filter(({ rawUrl, parsed, conflict }) => !conflict && (!rawUrl || (parsed?.kind === "event" && parsed.code === link.code)))

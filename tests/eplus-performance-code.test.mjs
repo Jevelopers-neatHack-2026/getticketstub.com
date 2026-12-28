@@ -74,6 +74,27 @@ test("explicit conflicting event IDs cannot select a performance or use the URL-
   }
 });
 
+test("event IDs identify exact and grouped performances and prevent unrelated fallback", () => {
+  for (const id of [path("P0030002"), "/sf/detail/9999999999-P0030001"]) {
+    for (const nodes of [
+      [{ ...node(undefined, "2028-06-01", "Wrong"), "@id": id }, node(undefined, "2028-06-02", "Recommendation")],
+      [node(undefined, "2028-06-02", "Recommendation"), { ...node(undefined, "2028-06-01", "Wrong"), "@id": id }],
+    ]) assert.equal(eplusEvent(html(...nodes), link()), undefined, id);
+  }
+  const exact = eplusEvent(html(
+    { ...node(undefined, "2028-06-03", "Child"), "@id": path("P0030001P021001") },
+    { ...node(undefined, "2028-06-04", "Exact"), "@id": path("P0030001") },
+    node(undefined, "2028-06-05", "Recommendation"),
+  ), link());
+  assert.equal(exact?.event.title, "Exact");
+  const grouped = eplusEvent(html(
+    { ...node(undefined, "2028-06-03"), "@id": path("P0030001P021001") },
+    { ...node(undefined, "2028-06-04"), "@id": path("P0030001P021002") },
+    node(undefined, "2028-06-05", "Recommendation"),
+  ), link());
+  assert.deepEqual(grouped?.event.facts.find((f) => f.id === "date").alternatives, ["2028-06-03", "2028-06-04"]);
+});
+
 test("fragment-only URLs do not inherit the requested performance", () => {
   const result = eplusEvent(html(
     node("#related", "2028-02-05", "Recommendation"),
