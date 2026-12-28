@@ -24,6 +24,9 @@ export const POST = route(async (req: Request) => {
   if (!isObject(body) || typeof body.dataUrl !== "string" || typeof body.name !== "string") {
     throw new HttpError(400, "bad_request", "Send { dataUrl, name, scope, ownerDeclaredRights }.");
   }
+  if (Object.hasOwn(body, "replaceAssetId") && typeof body.replaceAssetId !== "string") {
+    throw new HttpError(400, "bad_request", "Replacement asset ID must be a string.");
+  }
   const scope = body.scope === "organizer_event" || body.scope === "personal_stub" ? body.scope : "personal_stub";
   let setCookie: string | undefined;
   if (ctx.actor.kind === "anonymous" && scope === "personal_stub") {
@@ -41,5 +44,5 @@ export const POST = route(async (req: Request) => {
     replaceAssetId: typeof body.replaceAssetId === "string" ? body.replaceAssetId : undefined,
     targetWidthIn: typeof body.targetWidthIn === "number" ? body.targetWidthIn : undefined,
   });
-  return json({ asset }, { status: body.replaceAssetId ? 200 : 201, headers: setCookie ? { "set-cookie": setCookie } : undefined });
+  return json({ asset }, { status: body.replaceAssetId !== undefined ? 200 : 201, headers: setCookie ? { "set-cookie": setCookie } : undefined });
 });

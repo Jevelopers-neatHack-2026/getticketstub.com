@@ -43,7 +43,7 @@ delete process.env.TICKETSTUB_OPS_TELEMETRY;
 const { OPS_SCHEMA, OPS_SPEC, sanitizeOpsEvent, sanitizeOpsFields, outcomeOf } = await import("../src/server/observability/schema.ts");
 const { EVENT_SPEC } = await import("../src/server/events.ts");
 const { memoryCollector, setOpsSink, activeSink, logSink } = await import("../src/server/observability/sink.ts");
-const { observeRoute, opsStats, resetOpsStats, annotate } = await import("../src/server/observability/measure.ts");
+const { observeRoute, opsStats, resetOpsStats, annotate, providerObserver, sourceTimer } = await import("../src/server/observability/measure.ts");
 const { HttpError } = await import("../src/server/http.ts");
 const agent = await import("../src/app/api/agent/route.ts");
 const art = await import("../src/app/api/art/route.ts");
@@ -547,6 +547,87 @@ test("research OpenRouter malformed enrichment keeps its 502 envelope", async ()
 // ---------------------------------------------------------------------------------------------
 // Isolation: sink failures, hostile provider output, thrown handlers
 // ---------------------------------------------------------------------------------------------
+
+test("overlapping operations keep their own histories through cancellation and reverse completion", async () => {
+  const deferred = () => { let release; const promise = new Promise((resolve) => { release = resolve; }); return { promise, release }; };
+  const firstReady = deferred(); const secondReady = deferred();
+  const firstContinue = deferred(); const secondContinue = deferred();
+  const controller = new AbortController();
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = () => assert.fail("overlap test attempted network");
+  const outside = () => {
+    annotate({ operation: "agent_reply", prompt: SEED });
+    sourceTimer("luma")("ok", 200);
+    assert.equal(providerObserver(), undefined);
+  };
+  const attempt = (phase, ok, reason) => ({ capability: "research", provider: "openrouter", phase, model: "test/model", ok, reason, durationMs: 1, metadata: { returnedModel: `https://example.com/${SEED}` } });
+  const first = observeRoute("research", async () => {
+    annotate({ operation: "research_link", prompt: SEED });
+    const finishSource = sourceTimer("event_page");
+    firstReady.release();
+    await firstContinue.promise;
+    finishSource("timeout");
+    providerObserver()(attempt("generate", false, "aborted"));
+    annotate({ dependency: "page" });
+    return new Response(null, { status: 504 });
+  });
+  const second = observeRoute("research", async () => {
+    annotate({ operation: "research_search", prompt: SEED });
+    const finishSource = sourceTimer("ticketmaster");
+    providerObserver()(attempt("model_check", true));
+    secondReady.release();
+    await secondContinue.promise;
+    finishSource("ok", 200);
+    providerObserver()(attempt("generate", true));
+    annotate({ dependency: "ticketmaster" });
+    return new Response(null, { status: 200 });
+  });
+  let firstPending; let secondPending;
+  try {
+    outside();
+    assert.equal(sink.events.length, 0);
+    firstPending = first(req({ marker: SEED }, { signal: controller.signal, headers: { "x-request-id": SEED } }));
+    await firstReady.promise;
+    secondPending = second(req({ marker: SEED }));
+    await secondReady.promise;
+    const beforeOutside = sink.events.length;
+    outside();
+    assert.equal(sink.events.length, beforeOutside);
+    controller.abort();
+    secondContinue.release();
+    const secondResponse = await secondPending;
+    assert.equal(named("api_request").length, 1);
+    firstContinue.release();
+    const firstResponse = await firstPending;
+    outside();
+
+    const firstId = firstResponse.headers.get("x-ticketstub-operation");
+    const secondId = secondResponse.headers.get("x-ticketstub-operation");
+    assert.match(firstId, /^op_[A-Za-z0-9_-]{16}$/);
+    assert.match(secondId, /^op_[A-Za-z0-9_-]{16}$/);
+    assert.notEqual(firstId, secondId);
+    assert.deepEqual(named("api_request").map((e) => e.operationId), [secondId, firstId]);
+    assert.deepEqual([firstResponse.status, secondResponse.status], [504, 200]);
+    const history = (id) => sink.events.filter((e) => e.operationId === id);
+    const firstHistory = history(firstId); const secondHistory = history(secondId);
+    assert.equal(sink.events.length, firstHistory.length + secondHistory.length);
+    assert.deepEqual(firstHistory.map((e) => e.name), ["source_fetch", "provider_attempt", "api_request"]);
+    assert.deepEqual(secondHistory.map((e) => e.name), ["provider_attempt", "source_fetch", "provider_attempt", "api_request"]);
+    assert.deepEqual(firstHistory.slice(0, 2).map((e) => [e.fields.source ?? e.fields.phase, e.fields.outcome]), [["event_page", "timeout"], ["generate", "cancelled"]]);
+    assert.deepEqual(secondHistory.slice(0, 3).map((e) => [e.fields.source ?? e.fields.phase, e.fields.outcome]), [["model_check", "ok"], ["ticketmaster", "ok"], ["generate", "ok"]]);
+    assert.deepEqual(firstHistory.filter((e) => e.name === "provider_attempt").map((e) => e.fields.attempt), [1]);
+    assert.deepEqual(secondHistory.filter((e) => e.name === "provider_attempt").map((e) => e.fields.attempt), [1, 2]);
+    for (const [historyEvents, expected] of [[firstHistory, ["research_link", "page", 504, "aborted", true, 1, true]], [secondHistory, ["research_search", "ticketmaster", 200, "success", false, 2, false]]]) {
+      const fields = historyEvents.at(-1).fields;
+      assert.deepEqual([fields.operation, fields.dependency, fields.status, fields.outcome, fields.aborted, fields.attempts, fields.clientCorrelation], expected);
+    }
+    assertClean();
+  } finally {
+    firstContinue.release(); secondContinue.release();
+    await Promise.allSettled([firstPending, secondPending].filter(Boolean));
+    globalThis.fetch = previousFetch;
+  }
+});
 
 test("a throwing or rejecting sink never changes a response", async () => {
   configure();

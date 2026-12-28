@@ -183,7 +183,7 @@ export const api = {
   sync: async (
     stubs: Stub[],
     deleted: string[],
-    opts?: { expectedRevision?: number; incarnations?: Record<string, number> },
+    opts?: { expectedRevision?: number; incarnations?: Record<string, number>; signal?: AbortSignal },
   ): Promise<SyncReply> => {
     const payload = {
       stubs,
@@ -198,6 +198,7 @@ export const api = {
         credentials: "same-origin",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(payload),
+        signal: opts?.signal,
       });
     } catch {
       throw new ApiError("network", "We couldn't reach the server.");
@@ -225,7 +226,6 @@ export const api = {
     }
     if (!res.ok) {
       const err = (data as { error?: { code?: string; message?: string } } | null)?.error;
-      if (err?.code === SAVING_OFF_CODE) markSavingOff();
       throw new ApiError(err?.code ?? "unavailable", err?.message ?? "Something went wrong.", res.status);
     }
     if (data === null || typeof data !== "object") throw new ApiError("unavailable", "The server sent something we didn't expect.", res.status);
