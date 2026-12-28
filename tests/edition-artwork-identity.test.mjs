@@ -1,0 +1,78 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import "./analytics-hooks.mjs";
+
+const { setEdition, previewEdition } = await import("../src/customer/studio/editor/ops.ts");
+const { sameArt, howMade, compareVersions } = await import("../src/customer/studio/versions/versions.ts");
+
+const art = { kind: "image", src: "data:image/png;base64,AAAA", seed: 7, vibe: "own-asset", provenance: "customer", assetId: "asset-a", assetVersion: 1 };
+const version = (id, edition, layer, parentId) => ({ id, edition, art: layer, createdAt: "2026-01-01T00:00:00.000Z", ...(parentId ? { parentId } : {}) });
+const stub = (currentArt, candidateArt) => ({
+  versions: [version("candidate", "minimal", candidateArt, "current"), version("current", "classic", currentArt)],
+  currentVersionId: "current", material: "card", finish: "matte", event: { facts: [] },
+  personal: { titleFont: 0, titleColor: "", foilTitle: false, hiddenFields: [] },
+});
+
+for (const [name, candidate] of [
+  ["upload revision", { ...art, assetVersion: 2 }],
+  ["asset ID", { ...art, assetId: "asset-b" }],
+  ["provenance", { ...art, provenance: "live" }],
+]) {
+  test(`${name} prevents edition reuse and is reflected in history`, () => {
+    const input = stub(art, candidate);
+    const snapshot = structuredClone(input);
+    assert.equal(sameArt(art, candidate), false);
+    assert.notEqual(howMade(input, input.versions[0]).kind, "edition");
+    assert.notEqual(compareVersions(input, "current", "candidate")[0].text, "Art: the same.");
+    const preview = previewEdition(input, "minimal");
+    assert.equal(preview.currentVersionId, "preview-minimal");
+    assert.deepEqual(preview.versions.at(-1).art, art);
+    const selected = setEdition(input, "minimal");
+    assert.equal(selected.versions.length, 3);
+    assert.equal(selected.versions.at(-1).parentId, "current");
+    assert.deepEqual(selected.versions.at(-1).art, art);
+    assert.equal(selected.currentVersionId, selected.versions.at(-1).id);
+    assert.deepEqual(selected.versions.slice(0, 2), input.versions);
+    assert.deepEqual(input, snapshot);
+  });
+}
+
+test("unavailable or missing pictures cannot establish identity", () => {
+  for (const missing of [
+    { ...art, kind: "procedural", src: undefined, unavailable: true },
+    { ...art, src: undefined },
+    { ...art, src: "" },
+    { ...art, unavailable: true },
+  ]) {
+    const input = stub(missing, { ...missing });
+    assert.equal(sameArt(missing, { ...missing }), false);
+    assert.notEqual(howMade(input, input.versions[0]).kind, "edition");
+    assert.notEqual(compareVersions(input, "current", "candidate")[0].text, "Art: the same.");
+    assert.equal(previewEdition(input, "minimal").currentVersionId, "preview-minimal");
+    const selected = setEdition(input, "minimal");
+    assert.equal(selected.versions.length, 3);
+    assert.equal(selected.versions.at(-1).parentId, "current");
+    assert.equal(selected.currentVersionId, selected.versions.at(-1).id);
+  }
+});
+
+test("an exact available image reuses the existing edition", () => {
+  const input = stub(art, { ...art });
+  assert.equal(sameArt(art, { ...art }), true);
+  assert.equal(howMade(input, input.versions[0]).kind, "edition");
+  assert.equal(compareVersions(input, "current", "candidate")[0].text, "Art: the same.");
+  for (const result of [previewEdition(input, "minimal"), setEdition(input, "minimal")]) {
+    assert.equal(result.currentVersionId, "candidate");
+    assert.deepEqual(result.versions, input.versions);
+  }
+});
+
+test("matching procedural art remains reusable", () => {
+  const procedural = { kind: "procedural", seed: 7, provenance: "simulated" };
+  const input = stub(procedural, { ...procedural });
+  assert.equal(sameArt(procedural, { ...procedural }), true);
+  assert.equal(setEdition(input, "minimal").currentVersionId, "candidate");
+  assert.equal(previewEdition(input, "minimal").currentVersionId, "candidate");
+  assert.equal(howMade(input, input.versions[0]).kind, "edition");
+  assert.equal(compareVersions(input, "current", "candidate")[0].text, "Art: the same.");
+});

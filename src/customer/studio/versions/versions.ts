@@ -38,7 +38,11 @@ export function contextOf(stub: Stub): VersionContext {
 }
 
 export function sameArt(a: ArtLayer, b: ArtLayer): boolean {
-  return a.kind === b.kind && a.src === b.src && a.seed === b.seed && a.vibe === b.vibe;
+  // Released or missing pictures have no evidence of matching image content.
+  if (artUnavailable(a) || artUnavailable(b)) return false;
+  if ((a.kind === "image" && !a.src) || (b.kind === "image" && !b.src)) return false;
+  return a.kind === b.kind && a.src === b.src && a.seed === b.seed && a.vibe === b.vibe &&
+    a.provenance === b.provenance && a.assetId === b.assetId && a.assetVersion === b.assetVersion;
 }
 
 /** What the art is, in plain words. Sample and procedural art never reads as the real thing. */
