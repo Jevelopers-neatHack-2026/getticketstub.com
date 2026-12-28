@@ -70,9 +70,11 @@ test("bad deletion records leave local photos and owner controls available while
   assert.equal(remove(), null);
   assert.equal(picker(), null);
 
+  await act(() => retry().click());
+  assert.equal(picker(), null);
   localStorage.setItem(deleted, "[]");
   await act(() => retry().click());
-  await act(() => remove().click());
+  await act(() => retry().click());
   assert.deepEqual(store.getStub("a").photos, []);
 
   // Older saved rows may omit the photo list entirely.
@@ -81,6 +83,17 @@ test("bad deletion records leave local photos and owner controls available while
   await act(async () => root.render(createElement(MemoryPage, { key: "older", token: "test", gift: false })));
   assert.ok(picker());
   assert.equal(remove(), null);
+
+  // A readable wall can confirm deletion even if the sync snapshot is still unknown.
+  localStorage.setItem(deleted, "{}");
+  Object.defineProperty(picker(), "files", { value: [new dom.window.File([], "new.jpg")] });
+  await act(async () => picker().dispatchEvent(new dom.window.Event("change", { bubbles: true })));
+  localStorage.setItem(store.WALL_STORAGE_KEY, "[]");
+  assert.equal(store.readStoredStub("a").status, "absent");
+  await act(() => retry().click());
+  assert.doesNotMatch(document.body.textContent, /Download stub/);
+  assert.equal(retry(), undefined);
+  assert.equal(picker(), null);
 });
 
 test("owners can retry rejected photo additions and removals on a readable wall", async t => {
@@ -202,7 +215,38 @@ test("overlapping photo failures keep independent retries after other batches su
   assert.deepEqual(store.getStub("a").photos, ["large.jpg", "second.jpg"]);
 });
 
-test("temporary unreadable wall preserves failed decoded batches for the same memory", async t => {
+test("retrying while both wall reads are unknown keeps the owner's photos and pending save", async t => {
+  localStorage.clear();
+  const stub = newStub(structuredClone(PALE_HOURS), "a");
+  stub.photos = ["local.jpg"];
+  assert.ok(store.upsertStub(stub));
+  const root = createRoot(document.getElementById("root"));
+  t.after(async () => { await act(() => root.unmount()); });
+  await act(async () => root.render(createElement(MemoryPage, { token: "test", gift: false })));
+  const retry = () => Array.from(document.querySelectorAll("button")).find(b => b.textContent === "Try again");
+  const picker = () => document.querySelector('input[type="file"]');
+  Object.defineProperty(picker(), "files", { value: [new dom.window.File([], "new.jpg")] });
+  localStorage.setItem(store.WALL_MUTATION_KEY, "pending");
+  await act(async () => picker().dispatchEvent(new dom.window.Event("change", { bubbles: true })));
+  assert.equal(store.readWallSyncSnapshot().status, "unknown");
+  assert.equal(store.readStoredStub("a").status, "unknown");
+  await act(() => retry().click());
+  assert.ok(document.querySelector('img[src="local.jpg"]'));
+  assert.match(document.body.textContent, /Download stub/);
+  assert.equal(picker(), null);
+  assert.equal(document.querySelector('[aria-label="Remove photo 1"]'), null);
+  assert.ok(retry());
+
+  localStorage.removeItem(store.WALL_MUTATION_KEY);
+  await act(() => retry().click());
+  assert.ok(picker());
+  assert.deepEqual(store.getStub("a").photos, ["local.jpg"]);
+  await act(() => retry().click());
+  assert.deepEqual(store.getStub("a").photos, ["local.jpg", "new.jpg"]);
+  assert.equal(retry(), undefined);
+});
+
+test("temporary unreadable wall preserves failures before and during the outage", async t => {
   localStorage.clear();
   const stub = newStub(structuredClone(PALE_HOURS), "a");
   stub.photos = [];
@@ -226,19 +270,23 @@ test("temporary unreadable wall preserves failed decoded batches for the same me
   const retries = () => Array.from(document.querySelectorAll("button")).filter(b => b.textContent === "Try again");
   await select("a.jpg");
   await select("b.jpg");
+  await select("c.jpg");
   await act(async () => pending.get("a.jpg")("a.jpg"));
   assert.equal(retries().length, 1);
   localStorage.setItem(store.WALL_MUTATION_KEY, "pending");
   await act(async () => pending.get("b.jpg")("b.jpg"));
   assert.equal(document.querySelector('input[type="file"]'), null);
+  assert.equal(retries().length, 1);
+  await act(async () => pending.get("c.jpg")("c.jpg"));
+  assert.equal(document.querySelector('input[type="file"]'), null);
   localStorage.removeItem(store.WALL_MUTATION_KEY);
   full = false;
   await act(() => retries()[0].click());
   assert.ok(document.querySelector('input[type="file"]'));
-  assert.equal(retries().length, 2);
-  await act(() => retries()[0].click());
-  await act(() => retries()[0].click());
-  assert.deepEqual(store.getStub("a").photos, ["a.jpg", "b.jpg"]);
+  assert.equal(retries().length, 3);
+  for (const retry of retries()) await act(() => retry.click());
+  assert.deepEqual(store.getStub("a").photos, ["a.jpg", "b.jpg", "c.jpg"]);
+  assert.equal(retries().length, 0);
 });
 
 test("photo progress and results do not follow navigation to another token", async t => {

@@ -36,14 +36,15 @@ function readPhotoRow(id: string) {
   return stub ? { stub, incarnation: snapshot.meta.incarnations[id] ?? 1 } : undefined;
 }
 
-type OwnedState = { id: string; stub?: Stub; incarnation?: number };
+type OwnedState = { id: string; stub?: Stub; incarnation?: number; wallUnavailable?: boolean };
 
-function readOwnership(id: string): OwnedState {
+function readOwnership({ id, stub, incarnation }: OwnedState): OwnedState {
   const row = readPhotoRow(id);
   if (row !== null) return { id, ...row };
   // Deletion records can block sync even when the saved stub is readable.
   const stored = readStoredStub(id);
-  return stored.status === "present" ? { id, stub: stored.stub } : { id };
+  if (stored.status === "absent") return { id };
+  return { id, stub: stored.status === "present" ? stored.stub : stub, incarnation, wallUnavailable: true };
 }
 
 export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true }: { token: string; gift: boolean; giftTo?: string; giftToken?: string; wrap?: boolean }) {
@@ -86,7 +87,7 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
   }, [mounted, token, remote]);
   const [ownedState, setOwnedState] = useState<OwnedState | null>(null);
   if (decoded && ownedState?.id !== decoded.id) {
-    setOwnedState(readOwnership(decoded.id));
+    setOwnedState(readOwnership({ id: decoded.id }));
   }
   const owned = ownedState?.stub;
   const [flipped, setFlipped] = useState(false);
@@ -108,7 +109,7 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
   const photoId = decoded && owned?.id === decoded.id && remote?.token === token && remote.stub ? owned.id : undefined;
   const photoIncarnation = ownedState?.incarnation;
   const belongsToScope = (failure: { token: string; id: string; incarnation: number }) =>
-    failure.token === token && (!photoId || photoIncarnation === undefined || (failure.id === photoId && failure.incarnation === photoIncarnation));
+    failure.token === token && failure.id === photoId && failure.incarnation === photoIncarnation;
   if (photoFailures.some((failure) => !belongsToScope(failure))) {
     setPhotoFailures(photoFailures.filter(belongsToScope));
   }
@@ -122,10 +123,8 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
       isActive: () => active,
       read: () => {
         const row = readPhotoRow(photoId);
-        if (row === null) {
-          setOwnedState((prev) => ({ id: photoId, stub: prev?.stub }));
-          return null;
-        }
+        // Pause editing without cancelling other decodes for this incarnation.
+        if (row === null) setOwnedState((prev) => prev && { ...prev, wallUnavailable: true });
         return row;
       },
       write: upsertStub,
@@ -253,10 +252,10 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
     }, 650);
   }
 
-  const visibleStatus = status.photo && (status.photo.token !== token || status.photo.id !== photoId || status.photo.incarnation !== photoIncarnation) ? { text: "" } : status;
+  const visibleStatus = status.photo && !belongsToScope(status.photo) ? { text: "" } : status;
   const photos = stub.photos ?? [];
   const noPhotos = photos.length === 0;
-  const canEditPhotos = isOwner && photoIncarnation !== undefined;
+  const canEditPhotos = isOwner && photoIncarnation !== undefined && !ownedState.wallUnavailable;
 
   return (
     <>
@@ -396,7 +395,7 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
                   <div className={s.emptyPhotos}>
                     <p className={ui.muted}>We can&apos;t edit photos until we can read your wall. Check your browser storage settings and try again.</p>
                     <PaperButton type="button" onClick={() => {
-                      setOwnedState(readOwnership(stub.id));
+                      setOwnedState(readOwnership(ownedState));
                       say("");
                     }}>
                       Try again
@@ -408,7 +407,7 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
                     <p className={ui.muted}>
                       {noPhotos ? "Add the photos from that night. They'll sit beside the stub." : "Photos stay on this device. They aren't in the share link."}
                     </p>
-                    {photoFailures.filter((failure) => failure.token === token && failure.id === photoId && failure.incarnation === photoIncarnation).map(({ operation, text, retry }) => (
+                    {photoFailures.filter(belongsToScope).map(({ operation, text, retry }) => (
                       <div key={operation} className={ui.status} data-announce>
                         <p>{text}</p>
                         <PaperButton type="button" onClick={() => photoScope.current?.retry(retry, operation)}>Try again</PaperButton>{" "}
