@@ -20,6 +20,7 @@ const text = (n) => typeof n === "string" || typeof n === "number" ? String(n) :
 async function setup({ serverAuthIds = [], digitalApproval = false } = {}) {
   let index = 0, dirty = false, now = Date.parse("2026-10-25T00:00:00Z"), interval, unmounted = false, writesAfterUnmount = 0;
   const cells = [], effects = [], requests = [], revocations = [], orders = [];
+  let signedIn = true;
   const react = {
     useState(initial) { const i = index++; if (!(i in cells)) cells[i] = typeof initial === "function" ? initial() : initial; return [cells[i], (v) => { if (unmounted) writesAfterUnmount++; cells[i] = typeof v === "function" ? v(cells[i]) : v; dirty = true; }]; },
     useRef(initial) { const i = index++; return cells[i] ??= { current: initial }; },
@@ -58,7 +59,7 @@ async function setup({ serverAuthIds = [], digitalApproval = false } = {}) {
     "@/customer/pages/share": { formatDate: () => "" }, "@/customer/studio/feedback": { haptic() {} },
     "@/customer/cart/cartStore": { addToCartAndFly() {} }, "@/customer/pages/useMounted": { useMounted: () => true, nowMs: () => now },
     "@/customer/flows/events": { flow() {}, major: (n) => n / 100, variantId: (...v) => v.join("_") },
-    "@/customer/account/Receipt": { ...primitives, useReceiptEmail: () => ({ email: "owner@example.test", signedIn: true, savingOff: false, problem: "" }), askToSignIn() {} },
+    "@/customer/account/Receipt": { ...primitives, useReceiptEmail: () => ({ email: "owner@example.test", signedIn, savingOff: false, problem: "" }), askToSignIn() {} },
     "@/customer/account/useOrderFlow": { useOrderFlow: () => flow, fetchOrderStanding: async () => ({ approvals, authorizations: serverViews }), toBoundAuthorization: (view) => view.bound,
       revokeOrderConfirmation: (...args) => { const d = deferred(); revocations.push({ ...d, args }); return d.promise; } },
   };
@@ -77,6 +78,7 @@ async function setup({ serverAuthIds = [], digitalApproval = false } = {}) {
     change(material) { find((n) => n.type === "PunchTabs" && n.props.label === "Material").props.onChange(material); render(); },
     advance(ms, tick = true) { now += ms; if (tick) interval(); render(); },
     setId(value) { id = value; render(); },
+    setSignedIn(value) { signedIn = value; render(); },
     unmount() { unmounted = true; for (const c of cells) c?.cleanup?.(); },
     writesAfterUnmount: () => writesAfterUnmount,
   };
@@ -208,4 +210,32 @@ test("duplicate revocations for the same confirmation are coalesced", async () =
   e.revocations[0].resolve(); await Promise.all([first, second]);
   assert.equal(active(e), undefined); assert.match(pageText(e), /Order confirmation revoked/);
   assert.doesNotMatch(pageText(e), /couldn't revoke/);
+});
+
+
+test("a pending revocation hides the ready notice on sign-out and after success", async () => {
+  const e = await setup(); const confirmation = e.confirm(); e.complete(e.requests[0], "first"); await confirmation;
+  assert.match(pageText(e), /Ready to place/);
+  const revoke = e.button("Revoke confirmation").props.onClick();
+  e.setSignedIn(false);
+  assert.doesNotMatch(pageText(e), /Ready to place/);
+  e.revocations[0].resolve(); await revoke;
+  assert.doesNotMatch(pageText(e), /Ready to place/);
+  e.setSignedIn(true);
+  assert.equal(active(e), undefined);
+  assert.doesNotMatch(pageText(e), /Ready to place/);
+  const fresh = e.confirm(); e.complete(e.requests[1], "fresh"); await fresh;
+  assert.match(text(active(e)), /fresh/);
+  assert.match(pageText(e), /Ready to place/);
+});
+
+test("signing back in after a failed stale revocation shows the still valid notice", async () => {
+  const e = await setup(); const confirmation = e.confirm(); e.complete(e.requests[0], "first"); await confirmation;
+  const revoke = e.button("Revoke confirmation").props.onClick();
+  e.setSignedIn(false);
+  assert.doesNotMatch(pageText(e), /Ready to place/);
+  e.revocations[0].reject(new Error("offline")); await revoke;
+  e.setSignedIn(true);
+  assert.match(text(active(e)), /first/);
+  assert.match(pageText(e), /Ready to place/);
 });

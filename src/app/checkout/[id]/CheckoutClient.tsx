@@ -72,7 +72,7 @@ export default function CheckoutClient({ id }: { id: string }) {
   const receipt = useReceiptEmail();
   const email = receipt.email;
   const [error, setError] = useState("");
-  const [authNotice, setAuthNotice] = useState("");
+  const [authNotice, setAuthNotice] = useState<string | { authorizationId: string; message: string }>("");
   const [paid, setPaid] = useState(false);
   const orderFlow = useOrderFlow();
   const { placed, progress, place: placeOrder, retry } = orderFlow;
@@ -286,7 +286,11 @@ export default function CheckoutClient({ id }: { id: string }) {
 
   const effectiveAuthNotice = expired && activeAuth
     ? "Your order confirmation expired with the quote. Refresh the quote and confirm again."
-    : authNotice;
+    : typeof authNotice === "string"
+      ? authNotice
+      : receipt.signedIn && !receipt.savingOff && validBoundAuth?.authorizationId === authNotice.authorizationId
+        ? authNotice.message
+        : "";
 
   const newestServerAuth = serverAuths?.[0] ?? null;
   const authBlockedReason = useMemo(() => {
@@ -390,7 +394,10 @@ export default function CheckoutClient({ id }: { id: string }) {
     })) return;
     setConfirmedTerms((previous) => ({ ...previous, [terms]: attempt }));
     setActiveAuth(res.authorization);
-    setAuthNotice(`Order confirmed (${res.authorization.authorizationId.slice(0, 14)}…). Ready to place within 15 min.`);
+    setAuthNotice({
+      authorizationId: res.authorization.authorizationId,
+      message: `Order confirmed (${res.authorization.authorizationId.slice(0, 14)}…). Ready to place within 15 min.`,
+    });
   }
 
   async function revokeAuth() {
