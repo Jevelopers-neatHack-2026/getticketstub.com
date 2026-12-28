@@ -48,7 +48,7 @@ delete process.env.ANTHROPIC_API_KEY;
 delete process.env.OPENAI_API_KEY;
 delete process.env.TICKETMASTER_API_KEY;
 
-const { parsePartifulUrl } = await import("../src/customer/studio/research/partiful.ts");
+const { parsePartifulUrl, partifulEvent } = await import("../src/customer/studio/research/partiful.ts");
 const { parseBatchPaste } = await import("../src/customer/start/make.ts");
 const { POST } = await import("../src/app/api/research/route.ts");
 const { setTransport } = await import("../src/server/intake-url.ts");
@@ -162,4 +162,26 @@ test("returns Partiful-specific private message + manual fallback on both 404 an
   assert.equal(rProf.status, 422);
   assert.equal((await rProf.json()).error.code, "unsupported_url");
   assert.equal(pageCalls.length, 0);
+});
+
+test("Partiful keeps local festival ranges for US state codes and ISO subdivisions", () => {
+  const link = parsePartifulUrl("https://partiful.com/e/sunset1234");
+  const festival = (addressLocality, addressRegion) => {
+    const node = {
+      "@type": "Festival", name: "September Festival",
+      startDate: "2026-09-19T03:30:00Z", endDate: "2026-09-21T03:30:00Z",
+      location: { "@type": "Place", address: { addressLocality, addressRegion, addressCountry: "US" } },
+    };
+    const result = partifulEvent(`<script type="application/ld+json">${JSON.stringify(node)}</script>`, link);
+    assert.equal(result?.kind, "ok");
+    return result.event;
+  };
+  for (const [city, region] of [["Brooklyn", "NY"], ["Brooklyn", "US-NY"], ["Austin", "US-TX"]]) {
+    const event = festival(city, region);
+    assert.equal(event.dateISO, "2026-09-18", region);
+    assert.equal(event.facts.find((f) => f.id === "date_range")?.value, "2026-09-18 – 2026-09-20", region);
+  }
+  const unknown = festival("Springfield", "US-TX");
+  assert.equal(unknown.facts.find((f) => f.id === "date").confidence, 0.5);
+  assert.equal(unknown.facts.find((f) => f.id === "date_range"), undefined);
 });

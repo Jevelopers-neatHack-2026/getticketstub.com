@@ -88,7 +88,7 @@ function titleStateForCity(title: string, city: string): string | undefined {
 }
 
 function inferFatsomaTimeZone(node: Json): string | undefined {
-  const { country, region, city } = physicalLocation(node).address;
+  const { address: { country, region, city }, addressText, streetAddress } = physicalLocation(node);
   const title = cleanStr(node.name) ?? "";
   // A title like "Toronto, CA" can end in a country code. Only fill a missing US state.
   const titleState = !region && city && country && isUSCountry(country) ? titleStateForCity(title, city) : undefined;
@@ -100,7 +100,7 @@ function inferFatsomaTimeZone(node: Json): string | undefined {
     return "Europe/London";
   }
   // Only use currency when there are no unresolved location hints.
-  if (country || region || city || TITLE_STATE.test(title)) return undefined;
+  if (country || region || city || addressText || streetAddress || TITLE_STATE.test(title)) return undefined;
   const offers = Array.isArray(node.offers) ? node.offers : node.offers ? [node.offers] : [];
   const gbpOffer = offers.some((o) => o && typeof o === "object" && (o as Json).priceCurrency === "GBP");
   if (gbpOffer) return "Europe/London";

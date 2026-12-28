@@ -213,7 +213,7 @@ export function resolveEventTimeZone(opts: {
 
   if (isUSCountry(country)) {
     if (!region) return undefined;
-    const state = US_REGION_CODES[region] ?? region;
+    const state = US_REGION_CODES[region] ?? region.replace(/^US-([A-Z]{2})$/, "$1");
     // A city in a split or unknown state needs a match within that state.
     if (state === "TN") return city ? TENNESSEE_CITY_TZ[city] : undefined;
     if (state === "TX" && city === "AUSTIN") return "America/Chicago";

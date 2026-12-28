@@ -154,10 +154,10 @@ test("refuses Fatsoma home and /discover pre-fetch and rejects home HTML without
 
 test("Fatsoma uses the venue address before a GBP offer", () => {
   const link = parseFatsomaUrl("https://www.fatsoma.com/e/b2he728o");
-  const parse = (address, name = "Summer Show") => {
+  const parse = (address, name = "Summer Show", startDate = "2026-07-18T02:00:00Z") => {
     const node = {
       "@context": "https://schema.org", "@type": "Event", name,
-      startDate: "2026-07-18T02:00:00Z",
+      startDate,
       location: { "@type": "Place", name: "Example Hall", address },
       offers: { "@type": "Offer", priceCurrency: "GBP" },
     };
@@ -176,6 +176,7 @@ test("Fatsoma uses the venue address before a GBP offer", () => {
     { addressRegion: "NJ" },
     { addressLocality: "Dehradun", addressRegion: "UK" },
     { addressLocality: "Summit" },
+    { streetAddress: "Example Street" },
   ]) {
     const event = parse(address);
     assert.equal(event.dateISO, "2026-07-18");
@@ -184,6 +185,14 @@ test("Fatsoma uses the venue address before a GBP offer", () => {
     assert.notEqual(date.kept, true);
     assert.ok(date.alternatives.includes("2026-07-17"));
   }
+  const iceland = parse("Reykjavik, Iceland", "Summer Show", "2026-07-18T23:30:00Z");
+  assert.equal(iceland.city, "Reykjavik");
+  assert.equal(iceland.dateISO, "2026-07-18");
+  const date = iceland.facts.find((f) => f.id === "date");
+  assert.equal(date.confidence, 0.5);
+  assert.notEqual(date.kept, true);
+  assert.ok(date.alternatives.includes("2026-07-19"));
+  assert.equal(iceland.facts.find((f) => f.id === "doors").label, "Doors 23:30");
   const unresolved = parse({}, "Summer Show in El Paso, TX");
   assert.equal(unresolved.facts.find((f) => f.id === "date").confidence, 0.5);
   const uk = parse({ addressLocality: "Manchester", addressRegion: "United Kingdom" });
