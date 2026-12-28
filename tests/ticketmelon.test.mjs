@@ -50,7 +50,7 @@ delete process.env.TICKETMASTER_API_KEY;
 
 const { POST } = await import("../src/app/api/research/route.ts");
 const { setTransport } = await import("../src/server/intake-url.ts");
-const { parseTicketmelonUrl } = await import("../src/customer/studio/research/ticketmelon.ts");
+const { parseTicketmelonUrl, ticketmelonEvent } = await import("../src/customer/studio/research/ticketmelon.ts");
 
 const fixture = (name) => readFileSync(new URL(`../fixtures/research/ticketmelon/${name}`, import.meta.url), "utf8");
 const request = (url) =>
@@ -160,4 +160,46 @@ test("live SSR shells without date never invent a date from '2026', organiser pa
   assert.equal(queueBody.error.code, "access_restricted");
   assert.equal(queueBody.fallback.provider, "ticketmelon");
   assert.equal(pageCalls.length, 1);
+});
+
+
+test("country objects select Singapore dates and retain attribution in structured and embedded data", () => {
+  const link = parseTicketmelonUrl("https://www.ticketmelon.com/example/show");
+  const country = { "@type": "Country", name: "Singapore" };
+  const startDate = "2026-11-14T16:30:00Z";
+  const structured = (addressCountry, start = startDate, end = undefined) =>
+    `<script type="application/ld+json">${JSON.stringify({
+      "@context": "https://schema.org", "@type": "Event", name: "Example show", startDate: start, endDate: end,
+      location: { "@type": "Place", address: { "@type": "PostalAddress", addressCountry } },
+    })}</script>`;
+  const embedded = (value, start = startDate) =>
+    `<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({ props: { pageProps: { event: {
+      name: "Example show", startDate: start, country: value,
+    } } } })}</script>`;
+  const eventFor = (html) => {
+    const result = ticketmelonEvent(html, link);
+    assert.equal(result?.kind, "ok");
+    return result.event;
+  };
+  for (const html of [structured(country), embedded(country), structured("Singapore"), embedded("Singapore")]) {
+    const event = eventFor(html);
+    assert.equal(event.dateISO, "2026-11-15");
+    assert.equal(event.city, undefined);
+    assert.equal(event.venue, undefined);
+    const fact = event.facts.find((f) => f.id === "country");
+    assert.equal(fact?.value, "Singapore");
+    assert.equal(fact?.source, "Ticketmelon");
+    assert.equal(fact?.sourceUrl, link.url);
+  }
+  const range = eventFor(structured(country, "2026-11-14T15:30:00Z", startDate));
+  assert.equal(range.dateISO, "2026-11-14");
+  assert.equal(range.facts.find((f) => f.id === "date_range")?.value, "2026-11-14 – 2026-11-15");
+  for (const html of [structured(country, "2026-11-14"), embedded(country, "2026-11-14")]) {
+    assert.equal(eventFor(html).dateISO, "2026-11-14");
+  }
+  for (const html of [structured({ "@type": "Country", name: {} }), embedded({ "@type": "Country", name: {} })]) {
+    const event = eventFor(html);
+    assert.equal(event.dateISO, "2026-11-14");
+    assert.equal(event.facts.find((f) => f.id === "country"), undefined);
+  }
 });
