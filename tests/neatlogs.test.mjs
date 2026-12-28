@@ -250,6 +250,40 @@ test("response counts and shapes must be valid", () => {
   for (const [bytes, expected] of cases) assert.equal(rejectedSpans(Uint8Array.from(bytes), "application/x-protobuf"), expected, String(bytes));
 });
 
+test("raw JSON rejects duplicate keys and inexact counts", () => {
+  const read = (text) => rejectedSpans(Buffer.from(text), "application/json");
+  for (const text of [
+    '{"partialSuccess":{"rejectedSpans":3,"rejectedSpans":0}}',
+    '{"partialSuccess":{"rejectedSpans":3,"rejected\\u0053pans":0}}',
+    '{"extra":[{"a":1,"a":2}]}',
+    ...["1e-400", "-1e-400", "1.0000000000000001", "9007199254740991.1", "1e9999"].map((n) => `{"partialSuccess":{"rejectedSpans":${n}}}`),
+  ]) assert.equal(read(text), -1, text);
+  for (const [n, expected] of [["0e-400", 0], ["1.00", 1], ["1.2e1", 12], ["9007199254740991", Number.MAX_SAFE_INTEGER]]) {
+    assert.equal(read(`{"partial_success":{"rejected_spans":${n}}}`), expected, n);
+  }
+});
+
+test("fractional raw numeric counts cannot round into integers", () => {
+  for (const token of ["1e-400", "-1e-400", "1.0000000000000001"]) {
+    assert.equal(rejectedSpans(Buffer.from(`{"partialSuccess":{"rejectedSpans":${token}}}`), "application/json"), -1, token);
+  }
+});
+
+test("protobuf error message must be length-delimited", () => {
+  assert.equal(rejectedSpans(Uint8Array.from([10, 2, 16, 1]), "application/x-protobuf"), -1);
+});
+
+test("error message fields must have the right type and unambiguous names", () => {
+  for (const partial of [{ errorMessage: false }, { error_message: null }, { errorMessage: "a", error_message: "b" }]) {
+    assert.equal(rejectedSpans(Buffer.from(JSON.stringify({ partialSuccess: partial })), "application/json"), -1);
+  }
+  assert.equal(rejectedSpans(Buffer.from('{"partialSuccess":{"error_message":"ok"}}'), "application/json"), 0);
+  for (const bytes of [[10, 2, 16, 1], [10, 4, 18, 0, 16, 1], [10, 4, 16, 1, 18, 0]]) {
+    assert.equal(rejectedSpans(Uint8Array.from(bytes), "application/x-protobuf"), -1);
+  }
+  assert.equal(rejectedSpans(Uint8Array.from([10, 2, 18, 0]), "application/x-protobuf"), 0);
+});
+
 test("sink counts only confirmed responses and never logs response content", async () => {
   const { resetNeatlogsNotes } = await import("../src/server/observability/neatlogs.ts");
   resetNeatlogsNotes();
@@ -260,6 +294,10 @@ test("sink counts only confirmed responses and never logs response content", asy
     ['{"partial_success":{"rejected_spans":"2","error_message":"' + SEED + '"}}', "application/json", 2],
     ['{"partialSuccess":{"rejectedSpans":"' + SEED + '"}}', "application/json", -1],
     [Uint8Array.from([0x0a, 0x02, 0x0a, 0x00]), "application/x-protobuf", -1],
+    ['{"partialSuccess":{"errorMessage":false,"other":"' + SEED + '"}}', "application/json", -1],
+    [Uint8Array.from([0x0a, 0x02, 0x10, 0x01]), "application/x-protobuf", -1],
+    ['{"partialSuccess":{"rejectedSpans":3,"rejectedSpans":0,"errorMessage":"' + SEED + '"}}', "application/json", -1],
+    ['{"partialSuccess":{"rejectedSpans":1e-400}}', "application/json", -1],
   ];
   const observed = [], lines = [];
   const warn = console.warn, info = console.info;
