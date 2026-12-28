@@ -130,23 +130,31 @@ export function buildTree({ keys, stubs, cartCount, path, unsaved, staff }: Tree
   const has = (k: string) => keys.includes(k);
   const currentStub = keys.find((k) => k.startsWith("stub:"))?.slice(5);
 
-  const stubNode = (id: string, title: string): RouteNode => ({
-    key: `stub:${id}`,
-    label: title,
-    href: `/studio/${encodeURIComponent(id)}`,
-    children: [
-      ...STUB_PLACES.map((p) => ({ key: `${p.seg}:${id}`, label: p.label, href: p.path(encodeURIComponent(id)) })),
-      { key: `share:${id}`, label: "Share page", href: "" },
-    ],
-  });
-
   const shown = stubs.slice(0, WALL_LIST);
   const rows = [...shown];
   if (currentStub && !shown.some((s) => s.id === currentStub)) {
     rows.push(stubs.find((s) => s.id === currentStub) ?? { id: currentStub, title: "Your stub" });
   }
 
-  const wallKids: RouteNode[] = rows.map((s) => stubNode(s.id, s.title));
+  const wallKids: RouteNode[] = [];
+  for (const { id, title } of rows) {
+    let encodedId: string;
+    try {
+      encodedId = encodeURIComponent(id);
+    } catch {
+      // A stored ID can contain a lone surrogate that has no URL encoding.
+      continue;
+    }
+    wallKids.push({
+      key: `stub:${id}`,
+      label: title,
+      href: `/studio/${encodedId}`,
+      children: [
+        ...STUB_PLACES.map((p) => ({ key: `${p.seg}:${id}`, label: p.label, href: p.path(encodedId) })),
+        { key: `share:${id}`, label: "Share page", href: "" },
+      ],
+    });
+  }
   if (stubs.length > 0) wallKids.push({ key: "all", label: stubs.length > WALL_LIST ? `All stubs (${stubs.length})` : "All stubs", href: "/wall", anchor: true });
   if (has("claim")) wallKids.push({ key: "claim", label: "Claim", href: path });
   if (has("public")) wallKids.push({ key: "public", label: "Public wall", href: path });

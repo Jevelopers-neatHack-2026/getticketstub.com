@@ -53,3 +53,22 @@ test("decoded IDs remain one encoded segment in all stub links", () => {
     }
   }
 });
+
+test("cart navigation skips malformed stored IDs and keeps valid wall links", () => {
+  const stubs = [
+    { id: "first", title: "First" },
+    { id: "bad\ud800", title: "Broken" },
+    { id: "also\udc00", title: "Broken too" },
+    { id: "last/🎟", title: "Last" },
+  ];
+  const path = "/cart";
+  const keys = nav.locate(path, stubs);
+  const tree = nav.buildTree({ keys, stubs, cartCount: 2, path });
+  const [cart] = nav.chainOf(tree, keys);
+  assert.equal(cart.href, path);
+  assert.equal(cart.count, 2);
+  const [wall] = nav.chainOf(tree, ["wall"]);
+  assert.deepEqual(wall.children.map((row) => row.href), [
+    "/studio/first", "/studio/last%2F%F0%9F%8E%9F", "/wall",
+  ]);
+});
