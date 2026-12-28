@@ -388,10 +388,12 @@ export function useBoardCamera({ areaRef, grabStubs, stubDragRef, onCancelGestur
       lastUpId = undefined;
       movedPointers.delete(e.pointerId);
       if (onUi(e.target)) return;
-      if (e.pointerType === "touch") {
-        // A finger can stay captured by a child when an existing pan prevents a new drag.
+      // Direct input can already have capture even if we reject the drag.
+      if (e.pointerType === "touch" || e.pointerType === "pen") {
         const target = e.target as Element | null;
         if (target?.hasPointerCapture?.(e.pointerId)) captures.set(e.pointerId, target);
+      }
+      if (e.pointerType === "touch") {
         touchPts.set(e.pointerId, { x: e.clientX, y: e.clientY });
         // Take over the stub button's explicit capture and any implicit descendant
         // captures so interruption can release every finger, including later arrivals.
@@ -408,10 +410,10 @@ export function useBoardCamera({ areaRef, grabStubs, stubDragRef, onCancelGestur
           touched.current = true;
           // Retire the old pan before releasing capture, which can fire loss immediately.
           drag.id = -1;
+          cancelStub(false);
           for (const id of captures.keys()) {
             if (!touchPts.has(id)) release(id);
           }
-          cancelStub(false);
           const [a, b] = [...touchPts.values()];
           const r = rectOf();
           const mx = (a.x + b.x) / 2 - r.left;
@@ -503,7 +505,8 @@ export function useBoardCamera({ areaRef, grabStubs, stubDragRef, onCancelGestur
       const [a, b] = pinch ? touchPts.keys() : [];
       if (drag.id === id || stubDragRef?.current?.pid === id || id === a || id === b) {
         interrupt();
-      } else if (touchPts.delete(id)) {
+      } else {
+        touchPts.delete(id);
         release(id);
       }
     };
