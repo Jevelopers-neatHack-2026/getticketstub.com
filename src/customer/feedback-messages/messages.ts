@@ -51,6 +51,7 @@ export const MESSAGES = {
 
   // Links, claims and orders
   expired: { message: "This link has expired. Ask whoever sent it for a new one.", action: START },
+  signin_link_unconfirmed: { message: "We couldn't confirm delivery or give you a usable sign-in link. Try again.", action: RETRY, retryable: true },
   signin_expired: { message: "That sign-in link has run out. Each one works once and lasts 15 minutes.", action: SEND_NEW },
   already_claimed: { message: "Someone already claimed this stub. Ask the organizer for your own link.", action: START },
   variant_not_orderable: { message: "That size and finish isn't orderable yet. Choose another, or keep it as a preview.", action: WALL },
