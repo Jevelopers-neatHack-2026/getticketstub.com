@@ -19,7 +19,11 @@ const TIMELINE = [
 type Choice = "seat-only" | "gift" | "drop";
 
 function isOpenSeat(seat: CartSeat | null | undefined): seat is CartSeat {
-  return seat !== null && typeof seat === "object" && !Array.isArray(seat) && !seat.claimed && !seat.decision;
+  return (
+    seat !== null && typeof seat === "object" && !Array.isArray(seat) &&
+    typeof seat.name === "string" && seat.claimed === false &&
+    seat.decision === undefined && (seat.seat === undefined || typeof seat.seat === "string")
+  );
 }
 
 function findCartLine(id: string, allowStubId = false): CartItem | null {
