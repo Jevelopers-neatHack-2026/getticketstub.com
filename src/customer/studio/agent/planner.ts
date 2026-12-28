@@ -157,7 +157,8 @@ function fromMessage(message: string, state: StateSummary): AgentPlan {
   // keep / unkeep a fact by its label
   const keepWord = /\b(keep|include|add|print)\b/.test(t) ? "keep" : /\b(unkeep|drop|remove|hide)\b/.test(t) ? "unkeep" : undefined;
   if (keepWord && !/\b(date|venue|title|subtitle)\b/.test(t)) {
-    const fact = state.facts.find((f) => f.provenance !== "pending" && t.includes(f.label.toLowerCase().split(/[:(]/)[0].trim()) && f.label.length > 2) ?? state.facts.find((f) => f.provenance !== "pending" && f.id.length > 2 && t.includes(f.id.toLowerCase()));
+    const eligible = (f: StateSummary["facts"][number]) => f.eligible ?? (f.provenance !== "pending" && !!f.value.trim());
+    const fact = state.facts.find((f) => eligible(f) && t.includes(f.label.toLowerCase().split(/[:(]/)[0].trim()) && f.label.length > 2) ?? state.facts.find((f) => eligible(f) && f.id.length > 2 && t.includes(f.id.toLowerCase()));
     if (fact && fact.kept !== (keepWord === "keep")) actions.push({ type: "set_fact", field: keepWord, value: fact.id });
   }
   // style, material, finish

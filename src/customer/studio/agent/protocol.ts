@@ -5,6 +5,7 @@
 // studio through the same edit paths a person uses, and the observed results come back here for a follow-up.
 // Validation is strict on both sides: an unknown type, an unknown field, a wrong type or an oversized string
 // rejects the whole message, and nothing is repaired or truncated silently.
+import { isCoreFact, isFactEligible, isFactIncluded } from "../facts/inclusion";
 import { EDITIONS, MATERIALS } from "../types";
 import type { Edition, Fact, Finish, Material, Provenance, Stub } from "../types";
 import { currentVersion } from "../types";
@@ -74,7 +75,7 @@ export interface StateSummary {
   dateISO?: string;
   venue?: string;
   city?: string;
-  facts: { id: string; label: string; value: string; kept: boolean; provenance: Provenance }[];
+  facts: { id: string; label: string; value: string; kept: boolean; provenance: Provenance; eligible?: boolean }[];
   edition: Edition;
   material: Material;
   finish: Finish;
@@ -288,7 +289,7 @@ function parseState(raw: unknown): Parsed<StateSummary> {
   if (!Array.isArray(raw.facts) || raw.facts.length > LIMITS.facts) return bad(`facts must be a list of at most ${LIMITS.facts}`);
   for (const f of raw.facts) {
     if (!isObject(f)) return bad("a fact must be an object");
-    const fx = onlyKeys(f, ["id", "label", "value", "kept", "provenance"]);
+    const fx = onlyKeys(f, ["id", "label", "value", "kept", "provenance", "eligible"]);
     if (fx) return bad(fx);
     if (typeof f.id !== "string" || !FACT_ID.test(f.id)) return bad("fact id is not valid");
     const label = text(f.label, LIMITS.label, "fact label");
@@ -298,7 +299,8 @@ function parseState(raw: unknown): Parsed<StateSummary> {
     if (!value.ok) return value;
     if (typeof f.kept !== "boolean") return bad("fact kept must be a boolean");
     if (!(PROVENANCES as readonly unknown[]).includes(f.provenance)) return bad("fact provenance is not valid");
-    out.facts.push({ id: f.id, label: label.value, value: value.value, kept: f.kept, provenance: f.provenance as Provenance });
+    if (f.eligible !== undefined && typeof f.eligible !== "boolean") return bad("fact eligible must be a boolean");
+    out.facts.push({ id: f.id, label: label.value, value: value.value, kept: f.kept, provenance: f.provenance as Provenance, ...(f.eligible !== undefined ? { eligible: f.eligible } : {}) });
   }
   if (!(EDITIONS as readonly unknown[]).includes(raw.edition)) return bad("unknown edition");
   if (!(MATERIAL_IDS as readonly unknown[]).includes(raw.material)) return bad("unknown material");
@@ -389,7 +391,8 @@ export function summarize(stub: Stub): StateSummary {
       id: f.id,
       label: clip(f.label || "fact", LIMITS.label),
       value: clip(f.value ?? "", LIMITS.value),
-      kept: !!f.kept,
+      kept: isFactIncluded(stub, f),
+      eligible: !isCoreFact(f) && isFactEligible(stub, f),
       provenance: f.provenance,
     })),
     edition: v.edition,

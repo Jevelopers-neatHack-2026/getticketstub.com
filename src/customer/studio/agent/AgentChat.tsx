@@ -12,7 +12,7 @@ import { failureCopy, planAgent } from "../research/client";
 import { MarkLegend, PaperButton, SourceMark, Tag, Tags } from "@/customer/desk/Desk";
 import { haptic, play } from "@/customer/studio/feedback";
 import { activeCorrection, applyCorrection, isIsoDate, requiredBlockers } from "../facts/corrections";
-import { includedExtraFacts, isCoreFact, isFactIncluded } from "../facts/inclusion";
+import { includedExtraFacts, isCoreFact, isFactEligible, isFactIncluded } from "../facts/inclusion";
 import { FactInclusion } from "../facts/FactsReview";
 import { toggleKept, toggleProjectFact } from "../editor/ops";
 import { clock, errorCode, flow, since } from "@/customer/flows/events";
@@ -20,7 +20,7 @@ import { announce } from "@/customer/a11y/announce";
 import { MESSAGE_CODES } from "@/customer/feedback-messages/messages";
 import { AGENT_SCHEMA, describeAction, summarize } from "./protocol";
 import type { Action, ActionResult, PendingQuestion, ResultStatus } from "./protocol";
-import { applyToStub, proceduralArt, withArt } from "./apply";
+import { applyToStub, eligibleWeather, proceduralArt, withArt } from "./apply";
 import { validateAgentActionAgainstControls } from "../creative/controls";
 import { DesignControlsPanel } from "../creative/DesignControlsPanel";
 import type { GenerationController } from "../generation/operations";
@@ -245,8 +245,8 @@ export function AgentChat(props: {
   };
   const addWeather = () => {
     const current = stubRef.current;
-    const f = current.event.facts.find((x) => x.id === "weather");
-    if (!f || f.provenance === "pending" || !f.value.trim()) {
+    const f = eligibleWeather(current);
+    if (!f) {
       flow("agent_message", { intent: "weather", result: "pending" });
       say("No weather for this date yet. It stays pending until we can confirm it.", "simulated", "pending");
       return;
@@ -331,7 +331,7 @@ export function AgentChat(props: {
                 <ul className={styles.facts}>
                   {facts.map((f) => {
                     const unsure = f.confidence < 0.8 && f.provenance !== "pending" && !activeCorrection(stub, factKey(f));
-                    const canInclude = isCoreFact(f) || (f.provenance !== "pending" && !!f.value.trim());
+                    const canInclude = isCoreFact(f) || isFactEligible(stub, f);
                     return (
                       <li key={factKey(f)} className={styles.fact} data-unsure={unsure || undefined}>
                         <div className={styles.factRow} style={{ flexWrap: "wrap" }}>

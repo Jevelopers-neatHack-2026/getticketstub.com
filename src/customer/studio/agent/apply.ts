@@ -1,3 +1,4 @@
+import { isCoreFact, isFactEligible, isFactIncluded } from "../facts/inclusion";
 import { factKey } from "../facts/identity";
 // Applying one agent action to a stub. Pure: it returns the next stub, or a bounded reason it refused. It goes through
 // the same edit functions the editor's own controls use (corrections for facts and the title, setEdition,
@@ -13,6 +14,12 @@ export type Applied = { ok: true; stub: Stub } | { ok: false; code: "invalid_val
 
 const refuse = (code: "invalid_value" | "not_found" | "unchanged"): Applied => ({ ok: false, code });
 
+/** Weather available to the chat shortcut, including a customer answer to a pending row. */
+export function eligibleWeather(stub: Stub) {
+  const fact = stub.event.facts.find((f) => f.id === "weather");
+  return fact && isFactEligible(stub, fact) ? fact : undefined;
+}
+
 /** The synchronous actions. remix_art, show_back and ask_user are carried out by the chat (art route, editor view, a question). */
 export function applyToStub(stub: Stub, action: Action, opts: { allowSimulate?: boolean } = {}): Applied {
   const checked = parseAction(action, opts);
@@ -23,8 +30,8 @@ export function applyToStub(stub: Stub, action: Action, opts: { allowSimulate?: 
       if (a.field === "keep" || a.field === "unkeep") {
         const f = sourceFactForAgent(stub.event.facts, a.value);
         if (!f) return refuse("not_found");
-        if (f.provenance === "pending") return refuse("invalid_value");
-        if (!!f.kept === (a.field === "keep")) return refuse("unchanged");
+        if (isCoreFact(f) || !isFactEligible(stub, f)) return refuse("invalid_value");
+        if (isFactIncluded(stub, f) === (a.field === "keep")) return refuse("unchanged");
         return { ok: true, stub: toggleKept(stub, factKey(f)) };
       }
       const current = a.field === "date" ? stub.event.dateISO : stub.event.venue;
