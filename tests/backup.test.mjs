@@ -241,7 +241,7 @@ test("backup ids require the writer's lowercase six-digit hex suffix", (t) => {
   assert.deepEqual(listBackups(dbFile).map((m) => m.id), [backup.id]);
 });
 
-test("invalid manifest fields cannot hide a due scheduled backup", (t) => {
+test("invalid manifest fields cannot hide a due scheduled backup", async (t) => {
   const cases = [
     ["conflicting file sizes", (m) => { m.files.push({ ...m.files[0], bytes: m.files[0].bytes + 1 }); }],
     ["duplicate file", (m) => { m.files.push(m.files[0]); }],
@@ -249,33 +249,41 @@ test("invalid manifest fields cannot hide a due scheduled backup", (t) => {
     ["duplicate missing art", (m) => { m.ok = false; m.missing = Array(2).fill(`${"0".repeat(64)}.png`); }],
     ["missing art", (m) => { m.missing = [`${"0".repeat(64)}.png`]; }],
     ["bad integrity", (m) => { m.database.integrity = "corrupt"; }],
-    ["zero-byte database", (m) => { m.database.bytes = 0; }],
+    ...[0, 1, 513].map((bytes) => [`invalid database size ${bytes}`, (m) => { m.database.bytes = bytes; }]),
+    ["database with empty digest", (m) => { m.database.sha256 = sha(Buffer.alloc(0)); }],
+    ["zero-byte art with PNG digest", (m) => { m.files[0].bytes = 0; }],
+    ["nonempty art with empty digest", (m) => {
+      m.files[0].sha256 = sha(Buffer.alloc(0));
+      m.files[0].name = `${m.files[0].sha256}.png`;
+    }],
     ...[DOWNLOAD_LIMIT_BYTES, DOWNLOAD_LIMIT_BYTES + 1].flatMap((bytes) => [
       [`database size ${bytes}`, (m) => { m.database.bytes = bytes; }],
       [`art size ${bytes}`, (m) => { m.files[0].bytes = bytes; }],
     ]),
   ];
   for (const [label, mutate] of cases) {
-    const root = mkdtempSync(join(tmpdir(), "backup-flags-"));
-    t.after(() => rmSync(root, { recursive: true, force: true }));
-    const dbFile = join(root, "db.sqlite");
-    const db = new DatabaseSync(dbFile);
-    db.exec("CREATE TABLE items (id INTEGER)");
-    const filesDir = join(root, "art");
-    mkdirSync(filesDir);
-    writeFileSync(join(filesDir, `${sha(PNG)}.png`), PNG);
-    const older = createBackup({ dbFile, filesDir, now: new Date("2026-01-01T00:00:00.000Z") });
-    db.exec("INSERT INTO items VALUES (1)");
-    db.close();
-    const newer = createBackup({ dbFile, filesDir, now: new Date("2026-01-02T00:00:00.000Z") });
-    const manifest = join(backupsDir(dbFile), newer.id, "manifest.json");
-    symlinkSync(join(root, "absent"), join(backupsDir(dbFile), "dangling"));
-    mutate(newer);
-    writeFileSync(manifest, JSON.stringify(newer));
-    assert.deepEqual(listBackups(dbFile).map((m) => m.id), [older.id], label);
-    const now = new Date("2026-01-08T00:00:00.000Z");
-    assert.equal(backupDue(dbFile, now.getTime(), 7 * DAY), true, label);
-    assert.ok(runScheduledBackup({ dbFile, filesDir, everyMs: 7 * DAY, now }), label);
+    await t.test(label, (t) => {
+      const root = mkdtempSync(join(tmpdir(), "backup-flags-"));
+      t.after(() => rmSync(root, { recursive: true, force: true }));
+      const dbFile = join(root, "db.sqlite");
+      const db = new DatabaseSync(dbFile);
+      db.exec("CREATE TABLE items (id INTEGER)");
+      const filesDir = join(root, "art");
+      mkdirSync(filesDir);
+      writeFileSync(join(filesDir, `${sha(PNG)}.png`), PNG);
+      const older = createBackup({ dbFile, filesDir, now: new Date("2026-01-01T00:00:00.000Z") });
+      db.exec("INSERT INTO items VALUES (1)");
+      db.close();
+      const newer = createBackup({ dbFile, filesDir, now: new Date("2026-01-02T00:00:00.000Z") });
+      const manifest = join(backupsDir(dbFile), newer.id, "manifest.json");
+      symlinkSync(join(root, "absent"), join(backupsDir(dbFile), "dangling"));
+      mutate(newer);
+      writeFileSync(manifest, JSON.stringify(newer));
+      assert.deepEqual(listBackups(dbFile).map((m) => m.id), [older.id]);
+      const now = new Date("2026-01-08T00:00:00.000Z");
+      assert.equal(backupDue(dbFile, now.getTime(), 7 * DAY), true);
+      assert.ok(runScheduledBackup({ dbFile, filesDir, everyMs: 7 * DAY, now }));
+    });
   }
 });
 
@@ -289,10 +297,12 @@ test("conservative flags and sizes below the download limit remain visible", (t)
   const filesDir = join(root, "art");
   mkdirSync(filesDir);
   writeFileSync(join(filesDir, `${sha(PNG)}.png`), PNG);
+  const empty = Buffer.alloc(0);
+  writeFileSync(join(filesDir, `${sha(empty)}.png`), empty);
   const backup = createBackup({ dbFile, filesDir });
   const manifest = join(backupsDir(dbFile), backup.id, "manifest.json");
-  backup.database.bytes = DOWNLOAD_LIMIT_BYTES - 1;
-  backup.files[0].bytes = DOWNLOAD_LIMIT_BYTES - 1;
+  backup.database.bytes = DOWNLOAD_LIMIT_BYTES - 512;
+  backup.files.find((file) => file.sha256 === sha(PNG)).bytes = DOWNLOAD_LIMIT_BYTES - 1;
   writeFileSync(manifest, JSON.stringify(backup));
   assert.equal(listBackups(dbFile)[0].downloadable, true);
   backup.ok = false;

@@ -34,6 +34,7 @@ export interface BackupManifest {
 }
 
 const sha256 = (b: Buffer) => createHash("sha256").update(b).digest("hex");
+const EMPTY_SHA256 = sha256(Buffer.alloc(0));
 const backupStamp = (date: string) => date.replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
 const quote = (s: string) => `'${s.replaceAll("'", "''")}'`;
 const ident = (s: string) => `"${s.replaceAll('"', '""')}"`;
@@ -129,7 +130,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const isCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 const isBackupFile = (value: unknown): value is BackupFile =>
   isRecord(value) && typeof value.name === "string" && isCount(value.bytes) &&
-  typeof value.sha256 === "string" && /^[a-f0-9]{64}$/.test(value.sha256);
+  typeof value.sha256 === "string" && /^[a-f0-9]{64}$/.test(value.sha256) &&
+  (value.bytes === 0) === (value.sha256 === EMPTY_SHA256);
 
 function isManifest(value: unknown, id: string): value is BackupManifest {
   if (!isRecord(value) || value.schema !== BACKUP_SCHEMA || value.id !== id || typeof value.createdAt !== "string" ||
@@ -139,7 +141,9 @@ function isManifest(value: unknown, id: string): value is BackupManifest {
   const stamp = backupStamp(value.createdAt);
   if (!id.startsWith(`${stamp}-`) || !/^[a-f0-9]{6}$/.test(id.slice(stamp.length + 1))) return false;
   const db = value.database;
-  if (!isBackupFile(db) || db.bytes <= 0 || db.name !== "ticketstub.sqlite" || !isRecord(db) || typeof db.integrity !== "string" ||
+  // VACUUM INTO writes whole SQLite pages, each a power of two of at least 512 bytes.
+  if (!isBackupFile(db) || db.bytes === 0 || db.bytes % 512 !== 0 || db.name !== "ticketstub.sqlite" ||
+      !isRecord(db) || typeof db.integrity !== "string" ||
       !isRecord(db.tables) || !Object.values(db.tables).every(isCount)) return false;
   if (!Array.isArray(value.files) || !Array.isArray(value.missing)) return false;
   const names = new Set<string>();
