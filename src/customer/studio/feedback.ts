@@ -67,15 +67,20 @@ function setMutedState(m: boolean) {
 // Other tabs receive storage events; the tab making a local change does not.
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("storage", (event) => {
+    let next: boolean;
     try {
-      if (event.storageArea !== window.localStorage || (event.key !== MUTE_KEY && event.key !== null)) return;
+      const storage = window.localStorage;
+      if (event.storageArea !== storage || (event.key !== MUTE_KEY && event.key !== null)) return;
+      // A queued mute still cancels old work, but only current storage sets the snapshot.
+      const queuedMute = event.key === MUTE_KEY && event.newValue === "1";
+      if (queuedMute) stopPrint();
+      next = storage.getItem(MUTE_KEY) === "1";
+      if (next && !queuedMute) stopPrint();
     } catch {
       return; // storage unavailable
     }
-    const next = event.key === MUTE_KEY && event.newValue === "1";
     if (next === muted) return;
     muted = next;
-    if (muted) stopPrint();
     listeners.forEach((l) => l());
   });
 }
