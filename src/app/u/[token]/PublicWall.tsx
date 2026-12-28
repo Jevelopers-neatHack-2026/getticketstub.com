@@ -21,7 +21,7 @@ export default function PublicWall({ token }: { token: string }) {
   const [attempt, setAttempt] = useState(0);
   const navigationId = useMemo(() => ({ token }), [token]);
   const [remote, setRemote] = useState<{ navigationId: object; attempt: number; result: ReturnType<typeof wallResult> } | null>(null);
-  const asked = !token.includes(".");
+  const asked = !token.includes(".") && legacy.length === 0;
   useEffect(() => {
     if (!mounted || !asked) return;
     let live = true;

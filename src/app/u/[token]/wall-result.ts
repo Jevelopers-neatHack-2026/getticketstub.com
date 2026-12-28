@@ -3,6 +3,7 @@ import type { Stub } from "@/customer/studio/types";
 
 type WallResult = { status: "success"; stubs: Stub[] } | { status: "error" } | { status: "missing" };
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const finite = (v: unknown) => typeof v === "number" && Number.isFinite(v);
 const optionalString = (v: unknown) => v === undefined || typeof v === "string";
 
 /** Check the public projection before layout or rendering. An unreadable row makes the whole reply unusable. */
@@ -10,7 +11,12 @@ export function wallResult(reply: unknown): WallResult {
   if (!record(reply) || !readableWall(reply.stubs)) return { status: "error" };
   const safe = reply.stubs.every((s) => {
     const e = s.event;
-    return s.versions.every((v) => ["researched", "letterpress", "risograph", "minimal", "classic"].includes(v.edition))
+    const overlay = s.personal.assetOverlay;
+    return (s.ownAssets === undefined || Array.isArray(s.ownAssets) && s.ownAssets.every((a) => record(a) && typeof a.id === "string" && typeof a.status === "string" && typeof a.src === "string" && typeof a.name === "string"))
+      && (overlay === undefined || record(overlay) && typeof overlay.assetId === "string" && ["artwork", "background", "overlay"].includes(overlay.role as string)
+        && [overlay.xPct, overlay.yPct, overlay.scalePct].every(finite) && record(overlay.crop)
+        && ["contain", "cover", "crop"].includes(overlay.crop.mode as string) && [overlay.crop.x, overlay.crop.y, overlay.crop.zoom].every(finite))
+      && s.versions.every((v) => ["researched", "letterpress", "risograph", "minimal", "classic"].includes(v.edition))
       && (s.personal.stubSize === undefined || record(s.personal.stubSize) && (s.personal.stubSize.orientation === "portrait" || s.personal.stubSize.orientation === "landscape"))
       && [e.subtitle, e.venue, e.city, e.dateISO, e.seat].every(optionalString)
       && e.facts.every((f) => record(f) && typeof f.id === "string" && typeof f.label === "string" && typeof f.value === "string" && typeof f.source === "string")
@@ -20,7 +26,7 @@ export function wallResult(reply: unknown): WallResult {
       && (e.setlist === undefined || Array.isArray(e.setlist) && e.setlist.every((x) => record(x) && typeof x.title === "string"))
       && (e.cast === undefined || Array.isArray(e.cast) && e.cast.every((x) => record(x) && typeof x.name === "string"))
       && (e.programme === undefined || Array.isArray(e.programme) && e.programme.every((x) => typeof x === "string"))
-      && (e.score === undefined || record(e.score) && Array.isArray(e.score.moments) && e.score.moments.every((x) => record(x) && typeof x.minute === "string" && typeof x.text === "string"));
+      && (e.score === undefined || record(e.score) && finite(e.score.homeScore) && finite(e.score.awayScore) && Array.isArray(e.score.moments) && e.score.moments.every((x) => record(x) && typeof x.minute === "string" && typeof x.text === "string"));
   });
   return safe ? { status: "success", stubs: reply.stubs } : { status: "error" };
 }

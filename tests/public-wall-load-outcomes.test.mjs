@@ -31,6 +31,7 @@ registerHooks({
   },
 });
 const { readableWall } = await import('../src/customer/studio/store.ts');
+const share = await import('../src/customer/pages/share.ts');
 const result = () => compile('../src/app/u/[token]/wall-result.ts', { '@/customer/studio/store': { readableWall } });
 const stub = () => ({ id: 's', event: { title: 'Concert', facts: [], city: 'Paris' }, personal: { hiddenFields: [], friends: [] }, versions: [{ id: 'v', edition: 'classic', createdAt: '', art: { seed: 1, kind: 'procedural', provenance: 'simulated' } }], currentVersionId: 'v', finish: 'matte' });
 
@@ -44,7 +45,7 @@ test('reply validation keeps valid public rows and rejects unusable arrays and r
 });
 
 // Exercise the component's effects and rendered controls with a deterministic hook scheduler.
-function harness() {
+function harness(shareFunctions = { decodeWall: t => t.includes('.') ? [stub()] : [], formatDate: x => x, memoryPath: s => `/s/${s.id}` }) {
   let slots = [], cursor = 0, pending = [], tree, token, requests = [], events = [];
   const depsChanged = (a,b) => !a || a.length !== b.length || a.some((x,i) => x !== b[i]);
   const React = {
@@ -58,7 +59,7 @@ function harness() {
     react: React, 'react/jsx-runtime': { jsx: node, jsxs: node }, 'next/link': { default:'a' },
     '@/customer/account/api': { api: { publicWall: t => new Promise((resolve,reject) => requests.push({t,resolve,reject})) } },
     '@/customer/desk/Desk': { PaperButton: 'button' }, '@/customer/studio/stub/StubView': { StubView:'stub' },
-    '@/customer/pages/share': { decodeWall: () => [stub()], formatDate: x => x, memoryPath: s => `/s/${s.id}` },
+    '@/customer/pages/share': shareFunctions,
     '@/customer/pages/useMounted': { useMounted: () => true }, '@/customer/pages/ui': { StampLink:'a' },
     '@/app/wall/chrome': { DeskPage:'main', Pin:'pin', chrome:{} }, '@/app/wall/Canvas': { Canvas:'canvas' },
     '@/app/wall/placement': { dealMissing: stubs => ({ stubs }) }, '@/customer/flows/events': { flow: (name, data) => events.push({name,data}) },
@@ -91,4 +92,45 @@ test('404 is missing, transport failure is retryable, and diagnostics never esca
   assert.match(h.text(), /link/i); assert.equal(h.nodes().filter(n=>n.type === 'button').length,0); assert.equal(h.events.at(-1).data.result,'not_found');
   h.render('offline'); h.requests[1].reject({code:'secret', message:'private server details'}); await tick(); h.render();
   assert.ok(h.nodes().some(n=>n.type === 'button')); assert.doesNotMatch(h.text(), /secret|private/); assert.equal(h.events.at(-1).data.result,'error');
+});
+
+
+test('a real single-stub encoded wall opens its memory and records an encoded landing', () => {
+  const original = stub();
+  const token = share.encodeWall([original]);
+  assert.ok(!token.includes('.') && token.length > 64);
+  const decoded = share.decodeWall(token);
+  assert.equal(decoded.length, 1);
+  const h = harness(share);
+  h.render(token);
+  assert.equal(h.requests.length, 0);
+  assert.match(h.text(), /A TicketStub wall/);
+  assert.ok(h.nodes().some(n => n.props.href === share.memoryPath(decoded[0])));
+  assert.equal(h.events.at(-1).data.result, 'valid');
+  assert.equal(h.events.at(-1).data.link_kind, 'encoded');
+});
+
+for (const kind of ['scores', 'assets']) test(`malformed ${kind} are rejected and allow retry`, async () => {
+  const validScore = { home: 'A', away: 'B', homeScore: 2, awayScore: 1, moments: [] };
+  const validOverlay = { assetId: 'asset', role: 'overlay', xPct: 50, yPct: 50, scalePct: 100, crop: { mode: 'cover', x: 50, y: 50, zoom: 100 } };
+  const asset = { id: 'asset', status: 'active', src: 'https://example.com/image.png', name: 'image' };
+  const scored = score => ({ ...stub(), event: { ...stub().event, type: 'game', score } });
+  const withOverlay = overlay => ({ ...stub(), ownAssets: [asset], personal: { ...stub().personal, assetOverlay: overlay } });
+  const bad = [
+    scored({ ...validScore, homeScore: {} }), scored({ ...validScore, awayScore: NaN }),
+    scored({ ...validScore, homeScore: Infinity }), scored({ ...validScore, awayScore: '1' }),
+    withOverlay({ ...validOverlay, crop: undefined }), withOverlay({ ...validOverlay, crop: { ...validOverlay.crop, zoom: {} } }),
+    { ...stub(), ownAssets: {} }, { ...stub(), ownAssets: [null] },
+  ];
+  const { wallResult } = result();
+  assert.equal(wallResult({ stubs: [scored(validScore), withOverlay(validOverlay)] }).status, 'success');
+  for (const row of kind === 'scores' ? bad.slice(0, 4) : bad.slice(4)) {
+    assert.equal(wallResult({ stubs: [row] }).status, 'error');
+    const h = harness(); h.render('server');
+    h.requests[0].resolve({ stubs: [row] }); await tick(); h.render();
+    const retry = h.nodes().find(n => n.type === 'button'); assert.ok(retry);
+    retry.props.onClick(); h.render(); assert.match(h.text(), /loading/i);
+    h.requests[1].resolve({ stubs: [stub()] }); await tick(); h.render();
+    assert.match(h.text(), /A TicketStub wall/);
+  }
 });
