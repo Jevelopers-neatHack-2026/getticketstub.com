@@ -1,6 +1,6 @@
 "use client";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { EventData, EventType } from "@/customer/studio/types";
 import { HARBOUR_GAME, NEATHACK, PALE_HOURS } from "@/customer/studio/fixtures";
 import { searchEvents } from "@/customer/studio/research/client";
@@ -33,35 +33,32 @@ function formatDate(iso?: string): string {
 export function SearchShows() {
   const params = useSearchParams();
   const router = useRouter();
-  const [query, setQuery] = useState(params.get("q") ?? "");
+  const [input, setInput] = useState(() => ({ query: params.get("q") ?? "", revision: 0 }));
+  const { query, revision } = input;
   const [filter, setFilter] = useState<EventType | "all">("all");
-  const [results, setResults] = useState<EventData[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [settled, setSettled] = useState<{ revision: number; results: EventData[]; error: string | null } | null>(null);
+  const current = useRef({ query: query.trim(), revision: 0 });
+  const trimmedQuery = query.trim();
   const inputId = useId();
 
   useEffect(() => {
     let live = true;
-    const q = query.trim();
+    const q = trimmedQuery;
+    const owner = revision;
     const t = window.setTimeout(
       async () => {
-        setBusy(true);
-        setError(null);
         try {
           const found = await searchEvents(q);
-          if (live) {
-            setResults(found);
+          if (live && current.current.revision === owner) {
+            setSettled({ revision: owner, results: found, error: null });
             // one event per settled search (the 250 ms debounce, and only the latest query), never per keystroke or with the words
             flow("search_results", { result: found.length ? "results" : "zero", result_count: found.length, query_kind: q ? "text" : "empty" });
           }
         } catch (e) {
-          if (live) {
+          if (live && current.current.revision === owner) {
             flow("search_results", { result: "error", result_count: 0, query_kind: q ? "text" : "empty", error_code: errorCode(e) });
-            setResults([]);
-            if (q) setError(e instanceof Error ? e.message : "Search isn't working right now. Paste the link instead.");
+            setSettled({ revision: owner, results: [], error: e instanceof Error ? e.message : "Search isn't working right now. Paste the link instead." });
           }
-        } finally {
-          if (live) setBusy(false);
         }
       },
       q ? 250 : 0,
@@ -70,11 +67,14 @@ export function SearchShows() {
       live = false;
       window.clearTimeout(t);
     };
-  }, [query]);
+  }, [trimmedQuery, revision]);
 
+  const active = settled?.revision === revision ? settled : null;
+  const results = active?.results ?? [];
   const shown = filter === "all" ? results : results.filter((r) => r.type === filter);
 
   const open = (ev: EventData, rank: number) => {
+    if (current.current.revision !== revision || !active) return;
     const demo = DEMO_BY_TITLE[ev.title];
     flow("select_item", { item_list_id: "search_results", index: rank, item_category: ev.type ?? "generic", demo: !!demo });
     if (demo) {
@@ -120,7 +120,12 @@ export function SearchShows() {
               enterKeyHint="search"
               placeholder="The Pale Hours, Harbour FC…"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(e) => {
+                const value = e.target.value;
+                const next = value.trim();
+                if (next !== current.current.query) current.current = { query: next, revision: current.current.revision + 1 };
+                setInput({ query: value, revision: current.current.revision });
+              }}
             />
           </div>
         </form>
@@ -143,8 +148,8 @@ export function SearchShows() {
           </Tags>
         ) : null}
 
-        <p className={styles.status} data-announce="change">
-          {busy ? "Searching…" : error ? error : query.trim() && shown.length === 0 ? "No shows found yet. Try fewer words." : ""}
+        <p className={styles.status} data-announce="">
+          {!active ? "Searching…" : active.error ? active.error : trimmedQuery && shown.length === 0 ? "No shows found yet. Try fewer words." : ""}
         </p>
 
         <ul className={styles.results}>

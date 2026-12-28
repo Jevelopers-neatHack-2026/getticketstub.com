@@ -10,9 +10,11 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  build-and-smoke:
+  build:
+    outputs:
+      attempt: ${{ github.run_attempt }}
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -21,34 +23,68 @@ jobs:
           cache: npm
       - name: Select pinned npm
         run: npm install --global npm@11.16.0
-      - name: Verify fresh browser identity before application checks (no navigation)
-        run: node scripts/check-download-browser-identity.mjs --evidence-dir /tmp/ticketstub-product-evidence
       - run: npm ci
+      - run: npm run build
+      # Preserve executable bits, symlinks and hidden Next files on identical Ubuntu runners.
+      - run: tar --zstd --exclude=.next/cache -cf "$RUNNER_TEMP/runtime.tar.zst" node_modules .next
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: runtime-build-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runtime.tar.zst
+          compression-level: 0
+          # Failed jobs can be rerun for 30 days and still need this build.
+          retention-days: 30
+          if-no-files-found: error
+
+  verify:
+    name: Verify ${{ matrix.group }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: checks
+          - group: journeys
+          - group: product
+            suites: foundation access observability review capabilities pay-signin approval order-auth finance-context degraded mail-off backup-drill facts agent wall-integrity
+          - group: download
+            suites: download
+          - group: generation
+            suites: generation generation-account-delete
+          - group: entrypoints
+            suites: generation-entrypoints
+          - group: a11y
+            suites: a11y
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+      - name: Select pinned npm
+        run: npm install --global npm@11.16.0
+      - name: Verify fresh browser identity before application checks (no navigation)
+        if: matrix.group == 'download'
+        run: node scripts/check-download-browser-identity.mjs --evidence-dir /tmp/ticketstub-product-evidence
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: runtime-build-${{ needs.build.outputs.attempt }}
+          path: ${{ runner.temp }}
+      - run: tar --zstd -xf "$RUNNER_TEMP/runtime.tar.zst"
       - run: npm run lint
+        if: matrix.group == 'checks'
       - run: npm test
+        if: matrix.group == 'checks'
       - name: Qualify canonical creative host with actual pinned Finance PostgreSQL (offline provider transport)
+        if: matrix.group == 'checks'
         run: |
           docker pull postgres@sha256:ca0bd484cb98bf4b24eb1010e73fb3fcbd6714d240fbc1a10eea5b7dbecb641d
           env -i PATH="$PATH" HOME="$HOME" TMPDIR="$RUNNER_TEMP" npm run verify:creative-host
       - run: npm run typecheck
-      - run: npm run build
-      - name: Verify blocked-link manual entry on phone and desktop (Chrome, offline)
-        run: |
-          for host in ra.co de.ra.co ja.ra.co; do
-            node scripts/check-manual-entry.mjs --ra-host "$host" --evidence-dir "/tmp/ticketstub-product-evidence/manual-entry/$host"
-          done
-      - name: Verify landing motion, fallback, responsive navigation and social metadata (Chrome, offline)
-        run: node scripts/check-landing.mjs --evidence-dir /tmp/ticketstub-product-evidence/landing
-      - name: Verify analytics consent and page-view ordering in Chrome (offline, synthetic ID)
-        run: node scripts/check-analytics-order.mjs
-      - name: Verify analytics customer journeys in Chrome (offline, synthetic ID, phone and desktop)
-        run: node scripts/check-analytics-journeys.mjs
-      - name: Verify authentication, storage fixtures, observability and the agent journey (Chrome, offline)
-        run: |
-          for suite in foundation access observability review capabilities pay-signin approval order-auth finance-context degraded mail-off backup-drill download facts agent wall-integrity; do
-            npm run verify:product -- --suite "$suite" --mode fixture --evidence-dir /tmp/ticketstub-product-evidence
-          done
+        if: matrix.group == 'checks'
       - name: Verify production server on platform port
+        if: matrix.group == 'checks'
         env:
           PORT: '43121'
           SMOKE_BASE_URL: http://127.0.0.1:43121
@@ -69,59 +105,33 @@ jobs:
             sleep 1
           done
           npm run smoke:production
-      - name: Retain product verification evidence
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: node22-product-evidence
-          path: /tmp/ticketstub-product-evidence
-          if-no-files-found: warn
-
-  verify-generation:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version-file: .nvmrc
-          cache: npm
-      - name: Select pinned npm
-        run: npm install --global npm@11.16.0
-      - run: npm ci
-      - run: npm run build
-      - name: Verify generation lifecycle, entrypoints and account-delete suites in Chrome (offline)
+      - name: Verify blocked-link manual entry on phone and desktop (Chrome, offline)
+        if: matrix.group == 'journeys'
         run: |
-          for suite in generation generation-entrypoints generation-account-delete; do
-            npm run verify:product -- --suite "$suite" --mode fixture --evidence-dir /tmp/ticketstub-generation-evidence
+          for host in ra.co de.ra.co ja.ra.co; do
+            node scripts/check-manual-entry.mjs --ra-host "$host" --evidence-dir "/tmp/ticketstub-product-evidence/manual-entry/$host"
           done
-      - name: Retain generation verification evidence
-        if: always()
+      - name: Verify landing motion, fallback, responsive navigation and social metadata (Chrome, offline)
+        if: matrix.group == 'journeys'
+        run: node scripts/check-landing.mjs --evidence-dir /tmp/ticketstub-product-evidence/landing
+      - name: Verify analytics consent and page-view ordering in Chrome (offline, synthetic ID)
+        if: matrix.group == 'journeys'
+        run: node scripts/check-analytics-order.mjs
+      - name: Verify analytics customer journeys in Chrome (offline, synthetic ID, phone and desktop)
+        if: matrix.group == 'journeys'
+        run: node scripts/check-analytics-journeys.mjs
+      - name: Verify product fixtures (Chrome, offline)
+        if: matrix.suites
+        env:
+          SUITES: ${{ matrix.suites }}
+        run: |
+          for suite in $SUITES; do
+            npm run verify:product -- --suite "$suite" --mode fixture --evidence-dir /tmp/ticketstub-product-evidence
+          done
+      - name: Retain verification evidence
+        if: always() && matrix.group != 'checks'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: node22-generation-evidence
-          path: /tmp/ticketstub-generation-evidence
-          if-no-files-found: warn
-
-  verify-a11y:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version-file: .nvmrc
-          cache: npm
-      - name: Select pinned npm
-        run: npm install --global npm@11.16.0
-      - run: npm ci
-      - run: npm run build
-      - name: Verify accessibility suite in Chrome (offline)
-        run: npm run verify:product -- --suite a11y --mode fixture --evidence-dir /tmp/ticketstub-a11y-evidence
-      - name: Retain accessibility verification evidence
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: node22-a11y-evidence
-          path: /tmp/ticketstub-a11y-evidence
+          name: node22-${{ matrix.group }}-evidence
+          path: /tmp/ticketstub-product-evidence
           if-no-files-found: warn

@@ -105,6 +105,29 @@ test("single-event page with embedded related events selects the event matching 
   assert.equal(event.city, "Chicago");
 });
 
+test("researchEvent imports the page and valid enrichment despite out-of-range model confidence", async (t) => {
+  const { researchEvent } = await import("../src/customer/studio/research/client.ts");
+  const url = "https://example.com/events/main-show";
+  setTransport(async () => new Response(fixture("related-events-canonical.synthetic.html")));
+  process.env.ANTHROPIC_API_KEY = "test-only";
+  t.after(() => { delete process.env.ANTHROPIC_API_KEY; });
+  const weatherFetch = globalThis.fetch;
+  globalThis.fetch = async (path, init) => {
+    if (path === "/api/research") return POST(new Request(new URL(path, "http://localhost"), init));
+    if (path !== "https://api.anthropic.com/v1/messages") return weatherFetch(path, init);
+    const items = [-0.1, 1.1, 0, 1].map(confidence => ({
+      id: "other", label: `Note ${confidence}`, value: `Value ${confidence}`, confidence,
+    }));
+    return Response.json({ content: [{ type: "text", text: JSON.stringify(items) }] });
+  };
+
+  const event = await researchEvent({ url });
+  assert.equal(event.title, "Main Show");
+  assert.deepEqual(event.facts.filter(f => f.label.startsWith("Note ")).map(f => [f.label, f.confidence]), [
+    ["Note 0", 0], ["Note 1", 0.5],
+  ]);
+});
+
 test("Festival schema.org @type is recognized as a multi-day concert event", async () => {
   setTransport(async () => new Response(fixture("festival.synthetic.html")));
   const res = await POST(request("https://example.com/events/auckland-folk"));
