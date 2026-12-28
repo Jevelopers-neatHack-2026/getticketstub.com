@@ -9,7 +9,7 @@ import { MarkLegend, PaperButton, Rule, SourceMark, Stamp, Stamped, Tool, Tools 
 import { FlipIcon } from "@/customer/desk/icons";
 import { StubView } from "@/customer/studio/stub/StubView";
 import { play, haptic } from "@/customer/studio/feedback";
-import { decodeStub, readWallSyncSnapshot, upsertStub } from "@/customer/studio/store";
+import { decodeStub, readStoredStub, readWallSyncSnapshot, upsertStub } from "@/customer/studio/store";
 import { formatMoney, type Stub } from "@/customer/studio/types";
 import { FINISHES, materialPrice } from "@/customer/pages/commerce";
 import { PageShell, FriendlyError, OnDesk, PaperLink, StampLink, TearAnchor, ui } from "@/customer/pages/ui";
@@ -29,11 +29,21 @@ function printMinor(st: Stub): number {
   return materialPrice(st.material) + (physical ? (FINISHES.find((f) => f.id === st.finish)?.upchargeMinor ?? 0) : 0);
 }
 
-function readPhotoRow(id: string): { stub: Stub; incarnation: number } | undefined {
+function readPhotoRow(id: string) {
   const snapshot = readWallSyncSnapshot();
-  if (snapshot.status !== "known") return undefined;
+  if (snapshot.status !== "known") return null;
   const stub = snapshot.stubs.find((item) => item.id === id);
   return stub ? { stub, incarnation: snapshot.meta.incarnations[id] ?? 1 } : undefined;
+}
+
+type OwnedState = { id: string; stub?: Stub; incarnation?: number };
+
+function readOwnership(id: string): OwnedState {
+  const row = readPhotoRow(id);
+  if (row !== null) return { id, ...row };
+  // Deletion records can block sync even when the saved stub is readable.
+  const stored = readStoredStub(id);
+  return stored.status === "present" ? { id, stub: stored.stub } : { id };
 }
 
 export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true }: { token: string; gift: boolean; giftTo?: string; giftToken?: string; wrap?: boolean }) {
@@ -74,10 +84,9 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
     const dec = decodeStub(token);
     return isStub(dec) ? dec : null;
   }, [mounted, token, remote]);
-  const [ownedState, setOwnedState] = useState<{ id: string; stub?: Stub; incarnation?: number } | null>(null);
+  const [ownedState, setOwnedState] = useState<OwnedState | null>(null);
   if (decoded && ownedState?.id !== decoded.id) {
-    const row = readPhotoRow(decoded.id);
-    setOwnedState({ id: decoded.id, stub: row?.stub, incarnation: row?.incarnation });
+    setOwnedState(readOwnership(decoded.id));
   }
   const owned = ownedState?.stub;
   const [flipped, setFlipped] = useState(false);
@@ -104,7 +113,14 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
       id: photoId,
       incarnation: photoIncarnation,
       isActive: () => active,
-      read: () => readPhotoRow(photoId),
+      read: () => {
+        const row = readPhotoRow(photoId);
+        if (row === null) {
+          setOwnedState((prev) => ({ id: photoId, stub: prev?.stub }));
+          return undefined;
+        }
+        return row;
+      },
       write: upsertStub,
       display: (next) => setOwnedState({ id: next.id, stub: next, incarnation: photoIncarnation }),
       say: (text, ok = false) => { setStatus({ text, ok }); setStampKey((k) => k + 1); },
@@ -221,7 +237,9 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
     }, 650);
   }
 
-  const noPhotos = stub.photos.length === 0;
+  const photos = stub.photos ?? [];
+  const noPhotos = photos.length === 0;
+  const canEditPhotos = isOwner && photoIncarnation !== undefined;
 
   return (
     <>
@@ -342,13 +360,13 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
                 </header>
                 {!noPhotos ? (
                   <ul className={s.photos}>
-                    {stub.photos.map((p, i) => (
+                    {photos.map((p, i) => (
                       <li key={i} className={s.photo}>
                         <div className={s.photoFrame}>
                           {/* eslint-disable-next-line @next/next/no-img-element */}
                           <img src={p} alt={`Photo ${i + 1} from ${e.title}`} />
                         </div>
-                        {isOwner ? (
+                        {canEditPhotos ? (
                           <button type="button" className={d.tearLink} onClick={() => photoScope.current?.remove(i, p)} aria-label={`Remove photo ${i + 1}`}>
                             Remove
                           </button>
@@ -357,7 +375,18 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
                     ))}
                   </ul>
                 ) : null}
-                {isOwner ? (
+                {isOwner && !canEditPhotos ? (
+                  <div className={s.emptyPhotos}>
+                    <p className={ui.muted}>We can&apos;t edit photos until we can read your wall. Check your browser storage settings and try again.</p>
+                    <PaperButton type="button" onClick={() => {
+                      setOwnedState(readOwnership(stub.id));
+                      say("");
+                    }}>
+                      Try again
+                    </PaperButton>
+                  </div>
+                ) : null}
+                {canEditPhotos ? (
                   <div className={s.emptyPhotos}>
                     <p className={ui.muted}>
                       {noPhotos ? "Add the photos from that night. They'll sit beside the stub." : "Photos stay on this device. They aren't in the share link."}
