@@ -69,8 +69,10 @@ function hasComparableWalletFields(stub: Stub): boolean {
     && typeof fact.value === "string" && optionalText(fact.clientEntityKey)
   ))) return false;
 
-  return [stub.event.subtitle ?? undefined, stub.event.venue, stub.event.city, stub.event.dateISO, stub.event.seat,
-    stub.personal.guestName ?? undefined, stub.personal.titleColor].every(optionalText)
+  // Wall sync can store cleared display fields as null. The pass omits them.
+  const { subtitle, venue, city, dateISO, seat } = stub.event;
+  return [subtitle, venue, city, dateISO, seat, stub.personal.guestName].every((value) => value === null || optionalText(value))
+    && optionalText(stub.personal.titleColor)
     && (stub.event.assets == null || (Array.isArray(stub.event.assets)
       && stub.event.assets.every((asset) => asset !== null && typeof asset === "object")));
 }

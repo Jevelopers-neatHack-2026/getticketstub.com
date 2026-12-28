@@ -546,11 +546,15 @@ describe("wallet persistence, approval binding, reissue, revocation & phone hand
             personal: { ...stubV2.personal, guestName: null },
           };
           await checkFieldRemoval(unnamed);
-          await checkFieldRemoval({
-            ...unnamed,
-            updatedAt: unnamed.updatedAt + 1000,
-            event: { ...unnamed.event, subtitle: null },
-          });
+          let edited = unnamed;
+          for (const field of ["subtitle", "seat", "city", "venue", "dateISO"]) {
+            edited = {
+              ...edited,
+              updatedAt: edited.updatedAt + 1000,
+              event: { ...edited.event, [field]: null },
+            };
+            await checkFieldRemoval(edited);
+          }
 
           // Expired & malformed handoff tokens fail cleanly
           db.prepare("UPDATE wallet_handoffs SET expires_at = ?").run(Date.now() - 1000);

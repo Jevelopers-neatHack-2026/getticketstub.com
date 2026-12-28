@@ -22,18 +22,18 @@ export interface KeepsakePassStub {
   event: {
     type: string;
     title: string;
-    subtitle?: string;
-    venue?: string;
-    city?: string;
-    dateISO?: string;
-    seat?: string;
+    subtitle?: string | null;
+    venue?: string | null;
+    city?: string | null;
+    dateISO?: string | null;
+    seat?: string | null;
     facts?: { id: string; clientEntityKey?: string; value?: string }[];
     assets?: { id: string; label: string; sourceUrl?: string; status: "allowed" | "blocked" | "unknown" }[];
   };
   personal: {
     titleColor: string;
     foilTitle: boolean;
-    guestName?: string;
+    guestName?: string | null;
     hiddenFields: string[];
   };
 }
@@ -88,7 +88,7 @@ function truncate(s: string, max: number): string {
   return `${clean.slice(0, Math.max(1, max - 1)).trimEnd()}…`;
 }
 
-function formatHistoricalDate(dateISO?: string): string {
+function formatHistoricalDate(dateISO?: string | null): string {
   if (!dateISO || !/^\d{4}-\d{2}-\d{2}$/.test(dateISO)) return "Date not listed";
   const d = new Date(`${dateISO}T12:00:00Z`);
   if (Number.isNaN(d.getTime())) return dateISO;
@@ -109,12 +109,12 @@ export function buildKeepsakePassModel(
 ): KeepsakePassModel {
   const v = stub.versions.find((x) => x.id === stub.currentVersionId) ?? stub.versions[0];
   const hidden = new Set(stub.personal.hiddenFields ?? []);
-  const hiddenFact = (id: string, value?: string) => {
+  const hiddenFact = (id: string, value?: string | null) => {
     if (hidden.has(id)) return true;
     const facts = (stub.event.facts ?? []).filter((fact) => fact.id === id);
     // Corrections update both the fact value and the event field. When this identifies
     // one supplier, other local facts do not control it. Ambiguous data stays hidden.
-    const matching = facts.filter((fact) => value !== undefined && fact.value?.trim() === value.trim());
+    const matching = facts.filter((fact) => value != null && fact.value?.trim() === value.trim());
     const candidates = facts.length > 1 && matching.length === 1 ? matching : facts;
     return candidates.some((fact) => fact.clientEntityKey !== undefined && hidden.has(fact.clientEntityKey));
   };

@@ -53,7 +53,8 @@ test("overview and handoff detect same-version content drift without exposing or
         ...[["venue", "venue"], ["city", "city"], ["seat", "seat"], ["dateISO", "date"]].map(([field, id]) => [
           `null ${field} with matching fact`,
           { ...stub, event: { ...stub.event, [field]: null, facts: [{ id, label: id, value: "Old Hall" }] } },
-          {}, true,
+          // Only the venue was printed on the issued pass.
+          {}, field === "venue",
         ]),
         ["invalid guest name", { ...stub, personal: { ...stub.personal, guestName: 42 } }, {}, true],
         ...[
@@ -132,6 +133,15 @@ test("overview and handoff detect same-version content drift without exposing or
     globalThis.__ticketstubStorageV9 = saved;
     if (savedOrigin === undefined) delete process.env.APP_URL; else process.env.APP_URL = savedOrigin;
   }
+});
+
+test("cleared event fields match omitted fields even with matching facts", () => {
+  const event = {
+    type: "concert", title: "Concert",
+    facts: ["venue", "city", "date", "seat"].map((id) => ({ id, value: "Previous value" })),
+  };
+  const cleared = { ...event, venue: null, city: null, dateISO: null, seat: null };
+  assert.deepEqual(buildKeepsakePassModel({ ...stub, event: cleared }), buildKeepsakePassModel({ ...stub, event }));
 });
 
 test("bindings use the effective Apple color while preserving Google hashes", () => {
