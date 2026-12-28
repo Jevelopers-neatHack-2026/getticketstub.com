@@ -391,3 +391,54 @@ test("resolves locally declared Schema.org URL prefixes for selection and valida
   const reset = { "@context": context, "@graph": [event(null, "/e/b2he728o")] };
   assert.equal(fatsomaEvent(script(reset), link)?.kind, "ok");
 });
+
+test("expands compact event and URL node IDs for validation and page selection", () => {
+  const context = { "@vocab": "https://schema.org/", fs: "https://www.fatsoma.com/e/" };
+  const other = html({ name: "Recommendation", url: "/e/b2he728o" });
+  for (const fields of [
+    (id) => ({ "@id": id }),
+    (id) => ({ url: { "@list": [{ "@id": id }] } }),
+    (id) => ({ url: { "@context": { fs: { "@id": context.fs, "@prefix": true } }, "@id": id } }),
+  ]) {
+    const show = (id) => html({ "@context": context, ...fields(id) });
+    assert.equal(fatsomaEvent(show("fs:b2he728o"), link)?.kind, "not_event");
+    assert.equal(fatsomaEvent(other + show("fs:7724m810/original-slug"), link)?.event?.title, "Example Show");
+  }
+  const cleared = { "@context": null, "@id": "fs:b2he728o" };
+  assert.equal(fatsomaEvent(html({ "@context": context, url: cleared }), link)?.kind, "ok");
+});
+
+test("compact IDs join absolute subject descriptions under inherited mappings", () => {
+  const show = { "@type": "Event", name: "Show", "@id": "fs:7724m810#show" };
+  const detail = { "@id": link.canonicalUrl + "#show", url: "/e/b2he728o" };
+  for (const nodes of [[show, detail], [detail, show]]) {
+    const graph = html({ "@type": "WebPage", "@context": { fs: "https://www.fatsoma.com/e/" }, "@graph": nodes });
+    assert.equal(fatsomaEvent(graph, link)?.kind, "not_event");
+  }
+});
+
+test("local URL terms select and validate events and respect scoped resets", () => {
+  const other = html({ name: "Recommendation", url: "/e/b2he728o" });
+  for (const eventLink of ["https://schema.org/url", { "@id": "http://schema.org/url" }, { "@id": "s:url" }]) {
+    const context = ["https://schema.org", { eventLink, s: "https://schema.org/" }];
+    const show = (fields) => html({ "@context": context, ...fields });
+    const conflict = { eventLink: "/e/b2he728o" };
+    assert.equal(fatsomaEvent(show(conflict), link)?.kind, "not_event");
+    assert.equal(fatsomaEvent(other + show({ eventLink: link.url }), link)?.event?.title, "Example Show");
+    for (const reset of [null, { eventLink: null }, { eventLink: "https://example.org/url" }]) {
+      const nested = { "@context": reset, ...conflict };
+      assert.equal(fatsomaEvent(show({ "@nest": nested }), link)?.kind, "ok");
+      assert.equal(fatsomaEvent(show({ "@nest": [nested, conflict] }), link)?.kind, "not_event");
+    }
+  }
+});
+
+test("URL node context overrides stay local to each identifier", () => {
+  const context = { fs: "https://www.fatsoma.com/e/", ref: "@id" };
+  const local = { ref: "fs:b2he728o" };
+  const external = { ...local, "@context": { fs: "https://example.org/e/" } };
+  const disabled = { ...local, "@context": { fs: { "@id": context.fs, "@prefix": false } } };
+  const show = (url) => html({ "@context": context, url });
+  assert.equal(fatsomaEvent(show([external, disabled]), link)?.kind, "ok");
+  assert.equal(fatsomaEvent(show([external, disabled, local]), link)?.kind, "not_event");
+});

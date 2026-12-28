@@ -68,3 +68,17 @@ test("ItemList alone is refused and a standalone event remains usable", () => {
   assert.equal(analyzeJsonLdEvents(listing, page).kind, "multi_event");
   assert.equal(analyzeJsonLdEvents(listing + block(night), page).kind, "event");
 });
+
+test("generic page selection preserves distinct IDs despite a shared expanded URL", () => {
+  const show = (venue) => ({
+    ...night, url: undefined, "@id": "/" + venue.toLowerCase(),
+    "https://schema.org/url": "/tour", location: { name: venue },
+  });
+  const east = show("East");
+  const west = show("West");
+  for (const events of [[west, east], [east, west]]) {
+    const result = analyzeJsonLdEvents(graph(events), "https://example.org/east");
+    assert.equal(result.kind, "event");
+    assert.equal(result.node.location.name, "East");
+  }
+});
