@@ -111,7 +111,9 @@ function nextDataScript(html: string): string | undefined {
       return node.childNodes.map((child) => "value" in child ? child.value : "").join("");
     }
     // Template contents live in a separate document fragment and are not traversed.
-    pending.push(...node.childNodes.slice().reverse());
+    for (let i = node.childNodes.length - 1; i >= 0; i--) {
+      pending.push(node.childNodes[i]);
+    }
   }
   return undefined;
 }

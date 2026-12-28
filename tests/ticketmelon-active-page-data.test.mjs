@@ -69,6 +69,11 @@ test("a dated active page without JSON-LD maps one event", () => {
   expectReal(script('id=__NEXT_DATA__ type="application/json"', active));
 });
 
+test("the first page data script wins after 150,000 sibling elements", () => {
+  const siblings = "<br>".repeat(150_000);
+  expectReal(`<body>${siblings}${script('id="__NEXT_DATA__"', active)}${script('id="__NEXT_DATA__"')}</body>`);
+});
+
 test("foreign self-closing elements do not swallow the active script", () => {
   expectReal(`<svg><title/></svg>${script('id="__NEXT_DATA__"', active)}`);
   expectReal(`<math><mtext><svg><title/></svg></mtext></math>${script('id="__NEXT_DATA__"', active)}`);
