@@ -53,10 +53,12 @@ const { setTransport } = await import("../src/server/intake-url.ts");
 const { parseOztixUrl } = await import("../src/customer/studio/research/oztix.ts");
 
 const fixture = (name) => readFileSync(new URL(`../fixtures/research/oztix/${name}`, import.meta.url), "utf8");
+// Give each test its own research rate limit bucket.
+let client = 0;
 const request = (url) =>
   new Request("http://localhost/api/research", {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "x-real-ip": `2001:db8::${client.toString(16)}` },
     body: JSON.stringify({ url }),
   });
 
@@ -64,6 +66,7 @@ const oldFetch = globalThis.fetch;
 let pageCalls;
 
 beforeEach(() => {
+  client++;
   pageCalls = [];
   process.env.TICKETSTUB_RUNTIME_MODE = "live";
   setTransport(async (u) => {
@@ -246,6 +249,9 @@ for (const [slug, url, expectedStatus] of [
 const desired = "https://www.oztix.com.au/events/desired-show";
 const other = "https://www.oztix.com.au/events/other-show";
 const legacy = "https://tickets.oztix.com.au/outlet/event/ABCD-1234";
+const site = "https://www.oztix.com.au/";
+const shows = { "@id": "site:events/", "@prefix": true };
+const vocabUrl = { "@vocab": "https://schema.org/", url: { "@type": "@vocab" } };
 const indexedUrl = { "@vocab": "https://schema.org/", url: { "@container": "@index", "@type": "@id" } };
 const scopedEvent = {
   Event: { "@id": "https://schema.org/Event", "@context": { page: "https://schema.org/url", ref: "@id" } },
@@ -315,6 +321,25 @@ for (const [label, requested, identity, status, context, markup = ""] of [
     "@context": { url: "https://schema.org/url" }, url: { "@id": other },
   }, 422, customVocabulary],
   ["conflicting ID under another vocabulary", desired, { "@id": other }, 422, customVocabulary],
+  ["chained prefix", desired, { "@id": "shows:other-show" }, 422, { site, shows }],
+  ["matching chained prefix", desired, { "@id": "shows:desired-show" }, 200, { site, shows }],
+  ["forward chained prefix", desired, { "@id": "shows:other-show" }, 422, { shows, site }],
+  ["matching forward chained prefix", desired, { "@id": "shows:desired-show" }, 200, { shows, site }],
+  ["non-prefix object", desired, { "s:url": other }, 200, { s: { "@id": "https://schema.org/" } }],
+  ["explicit prefix object", desired, { "s:url": other }, 422, { s: { "@id": "https://schema.org/", "@prefix": true } }],
+  ["vocabulary URL term", desired, { url: "desired-show" }, 422, { ...vocabUrl, "desired-show": other }],
+  ["matching vocabulary URL term", desired, { url: ["other-show"] }, 200, { ...vocabUrl, "other-show": desired }],
+  ["vocabulary URL fallback", desired, { url: "other-show" }, 200, vocabUrl],
+  ["relative URL without a default vocabulary", desired, { page: "other-show" }, 422, {
+    page: { "@id": "https://schema.org/url", "@type": "@vocab" },
+  }],
+  ["vocabulary URL list", desired, { url: { "@list": ["desired-show"] } }, 422, { ...vocabUrl, "desired-show": other }],
+  ["non-propagating graph context", desired, {
+    "@context": { "@vocab": "https://schema.org/" }, url: "/events/other-show",
+  }, 422, { "@propagate": false, url: null }],
+  ["propagating graph context", desired, {
+    "@context": { "@vocab": "https://schema.org/" }, url: "/events/other-show",
+  }, 200, { "@propagate": true, url: null }],
   ["compact URL", desired, { "@context": { schema: "https://schema.org/" }, "schema:url": "/events/other-show" }, 422],
   ["matching compact URL", desired, { "s:url": "/events/desired-show" }, 200, { s: "http://schema.org/" }],
   ["inherited URL and ID aliases", desired, { page: { ref: other } }, 422, [

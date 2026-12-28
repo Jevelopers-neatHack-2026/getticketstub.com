@@ -143,6 +143,7 @@ function documentBaseUrl(html: string, pageUrl: string): string {
 }
 
 interface IdentityContext {
+  previous?: IdentityContext;
   base?: string;
   vocab?: string;
   definitions: Map<string, Json>;
@@ -159,11 +160,16 @@ function expandPrefix(raw: string, prefixes: Map<string, string>): string {
 
 // Resolve definitions within each local context before applying the next one.
 // A prefix can appear after its use. Remote contexts are never fetched.
-function localContext(raw: unknown, inherited: IdentityContext, documentBase: string): IdentityContext {
+function localContext(raw: unknown, inherited: IdentityContext, documentBase: string, propagate = true): IdentityContext {
   if (raw === undefined) return inherited;
+  if (raw && typeof raw === "object" && "@propagate" in raw && typeof raw["@propagate"] === "boolean") {
+    propagate = raw["@propagate"];
+  }
   let { base, vocab, definitions, terms, prefixes } = inherited;
+  let previous = inherited.previous ?? (propagate ? undefined : inherited);
   for (const entry of Array.isArray(raw) ? raw : [raw]) {
     if (entry === null) {
+      previous = propagate ? undefined : inherited;
       base = documentBase;
       vocab = undefined;
       definitions = new Map();
@@ -199,24 +205,32 @@ function localContext(raw: unknown, inherited: IdentityContext, documentBase: st
       if (id === null) terms.set(key, null);
       if (typeof id !== "string") continue;
       aliases.set(key, id);
-      const prefix = definition?.["@prefix"] ?? (id.endsWith("/") || id.endsWith("#"));
-      if (prefix) prefixes.set(key, id);
     }
-    // Resolve alias chains once, including forward references, and stop on cycles.
+    // A compact IRI depends on its prefix just as an alias depends on its
+    // target. Unwind each path in dependency order, visiting each term once.
+    const context = { vocab, definitions, terms, prefixes };
     for (const key of aliases.keys()) {
-      let id = key;
-      const path: string[] = [];
-      while (aliases.has(id)) {
-        path.push(id);
-        const next = aliases.get(id)!;
-        aliases.delete(id);
-        id = next;
+      const path: [string, string][] = [];
+      let dependency = key;
+      while (aliases.has(dependency)) {
+        const id = aliases.get(dependency)!;
+        path.push([dependency, id]);
+        aliases.delete(dependency);
+        const colon = id.indexOf(":");
+        dependency = colon > 0 && !id.startsWith("//", colon + 1) ? id.slice(0, colon) : id;
       }
-      const expanded = property(id, { vocab, definitions, terms, prefixes });
-      for (const alias of path) terms.set(alias, expanded);
+      for (const [alias, id] of path.reverse()) {
+        const expanded = property(id, context);
+        terms.set(alias, expanded);
+        const definition = definitions.get(alias);
+        if (!expanded || /[:/]/.test(alias)) continue;
+        // Only simple definitions infer a prefix from an IRI delimiter.
+        const prefix = definition ? definition["@prefix"] === true : ":/?#[]@".includes(expanded.slice(-1));
+        if (prefix) prefixes.set(alias, expanded);
+      }
     }
   }
-  return { base, vocab, definitions, terms, prefixes };
+  return { base, vocab, definitions, terms, prefixes, previous };
 }
 
 function property(key: string, context: IdentityContext): string | null {
@@ -227,8 +241,9 @@ function property(key: string, context: IdentityContext): string | null {
   return (context.vocab ?? "") + key;
 }
 
-function resolveIdentity(raw: string, context: IdentityContext): string | undefined {
-  const id = expandPrefix(raw.trim(), context.prefixes);
+function resolveIdentity(raw: string, context: IdentityContext, useVocab = false): string | undefined {
+  const id = useVocab ? property(raw.trim(), context) : expandPrefix(raw.trim(), context.prefixes);
+  if (id === null) return undefined;
   return id.startsWith("_:") ? id : URL.parse(id, context.base)?.href;
 }
 
@@ -243,12 +258,13 @@ function typeContext(entry: Json, local: IdentityContext, documentBase: string, 
   // Look up all types before applying their contexts in JSON-LD term order.
   let active = local;
   for (const type of types.sort()) {
-    active = localContext(local.definitions.get(type)?.["@context"], active, documentBase);
+    active = localContext(local.definitions.get(type)?.["@context"], active, documentBase, false);
   }
   return active;
 }
 
 interface IdentityProperty {
+  useVocab?: boolean;
   name: string;
   value: unknown;
   context: IdentityContext;
@@ -315,7 +331,7 @@ function indexDescriptions(blocks: unknown[], documentBase: string): Map<Json, I
     const inherited = nodeContext && !nest && !isValueOrReference(entry, context) ? nodeContext : context;
     const local = localContext(entry["@context"], inherited, documentBase);
     const active = typeContext(entry, local, documentBase, task.mapType);
-    const descendants = nest && nodeContext ? nodeContext : local;
+    const descendants = nest && nodeContext ? nodeContext : active.previous ?? active;
     const properties = nest ?? [];
     if (!nest) descriptions.set(entry, properties);
     for (const [key, raw] of Object.entries(entry)) {
@@ -330,7 +346,9 @@ function indexDescriptions(blocks: unknown[], documentBase: string): Map<Json, I
         nodeContext: active === descendants ? undefined : localContext(childScope, descendants, documentBase),
         nest: name === "@nest" ? properties : undefined,
       }, definition?.["@container"], pending);
-      if (name !== "@nest") properties.push({ name, value: child, context: childContext });
+      if (name !== "@nest") {
+        properties.push({ name, value: child, context: childContext, useVocab: definition?.["@type"] === "@vocab" });
+      }
     }
     if (task.mapId !== undefined) defaultIds.set(properties, { name: "@id", value: task.mapId, context });
   }
@@ -354,15 +372,17 @@ function hasConflictingIdentity(node: Json, link: OztixEventLink, documentBase: 
     }
   }
 
-  function conflicts(raw: unknown, context: IdentityContext): boolean {
-    if (Array.isArray(raw)) return raw.some((item) => conflicts(item, context));
+  function conflicts(raw: unknown, context: IdentityContext, useVocab = false): boolean {
+    if (Array.isArray(raw)) return raw.some((item) => conflicts(item, context, useVocab));
     if (raw && typeof raw === "object") {
       const nested = descriptions.get(raw as Json);
-      return !!nested?.some(({ name, value, context }) =>
-        ["@id", "@value", "@set", "@list"].includes(name) && conflicts(value, context));
+      return !!nested?.some(({ name, value, context }) => {
+        if (name === "@list" || name === "@set") return conflicts(value, context, useVocab);
+        return (name === "@id" || name === "@value") && conflicts(value, context);
+      });
     }
     if (typeof raw !== "string") return false;
-    const href = resolveIdentity(raw, context);
+    const href = resolveIdentity(raw, context, useVocab);
     const resolved = href && URL.parse(href);
     if (!resolved) return false;
     resolved.pathname = decodeUnreserved(resolved.pathname);
@@ -376,8 +396,9 @@ function hasConflictingIdentity(node: Json, link: OztixEventLink, documentBase: 
   const selected = subject(event);
   for (const properties of descriptions.values()) {
     if (properties !== event && (!selected || subject(properties) !== selected)) continue;
-    for (const { name, value, context } of properties) {
-      if ((name === "@id" || name === "url" || /^https?:\/\/schema\.org\/url$/.test(name)) && conflicts(value, context)) {
+    for (const { name, value, context, useVocab } of properties) {
+      if ((name === "@id" || name === "url" || /^https?:\/\/schema\.org\/url$/.test(name)) &&
+        conflicts(value, context, name !== "@id" && useVocab)) {
         return true;
       }
     }
