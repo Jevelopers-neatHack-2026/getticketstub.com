@@ -103,6 +103,8 @@ const concert = `<script type="application/ld+json">${JSON.stringify({
 
 test("a same-provider category canonical rejects a featured dated event", async () => {
   for (const tag of [
+    '<link title="Shows > Theatre" rel="canonical" href="/teatro">',
+    "<template><link rel=canonical href=/concert></template><link rel=canonical title='A > B' href=/musica>",
     '<link rel="canonical" href="https://puntoticket.com/%74eatro">',
     '<link href="/ToDoS?direct=true&amp;x=1" rel="canonical">',
     '<link REL="alternate canonical" HREF="https://www.puntoticket.com/musica">',
@@ -119,7 +121,17 @@ test("a same-provider category canonical rejects a featured dated event", async 
 
 test("category words in event slugs remain valid with source attribution", async () => {
   const url = "https://www.puntoticket.com/musica-en-vivo-2026";
-  for (const tag of ["", `<link rel="canonical" href="${url}">`, '<link rel="canonical" href="https://other.example/teatro">', '<!-- <link rel="canonical" href="/teatro"> -->']) {
+  const tags = [
+    "",
+    `<link rel="canonical" href="${url}">`,
+    '<link rel="canonical" href="https://other.example/teatro">',
+    '<!-- <link rel="canonical" href="/teatro"> -->',
+    '<template><link rel="canonical" href="/musica"></template>',
+    '<template><template></template><link rel=canonical href=/teatro></template>',
+    '<textarea><link rel=canonical href=/musica></textarea>',
+    `<div title='<link rel="canonical" href="/musica">'></div>`,
+  ];
+  for (const tag of tags) {
     setTransport(async (u) => {
       pageCalls.push(u.href);
       return new Response(`${tag}${concert}`);
@@ -133,5 +145,5 @@ test("category words in event slugs remain valid with source attribution", async
     assert.ok(event.facts.length > 0);
     assert.ok(event.facts.filter((f) => f.id !== "weather").every((f) => f.source === "Punto Ticket" && f.sourceUrl === url && f.provenance === "live"));
   }
-  assert.deepEqual(pageCalls, [url, url, url, url]);
+  assert.deepEqual(pageCalls, tags.map(() => url));
 });

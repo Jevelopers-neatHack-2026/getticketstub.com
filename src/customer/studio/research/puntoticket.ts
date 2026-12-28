@@ -1,3 +1,4 @@
+import { parse, type DefaultTreeAdapterTypes } from "parse5";
 import type { EventData, EventType, Fact } from "../types";
 import { localCalendarDate } from "./dates";
 import { analyzeJsonLdEvents, decodeHtmlEntities } from "./jsonLd";
@@ -125,14 +126,17 @@ export type PuntoTicketExtractResult =
   | undefined;
 
 function hasCategoryCanonical(html: string, pageUrl: string): boolean {
-  const active = html.replace(/<!--[\s\S]*?(?:-->|$)/g, "").replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "");
-  for (const tag of active.matchAll(/<link\b[^>]*>/gi)) {
-    const attributes = new Map<string, string>();
-    for (const attr of tag[0].matchAll(/\s+([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'`=<>]+))/g)) {
-      attributes.set(attr[1].toLowerCase(), decodeHtmlEntities(attr[2] ?? attr[3] ?? attr[4]));
+  const pending: DefaultTreeAdapterTypes.Node[] = [parse(html)];
+  while (pending.length) {
+    const node = pending.pop()!;
+    // Follow only document children. parse5 keeps template content in a separate fragment.
+    if ("childNodes" in node) {
+      for (const child of node.childNodes) pending.push(child);
     }
-    if (!attributes.get("rel")?.split(/\s+/).some((rel) => rel.toLowerCase() === "canonical")) continue;
-    const href = attributes.get("href");
+    if (!("tagName" in node) || node.tagName !== "link" || node.namespaceURI !== "http://www.w3.org/1999/xhtml") continue;
+    const rel = node.attrs.find((attr) => attr.name === "rel")?.value;
+    if (!rel?.split(/[\t\n\f\r ]+/).some((token) => token.toLowerCase() === "canonical")) continue;
+    const href = node.attrs.find((attr) => attr.name === "href")?.value;
     if (!href) continue;
     try {
       const canonical = new URL(href, pageUrl);
