@@ -13,10 +13,10 @@ import { EDITIONS, MATERIALS, formatMoney, withGuestName, type Edition, type Fin
 import { api, type OrganizerEventReply } from "@/customer/account/api";
 import { goToCheckout, placeOrder, resendOrder, type Placed } from "@/customer/account/orders";
 import { FeedbackNote, ProgressNote, useProgress } from "@/customer/feedback-messages/progress";
-import { openSignIn } from "@/customer/account/signin";
+import { takeDraft, useOrganizerSignIn } from "@/customer/account/organizerSignIn";
 import { useAccount } from "@/customer/account/useAccount";
 import { absoluteUrl, copyLink } from "@/customer/pages/share";
-import { errorCode, flow, storageFailure } from "@/customer/flows/events";
+import { errorCode, flow } from "@/customer/flows/events";
 import { PageShell, CopyField, OnDesk, PaperLink, TearAnchor, ui } from "@/customer/pages/ui";
 import { FINISHES, SANDBOX_LABEL, defaultSize, finishMarks, finishPrices, gateFor, quote, sizesFor, type PrintSize } from "@/customer/pages/commerce";
 import { CAPABILITY_VERSION, HOLO_WORDS, SIZE_COPY, statusMark } from "@/customer/pages/capabilities";
@@ -77,31 +77,6 @@ const EDITION_LABEL: Record<Edition, string> = {
 };
 
 type Guest = { name: string; seat?: string; extra?: string };
-
-/** Signing in leaves the page, so the work in progress waits in the browser for the trip. It is used once. */
-const DRAFT_KEY = "ticketstub.organizer.draft.v1";
-const DRAFT_MAX_AGE = 30 * 60_000;
-interface Draft {
-  at: number;
-  design: OrganizerDesign;
-  list: GuestList | null;
-  fileName: string;
-  map: ColumnMap;
-  material: Material;
-  finish: Finish;
-  sizePick: PrintSize | null;
-  publish: "print" | "claim";
-}
-function takeDraft(): Draft | null {
-  try {
-    const raw = localStorage.getItem(DRAFT_KEY);
-    localStorage.removeItem(DRAFT_KEY);
-    const d = raw ? (JSON.parse(raw) as Draft) : null;
-    return d && Date.now() - d.at < DRAFT_MAX_AGE && d.design ? d : null;
-  } catch {
-    return null;
-  }
-}
 
 /** Pick which CSV column fills a part of the stub: the columns are paper tags, the chosen one is dark. */
 /** One claim link per guest, each with its own copy button, and one button for the whole list. */
@@ -186,6 +161,7 @@ export default function OrganizerClient() {
   const [sizePick, setSizePick] = useState<PrintSize | null>(null);
   const { status: acct, account, savingOff } = useAccount();
   const [events, setEvents] = useState<OrganizerEventReply | null>(null);
+  const signInToPublish = useOrganizerSignIn({ design, list, fileName, map, material, finish, sizePick, publish });
   const publishProgress = useProgress();
   const orderProgress = useProgress();
   const [heldOrder, setHeldOrder] = useState<Placed | null>(null);
@@ -449,19 +425,7 @@ export default function OrganizerClient() {
   /** Publishing keeps the guest links on the server, so it needs an account. Signed out, the sheet opens first. */
   async function publishClaims() {
     if (acct !== "in") {
-      try {
-        const draft: Draft = { at: Date.now(), design, list, fileName, map, material, finish, sizePick, publish };
-        localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
-      } catch (e) {
-        /* storage full: the sign-in still works, the design just starts over */
-        storageFailure("prefs", "write", e);
-      }
-      openSignIn({
-        reason: "claim",
-        returnTo: "/organizer",
-        title: "Sign in to publish",
-        lede: "Guest links live in your account, so you can find them again. We'll email you a link.",
-      });
+      signInToPublish();
       return;
     }
     const base = { ...designStub(design, { id: `${design.setId}-base` }), material, finish };
@@ -1197,7 +1161,7 @@ export default function OrganizerClient() {
                         state={publishProgress.state}
                         labels={{ sending: "Publishing your guest links" }}
                         onRetry={() => void publishClaims()}
-                        onSignIn={() => openSignIn({ reason: "claim", returnTo: "/organizer", title: "Sign in to publish", lede: "Your session ran out. We'll email you a link, and your design and guest list are kept." })}
+                        onSignIn={signInToPublish}
                       />
                       <TearLink
                         type="button"

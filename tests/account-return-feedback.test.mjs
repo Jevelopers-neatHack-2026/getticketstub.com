@@ -4,9 +4,11 @@ import { test } from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
 
-const code = ts.transpileModule(readFileSync(new URL("../src/customer/account/AccountRoot.tsx", import.meta.url), "utf8"), {
+const compile = file => ts.transpileModule(readFileSync(new URL(`../src/customer/account/${file}`, import.meta.url), "utf8"), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
 }).outputText;
+const code = compile("AccountRoot.tsx");
+const organizerCode = compile("organizerSignIn.ts");
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
 function fixture(query = "?signedIn=1", pathname = "/wall") {
@@ -29,15 +31,30 @@ function fixture(query = "?signedIn=1", pathname = "/wall") {
     "./SignInSheet": { SignInSheet: "sheet" }, "./WallRecovery": { WallRecovery: "recovery" },
     "./signin": { useSignInRequest: () => null, closeSignIn() {}, markPayResumed() {}, payReturnTo: () => { const u = new URL(location.href); u.searchParams.set("resume", "pay"); return `${u.pathname}${u.search}`; }, openSignIn: arg => opens.push(arg) },
     "./sync": { syncNow: () => { syncCalls++; return sync.promise; }, startSync: () => () => {}, WALL_SYNC_RESULT: "sync" },
-    "./useAccount": { useAccount: () => ({ status: state.status }), getAccountState: () => state, refreshAccount: () => refresh.promise },
+    "./useAccount": { useAccount: () => ({ status: state.status, savingOff }), getAccountState: () => state, refreshAccount: () => refresh.promise },
     "./saving": { isSavingOff: () => savingOff, SAVING_OFF_LINE: "Saving is off on this preview. Your stubs stay on this device." },
     "@/customer/flows/events": { flow: (name, data) => events.push([name, data.result]) }, "./account.module.css": { default: {} },
   };
+  const storage = new Map(), organizer = {};
+  const localStorage = {
+    getItem: key => storage.get(key) ?? null,
+    setItem: (key, value) => storage.set(key, value),
+    removeItem: key => storage.delete(key),
+  };
+  vm.runInNewContext(organizerCode, { exports: organizer, require: name => modules[name], localStorage });
+  modules["./organizerSignIn"] = organizer;
+  let draft;
   vm.runInNewContext(code, { exports, require: name => modules[name], window, document: { addEventListener() {}, removeEventListener() {} }, URLSearchParams, setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {} });
-  const render = () => { index = 0; const tree = exports.AccountRoot(); effects.splice(0).forEach(fn => fn()); return tree; };
+  const render = () => {
+    index = 0;
+    const tree = exports.AccountRoot();
+    if (draft) organizer.useOrganizerSignIn(draft);
+    effects.splice(0).forEach(fn => fn());
+    return tree;
+  };
   const all = node => node == null || typeof node !== "object" ? [] : [node, ...[].concat(node.props?.children ?? []).flatMap(all)];
   const text = () => JSON.stringify(render());
-  return { render, text, refresh, sync, events, opens, get syncCalls() { return syncCalls; }, setState: v => { state = v; }, setOff: v => { savingOff = v; }, cleanup: () => cells.forEach(c => c?.cleanup?.()), buttons: () => all(render()).filter(n => n.type === "button") };
+  return { organizer, setDraft: value => { draft = value; }, render, text, refresh, sync, events, opens, get syncCalls() { return syncCalls; }, setState: v => { state = v; }, setOff: v => { savingOff = v; }, cleanup: () => cells.forEach(c => c?.cleanup?.()), buttons: () => all(render()).filter(n => n.type === "button") };
 }
 const account = id => ({ status: "in", account: { id, email: "example@example.test" } });
 
@@ -53,6 +70,44 @@ test("signed-out return with saving disabled shows local-only feedback", async (
   const f = fixture(); f.render(); f.setState({ status: "out" }); f.setOff(true); f.refresh.resolve(); await flush();
   assert.match(f.text(), /Saving is off/); assert.doesNotMatch(f.text(), /sign in again/i);
   assert.equal(f.buttons().length, 0); assert.equal(f.syncCalls, 0);
+});
+
+test("account retry returns to the account page", async () => {
+  const f = fixture("?signedIn=1", "/account");
+  f.render(); f.setState({ status: "out" }); f.refresh.resolve(); await flush();
+  f.buttons()[0].props.onClick();
+  assert.deepEqual({ ...f.opens[0] }, { reason: "save", returnTo: "/account" });
+});
+
+test("organizer retry saves the edited draft again for the next publish return", async () => {
+  const f = fixture("?signedIn=1", "/organizer");
+  f.organizer.signInToPublish({ design: { title: "Original" }, publish: "claim" });
+  const restored = f.organizer.takeDraft();
+  assert.equal(f.organizer.takeDraft(), null);
+  f.setDraft(restored);
+  f.render(); f.setState({ status: "out" }); f.refresh.resolve(); await flush();
+  const edits = { design: { title: "Updated" }, list: { rows: [["Guest", "B2"]] } };
+  f.setDraft({ ...restored, ...edits });
+  f.buttons()[0].props.onClick();
+  assert.equal(f.opens[1].reason, "claim");
+  assert.equal(f.opens[1].returnTo, "/organizer");
+  const next = f.organizer.takeDraft();
+  assert.equal(next.publish, "claim");
+  assert.deepEqual(JSON.parse(JSON.stringify(next.design)), edits.design);
+  assert.deepEqual(JSON.parse(JSON.stringify(next.list)), edits.list);
+  assert.equal(f.organizer.takeDraft(), null);
+  assert.equal(f.syncCalls, 0);
+});
+
+test("saving becoming unavailable replaces an outstanding retry with local-only feedback", async () => {
+  const f = fixture();
+  f.render(); f.setState({ status: "out" }); f.refresh.resolve(); await flush();
+  assert.match(f.text(), /couldn't confirm/);
+  f.setOff(true);
+  assert.match(f.text(), /Saving is off/);
+  assert.doesNotMatch(f.text(), /couldn't confirm/);
+  assert.equal(f.buttons().length, 0);
+  assert.equal(f.syncCalls, 0);
 });
 
 test("unconfirmed checkout retry preserves the pay destination without sign-in hints", async () => {

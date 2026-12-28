@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { Stamped, TearLink } from "@/customer/desk/Desk";
 import { haptic } from "@/customer/studio/feedback";
 import { messageFor } from "@/customer/feedback-messages/messages";
+import { signInToPublish } from "./organizerSignIn";
 import { SignInSheet } from "./SignInSheet";
 import { closeSignIn, markPayResumed, openSignIn, payReturnTo, useSignInRequest } from "./signin";
 import { startSync, syncNow, WALL_SYNC_RESULT, type SyncResult } from "./sync";
@@ -17,7 +18,7 @@ import { WallRecovery } from "./WallRecovery";
 /** The emailed link's return is reported once per page load, even when a remount (Strict Mode) runs the effect again. */
 let returnReported = false;
 
-type Slip = { id: number; kind: "saved"; text: string } | { id: number; kind: "expired" } | { id: number; kind: "offline" } | { id: number; kind: "unconfirmed"; retry: { reason: "save" } | { reason: "checkout" | "claim"; returnTo: string } } | { id: number; kind: "savingOff" } | { id: number; kind: "local"; text: string };
+type Slip = { id: number; kind: "saved"; text: string } | { id: number; kind: "expired" } | { id: number; kind: "offline" } | { id: number; kind: "unconfirmed"; retry: () => void } | { id: number; kind: "savingOff" } | { id: number; kind: "local"; text: string };
 
 const localFailure = (r: SyncResult): boolean => !!(r.localReadFailed || r.localPersistenceFailed);
 const localMessage = (r: SyncResult): string => r.remoteAcknowledged
@@ -35,7 +36,7 @@ function landed(): "signedIn" | "expired" | null {
 
 export function AccountRoot() {
   const request = useSignInRequest();
-  const { status } = useAccount();
+  const { status, savingOff } = useAccount();
   const [slip, setSlip] = useState<Slip | null>(null);
   const [leavingId, setLeavingId] = useState<number | null>(null);
   const leaving = !!slip && leavingId === slip.id;
@@ -52,9 +53,14 @@ export function AccountRoot() {
     window.history.replaceState(null, "", `${window.location.pathname}${rest ? `?${rest}` : ""}${window.location.hash}`);
     const path = window.location.pathname;
     const claimReturn = /^\/claim\/(?:g\/)?[^/]+\/?$/.test(path) ? `${path}${rest ? `?${rest}` : ""}` : undefined;
-    const retry: Extract<Slip, { kind: "unconfirmed" }>["retry"] = claimReturn
-      ? { reason: "claim", returnTo: claimReturn }
-      : q.get("resume") === "pay" ? { reason: "checkout", returnTo: payReturnTo() } : { reason: "save" };
+    const payReturn = q.get("resume") === "pay" ? payReturnTo() : undefined;
+    const retry = () => {
+      if (claimReturn) openSignIn({ reason: "claim", returnTo: claimReturn });
+      else if (payReturn) openSignIn({ reason: "checkout", returnTo: payReturn });
+      else if (/^\/organizer\/?$/.test(path)) signInToPublish();
+      else if (/^\/account\/?$/.test(path)) openSignIn({ reason: "save", returnTo: "/account" });
+      else openSignIn({ reason: "save" });
+    };
     let live = true;
     if (came === "expired") {
       if (!returnReported) flow("sign_in_return", { result: "expired" });
@@ -140,16 +146,18 @@ export function AccountRoot() {
     }
   }, [waiting, status]);
 
+  const retryDisabled = slip?.kind === "unconfirmed" && savingOff;
+
   // Recovery and local persistence slips wait to be answered; the others lift away.
   useEffect(() => {
-    if (!slip || (slip.kind === "expired" || slip.kind === "unconfirmed" || slip.kind === "local")) return;
+    if (!slip || (slip.kind === "expired" || (slip.kind === "unconfirmed" && !retryDisabled) || slip.kind === "local")) return;
     const a = setTimeout(() => setLeavingId(slip.id), 4600);
     const b = setTimeout(() => setSlip(null), 4920);
     return () => {
       clearTimeout(a);
       clearTimeout(b);
     };
-  }, [slip]);
+  }, [slip, retryDisabled]);
 
   return (
     <>
@@ -167,12 +175,12 @@ export function AccountRoot() {
               <p className={s.toastText} role="status" data-announce>{slip.text}</p>
               <TearLink type="button" onClick={() => void syncNow()}>Retry saving on this device</TearLink>
             </>
-          ) : slip.kind === "savingOff" ? (
+          ) : slip.kind === "savingOff" || retryDisabled ? (
             <p className={s.toastText} data-announce>{SAVING_OFF_LINE}</p>
           ) : slip.kind === "unconfirmed" ? (
             <>
               <p className={s.toastText} data-announce>We couldn&apos;t confirm your sign-in. Please try signing in again.</p>
-              <TearLink type="button" onClick={() => { setSlip(null); openSignIn(slip.retry); }}>Sign in</TearLink>
+              <TearLink type="button" onClick={() => { setSlip(null); slip.retry(); }}>Sign in</TearLink>
               <TearLink type="button" onClick={() => setSlip(null)}>Dismiss</TearLink>
             </>
           ) : slip.kind === "offline" ? (
