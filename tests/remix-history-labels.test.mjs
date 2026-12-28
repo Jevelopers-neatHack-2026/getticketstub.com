@@ -54,6 +54,18 @@ test("reserves nonbreaking spaces like ordinary spaces in literal names", () => 
   ]);
 });
 
+test("removes zero-width spaces before composing accents, reserving names and choosing fallbacks", () => {
+  const choices = history.earlierArtChoices(stub([
+    make("original", "\u200B \u200B", "classic", "original", null), make("blank", "\u200B"),
+    make("accent", "Cafe\u200B\u0301"), make("literal", "dusk\u200B 2"),
+    make("duplicate", "dusk"), make("first", "dusk"), make("current", "current"),
+  ]));
+  assert.deepEqual(choices.map(({ version, label }) => [version.id, label]), [
+    ["first", "dusk"], ["duplicate", "dusk 3"], ["literal", "dusk 2"],
+    ["accent", "Café"], ["blank", "Remix"], ["original", "First art"],
+  ]);
+});
+
 test("trims and collapses whitespace before checking used names and fallback labels", () => {
   const choices = history.earlierArtChoices(stub([
     make("blank", "  "), make("fallback"), make("duplicate", " blue\t\r\n hour "), make("first", "blue hour"),
