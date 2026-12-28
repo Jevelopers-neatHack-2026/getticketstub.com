@@ -398,6 +398,8 @@ const SheetContext = createContext<SheetEntry | null>(null);
 const openSheets: OpenSheet[] = [];
 // NavFrame toggles inert without reopening the sheet. Check it at input and focus time.
 function topSheet() {
+  // Removing the focused cart row can leave focus on body while the cart still owns input.
+  if (document.getElementById("mini-cart")?.getAttribute("aria-modal") === "true") return undefined;
   const sheet = openSheets.at(-1)?.sheet;
   return sheet?.closest("[inert]") ? undefined : sheet;
 }

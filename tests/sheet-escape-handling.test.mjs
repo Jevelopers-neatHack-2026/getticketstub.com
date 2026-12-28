@@ -337,6 +337,15 @@ test("opening an earlier sibling last puts its sheet and scrim above the other",
   assert.deepEqual(closed, ["first"]);
 });
 
+function loadCustomerModule(path, modules, document, window) {
+  const source = readFileSync(new URL("../src/customer/" + path, import.meta.url), "utf8");
+  const exports = {};
+  vm.runInNewContext(ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
+  }).outputText, { exports, window, document, setTimeout, clearTimeout, require: name => modules[name] ?? { default: {} } });
+  return exports;
+}
+
 test("Save your wall closes the phone drawer and focuses sign-in before Tab", async (t) => {
   const { document, window, root } = mountSheetRoot(t);
   document.documentElement = { style: { setProperty() {} } };
@@ -372,14 +381,7 @@ test("Save your wall closes the phone drawer and focuses sign-in before Tab", as
     "./saving": { useSavingOff: () => false },
     "./useAccount": { useAccount: () => ({ status: "out" }) },
   };
-  function load(path) {
-    const source = readFileSync(new URL("../src/customer/" + path, import.meta.url), "utf8");
-    const exports = {};
-    vm.runInNewContext(ts.transpileModule(source, {
-      compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
-    }).outputText, { exports, window, document, require: name => modules[name] ?? { default: {} } });
-    return exports;
-  }
+  const load = path => loadCustomerModule(path, modules, document, window);
   modules["@/customer/account/useAccount"] = modules["./useAccount"];
   modules["./signin"] = modules["@/customer/account/signin"] = load("account/signin.ts");
   modules["@/customer/account/AccountLine"] = load("account/AccountLine.tsx");
@@ -402,4 +404,71 @@ test("Save your wall closes the phone drawer and focuses sign-in before Tab", as
   assert.ok(!content.hasAttribute("inert"));
   await React.act(() => window.dispatchEvent(Object.assign(new Event("keydown", { cancelable: true }), { key: "Escape" })));
   assert.equal(document.activeElement?.getAttribute("aria-label"), "Open the menu");
+});
+
+test("after removing the focused cart row, Escape closes the cart before Facts", async (t) => {
+  const { document, window, root } = mountSheetRoot(t);
+  document.createTextNode = () => document.createElement("text");
+  document.getElementById = id => document.body.querySelectorAll("*").find(el => el.getAttribute("id") === id);
+  document.querySelector = () => null;
+  const focus = loadFocus(document, window);
+  const PaperSheet = loadPaperSheet(React, jsxRuntime, document, window, focus.useDialogFocus);
+  const empty = () => null;
+  let open = false, factsCloses = 0, remove;
+  let items = [{ id: "line", title: "Stub", seats: [{}], unitMinor: 900 }];
+  const modules = {
+    react: React, "react/jsx-runtime": jsxRuntime,
+    "next/navigation": { usePathname: () => "/", useRouter: empty },
+    "./cartStore": {
+      useMiniCartOpen: () => open, useCartItems: () => items,
+      closeMiniCart() { open = false; },
+    },
+    "@/customer/pages/commerce": {
+      cartTotals: () => ({}), billableSeats: () => 1, cartMarks: () => [],
+      saveCart(next) { items = next; return true; },
+    },
+    "@/customer/desk/Desk": {
+      Stamp: empty, SandboxStrip: empty, MarkLegend: empty,
+      TearLink({ children, onClick }) {
+        if (children === "Remove") remove = onClick;
+        return React.createElement("button", { "aria-label": children }, children);
+      },
+    },
+    "@/customer/flows/events": { flow: empty, major: empty, variantId: empty },
+    "@/customer/studio/feedback": { play: empty, haptic: empty },
+    "@/customer/studio/store": { getStub: empty },
+    "@/customer/studio/types": { formatMoney: empty },
+    "@/customer/pages/ui": { PaperLink: empty, LeavesMark: empty },
+    "@/customer/desk/icons": { CloseIcon: empty },
+    "@/customer/studio/editor/MaterialPicker": { CartLineSpec: empty },
+  };
+  const { MiniCart } = loadCustomerModule("cart/MiniCart.tsx", modules, document, window);
+  const render = () => React.act(() => root.render(React.createElement(React.Fragment, null,
+    React.createElement(MiniCart),
+    React.createElement(PaperSheet, { open: true, title: "Facts", onClose: () => factsCloses++ }))));
+  const key = (props = {}) => window.dispatchEvent(
+    Object.assign(new Event("keydown", { cancelable: true }), { key: "Escape", ...props }),
+  );
+  await render();
+  focus.frame();
+  open = true;
+  await render();
+  const button = document.body.querySelectorAll("*").find(el => el.getAttribute("aria-label") === "Remove");
+  button.focus();
+  await React.act(() => remove());
+  assert.ok(!button.isConnected && document.activeElement === document.body);
+  for (const props of [{ repeat: true }, { isComposing: true }, { key: "Tab" }]) {
+    assert.equal(key(props), true);
+    assert.equal(open, true);
+  }
+  const cancelled = Object.assign(new Event("keydown", { cancelable: true }), { key: "Escape" });
+  cancelled.preventDefault();
+  window.dispatchEvent(cancelled);
+  assert.equal(open, true);
+  assert.equal(key(), false);
+  assert.equal(open, false);
+  assert.equal(factsCloses, 0);
+  await render();
+  assert.equal(key(), false);
+  assert.equal(factsCloses, 1);
 });
