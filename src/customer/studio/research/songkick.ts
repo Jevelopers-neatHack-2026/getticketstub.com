@@ -2,9 +2,13 @@ import type { EventData } from "../types";
 import { analyzeJsonLdEvents } from "./jsonLd";
 import {
   coerceHttpUrl,
+  cleanStr,
   extractSupportedTicketerHandoff,
   mapSchemaOrgEvent,
+  schemaTypesOf,
+  type Json,
 } from "./adapters/schemaOrg";
+import { resolveEventTimeZone } from "./adapters/timezones";
 
 const SONGKICK_HOSTS = new Set(["songkick.com", "www.songkick.com"]);
 const CONCERT_OR_FESTIVAL_RE = /^(\d+)(?:-[a-z0-9-]+)?$/i;
@@ -101,11 +105,25 @@ export function songkickEvent(html: string, link: SongkickEventLink): SongkickEx
   }
   if (analysis.kind !== "event") return undefined;
 
+  const locations = Array.isArray(analysis.node.location) ? analysis.node.location : [analysis.node.location];
+  const location = locations.find((loc) => typeof loc === "string" || (loc && typeof loc === "object" && !schemaTypesOf(loc as Json).includes("VirtualLocation")));
+  const address = location && typeof location === "object" ? (location as Json).address : undefined;
+  const addressObj = address && typeof address === "object" ? address as Json : undefined;
+  const country = addressObj?.addressCountry;
+  const timeZone = resolveEventTimeZone({
+    explicit: cleanStr(analysis.node.timeZone),
+    country: cleanStr(country && typeof country === "object" ? (country as Json).name : country),
+    region: cleanStr(addressObj?.addressRegion),
+    city: cleanStr(addressObj?.addressLocality),
+  });
+
   const event = mapSchemaOrgEvent(analysis.node, {
     sourceName: "Songkick",
     canonicalUrl: link.url,
     extractDoors: true,
     includeStatusFact: true,
+    timeZone,
+    uncertainUtcDateAlternatives: true,
   });
   if (!event) return undefined;
 
