@@ -336,7 +336,6 @@ export function rejectedSpans(body: Uint8Array, contentType: string): number {
   // Each partial_success fragment merges into the same response. Check scalar
   // fields across fragments so a later value cannot hide an earlier one.
   let rejected: number | undefined;
-  let hasMessage = false;
   const readFields = (buf: Uint8Array, partial: boolean): boolean => {
     let i = 0;
     const varint = () => {
@@ -360,7 +359,8 @@ export function rejectedSpans(body: Uint8Array, contentType: string): number {
         const value = varint();
         if (value === undefined) return false;
         if (partial && field === 1) {
-          if (rejected !== undefined || value > Number.MAX_SAFE_INTEGER) return false;
+          if (value > Number.MAX_SAFE_INTEGER) return false;
+          if (rejected !== undefined && rejected !== Number(value)) return false;
           rejected = Number(value);
         }
       } else if (wire === 2) {
@@ -371,8 +371,7 @@ export function rejectedSpans(body: Uint8Array, contentType: string): number {
         if (!partial && field === 1) {
           if (!readFields(bytes, true)) return false;
         } else if (partial && field === 2) {
-          if (hasMessage || !isUtf8(bytes)) return false;
-          hasMessage = true;
+          if (!isUtf8(bytes)) return false;
         }
       } else return false;
     }

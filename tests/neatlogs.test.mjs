@@ -294,6 +294,22 @@ test("protobuf merges disjoint partial success fragments and validates each one"
   assert.equal(read(...count, 10, 3, 18, 1, 255), -1);
 });
 
+test("protobuf repeated counts must agree within and across partial success fragments", () => {
+  const read = (...bytes) => rejectedSpans(Uint8Array.from(bytes), "application/x-protobuf");
+  assert.equal(read(10, 4, 8, 2, 8, 2), 2);
+  assert.equal(read(10, 2, 8, 0, 10, 2, 8, 0), 0);
+  assert.equal(read(10, 4, 8, 0, 8, 2), -1);
+});
+
+test("protobuf validates every repeated error message within and across fragments", () => {
+  const read = (...bytes) => rejectedSpans(Uint8Array.from(bytes), "application/x-protobuf");
+  const message = [18, 1, 120], invalid = [18, 1, 255];
+  assert.equal(read(10, 6, ...message, ...message), 0);
+  assert.equal(read(10, 3, ...message, 10, 3, 18, 1, 121), 0);
+  assert.equal(read(10, 6, ...message, ...invalid), -1);
+  assert.equal(read(10, 3, ...invalid, 10, 3, ...message), -1);
+});
+
 test("unknown protobuf integers use the full uint64 range at both levels", () => {
   const read = (...bytes) => rejectedSpans(Uint8Array.from(bytes), "application/x-protobuf");
   const count = [10, 2, 8, 3];
@@ -327,6 +343,7 @@ test("sink counts only confirmed responses and never logs response content", asy
     ['{"partialSuccess":{"rejectedSpans":4}}', "Application/JsOn; charset=UTF-8", 4],
     [Uint8Array.of(0x30, 0x30), "application/x-protobuf; note=json", 0],
     ['{"partialSuccess":{"rejectedSpans":"0","errorMessage":"' + SEED + '"}}', "application/json", 0],
+    [Uint8Array.of(10, 2, 8, 2, 10, 2, 8, 2), "application/x-protobuf", 2],
     [Uint8Array.from([0x0a, 0x02, 0x08, 0x03]), "application/x-protobuf", 3],
     ['{"partial_success":{"rejected_spans":"2","error_message":"' + SEED + '"}}', "application/json", 2],
     ['{"partialSuccess":{"rejectedSpans":"' + SEED + '"}}', "application/json", -1],
