@@ -60,10 +60,34 @@ test('public projection rebuilds custom sizes and omits invalid dimensions', () 
 
 test('public projection bounds the selected ID like the version ID', () => {
   const row = stub();
-  row.currentVersionId = row.versions[0].id = 'x'.repeat(129);
+  for (const id of ['x'.repeat(129), ' '.repeat(128) + 'v']) {
+    row.currentVersionId = row.versions[0].id = id;
+    const projected = publicStub(row);
+    assert.ok(projected.currentVersionId.length <= 128);
+    assert.equal(projected.currentVersionId, projected.versions[0].id);
+    assert.equal(result().wallResult({ stubs: [projected] }).status, 'success');
+  }
+});
+
+test('colliding public version IDs keep the selection and parent on a mixed wall', () => {
+  const row = stub();
+  row.id = 'other';
+  const prefix = 'x'.repeat(128);
+  const first = prefix + 'a';
+  const second = prefix + 'b';
+  row.versions = [
+    { ...stub().versions[0], id: first },
+    { ...stub().versions[0], id: second, parentId: first },
+    { ...stub().versions[0], id: prefix, parentId: second },
+  ];
+  row.currentVersionId = second;
   const projected = publicStub(row);
-  assert.equal(projected.currentVersionId, projected.versions[0].id);
-  assert.equal(result().wallResult({ stubs: [projected] }).status, 'success');
+  assert.equal(result().wallResult({ stubs: [stub(), projected] }).status, 'success');
+  assert.ok(projected.versions.every(v => v.id.length <= 128));
+  const [a, b, c] = projected.versions;
+  assert.equal(projected.currentVersionId, b.id);
+  assert.equal(b.parentId, a.id);
+  assert.equal(c.parentId, b.id);
 });
 
 test('public history keeps the selected version beyond the 50-version limit', () => {
@@ -115,18 +139,18 @@ function harness(shareFunctions = { decodeWall: t => t.includes('.') ? [stub()] 
 const tick = async () => { await Promise.resolve(); await Promise.resolve(); };
 
 test('loading, success, empty, retry and stale token results remain distinct', async () => {
-  const h=harness(); h.render('first');
+  const h=harness(); h.render('first1');
   assert.match(h.text(), /loading/i); assert.ok(h.nodes().some(n => n.props.role === 'status'));
   h.requests[0].resolve({ stubs:[stub()] }); await tick(); h.render();
   assert.match(h.text(), /A TicketStub wall/); assert.ok(h.nodes().some(n => n.props.href === '/s/s'));
   h.render('second'); assert.match(h.text(), /loading/i);
   h.requests[1].resolve({ stubs:[] }); await tick(); h.render(); assert.match(h.text(), /empty|no .*stubs/i);
-  h.render('third'); h.requests[2].resolve({ stubs:[null] }); await tick(); h.render();
+  h.render('third3'); h.requests[2].resolve({ stubs:[null] }); await tick(); h.render();
   assert.match(h.text(), /couldn.t|unable/i); const retry=h.nodes().find(n => n.type === 'button'); assert.ok(retry); retry.props.onClick(); h.render(); assert.match(h.text(), /loading/i);
   h.requests[3].resolve({stubs:[stub()]}); await tick(); h.render(); assert.match(h.text(), /A TicketStub wall/);
-  h.render('old'); h.render('encoded.link'); h.requests.at(-1).resolve({stubs:[{...stub(), event:{title:'stale title', facts:[]}}]}); await tick(); h.render();
+  h.render('old123'); h.render('encoded.link'); h.requests.at(-1).resolve({stubs:[{...stub(), event:{title:'stale title', facts:[]}}]}); await tick(); h.render();
   assert.match(h.text(), /A TicketStub wall/); assert.equal(h.events.at(-1).data.result, 'valid'); assert.equal(h.events.at(-1).data.link_kind, 'encoded'); assert.doesNotMatch(h.text(), /stale title/);
-  h.render('old'); assert.match(h.text(), /loading/i);
+  h.render('old123'); assert.match(h.text(), /loading/i);
 });
 
 test('404 is missing, transport failure is retryable, and diagnostics never escape', async () => {
@@ -150,6 +174,25 @@ test('a real single-stub encoded wall opens its memory and records an encoded la
   assert.ok(h.nodes().some(n => n.props.href === share.memoryPath(decoded[0])));
   assert.equal(h.events.at(-1).data.result, 'valid');
   assert.equal(h.events.at(-1).data.link_kind, 'encoded');
+});
+
+test('only supported server tokens request a wall', () => {
+  const h = harness(share);
+  for (const token of ['short', 'bad!token', 'x'.repeat(65), 'Ab_9-z', 'x'.repeat(64)]) h.render(token);
+  assert.deepEqual(h.requests.map(r => r.t), ['Ab_9-z', 'x'.repeat(64)]);
+});
+
+for (const kind of ['single', 'mixed']) test(`truncated ${kind} encoded wall is invalid in full`, () => {
+  const token = share.encodeWall(kind === 'single' ? [stub()] : [stub(), { ...stub(), id: 'other' }]);
+  const h = harness(share);
+  h.render(token.slice(0, -12));
+  assert.equal(h.requests.length, 0);
+  assert.match(h.text(), /ask for the link again/i);
+  assert.equal(h.nodes().some(n => n.type === 'stub' || n.type === 'button'), false);
+  assert.equal(h.events.at(-1).data.result, 'invalid');
+  assert.equal(h.events.at(-1).data.link_kind, 'encoded');
+  h.render(token);
+  assert.equal(h.nodes().filter(n => n.type === 'stub').length, kind === 'single' ? 1 : 2);
 });
 
 for (const kind of ['scores', 'assets']) test(`malformed ${kind} are rejected and allow retry`, async () => {
@@ -180,7 +223,7 @@ for (const kind of ['scores', 'assets']) test(`malformed ${kind} are rejected an
 test('malformed typography is rejected in encoded walls and server replies can be retried', async () => {
   const withTypography = typography => ({ ...stub(), personal: { ...stub().personal, typography } });
   const valid = { catalogVersion: '2026-10-12.1', fields: {}, lockedFields: ['title'] };
-  const bad = [{ ...valid, lockedFields: {} }, { ...valid, lockedFields: ['unknown'] }, { ...valid, fields: [] }];
+  const bad = [{ ...valid, lockedFields: [{ toString: null }] }, { ...valid, lockedFields: {} }, { ...valid, lockedFields: ['unknown'] }, { ...valid, fields: [] }];
   assert.equal(result().wallResult({ stubs: [withTypography(valid)] }).status, 'success');
   for (const typography of bad) {
     const row = withTypography(typography);

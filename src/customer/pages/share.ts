@@ -91,10 +91,13 @@ export function encodeWall(stubs: Stub[]): string {
 }
 
 export function decodeWall(token: string): Stub[] {
-  return token
-    .split(".")
-    .map((t) => decodeStub(t))
-    .filter((s): s is Stub => !!s && typeof s === "object" && !!s.event);
+  const stubs: Stub[] = [];
+  for (const segment of token.split(".")) {
+    const stub = decodeStub(segment);
+    if (!stub || typeof stub !== "object" || !stub.event) return [];
+    stubs.push(stub);
+  }
+  return stubs;
 }
 
 export function isStub(s: unknown): s is Stub {

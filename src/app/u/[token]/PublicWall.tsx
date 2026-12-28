@@ -17,11 +17,11 @@ import { wallFailure, wallResult } from "./wall-result";
 export default function PublicWall({ token }: { token: string }) {
   const mounted = useMounted();
   // A short token is the account's public wall on the server; an old link carries the stubs themselves.
-  const legacy = useMemo(() => (mounted ? decodeWall(token) : []), [mounted, token]);
+  const asked = /^[A-Za-z0-9_-]{6,64}$/.test(token); // Match parseToken on the server.
+  const legacy = useMemo(() => mounted && !asked ? wallResult({ stubs: decodeWall(token) }) : null, [mounted, asked, token]);
   const [attempt, setAttempt] = useState(0);
   const navigationId = useMemo(() => ({ token }), [token]);
   const [remote, setRemote] = useState<{ navigationId: object; attempt: number; result: ReturnType<typeof wallResult> } | null>(null);
-  const asked = !token.includes(".") && legacy.length === 0;
   useEffect(() => {
     if (!mounted || !asked) return;
     let live = true;
@@ -34,7 +34,7 @@ export default function PublicWall({ token }: { token: string }) {
 
   const outcome = asked
     ? remote?.navigationId === navigationId && remote.attempt === attempt ? remote.result : null
-    : wallResult({ stubs: legacy });
+    : legacy;
   const stubs = useMemo(() => dealMissing(outcome?.status === "success" ? outcome.stubs : []).stubs, [outcome]);
   const cities = new Set(stubs.map((x) => x.event.city).filter(Boolean)).size;
 

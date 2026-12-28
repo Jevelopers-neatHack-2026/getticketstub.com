@@ -486,8 +486,9 @@ export function validateTypographySettings(
     }
     const unique = new Set<TypographyField>();
     for (const item of obj.lockedFields) {
-      if (typeof item !== "string" || !(TYPOGRAPHY_FIELDS as readonly string[]).includes(item)) {
-        return { ok: false, message: `Unknown locked typography field "${String(item)}".` };
+      if (typeof item !== "string") return { ok: false, message: "Locked typography fields must be strings." };
+      if (!(TYPOGRAPHY_FIELDS as readonly string[]).includes(item)) {
+        return { ok: false, message: `Unknown locked typography field "${item}".` };
       }
       unique.add(item as TypographyField);
     }
