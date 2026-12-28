@@ -1,0 +1,82 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { loadServerModule } from "./lib/load-server.mjs";
+
+const wallet = await loadServerModule("src/server/wallet.ts");
+const { buildKeepsakePassModel, passBindingHash } = await loadServerModule("src/server/wallet-pass.ts");
+
+const req = new Request("http://localhost:3000/api/wallet");
+const stub = {
+  id: "stub1", currentVersionId: "v1", material: "digital", finish: "matte",
+  versions: [{ id: "v1", edition: "classic", art: { kind: "procedural", seed: 1, provenance: "simulated" } }],
+  event: { type: "concert", title: "Concert", venue: "Old Hall" },
+  personal: { titleColor: "#123456", foilTitle: false, hiddenFields: [] },
+};
+const ctx = { actor: { kind: "account", id: "owner" }, tenant: { id: "owner" }, role: "owner" };
+const row = (shareToken = null) => ({
+  id: "pass1", tenant: "owner", stubId: stub.id, provider: "apple", passTypeId: "type", serialNumber: "serial",
+  revisionId: "v1", bindingHash: passBindingHash(buildKeepsakePassModel(stub, {
+    memoryUrl: shareToken ? `http://localhost:3000/s/${shareToken}` : undefined,
+  })), approvalId: "private-approval", shareToken, status: "active", reissueCount: 0,
+  createdAt: 1, updatedAt: 1, revokedAt: null,
+});
+
+test("overview and handoff detect same-version content drift without exposing or writing bindings", async () => {
+  const saved = globalThis.__ticketstubStorageV9;
+  const savedOrigin = process.env.APP_URL;
+  delete process.env.APP_URL;
+  let current = stub;
+  let passes = [];
+  let writes = 0;
+  const storage = {
+    getAccount: async () => null,
+    getWallStub: async () => current,
+    listWalletPasses: async () => passes,
+    listApprovals: async () => [],
+    getWalletHandoff: async () => ({ status: "active", tenant: "owner", stub: current, provider: "any", expiresAt: Date.now() + 10000, passes }),
+    upsertShare: async () => { writes++; throw new Error("unexpected share creation"); },
+  };
+  globalThis.__ticketstubStorageV9 = { storage, status: { state: "available" } };
+  try {
+    for (const token of [null, "opaqueToken123"]) {
+      const issued = row(token);
+      passes = [issued];
+      for (const [description, next, override, expected] of [
+        ["unchanged", stub, {}, false],
+        ["venue changed", { ...stub, event: { ...stub.event, venue: "New Hall" } }, {}, true],
+        ["different version", stub, { revisionId: "v0" }, true],
+        ["revoked", { ...stub, event: { ...stub.event, venue: "New Hall" } }, { status: "revoked" }, false],
+      ]) {
+        current = next;
+        passes = [{ ...issued, ...override }];
+        const overview = await wallet.getWalletOverview(ctx, stub.id, req);
+        assert.equal(overview.passes[0].needsReissue, expected, `${description}, QR=${!!token}`);
+        assert.equal(overview.passes[0].hasMemoryQr, !!token);
+        const json = JSON.stringify(overview);
+        assert.ok(!json.includes(issued.bindingHash) && !json.includes("private-approval") && (!token || !json.includes(token)));
+        if (override.status !== "revoked") {
+          const handoff = await wallet.resolvePhoneHandoff("handoffToken123", req);
+          assert.equal(handoff.passes[0].needsReissue, expected, `handoff ${description}, QR=${!!token}`);
+          const serialized = JSON.stringify(handoff);
+          assert.ok(!serialized.includes(issued.bindingHash) && !serialized.includes("private-approval") && (!token || !serialized.includes(token)));
+        } else {
+          await assert.rejects(() => wallet.resolvePhoneHandoff("handoffToken123", req), (e) => e.status === 404);
+        }
+      }
+    }
+    current = stub;
+    passes = [row("opaqueToken123")];
+    const differentOrigin = new Request("http://localhost:3001/api/wallet");
+    assert.equal((await wallet.getWalletOverview(ctx, stub.id, differentOrigin)).passes[0].needsReissue, true);
+    assert.equal((await wallet.resolvePhoneHandoff("handoffToken123", differentOrigin)).passes[0].needsReissue, true);
+    const publicRequest = new Request("https://example.com/api/wallet");
+    await assert.rejects(() => wallet.getWalletOverview(ctx, stub.id, publicRequest), (e) => e.code === "origin_unavailable");
+    await assert.rejects(() => wallet.resolvePhoneHandoff("handoffToken123", publicRequest), (e) => e.code === "origin_unavailable");
+    const denied = await wallet.getWalletOverview({ ...ctx, role: "none" }, stub.id, req);
+    assert.deepEqual(denied.passes, []);
+    assert.equal(writes, 0);
+  } finally {
+    globalThis.__ticketstubStorageV9 = saved;
+    if (savedOrigin === undefined) delete process.env.APP_URL; else process.env.APP_URL = savedOrigin;
+  }
+});

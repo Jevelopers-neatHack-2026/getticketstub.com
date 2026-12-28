@@ -52,7 +52,19 @@ export interface WalletOverview {
   passes: WalletPassSummary[];
 }
 
-function summarizePass(row: WalletPassRow, currentVersionId: string): WalletPassSummary {
+function summarizePass(row: WalletPassRow, stub: Stub, req?: Request): WalletPassSummary {
+  let needsReissue = false;
+  if (row.status === "active") {
+    if (row.revisionId !== stub.currentVersionId) {
+      needsReissue = true;
+    } else {
+      if (row.shareToken !== null && !req) {
+        throw new HttpError(503, "origin_unavailable", "The public URL isn't configured on this server.");
+      }
+      const memoryUrl = row.shareToken !== null && req ? `${appOrigin(req)}/s/${row.shareToken}` : undefined;
+      needsReissue = row.bindingHash !== passBindingHash(buildKeepsakePassModel(stub, { memoryUrl }));
+    }
+  }
   return {
     id: row.id,
     provider: row.provider,
@@ -61,7 +73,7 @@ function summarizePass(row: WalletPassRow, currentVersionId: string): WalletPass
     revisionId: row.revisionId,
     status: row.status,
     reissueCount: row.reissueCount,
-    needsReissue: row.status === "active" && row.revisionId !== currentVersionId,
+    needsReissue,
     hasMemoryQr: row.shareToken !== null,
     createdAt: new Date(row.createdAt).toISOString(),
     updatedAt: new Date(row.updatedAt).toISOString(),
@@ -88,7 +100,7 @@ async function actorEmailFor(ctx: RequestContext): Promise<string | null> {
   return acct?.email ?? null;
 }
 
-export async function getWalletOverview(ctx: RequestContext, stubId?: string): Promise<WalletOverview> {
+export async function getWalletOverview(ctx: RequestContext, stubId?: string, req?: Request): Promise<WalletOverview> {
   const email = await actorEmailFor(ctx);
   const capabilities = {
     apple: appleWalletStatus(),
@@ -111,7 +123,7 @@ export async function getWalletOverview(ctx: RequestContext, stubId?: string): P
     signedIn: true,
     approved: approval !== null,
     approvalId: approval?.approval.id ?? null,
-    passes: passes.map((p) => summarizePass(p, stub.currentVersionId)),
+    passes: passes.map((p) => summarizePass(p, stub, req)),
   };
 }
 
@@ -180,7 +192,7 @@ export async function issueWalletPass(
       kind: "apple",
       buffer,
       filename: `ticketstub-${row.serialNumber.slice(0, 16)}.pkpass`,
-      pass: summarizePass(row, stub.currentVersionId),
+      pass: summarizePass(row, stub, req),
       action,
     };
   }
@@ -216,7 +228,7 @@ export async function issueWalletPass(
       saveUrl: built.saveUrl,
       classId: built.classId,
       objectId: built.objectId,
-      pass: summarizePass(row, stub.currentVersionId),
+      pass: summarizePass(row, stub, req),
       action,
     };
   }
@@ -265,7 +277,7 @@ export async function createPhoneHandoff(
   return { token, path: `/wallet/h/${token}`, expiresAt: new Date(expiresAt).toISOString() };
 }
 
-export async function resolvePhoneHandoff(rawToken: string): Promise<{
+export async function resolvePhoneHandoff(rawToken: string, req?: Request): Promise<{
   stub: Stub;
   provider: WalletProvider | "any";
   expiresAt: string;
@@ -290,6 +302,6 @@ export async function resolvePhoneHandoff(rawToken: string): Promise<{
       apple: appleWalletStatus(),
       google: googleWalletStatus(acct?.email ?? null),
     },
-    passes: res.passes.map((p) => summarizePass(p, res.stub.currentVersionId)),
+    passes: res.passes.map((p) => summarizePass(p, res.stub, req)),
   };
 }
