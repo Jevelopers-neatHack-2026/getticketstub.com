@@ -361,6 +361,10 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
       }
     };
     const interrupt = () => {
+      // A touch can have implicit board capture even if it never started a drag.
+      for (const id of touchPts.keys()) {
+        if (area.hasPointerCapture(id)) captures.add(id);
+      }
       touchPts.clear();
       pinch = null;
       drag.id = -1;
@@ -461,7 +465,7 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
     };
     const onLostCapture = (e: PointerEvent) => {
       // A stub's loss bubbles here while the board takes capture after a pinch.
-      if ((captures.has(e.pointerId) || (pinch && touchPts.has(e.pointerId))) && !area.hasPointerCapture(e.pointerId)) interrupt();
+      if ((captures.has(e.pointerId) || touchPts.has(e.pointerId)) && !area.hasPointerCapture(e.pointerId)) interrupt();
     };
     // a drag that moved is not a click
     const onClickCap = (e: MouseEvent) => {

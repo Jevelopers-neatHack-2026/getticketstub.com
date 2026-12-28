@@ -79,7 +79,39 @@ test("Space-drag pans over a personal stub after focus returns without pointer r
   b.cleanup();
 });
 
+test("losing personal stub capture before an outside lift leaves the next touch free to pan", () => {
+  const b = board(false);
+  b.pointer("pointerdown", 1, 0, 0, "touch", b.link);
+  assert.equal(b.area.hasPointerCapture(1), false);
+  b.pointer("lostpointercapture", 1, 0, 0, "touch", b.link);
+  // The first finger lifts outside the board, so no pointerup reaches it.
+  b.pointer("pointerdown", 2, 20, 0);
+  assert.equal(b.cancels(), 0);
+  assert.equal(b.area.hasPointerCapture(2), true);
+  const before = b.paint();
+  b.pointer("pointermove", 2, 30, 0);
+  assert.notEqual(b.paint(), before);
+  b.pointer("pointerup", 2, 30, 0);
+  assert.equal(b.camera.panning.current, false);
+  b.cleanup();
+});
+
 for (const grab of [false, true]) {
+  for (const reason of ["blur", "pointercancel"]) {
+    test(`${reason} releases the second finger's implicit board capture (grabStubs=${grab})`, () => {
+      const b = board(grab);
+      b.pointer("pointerdown", 1, 0, 0);
+      b.captures.add(2);
+      b.pointer("pointerdown", 2, 20, 0);
+      assert.equal(b.captures.size, 2);
+      if (reason === "blur") b.win.send("blur");
+      else b.pointer("pointercancel", 1, 0, 0);
+      assert.equal(b.captures.size, 0);
+      assert.equal(b.camera.panning.current, false);
+      b.cleanup();
+    });
+  }
+
   test(`implicit capture loss interrupts a pinch and allows a fresh gesture (grabStubs=${grab})`, () => {
     const b = board(grab);
     b.pointer("pointerdown", 1, 0, 0);
