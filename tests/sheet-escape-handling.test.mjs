@@ -3,6 +3,26 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
+import * as React from "react";
+import * as jsxRuntime from "react/jsx-runtime";
+import { createRoot } from "react-dom/client";
+
+function loadPaperSheet(react, runtime, document, window, useDialogFocus) {
+  const source = ts.transpileModule(readFileSync(new URL("../src/customer/desk/Desk.tsx", import.meta.url), "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const exports = {};
+  vm.runInNewContext(source, { exports, document, window, require(name) {
+    if (name === "react") return react;
+    if (name === "@/customer/studio/feedback") return { play() {} };
+    if (name === "react/jsx-runtime") return runtime;
+    if (name === "@/customer/a11y/focus") return { useDialogFocus };
+    if (name === "./icons") return { CloseIcon: () => null };
+    if (name.endsWith(".css")) return { default: {} };
+    return {};
+  } });
+  return exports.PaperSheet;
+}
 
 // Execute the real component with a small effect/DOM fixture; this is not a browser or React lifecycle test.
 function fixture() {
@@ -21,25 +41,15 @@ function fixture() {
     },
   };
   const jsx = (type, props) => ({ type, props });
-  const source = ts.transpileModule(readFileSync(new URL("../src/customer/desk/Desk.tsx", import.meta.url), "utf8"), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
-  }).outputText;
-  const exports = {};
-  vm.runInNewContext(source, { exports, document, window, require(name) {
-    if (name === "react") return react;
-    if (name === "@/customer/studio/feedback") return { play() {} };
-    if (name === "react/jsx-runtime") return { jsx, jsxs: jsx, Fragment: "fragment" };
-    if (name === "@/customer/a11y/focus") return { useDialogFocus: (ref, open) => focusCalls.push({ ref, open }) };
-    if (name.endsWith(".css")) return { default: {} };
-    return {};
-  } });
+  const PaperSheet = loadPaperSheet(react, { jsx, jsxs: jsx, Fragment: "fragment" }, document, window,
+    (ref, open) => focusCalls.push({ ref, open }));
   function sheet(name) {
-    const state = { hooks: [], index: 0, pending: [] }, node = { name, closest: () => node };
+    const state = { hooks: [], index: 0, pending: [] }, node = { name, closest: () => node, contains: (other) => other === node };
     let closes = 0;
     const onClose = () => { closes++; };
     function render(open = true, close = onClose) {
       current = state; state.index = 0; state.pending = [];
-      const tree = exports.PaperSheet({ open, onClose: close, title: name, children: null });
+      const tree = PaperSheet({ open, onClose: close, title: name, children: null });
       if (tree) tree.props.children[1].props.ref.current = node;
       for (const effect of state.pending) { current = state; effect(); }
       return tree;
@@ -89,3 +99,92 @@ test("close button, scrim, and focus hook remain connected", () => {
   assert.equal(s.closes, 2); assert.equal(f.focusCalls[0].ref.current, s.node); assert.equal(f.focusCalls[0].open, true);
   s.render(false); assert.equal(f.focusCalls.at(-1).open, false); s.unmount();
 });
+
+// React DOM mounts the real sheets and runs their effects. The host nodes below
+// implement the DOM operations needed for this tree, including containment.
+class HostElement extends EventTarget {
+  constructor(tag, document) {
+    super();
+    this.nodeType = 1;
+    this.tagName = tag.toUpperCase();
+    this.namespaceURI = "http://www.w3.org/1999/xhtml";
+    this.ownerDocument = document;
+    this.parentNode = null;
+    this.attributes = new Map();
+  }
+
+  appendChild(child) { child.parentNode = this; }
+  removeChild(child) { child.parentNode = null; }
+  setAttribute(name, value) { this.attributes.set(name, String(value)); }
+  removeAttribute(name) { this.attributes.delete(name); }
+  contains(node) {
+    for (; node; node = node.parentNode) {
+      if (node === this) return true;
+    }
+    return false;
+  }
+  closest(selector) {
+    assert.equal(selector, '[aria-modal="true"]');
+    if (this.attributes.get("aria-modal") === "true") return this;
+    return this.parentNode?.closest(selector) ?? null;
+  }
+}
+
+for (const together of [true, false]) {
+  test(`Escape closes only the nested sheet when sheets open ${together ? "together" : "in sequence"}`, async (t) => {
+    const document = Object.assign(new EventTarget(), {
+      nodeType: 9, activeElement: null,
+      createElement(tag) { return new HostElement(tag, this); },
+    });
+    const window = Object.assign(new EventTarget(), { document, HTMLIFrameElement: class {} });
+    globalThis.window = window;
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    const root = createRoot(document.createElement("div"));
+    t.after(async () => {
+      try { await React.act(() => root.unmount()); }
+      finally { delete globalThis.window; delete globalThis.IS_REACT_ACT_ENVIRONMENT; }
+    });
+    const PaperSheet = loadPaperSheet(React, jsxRuntime, document, window, () => {});
+    const parentButton = React.createRef();
+    const childButton = React.createRef();
+    const closed = [];
+    function NestedSheets({ showChild }) {
+      const [parentOpen, setParentOpen] = React.useState(true);
+      const [childOpen, setChildOpen] = React.useState(true);
+      const child = React.createElement(PaperSheet, {
+        open: showChild && childOpen,
+        title: "Child",
+        onClose() {
+          closed.push("child");
+          setChildOpen(false);
+        },
+      }, React.createElement("button", { ref: childButton }));
+      return React.createElement(PaperSheet, {
+        open: parentOpen,
+        title: "Parent",
+        onClose() {
+          closed.push("parent");
+          setParentOpen(false);
+        },
+      }, React.createElement("button", { ref: parentButton }), child);
+    }
+
+    const render = (showChild) => React.act(() => root.render(React.createElement(NestedSheets, { showChild })));
+    const escape = () => React.act(() => {
+      window.dispatchEvent(Object.assign(new Event("keydown", { cancelable: true }), { key: "Escape" }));
+    });
+
+    if (!together) await render(false);
+    await render(true);
+    assert.ok(childButton.current);
+    document.activeElement = childButton.current;
+    await escape();
+    assert.deepEqual(closed, ["child"]);
+    assert.equal(childButton.current, null);
+    assert.ok(parentButton.current);
+    document.activeElement = parentButton.current;
+    await escape();
+    assert.deepEqual(closed, ["child", "parent"]);
+    assert.equal(parentButton.current, null);
+  });
+}

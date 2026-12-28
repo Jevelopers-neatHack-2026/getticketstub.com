@@ -408,7 +408,10 @@ export function PaperSheet({ open, onClose, title, wide, children }: { open: boo
     if (!open) return;
     const sheet = box.current;
     if (!sheet) return;
-    openSheets.push(sheet);
+    // Child effects can run first when nested sheets mount in the same commit.
+    const descendant = openSheets.findIndex((other) => sheet.contains(other));
+    if (descendant === -1) openSheets.push(sheet);
+    else openSheets.splice(descendant, 0, sheet);
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.repeat) return;
       if (openSheets[openSheets.length - 1] !== sheet) return;
