@@ -198,7 +198,7 @@ test("the real launcher passes fixture arguments to a new process and retains it
 test("the actual CLI dispatches all required leaves and retains missing-fixture failures", (t) => {
   const config = workspace(t);
   const repo = fileURLToPath(new URL("..", import.meta.url));
-  for (const path of ["scripts/verify-product.mjs", "scripts/lib/product-suite-all.mjs", "scripts/lib/check-result.mjs", "scripts/lib/fixture-network-guard.mjs"]) {
+  for (const path of ["scripts/verify-product.mjs", "scripts/lib/product-suite-all.mjs", "scripts/lib/check-result.mjs", "scripts/lib/render-error-evidence.mjs", "scripts/lib/fixture-network-guard.mjs"]) {
     mkdirSync(dirname(join(config.root, path)), { recursive: true });
     copyFileSync(join(repo, path), join(config.root, path));
   }

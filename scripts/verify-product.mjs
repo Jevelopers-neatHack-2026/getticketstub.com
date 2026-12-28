@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { summarizeCheckResult, summarizeNetworkProbe } from "./lib/check-result.mjs";
+import { renderErrorEvidence } from "./lib/render-error-evidence.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const guard = join(root, "scripts/lib/fixture-network-guard.mjs");
@@ -345,7 +346,8 @@ async function foundation({ base }) {
 
   // error boundary: the fixture throws on purpose, for staff only
   const boom = await staff.get("/admin/fixture-error");
-  record("a render error is a 500 that leaks neither the message nor a stack", boom.status === 500 && !boom.text.includes("deliberate") && !/at \w+ \(/.test(boom.text), `got ${boom.status}`);
+  const errorEvidence = renderErrorEvidence(boom);
+  record("a render error is a 500 that leaks neither the message nor a stack", errorEvidence.ok, errorEvidence.detail);
   // Production paints the boundary in the browser, so the HTML only carries the chunks that hold it.
   const chunks = [...boom.text.matchAll(/\/_next\/static\/chunks\/[^"' ]+\.js/g)].map((m) => m[0]);
   let wired = false;
