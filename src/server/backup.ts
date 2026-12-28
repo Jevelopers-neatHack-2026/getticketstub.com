@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { closeSync, copyFileSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, copyFileSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { FILE_NAME } from "./files";
@@ -168,8 +168,11 @@ export function listBackups(dbFile: string): Pick<BackupManifest, "id" | "create
   const out = [];
   for (const id of ids) {
     try {
-      if (id.endsWith(".partial") || !statSync(join(root, id)).isDirectory()) continue;
-      const m: unknown = JSON.parse(readFileSync(join(root, id, "manifest.json"), "utf8"));
+      if (id.endsWith(".partial") || !lstatSync(join(root, id)).isDirectory()) continue;
+      const manifest = join(root, id, "manifest.json");
+      // Opening a named pipe for reading would block until a writer connects.
+      if (!lstatSync(manifest).isFile()) continue;
+      const m: unknown = JSON.parse(readFileSync(manifest, "utf8"));
       if (isManifest(m, id)) out.push({ id: m.id, createdAt: m.createdAt, ok: m.ok, downloadable: m.downloadable });
     } catch {
       /* not a backup */

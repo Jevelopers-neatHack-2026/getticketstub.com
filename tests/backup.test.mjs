@@ -1,38 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { registerHooks } from "node:module";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import ts from "typescript";
-
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier === "next/server") return nextResolve("next/server.js", context);
-    if (specifier === "server-only") return { url: "data:text/javascript,export{}", shortCircuit: true };
-    if (specifier.startsWith("@/")) {
-      const file = fileURLToPath(new URL(`../src/${specifier.slice(2)}.ts`, import.meta.url));
-      if (existsSync(file)) return { url: pathToFileURL(file).href, shortCircuit: true };
-    }
-    if (specifier.startsWith(".") && context.parentURL) {
-      const url = new URL(`${specifier}.ts`, context.parentURL);
-      if (existsSync(fileURLToPath(url))) return { url: url.href, shortCircuit: true };
-    }
-    return nextResolve(specifier, context);
-  },
-  load(url, context, nextLoad) {
-    if (url.endsWith(".ts")) return {
-      format: "module", shortCircuit: true,
-      source: ts.transpileModule(readFileSync(fileURLToPath(url), "utf8"), {
-        compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-      }).outputText,
-    };
-    return nextLoad(url, context);
-  },
-});
+import "./backup-hooks.mjs";
 
 const dir = mkdtempSync(join(tmpdir(), "ticketstub-backup-test-"));
 process.env.TICKETSTUB_DB = join(dir, "ticketstub.sqlite");
@@ -183,6 +157,46 @@ test("listing isolates broken entries and validates completed manifests", (t) =>
   const scheduled = runScheduledBackup({ dbFile, filesDir, everyMs: 7 * DAY, now: new Date(Date.parse(newer.createdAt) + 7 * DAY) });
   assert.ok(scheduled);
   assert.equal(listBackups(dbFile)[0].id, scheduled.id);
+});
+
+test("listing skips symlinked folders and manifests even with valid contents", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "backup-links-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dbFile = join(root, "db.sqlite");
+  const backup = createBackup({ dbFile, filesDir: join(root, "art") });
+  const folder = join(backupsDir(dbFile), backup.id);
+  const manifest = join(folder, "manifest.json");
+  const outside = join(root, "outside");
+  renameSync(folder, outside);
+  symlinkSync(outside, folder, "dir");
+  assert.deepEqual(listBackups(dbFile), []);
+  rmSync(folder);
+  mkdirSync(folder);
+  symlinkSync(join(outside, "manifest.json"), manifest);
+  assert.deepEqual(listBackups(dbFile), []);
+});
+
+test("a pipe manifest cannot block an overdue snapshot", { skip: process.platform === "win32" }, (t) => {
+  const root = mkdtempSync(join(tmpdir(), "backup-pipe-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dbFile = join(root, "db.sqlite");
+  const filesDir = join(root, "art");
+  const older = createBackup({ dbFile, filesDir, now: new Date("2026-01-01T00:00:00Z") });
+  const folder = join(backupsDir(dbFile), "20260102T000000Z-abcdef");
+  mkdirSync(folder);
+  symlinkSync(join(root, "absent"), join(backupsDir(dbFile), "dangling"));
+  execFileSync("mkfifo", [join(folder, "manifest.json")]);
+
+  // Keep every listing in the child so a blocking open cannot hang the test runner.
+  execFileSync(process.execPath, ["--import", "./backup-hooks.mjs", "--input-type=module", "-e", `
+    import assert from "node:assert/strict";
+    import { listBackups, runScheduledBackup } from "../src/server/backup.ts";
+    const [dbFile, filesDir, olderId] = process.argv.slice(1);
+    const now = new Date("2026-01-09T00:00:00Z");
+    const scheduled = runScheduledBackup({ dbFile, filesDir, now, everyMs: 7 * ${DAY} });
+    assert.equal(scheduled.createdAt, now.toISOString());
+    assert.deepEqual(listBackups(dbFile).map(m => m.id), [scheduled.id, olderId]);
+  `, dbFile, filesDir, older.id], { cwd: new URL(".", import.meta.url), timeout: 10000, killSignal: "SIGKILL" });
 });
 
 test("inconsistent timestamps and art digests do not delay scheduled backups", (t) => {
