@@ -237,7 +237,8 @@ function formatMoneyAmount(amount: number, currency: string): string {
 
 export function extractOfferSummary(node: Json): { label: string; value: string; soldOut: boolean } | undefined {
   const raw = node.offers;
-  const list = (Array.isArray(raw) ? raw : raw ? [raw] : []).filter((o): o is Json => !!o && typeof o === "object");
+  const offers = Array.isArray(raw) ? raw : raw ? [raw] : [];
+  const list = offers.filter((o): o is Json => !!o && typeof o === "object" && !Array.isArray(o));
   if (list.length === 0) return undefined;
 
   const prices: number[] = [];
@@ -262,14 +263,14 @@ export function extractOfferSummary(node: Json): { label: string; value: string;
       else missingCurrency = true;
     }
     if (typeof o.availability === "string") {
-      const avail = o.availability.replace(/^https?:\/\/schema\.org\//, "");
-      if (/SoldOut|OutOfStock/i.test(avail)) soldOutCount++;
-      else if (/LimitedAvailability/i.test(avail)) limited = true;
-      else if (/PreOrder/i.test(avail)) preOrder = true;
+      const avail = o.availability.trim().replace(/^https?:\/\/schema\.org\//i, "");
+      if (/^(?:SoldOut|OutOfStock)$/i.test(avail)) soldOutCount++;
+      else if (/^LimitedAvailability$/i.test(avail)) limited = true;
+      else if (/^PreOrder$/i.test(avail)) preOrder = true;
     }
   }
 
-  const allSoldOut = soldOutCount === list.length;
+  const allSoldOut = soldOutCount === offers.length;
   let priceText = "";
   if (prices.length > 0) {
     const min = Math.min(...prices);

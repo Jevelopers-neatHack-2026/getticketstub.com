@@ -76,3 +76,20 @@ test("availability requires every offer for sold out and survives unquotable pri
   check({ price: 10, availability: "LimitedAvailability" }, "Limited");
   check({ price: 10, availability: "PreOrder" }, "Pre-sale");
 });
+
+test("unresolved offer links do not establish sold out", () => {
+  const offers = [{ availability: sold }, "https://example.com/tickets/general"];
+  check(offers, undefined);
+  check([...offers].reverse(), undefined);
+});
+
+test("availability matches complete trimmed tokens", () => {
+  for (const unknown of [{ availability: "NotSoldOut" }, { availability: "OutOfStockSoon" }]) {
+    const offers = [{ availability: sold }, unknown];
+    check(offers, undefined);
+    check([...offers].reverse(), undefined);
+  }
+  check([{ availability: " https://schema.org/SoldOut " }, { availability: " outofstock " }], "Sold out", true);
+  check({ availability: "NotLimitedAvailability" }, undefined);
+  check({ availability: "NotPreOrder" }, undefined);
+});
