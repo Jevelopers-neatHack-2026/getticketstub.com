@@ -3,6 +3,7 @@ import { analyzeJsonLdEvents, findJsonLdEvents } from "./jsonLd";
 import {
   coercePublicHttpUrl,
   extractTailOpenGraphEvent,
+  isOnlineAttendanceMode,
   mapTailSchemaEvent,
   tailSchemaEventType,
   resolveTailExplicitTimeZone,
@@ -101,12 +102,25 @@ function venueFields(location: unknown): Record<string, string> {
     .map(([key, value]) => [key, value.trim().toLowerCase()]));
 }
 
-function sameVenue(a: unknown, b: unknown): boolean {
-  const left = venueFields(a);
-  const right = venueFields(b);
-  const shared = Object.keys(left).filter(key => right[key]);
-  return shared.some(key => ["name", "city", "street", "postal", "address"].includes(key)) &&
-    shared.every(key => left[key] === right[key]);
+const identifyingFields = ["name", "city", "street", "postal", "address"];
+
+function venuesAgree(venues: Record<string, string>[]): boolean {
+  const values = new Map<string, string>();
+  const masks = new Set<number>();
+  for (const fields of venues) {
+    for (const [key, value] of Object.entries(fields)) {
+      if (values.has(key) && values.get(key) !== value) return false;
+      values.set(key, value);
+    }
+    // Every pair must share an identifier, even when both match a fuller address.
+    // Five identifying fields give at most 32 combinations regardless of show size.
+    const mask = identifyingFields.reduce((bits, key, i) => fields[key] ? bits | (1 << i) : bits, 0);
+    for (const prior of masks) {
+      if (!(prior & mask)) return false;
+    }
+    masks.add(mask);
+  }
+  return true;
 }
 
 function mergeVenue(show: unknown, child: unknown): Json {
@@ -124,29 +138,51 @@ function mergeVenue(show: unknown, child: unknown): Json {
 }
 
 function resolvePerformances(candidates: Json[], parent?: Json) {
-  const located = candidates.filter(n => n.location);
-  const sameSiblingVenue = located.every((node, index) =>
-    located.slice(index + 1).every(other => sameVenue(node.location, other.location)));
-  const siblingLocation = sameSiblingVenue ? located[0]?.location : undefined;
-  const titles = new Set(candidates.map(n => typeof n.name === "string" ? n.name.trim() : "").filter(Boolean));
-  const sharedTitle = !parent && sameSiblingVenue && titles.size === 1 ? [...titles][0] : undefined;
-  const evidence = candidates.filter(n => n.location || n.timeZone);
-  const siblingZones = new Map<unknown, string | undefined>();
-  function agreedSiblingZone(eventAttendanceMode: unknown) {
-    // Geographic evidence applies to the receiving performance's attendance mode.
-    if (!siblingZones.has(eventAttendanceMode)) {
-      const zones = evidence.map(n => parent?.location && !sameVenue(n.location, parent.location)
-        ? undefined : resolveTailNodeTimeZone({ ...n, eventAttendanceMode }));
-      siblingZones.set(eventAttendanceMode, zones.every(zone => zone === zones[0]) ? zones[0] : undefined);
-    }
-    return siblingZones.get(eventAttendanceMode);
+  const parentFields = parent?.location ? venueFields(parent.location) : undefined;
+  const entries = candidates.map(node => {
+    const fields = venueFields(node.location);
+    const compatible = !!parentFields && venuesAgree([parentFields, fields]);
+    const title = typeof node.name === "string" ? node.name.trim() : "";
+    return { node, fields, compatible, title };
+  });
+
+  function locationsAgree(group: typeof entries) {
+    return venuesAgree(group.filter(entry => entry.node.location).map(entry => entry.fields));
   }
+
+  function siblingEvidence(group: typeof entries) {
+    const location = locationsAgree(group) ? group.find(entry => entry.node.location)?.node.location : undefined;
+    const evidence = group.filter(({ node }) => node.location || node.timeZone);
+    const zones = new Map<boolean, string | undefined>();
+    function agreedZone(eventAttendanceMode: unknown) {
+      // Only online attendance changes how the recipient uses geographic evidence.
+      const online = isOnlineAttendanceMode(eventAttendanceMode);
+      if (!zones.has(online)) {
+        const resolved = evidence.map(({ node, compatible }) => parentFields && !compatible
+          ? undefined : resolveTailNodeTimeZone({ ...node, eventAttendanceMode }));
+        zones.set(online, resolved.every(zone => zone === resolved[0]) ? resolved[0] : undefined);
+      }
+      return zones.get(online);
+    }
+    return { location, agreedZone };
+  }
+
+  // A parent establishes show identity even when its children have different titles.
+  // Leave unnamed standalone records isolated unless title and venue evidence agree.
+  const titles = new Set(entries.map(entry => entry.title));
+  const hasUnnamed = titles.delete("");
+  const sharedTitle = !parent && hasUnnamed && titles.size === 1 && locationsAgree(entries)
+    ? [...titles][0] : undefined;
+  const showKey = (entry: typeof entries[number]) => parent ?? (entry.title || sharedTitle || entry.node);
+  const groups = Map.groupBy(entries, showKey);
+  const siblings = new Map([...groups].map(([key, group]) => [key, siblingEvidence(group)]));
   const explicitParentZone = parent && resolveTailExplicitTimeZone(parent);
   const showType = parent && tailSchemaEventType(parent["@type"]) ? parent["@type"] : undefined;
-  return candidates.map(node => {
-    const compatible = sameVenue(node.location, parent?.location);
+  return entries.map(entry => {
+    const { node, compatible, title } = entry;
+    const group = siblings.get(showKey(entry))!;
     const location = compatible ? mergeVenue(parent?.location, node.location)
-      : node.location ?? parent?.location ?? siblingLocation;
+      : node.location ?? parent?.location ?? group.location;
     const eventAttendanceMode = node.eventAttendanceMode ?? parent?.eventAttendanceMode;
     const venueZone = resolveTailNodeTimeZone({ location, eventAttendanceMode });
     const showZone = !parent?.location || !node.location || compatible ? explicitParentZone : undefined;
@@ -154,11 +190,12 @@ function resolvePerformances(candidates: Json[], parent?: Json) {
     // A borrowed sibling venue cannot bypass disagreement between sibling zones.
     const timeZone = resolveTailExplicitTimeZone(node) ?? (conflict ? undefined :
       showZone ?? (node.location || parent?.location ? venueZone : undefined) ??
-      (!node.location ? agreedSiblingZone(eventAttendanceMode) : undefined));
+      (!node.location ? group.agreedZone(eventAttendanceMode) : undefined));
     const effective = {
       ...node,
       "@type": showType ?? node["@type"],
-      name: parent?.name ?? (typeof node.name === "string" && node.name.trim() ? node.name : sharedTitle),
+      name: parent?.name ?? (title || sharedTitle),
+      description: typeof node.description === "string" && node.description.trim() ? node.description : parent?.description,
       location,
       eventAttendanceMode,
       organizer: node.organizer ?? parent?.organizer,

@@ -47,7 +47,7 @@ delete process.env.ANTHROPIC_API_KEY;
 delete process.env.OPENAI_API_KEY;
 delete process.env.TICKETMASTER_API_KEY;
 
-const { parseOnTheStageUrl } = await import("../src/customer/studio/research/onthestage.ts");
+const { onTheStageEvent, parseOnTheStageUrl } = await import("../src/customer/studio/research/onthestage.ts");
 const { parseBatchPaste } = await import("../src/customer/start/make.ts");
 const { POST } = await import("../src/app/api/research/route.ts");
 const { INTAKE_LIMITS, setTransport } = await import("../src/server/intake-url.ts");
@@ -660,3 +660,104 @@ for (const type of ["TheaterEvent", "Event"]) {
     assert.equal(event.type, "concert");
   });
 }
+
+test("standalone shows share venues and zones only within the same title", async () => {
+  const show = { "@type": "Event", name: "Summer Nights" };
+  const other = { ...show, name: "Other Show", startDate: "2026-07-04T05:00:00Z" };
+  for (const evidence of [
+    { location: { ...civic, address: { ...civic.address, addressRegion: "California" } } },
+    { timeZone: "America/Los_Angeles" },
+  ]) {
+    serveShow([
+      { ...show, ...evidence, startDate: "2026-06-30" },
+      other,
+      { ...show, startDate: midnightShow.startDate },
+    ]);
+    const prompt = await POST(request(civicUrl));
+    assert.equal(prompt.status, 422);
+    assert.deepEqual((await prompt.json()).error.message.match(/\d{4}-\d{2}-\d{2}/g),
+      ["2026-06-30", "2026-07-04", "2026-07-01"]);
+    const selected = await POST(request(civicUrl + "?date=2026-07-04"));
+    assert.equal(selected.status, 200);
+    const event = await selected.json();
+    assert.equal(event.title, other.name);
+    assert.equal(event.dateISO, "2026-07-04");
+    const date = event.facts.find(f => f.id === "date");
+    assert.equal(date.confidence, 0.5);
+    assert.notEqual(date.kept, true);
+    assert.equal(event.venue, undefined);
+    assert.equal(event.city, undefined);
+    assert.equal(event.facts.some(f => ["venue", "city", "country"].includes(f.id)), false);
+    assert.equal((await POST(request(civicUrl + "?date=2026-07-03"))).status, 422);
+    const sameShow = await (await POST(request(civicUrl + "?date=2026-07-01"))).json();
+    assert.equal(sameShow.title, show.name);
+    assert.equal(sameShow.venue, evidence.location?.name);
+    assert.equal(sameShow.facts.find(f => f.id === "date").confidence, 0.9);
+  }
+});
+
+test("standalone records without an unambiguous title cannot supply a zone", async () => {
+  serveShow([
+    { "@type": "Event", location: civic, startDate: "2026-06-29" },
+    { "@type": "Event", location: { ...civic, name: "West Theatre" }, startDate: "2026-06-30" },
+    { "@type": "Event", name: "Summer Nights", startDate: midnightShow.startDate },
+  ]);
+  const selected = await POST(request(civicUrl + "?date=2026-07-02"));
+  assert.equal(selected.status, 200);
+  const event = await selected.json();
+  assert.equal(event.dateISO, "2026-07-02");
+  assert.equal(event.facts.find(f => f.id === "date").confidence, 0.5);
+});
+
+test("partial sibling venues must agree with each other as well as the first venue", async () => {
+  const name = { name: "Civic" };
+  const city = { address: { addressLocality: "Oakland" } };
+  const both = { ...name, ...city };
+  for (const [locations, expected] of [
+    [[both, name, city], undefined],
+    [[name, civic, { ...name, address: { addressLocality: "Boston" } }], undefined],
+    [[both, name, { name: " CIVIC ", address: { addressCountry: "US" } }], "Civic"],
+  ]) {
+    const subEvent = locations.map(location => ({ "@type": "Event", startDate: "2026-06-30", location }));
+    subEvent.push({ "@type": "Event", startDate: "2026-07-04" });
+    serveShow({ ...midnightShow, location: undefined, subEvent });
+    const response = await POST(request(civicUrl + "?date=2026-07-04"));
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).venue, expected);
+  }
+});
+
+test("large schedules with repeated venues avoid pairwise comparisons", () => {
+  const subEvent = Array.from({ length: 4000 }, () => ({
+    "@type": "Event", startDate: "2026-06-30", location: civic,
+  }));
+  // Equivalent attendance modes must not cause a full zone scan per recipient.
+  for (let i = 0; i < 2000; i++) {
+    subEvent.push({ "@type": "Event", startDate: midnightShow.startDate,
+      eventAttendanceMode: `https://schema.org/OfflineEventAttendanceMode#${i}` });
+  }
+  const html = `<script type="application/ld+json">${JSON.stringify({ ...midnightShow, location: undefined, subEvent })}</script>`;
+  const link = parseOnTheStageUrl(civicUrl + "?date=2026-07-01");
+  const start = process.cpuUsage();
+  const result = onTheStageEvent(html, link);
+  const elapsed = process.cpuUsage(start).user;
+  assert.equal(result.kind, "ok");
+  assert.equal(result.event.venue, civic.name);
+  assert.equal(result.event.dateISO, "2026-07-01");
+  // Allow ample CPU time for a linear scan without counting waits on shared runners.
+  assert.ok(elapsed < 2_000_000, `venue agreement used ${elapsed} microseconds of CPU`);
+});
+
+test("a generic single performance falls back to the show description for classification", async () => {
+  for (const [description, expected] of [[undefined, "concert"], ["   ", "concert"], ["Comedy play", "show"]]) {
+    serveShow({
+      "@type": "Event", name: "Summer Nights", url: civicUrl, description: "Live music concert",
+      subEvent: { "@type": "Event", startDate: "2026-07-01", description },
+    });
+    const response = await POST(request(civicUrl));
+    assert.equal(response.status, 200);
+    const event = await response.json();
+    assert.equal(event.dateISO, "2026-07-01");
+    assert.equal(event.type, expected);
+  }
+});

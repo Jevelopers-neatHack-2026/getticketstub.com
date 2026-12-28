@@ -186,9 +186,12 @@ function inferType(raw: unknown, text: string, defaultType: EventType = "generic
   return defaultType;
 }
 
+export function isOnlineAttendanceMode(mode: unknown): boolean {
+  return typeof mode === "string" && /OnlineEventAttendanceMode/i.test(mode);
+}
+
 function isOnlineLocation(node: Json, venue?: string, address?: string): boolean {
-  const mode = typeof node.eventAttendanceMode === "string" ? node.eventAttendanceMode : "";
-  if (/OnlineEventAttendanceMode/i.test(mode)) return true;
+  if (isOnlineAttendanceMode(node.eventAttendanceMode)) return true;
   const loc = first(node.location) as Json | string | undefined;
   const types = loc && typeof loc === "object" ? (Array.isArray(loc["@type"]) ? loc["@type"] : [loc["@type"]]) : [];
   if (types.some((t) => typeof t === "string" && /VirtualLocation/i.test(t))) return true;
