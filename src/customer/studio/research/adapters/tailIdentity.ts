@@ -1,3 +1,4 @@
+import { resolveJsonLdId } from "../jsonLd";
 import type { Json } from "./tail";
 
 /** Reject any recognizable event declaration that identifies a different provider event. */
@@ -7,18 +8,24 @@ export function hasMismatchedTailIdentity(
   parse: (url: URL) => { kind: "event"; canonicalId: string } | { kind: "not_event" } | undefined,
   documentUrl = requested.url,
 ): boolean {
-  const mismatches = (raw: unknown): boolean => {
-    if (Array.isArray(raw)) return raw.some(mismatches);
+  const mismatches = (raw: unknown, owner: Json, isId: boolean): boolean => {
+    if (Array.isArray(raw)) return raw.some((entry) => mismatches(entry, owner, isId));
     if (raw && typeof raw === "object") {
-      return ["@id", "@value", "@set", "@list"].some((key) => mismatches((raw as Json)[key]));
+      const object = raw as Json;
+      return ["@id", "@value", "@set", "@list"].some((key) => mismatches(object[key], object, key === "@id"));
     }
-    if (typeof raw !== "string" || !raw.trim() || raw.trim().startsWith("#")) return false;
+    if (typeof raw !== "string" || !raw.trim()) return false;
     try {
-      const match = parse(new URL(raw.trim(), documentUrl));
+      // Ordinary document fragments are local labels. An explicit base can make
+      // an ID fragment point at a different event, which must still be checked.
+      if (raw.trim().startsWith("#") && (!isId ||
+          resolveJsonLdId("", owner, documentUrl) === new URL(documentUrl).href)) return false;
+      const resolved = isId ? resolveJsonLdId(raw.trim(), owner, documentUrl) : new URL(raw.trim(), documentUrl).href;
+      const match = resolved ? parse(new URL(resolved)) : undefined;
       return match?.kind === "event" && match.canonicalId !== requested.canonicalId;
     } catch {
       return false;
     }
   };
-  return [node.url, node["@id"]].some(mismatches);
+  return mismatches(node.url, node, false) || mismatches(node["@id"], node, true);
 }

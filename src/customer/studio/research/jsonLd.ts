@@ -10,6 +10,24 @@ export function decodeHtmlEntities(value: string): string {
 }
 
 type Json = Record<string, unknown>;
+
+// Retain the local context for each parsed node without changing its mapped data.
+const nodeBases = new WeakMap<Json, string | null>();
+
+function localBase(context: unknown, inherited: string | null, documentUrl: string): string | null {
+  if (Array.isArray(context)) return context.reduce((base, item) => localBase(item, base, documentUrl), inherited);
+  if (context === null) return documentUrl;
+  if (!context || typeof context !== "object") return inherited; // Remote contexts are not fetched.
+  const base = (context as Json)["@base"];
+  if (base === null) return null;
+  if (typeof base !== "string") return inherited;
+  return URL.parse(base, inherited ?? documentUrl)?.href ?? inherited;
+}
+
+export function resolveJsonLdId(raw: string, node: Json, documentUrl: string): string | undefined {
+  const base = nodeBases.has(node) ? nodeBases.get(node) : documentUrl;
+  return (base === null ? URL.parse(raw) : URL.parse(raw, base))?.href;
+}
 const EVENT_TYPES =
   /(^|:)(Event|MusicEvent|SportsEvent|TheaterEvent|ComedyEvent|DanceEvent|Festival|ExhibitionEvent|SocialEvent|EducationEvent|BusinessEvent|FoodEvent|LiteraryEvent|ScreeningEvent|SaleEvent|ChildrensEvent|VisualArtsEvent|Hackathon|PublicationEvent)$/;
 const ITEM_LIST_TYPE = /(^|:)ItemList$/;
@@ -126,10 +144,10 @@ function extractPageIdentityUrls(html: string, pageUrl: string): Set<string> {
 }
 
 function eventDistinctKey(node: Json, pageUrl: string): string {
-  for (const raw of [node.url, node["@id"]]) {
+  for (const [raw, isId] of [[node.url, false], [node["@id"], true]] as const) {
     if (typeof raw === "string" && raw.trim()) {
       try {
-        const u = new URL(raw.trim(), pageUrl);
+        const u = new URL(isId ? resolveJsonLdId(raw.trim(), node, pageUrl) ?? raw.trim() : new URL(raw.trim(), pageUrl).href);
         return `${u.origin.toLowerCase()}${u.pathname.replace(/\/+$/, "") || "/"}${u.hash}`;
       } catch {
         return raw.trim();
@@ -140,9 +158,10 @@ function eventDistinctKey(node: Json, pageUrl: string): string {
 }
 
 function nodeMatchesTargets(node: Json, pageUrl: string, targets: Set<string>): boolean {
-  for (const raw of [node.url, node["@id"]]) {
+  for (const [raw, isId] of [[node.url, false], [node["@id"], true]] as const) {
     if (typeof raw !== "string" || !raw.trim()) continue;
-    const norm = normalizePathUrl(raw.trim(), pageUrl);
+    const resolved = isId ? resolveJsonLdId(raw.trim(), node, pageUrl) : raw.trim();
+    const norm = resolved ? normalizePathUrl(resolved, pageUrl) : undefined;
     if (norm && targets.has(norm)) return true;
   }
   return false;
@@ -152,7 +171,7 @@ function nodeMatchesTargets(node: Json, pageUrl: string, targets: Set<string>): 
 function resolvedId(node: Json, pageUrl: string): string | undefined {
   const id = node["@id"];
   if (typeof id !== "string") return undefined;
-  return URL.parse(id.trim(), pageUrl)?.href;
+  return resolveJsonLdId(id.trim(), node, pageUrl);
 }
 
 // An entity's type and properties may be spread across separate declarations.
@@ -191,7 +210,7 @@ function primaryEventDeclarations(nodes: Json[], byId: Map<string, Json[]>, page
 }
 
 export type JsonLdAnalysis =
-  | { kind: "event"; node: Json; declarations: Json[] }
+  | { kind: "event"; node: Json; declarations: Json[]; primaryDeclarations: Json[] }
   | { kind: "multi_event" }
   | { kind: "none"; declarations: Json[] };
 
@@ -207,22 +226,26 @@ export function analyzeJsonLdEvents(html: string, pageUrl: string, requestedUrl 
   const blocks = parseJsonLdBlocks(html);
   for (const block of blocks) collectNodes(block, standalone, itemListEvents);
   // Index every declaration separately from selection, including nested entities.
-  const pending = [...blocks];
+  const pending: { value: unknown; base: string | null }[] = blocks.map((value) => ({ value, base: pageUrl }));
   while (pending.length) {
-    const value = pending.pop();
+    const { value, base } = pending.pop()!;
     if (!value || typeof value !== "object") continue;
     if (Array.isArray(value)) {
-      pending.push(...value);
+      pending.push(...value.map((item) => ({ value: item, base })));
       continue;
     }
     const node = value as Json;
+    const effectiveBase = Object.hasOwn(node, "@context") ? localBase(node["@context"], base, pageUrl) : base;
+    nodeBases.set(node, effectiveBase);
     const id = resolvedId(node, pageUrl);
     if (id) {
       const entries = byResolvedId.get(id) ?? [];
       entries.push(node);
       byResolvedId.set(id, entries);
     }
-    pending.push(...Object.values(node));
+    for (const [key, child] of Object.entries(node)) {
+      if (key !== "@context") pending.push({ value: child, base: effectiveBase });
+    }
   }
 
   const distinct = new Map<string, Json[]>();
@@ -241,11 +264,15 @@ export function analyzeJsonLdEvents(html: string, pageUrl: string, requestedUrl 
   }
   let selected = events[0];
   if (events.length > 1) {
-    const targets = extractPageIdentityUrls(html, pageUrl);
     const requestedTarget = normalizePathUrl(requestedUrl, pageUrl);
-    if (requestedTarget) targets.add(requestedTarget);
-    // Only the representative we would map can select a group.
-    const matches = events.filter(([node]) => nodeMatchesTargets(node, pageUrl, targets));
+    const requestedTargets = new Set(requestedTarget ? [requestedTarget] : []);
+    // Only the representative we would map can select a group. Prefer the request,
+    // then consider the destination and page metadata if no requested event matches.
+    let matches = events.filter(([node]) => nodeMatchesTargets(node, pageUrl, requestedTargets));
+    if (matches.length === 0) {
+      const targets = extractPageIdentityUrls(html, pageUrl);
+      matches = events.filter(([node]) => nodeMatchesTargets(node, pageUrl, targets));
+    }
     if (matches.length !== 1) return { kind: "multi_event" };
     selected = matches[0];
   }
@@ -253,5 +280,5 @@ export function analyzeJsonLdEvents(html: string, pageUrl: string, requestedUrl 
   // URL-based deduplication can split declarations of the same JSON-LD entity.
   // Include those declarations for validation without changing which node supplies facts.
   const declarations = linkedDeclarations(selected, byResolvedId, pageUrl);
-  return { kind: "event", node: selected[0], declarations };
+  return { kind: "event", node: selected[0], declarations, primaryDeclarations: primaryEventDeclarations(standalone, byResolvedId, pageUrl) };
 }

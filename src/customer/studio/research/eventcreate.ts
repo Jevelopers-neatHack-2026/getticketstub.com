@@ -83,6 +83,12 @@ export function eventCreateEvent(html: string, link: EventCreateLink, documentUr
     if (event) return { kind: "ok", event };
   }
 
+  if (analysis.kind === "event" && analysis.primaryDeclarations.some(
+    (node) => hasMismatchedTailIdentity(node, link, parseEventCreateUrl, documentUrl),
+  )) {
+    return { kind: "not_event", message: EVENTCREATE_NOT_EVENT_MESSAGE };
+  }
+
   const og = extractTailOpenGraphEvent(html, {
     sourceName: "EventCreate",
     canonicalUrl: link.url,

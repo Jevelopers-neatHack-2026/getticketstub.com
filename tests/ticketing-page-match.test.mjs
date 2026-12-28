@@ -209,8 +209,8 @@ for (const provider of providers) {
       })}</script>`;
       assert.equal(provider.extract(selected + nested("#festival"), link).kind, "not_event");
       const result = provider.extract(selected + nested("#other"), link);
-      assert.equal(result.kind, "ok");
-      assert.equal(result.event.title, name || "Summer Festival");
+      assert.equal(result.kind, name ? "ok" : "not_event");
+      if (name) assert.equal(result.event.title, name);
     }
   });
 }
@@ -271,4 +271,47 @@ test("a WebPage can declare its primary event separately under the same ID", () 
   ])}</script>`, link);
   assert.equal(extract("").kind, "not_event");
   assert.equal(extract("#other").kind, "ok");
+});
+
+for (const provider of providers) {
+  test(`${provider.name}: checks the primary event when an unnamed standalone event falls back`, () => {
+    const link = provider.parse(provider.requested);
+    const html = (url) => preview + `<script type="application/ld+json">${JSON.stringify([
+      { "@type": "Event", startDate: "2026-10-03" },
+      { "@type": "WebPage", mainEntity: { "@type": "Event", url } },
+    ])}</script>`;
+    assert.equal(provider.extract(html(provider.otherEvent), link).kind, "not_event");
+    assert.equal(provider.extract(html(provider.matching), link).kind, "ok");
+  });
+}
+
+test("local JSON-LD bases apply to IDs in selection, linking and validation", async () => {
+  const link = parseSimpleTixUrl("https://alpha.simpletix.com/e/summer");
+  const html = (base, nodes) => preview + `<script type="application/ld+json">${JSON.stringify({
+    "@context": [{ "@vocab": "https://schema.org/" }, { "@base": base }], "@graph": nodes,
+  })}</script>`;
+  const selected = { "@type": "Event", "@id": "/e/summer", name: "Summer", startDate: "2026-10-03" };
+  assert.equal(simpleTixEvent(html("https://beta.simpletix.com/", [selected]), link).kind, "not_event");
+  assert.equal(simpleTixEvent(html("https://alpha.simpletix.com/", [selected]), link).kind, "ok");
+  const fragment = { ...selected, "@id": "#event" };
+  assert.equal(simpleTixEvent(html("https://beta.simpletix.com/e/summer", [fragment]), link).kind, "not_event");
+  assert.equal(simpleTixEvent(html("https://alpha.simpletix.com/e/summer", [fragment]), link).kind, "ok");
+  assert.equal(simpleTixEvent(html(null, [selected]), link).kind, "ok");
+  const other = { "@type": "Event", "@id": "/e/winter", name: "Winter" };
+  const result = simpleTixEvent(html("https://alpha.simpletix.com/", [selected, other]), link);
+  assert.equal(result.kind, "ok");
+  assert.equal(result.event.title, "Summer");
+  const supplement = { "@context": { "@base": "https://alpha.simpletix.com/" }, "@id": "/e/summer", url: "/e/winter" };
+  assert.equal(simpleTixEvent(html("https://alpha.simpletix.com/", [selected, supplement]), link).kind, "not_event");
+  supplement["@context"]["@base"] = "https://beta.simpletix.com/";
+  assert.equal(simpleTixEvent(html("https://alpha.simpletix.com/", [selected, supplement]), link).kind, "ok");
+});
+
+test("requested event wins over redirect destination in a listing", () => {
+  const link = parseTicketSpiceUrl("https://alpha.ticketspice.com/summer");
+  const result = ticketSpiceEvent(listing([
+    { url: "/summer", name: "Summer" }, { url: "/winter", name: "Winter" },
+  ]), link, "https://alpha.ticketspice.com/winter");
+  assert.equal(result.kind, "ok");
+  assert.equal(result.event.title, "Summer");
 });

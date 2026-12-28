@@ -97,6 +97,12 @@ export function simpleTixEvent(html: string, link: SimpleTixEventLink, documentU
     if (event) return { kind: "ok", event };
   }
 
+  if (analysis.kind === "event" && analysis.primaryDeclarations.some(
+    (node) => hasMismatchedTailIdentity(node, link, parseSimpleTixUrl, documentUrl),
+  )) {
+    return { kind: "not_event", message: SIMPLETIX_NOT_EVENT_MESSAGE };
+  }
+
   const og = extractTailOpenGraphEvent(html, {
     sourceName: "SimpleTix",
     canonicalUrl: link.url,
