@@ -146,6 +146,8 @@ export const isOnServer = (id: string): boolean => onServer.has(id);
 
 let running: Promise<SyncResult> | null = null;
 let again = false;
+// The initial syncNow can precede startSync, so ownership changes on stop, not start.
+let generation = 0;
 /** Syncs run on every change and focus: a success is reported when it follows a failure (or is the first), every failure is. */
 let lastSynced: boolean | null = null;
 
@@ -159,13 +161,18 @@ export function syncNow(): Promise<SyncResult> {
     again = true;
     return running;
   }
+  const owner = generation;
+  const owned = () => owner === generation;
+  const retired = (): SyncResult => ({ ok: false, count: 0 });
   running = withCrossTabWallLock(async (): Promise<SyncResult> => {
+    if (!owned()) return retired();
     const sentAt = Date.now();
     const recovered = recoverWallMutation();
     const initial = readWallSyncSnapshot();
     const initialCount = initial.status === "known" ? initial.stubs.length : 0;
     let remoteAcknowledged = false;
     const failLocal = (readFailed: boolean, count: number): SyncResult => {
+      if (!owned()) return retired();
       flow("server_save", { kind: "sync", result: "failed", error_code: "unavailable" });
       lastSynced = false;
       return {
@@ -185,10 +192,13 @@ export function syncNow(): Promise<SyncResult> {
     try {
       let reply: SyncReply | null = null;
       for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt++) {
+        if (!owned()) return retired();
         try {
           reply = await api.sync(sendStubs, sendDeleted, { expectedRevision, incarnations: sendIncarnations });
+          if (!owned()) return retired();
           break;
         } catch (e) {
+          if (!owned()) return retired();
           if (!(e instanceof SyncConflictError) || attempt === MAX_CAS_RETRIES - 1 || !validReply(e.current)) {
             throw e;
           }
@@ -205,6 +215,7 @@ export function syncNow(): Promise<SyncResult> {
           sendIncarnations = mergeIncarnations(fresh.meta.incarnations, e.current.incarnations);
         }
       }
+      if (!owned()) return retired();
       if (!reply || !validReply(reply)) throw new Error("unreadable sync reply");
       remoteAcknowledged = true;
       // Server custody is distinct from local persistence. A local failure does not roll this acknowledgement back.
@@ -217,6 +228,7 @@ export function syncNow(): Promise<SyncResult> {
       let mergedCount = 0;
       let sawLocalMutation = false;
       for (let localAttempt = 0; localAttempt < 3; localAttempt++) {
+        if (!owned()) return retired();
         const current = readWallSyncSnapshot();
         if (current.status !== "known") return failLocal(true, sendStubs.length);
         if (current.meta.localRevision !== initial.meta.localRevision) sawLocalMutation = true;
@@ -241,6 +253,7 @@ export function syncNow(): Promise<SyncResult> {
               : {}),
           incarnations: mergeIncarnations(current.meta.incarnations, reply.incarnations),
         };
+        if (!owned()) return retired();
         const res = commitWallSync(merged, remainingDeleted, nextMeta, current.raw);
         if (res.ok) {
           committed = true;
@@ -251,22 +264,26 @@ export function syncNow(): Promise<SyncResult> {
           return failLocal(false, current.stubs.length);
         }
       }
+      if (!owned()) return retired();
       if (!committed) return failLocal(false, sendStubs.length);
       if (sawLocalMutation) again = true;
 
       window.dispatchEvent(new CustomEvent(WALL_SYNCED, { detail: { count: mergedCount } }));
+      if (!owned()) return retired();
       if (lastSynced !== true) flow("server_save", { kind: "sync", result: "saved" });
       lastSynced = true;
       return { ok: true, count: mergedCount, remoteAcknowledged: true };
     } catch (e) {
+      if (!owned()) return retired();
       flow("server_save", { kind: "sync", result: "failed", error_code: errorCode(e) });
       lastSynced = false;
       return { ok: false, count: sendStubs.length, ...(remoteAcknowledged ? { remoteAcknowledged: true } : {}) };
     }
   }).then(result => {
-    window.dispatchEvent(new CustomEvent(WALL_SYNC_RESULT, { detail: result }));
+    if (owned()) window.dispatchEvent(new CustomEvent(WALL_SYNC_RESULT, { detail: result }));
     return result;
   }).finally(() => {
+    if (!owned()) return;
     running = null;
     if (again) {
       again = false;
@@ -278,8 +295,10 @@ export function syncNow(): Promise<SyncResult> {
 
 let timer: ReturnType<typeof setTimeout> | null = null;
 function schedule(ms: number) {
+  const owner = generation;
   if (timer) clearTimeout(timer);
   timer = setTimeout(() => {
+    if (owner !== generation) return;
     timer = null;
     void syncNow();
   }, ms);
@@ -287,6 +306,7 @@ function schedule(ms: number) {
 
 /** Start listening for changes and focus. Returns the stop function. Call only while signed in. */
 export function startSync(): () => void {
+  const owner = generation;
   const onChange = () => schedule(DEBOUNCE_MS);
   const onFocus = () => schedule(300);
   const onVisible = () => document.visibilityState === "visible" && onFocus();
@@ -297,6 +317,12 @@ export function startSync(): () => void {
     window.removeEventListener(WALL_CHANGED, onChange);
     window.removeEventListener("focus", onFocus);
     document.removeEventListener("visibilitychange", onVisible);
+    if (owner !== generation) return;
+    generation++;
+    running = null;
+    again = false;
+    onServer.clear();
+    lastSynced = null;
     if (timer) clearTimeout(timer);
     timer = null;
   };
