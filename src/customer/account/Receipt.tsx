@@ -88,9 +88,9 @@ export function AfterPay({ placed, email, signedIn, progress, onRetry }: { place
   const problem = placed?.code;
   useEffect(() => {
     if (!placed || offer || problem) return;
-    const t = setTimeout(() => router.push(email ? "/wall?email=sent" : "/wall"), 900);
+    const t = setTimeout(() => router.push("/wall"), 900);
     return () => clearTimeout(t);
-  }, [placed, offer, problem, email, router]);
+  }, [placed, offer, problem, router]);
   return (
     <div className={s.after}>
       {placed && !problem ? <Stamped say>Ordered</Stamped> : null}
@@ -107,7 +107,7 @@ export function AfterPay({ placed, email, signedIn, progress, onRetry }: { place
       ) : offer ? (
         <>
           <p className={s.lede}>
-            Your receipt is on its way to <strong className={s.addr}>{email}</strong>. Save to your wall with the same address, so your stubs follow you to any phone or laptop.
+            Receipt address: <strong className={s.addr}>{email}</strong>. Save to your wall with the same address, so your stubs follow you to any phone or laptop.
           </p>
           <PaperButton type="button" block onClick={() => openSignIn({ reason: "checkout", returnTo: "/wall", email })}>
             Save to your wall

@@ -2667,19 +2667,12 @@ function validateComparableStickerQuote(
     errs.push("Quote costs breakdown is missing.");
   } else {
     const { printingMinor, setupAndFinishingMinor, packagingMinor, shippingMinor, taxesMinor, feesMinor } = quote.costs;
-    if (
-      !isNonNegInt(printingMinor) ||
-      !isNonNegInt(setupAndFinishingMinor) ||
-      !isNonNegInt(packagingMinor) ||
-      !isNonNegInt(shippingMinor)
-    ) {
-      errs.push("Printing, setup/finishing, packaging, and shipping costs must be non-negative integer minor units.");
-    }
-    if (taxesMinor !== null && !isNonNegInt(taxesMinor)) {
-      errs.push("Taxes must be a non-negative integer in minor units or null if unknown.");
-    }
-    if (feesMinor !== null && !isNonNegInt(feesMinor)) {
-      errs.push("Fees must be a non-negative integer in minor units or null if unknown.");
+    const required = [printingMinor, setupAndFinishingMinor, packagingMinor, shippingMinor];
+    const known = [...required, ...(taxesMinor === null ? [] : [taxesMinor]), ...(feesMinor === null ? [] : [feesMinor])];
+    if (known.some((cost) => !Number.isSafeInteger(cost) || cost < 0)) {
+      errs.push("Quote costs must be non-negative safe integer minor units, or null for unknown taxes and fees.");
+    } else if (!Number.isSafeInteger(known.reduce((sum, cost) => sum + cost, 0))) {
+      errs.push("Quote known cost total must be a safe integer in minor units.");
     }
   }
   return errs;
@@ -2705,7 +2698,7 @@ export function comparePaperVsStickerQuotes(input: {
   expectedSelectionFingerprint?: string;
   maxQuoteAgeMs?: number;
 }): LikeForLikeStickerComparison {
-  const nowMs = input.nowMs ?? Date.now();
+  const nowMs = input.nowMs === undefined ? Date.now() : input.nowMs;
   const baseEmpty = (
     status: StickerSavingsComparisonStatus,
     message: string,
@@ -2752,6 +2745,8 @@ export function comparePaperVsStickerQuotes(input: {
   const sticker = input.stickerQuote;
 
   const invalidErrors = [
+    ...(!Number.isFinite(nowMs) ? ["Comparison time must be finite."] : []),
+    ...(paper.quotedAtMs > nowMs || sticker.quotedAtMs > nowMs ? ["Quote issuance cannot be in the future."] : []),
     ...validateComparableStickerQuote(paper, "paper_tickets"),
     ...validateComparableStickerQuote(sticker, "ticket_stickers"),
   ];

@@ -1,5 +1,5 @@
 import type { EventData, EventType, Fact, ReviewAsset } from "../../types";
-import { isValidTimeZone, localCalendarDate } from "../dates";
+import { localCalendarDate } from "../dates";
 import { decodeHtmlEntities } from "../jsonLd";
 import { cleanEventName } from "../names";
 
@@ -309,13 +309,23 @@ export function extractOfferSummary(node: Json): { label: string; value: string;
 function extractTimeHHMM(value: unknown, timeZone?: string): string | undefined {
   if (typeof value !== "string") return undefined;
   const raw = value.trim();
-  const match = /T((?:[01]\d|2[0-3]):[0-5]\d)/.exec(raw);
-  if (!match) return undefined;
-  if (!timeZone || !UTC_SUFFIX_RE.test(raw) || !isValidTimeZone(timeZone)) return match[1];
-
-  const instant = new Date(raw.replace(UTC_SUFFIX_RE, "Z"));
-  if (!Number.isFinite(instant.getTime())) return undefined;
-  return instant.toLocaleTimeString("en-GB", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  const m = /^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):([0-5]\d)(?::[0-5]\d(?:\.\d+)?)?(Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?$/.exec(raw);
+  if (!m || !localCalendarDate(raw)) return undefined;
+  const offset = m[3];
+  if (timeZone && offset && UTC_SUFFIX_RE.test(offset)) {
+    const normalized = `${raw.slice(0, -offset.length)}Z`;
+    try {
+      const parts = new Intl.DateTimeFormat("en-GB", {
+        timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+      }).formatToParts(new Date(normalized));
+      const hour = parts.find((part) => part.type === "hour")?.value;
+      const minute = parts.find((part) => part.type === "minute")?.value;
+      if (hour && minute) return `${hour}:${minute}`;
+    } catch {
+      // Match localCalendarDate's fallback when the time zone is invalid.
+    }
+  }
+  return `${m[1]}:${m[2]}`;
 }
 
 function extractImages(node: Json, sourceName: string): ReviewAsset[] | undefined {

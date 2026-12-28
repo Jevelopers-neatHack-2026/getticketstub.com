@@ -1972,19 +1972,23 @@ function validateComparableQuote(
     errs.push("Quote costs breakdown is missing.");
   } else {
     const { printingMinor, setupAndFinishingMinor, packagingMinor, shippingMinor, taxesMinor, feesMinor } = quote.costs;
+    const isSafeCost = (value: unknown): value is number => isNonNegInt(value) && Number.isSafeInteger(value);
     if (
-      !isNonNegInt(printingMinor) ||
-      !isNonNegInt(setupAndFinishingMinor) ||
-      !isNonNegInt(packagingMinor) ||
-      !isNonNegInt(shippingMinor)
+      !isSafeCost(printingMinor) ||
+      !isSafeCost(setupAndFinishingMinor) ||
+      !isSafeCost(packagingMinor) ||
+      !isSafeCost(shippingMinor)
     ) {
-      errs.push("Printing, setup/finishing, packaging, and shipping costs must be non-negative integer minor units.");
+      errs.push("Printing, setup/finishing, packaging, and shipping costs must be non-negative safe integer minor units.");
     }
-    if (taxesMinor !== null && !isNonNegInt(taxesMinor)) {
-      errs.push("Taxes must be a non-negative integer in minor units or null if unknown.");
+    if (taxesMinor !== null && !isSafeCost(taxesMinor)) {
+      errs.push("Taxes must be a non-negative safe integer in minor units or null if unknown.");
     }
-    if (feesMinor !== null && !isNonNegInt(feesMinor)) {
-      errs.push("Fees must be a non-negative integer in minor units or null if unknown.");
+    if (feesMinor !== null && !isSafeCost(feesMinor)) {
+      errs.push("Fees must be a non-negative safe integer in minor units or null if unknown.");
+    }
+    if (errs.length === 0 && !Number.isSafeInteger(sumKnownCosts(quote.costs).knownSubtotalMinor)) {
+      errs.push("Known cost subtotal must be a safe integer in minor units.");
     }
   }
   return errs;
@@ -2062,6 +2066,10 @@ export function compareCutVsUncutQuotes(input: {
     ...validateComparableQuote(cut, "cut_tickets"),
     ...validateComparableQuote(uncut, "uncut_sheets"),
   ];
+  if (!Number.isFinite(nowMs)) invalidErrors.push("Comparison time must be finite.");
+  if (cut.quotedAtMs > nowMs || uncut.quotedAtMs > nowMs) {
+    invalidErrors.push("Quotes cannot be issued after the comparison time.");
+  }
   if (invalidErrors.length > 0) {
     return baseEmpty("invalid_quote", `Quote comparison rejected: ${invalidErrors.join(" ")}`);
   }
