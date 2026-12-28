@@ -395,9 +395,9 @@ for (const pending of [false, true]) {
   });
 }
 
-for (const value of [null, "0"]) {
-  test(`resume cancels when a known revision becomes ${value === null ? "absent" : "legacy sound-on"}`, async () => {
-    event("ticketstub.muted", "0:before");
+for (const [initial, value] of [["0:before", null], ["0:before", "0"], [null, "0"], ["0", null]]) {
+  test(`resume cancels when storage changes from ${initial} to ${value}`, async () => {
+    event("ticketstub.muted", initial);
     FakeAudioContext.last.state = "suspended";
     sources = [];
     feedback.play("print");
@@ -437,3 +437,61 @@ test("a changed snapshot cancels a pending print after a failed unmute write", a
     event("ticketstub.muted", "0");
   }
 });
+
+for (const pending of [false, true]) {
+  test(`queued remote toggles supersede a failed unmute (${pending ? "pending" : "running"})`, async () => {
+    event("ticketstub.muted", "1");
+    const [, setMuted] = feedback.useMuted();
+    const original = storage.setItem;
+    try {
+      storage.setItem = () => { throw new Error("quota"); };
+      setMuted(false);
+      storage.setItem = original;
+      notifications = [];
+      FakeAudioContext.last.state = pending ? "suspended" : "running";
+      sources = [];
+      feedback.play("print");
+      if (pending) assert.equal(resumes.length, 1);
+      else assert.equal(loops(), 1);
+      const unmute = queueChange("ticketstub.muted", "0:external");
+      const mute = queueChange("ticketstub.muted", "1");
+      unmute();
+      mute();
+      await resume();
+      assert.equal(loops(), 0);
+      if (pending) assert.equal(sources.some((s) => s.started), false);
+      assert.equal(feedback.isMuted(), true);
+      assert.deepEqual(notifications, [true]);
+    } finally {
+      storage.setItem = original;
+      feedback.stopPrint();
+      unsubscribe();
+      event("ticketstub.muted", "0");
+    }
+  });
+}
+
+for (const local of [false, true]) {
+  test(`unmuting while blocked survives recovery after a ${local ? "local" : "remote"} mute`, async () => {
+    const [, setMuted] = feedback.useMuted();
+    if (local) setMuted(true);
+    else event("ticketstub.muted", "1");
+    try {
+      Object.defineProperty(window, "localStorage", { configurable: true, get() { throw new Error("blocked"); } });
+      setMuted(false);
+    } finally {
+      Object.defineProperty(window, "localStorage", { configurable: true, writable: true, value: storage });
+    }
+    try {
+      assert.equal(feedback.isMuted(), false);
+      FakeAudioContext.last.state = "suspended";
+      feedback.play("print");
+      await resume();
+      assert.equal(loops(), 1);
+    } finally {
+      feedback.stopPrint();
+      unsubscribe();
+      event("ticketstub.muted", "0");
+    }
+  });
+}

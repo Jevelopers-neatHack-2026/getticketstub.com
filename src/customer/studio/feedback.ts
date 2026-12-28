@@ -43,10 +43,13 @@ export interface PrintBurst {
 const MUTE_KEY = "ticketstub.muted";
 
 // ---------- muted state ----------
+// Keep the last successful snapshot even if storage temporarily becomes inaccessible.
+let lastStored: string | null | undefined;
 function readPreference(): string | null | undefined {
   if (typeof window === "undefined") return undefined;
   try {
-    return window.localStorage.getItem(MUTE_KEY);
+    lastStored = window.localStorage.getItem(MUTE_KEY);
+    return lastStored;
   } catch {
     return undefined;
   }
@@ -76,13 +79,13 @@ function setMutedState(m: boolean) {
   const choice = m ? "1" : `0:${Date.now()}:${Math.random()}`;
   try {
     const storage = window.localStorage;
-    if (m) storage.setItem(MUTE_KEY, "1");
-    else if (!previous?.startsWith("0:")) {
+    if (m || !previous?.startsWith("0:")) {
       storage.setItem(MUTE_KEY, choice);
+      lastStored = choice;
     }
     failedWrite = undefined;
   } catch {
-    failedWrite = previous === undefined ? undefined : { stored: previous, local: choice };
+    failedWrite = lastStored === undefined ? undefined : { stored: lastStored, local: choice };
   }
   muted = m;
   if (m) stopPrint();
@@ -97,6 +100,9 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
       const storage = window.localStorage;
       if (event.storageArea !== storage || (event.key !== MUTE_KEY && event.key !== null)) return;
       const queuedMute = event.key === MUTE_KEY && event.newValue === "1";
+      // A queued change can reveal a round trip back to the stale snapshot.
+      // Use the event only to retire the override, then publish the current value.
+      if (failedWrite && event.newValue !== failedWrite.stored) failedWrite = undefined;
       const current = readEffectivePreference();
       if (current === undefined) return;
       next = current === "1";
@@ -765,8 +771,7 @@ export function play(cue: Cue, opts: PlayOptions = {}): void {
         // Storage writes can be visible before their events reach this tab.
         if (!running) {
           const current = readEffectivePreference();
-          const cycled = current !== undefined && current !== printPreference &&
-            (printPreference?.startsWith("0:") || (printPreference !== undefined && current?.startsWith("0:")));
+          const cycled = current !== undefined && printPreference !== undefined && current !== printPreference;
           if (current === "1" || cycled) return stopPrint();
         }
       }
