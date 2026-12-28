@@ -17,7 +17,7 @@ function readRow(value: unknown, stubId: string): ApprovalInfo | null {
   const binding = a.binding;
   if (!object(binding) || !object(binding.composition)) return null;
   const composition = binding.composition;
-  if (!string(a.id) || !string(a.purpose) || !purposes.includes(a.purpose) ||
+  if (typeof a.id !== "string" || !/^apr_[A-Za-z0-9_-]{1,60}(?![\s\S])/.test(a.id) || !string(a.purpose) || !purposes.includes(a.purpose) ||
       !timestamp(a.issuedAt) || !timestamp(a.expiresAt) || !object(a.project) ||
       a.project.kind !== "stub" || a.project.id !== stubId ||
       !string(binding.versionId) || !compositionFields.every((key) => typeof composition[key] === "string") ||

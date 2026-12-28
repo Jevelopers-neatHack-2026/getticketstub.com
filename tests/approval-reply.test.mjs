@@ -12,6 +12,29 @@ const row = () => ({ approval: { id: "apr_123", purpose: "print.compose", issued
 const respond = (body, status = 200) => { globalThis.fetch = async () => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } }); };
 const safeFailure = async (action, code = "unavailable") => assert.rejects(action, e => e instanceof ApiError && e.code === code && !JSON.stringify(e).includes("secret-token") && !e.message.includes("secret-token"));
 
+test("history and new or reused approvals require bounded base64url approval IDs", async () => {
+  for (const id of ["", "apr_", "123", "APR_123", "apr_a+b", "apr_a/b", "apr_a=", "apr_a\n", `apr_${"a".repeat(61)}`]) {
+    const record = row();
+    record.approval.id = id;
+    respond({ approvals: [row(), record] });
+    await safeFailure(() => api.approvals("s1"));
+    for (const created of [true, false]) {
+      respond({ ...record, created });
+      await safeFailure(() => api.approve("s1", "v1"));
+    }
+  }
+  for (const id of ["apr_a", `apr_${"a".repeat(58)}-_`]) {
+    const record = row();
+    record.approval.id = id;
+    respond({ approvals: [record] });
+    assert.equal((await api.approvals("s1"))[0].approval.id, id);
+    for (const created of [true, false]) {
+      respond({ ...record, created });
+      assert.equal((await api.approve("s1", "v1")).approval.id, id);
+    }
+  }
+});
+
 test("history validates every readable row and accepts nullable historical data", async () => {
   respond({ approvals: [] });
   assert.deepEqual(await api.approvals("s1"), []);
