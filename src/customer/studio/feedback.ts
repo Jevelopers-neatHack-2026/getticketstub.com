@@ -79,11 +79,12 @@ let muted = initialPreference === "1";
 let retryPreference = initialPreference === undefined;
 // A failed write leaves a readable but stale value behind. Keep the local
 // choice until a different stored value is observed.
-let failedWrite: { stored: string | null; local: string } | undefined;
+let failedWrite: { stored: string | null | undefined; local: string } | undefined;
 function readEffectivePreference(storage: Storage | undefined): string | null | undefined {
   const stored = readPreference(storage);
   if (stored === undefined) return undefined;
   if (failedWrite) {
+    if (failedWrite.stored === undefined) failedWrite.stored = stored;
     if (stored === failedWrite.stored) return failedWrite.local;
     failedWrite = undefined;
   }
@@ -115,9 +116,7 @@ function persistPreference(choice: string): boolean {
 
 function setMutedState(m: boolean) {
   const choice = m ? "1" : `0:${Date.now()}:${Math.random()}`;
-  failedWrite = persistPreference(choice) || lastStored === undefined
-    ? undefined
-    : { stored: lastStored, local: choice };
+  failedWrite = persistPreference(choice) ? undefined : { stored: lastStored, local: choice };
   retryPreference = false;
   unresolvedMute = false;
   muted = m;
@@ -149,7 +148,7 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
     // A queued unmute can reveal a cycle back to "1" after a failed local
     // unmute. For a failed mute, only a changed baseline ends the override.
     if (
-      failedWrite && failedWrite.local !== "1" &&
+      failedWrite && failedWrite.stored !== undefined && failedWrite.local !== "1" &&
       !isUnmuteRevision(failedWrite.stored) && event.newValue !== failedWrite.stored
     ) {
       failedWrite = undefined;
@@ -183,6 +182,11 @@ function playbackPreference() {
   if (retryPreference && current !== undefined) {
     if (current === "1") cancelForMute();
     publishPreference(current === "1");
+  } else if (current === "1") {
+    // Keep an observed mute authoritative if the next read fails before its event.
+    unresolvedMute = true;
+    retryPreference = true;
+    cancelForMute();
   }
   return current;
 }
