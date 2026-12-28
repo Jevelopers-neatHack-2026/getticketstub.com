@@ -1,6 +1,9 @@
 "use client";
+import { publicFactDefaults } from "@/customer/studio/facts/public";
+import { readableGenerationHistory } from "@/customer/studio/generation/readable-history";
+import { publicVersionHistory } from "@/customer/studio/versions/public-history";
 import { decodeStub, encodeStub } from "@/customer/studio/store";
-import type { Stub } from "@/customer/studio/types";
+import { currentVersion, type Stub } from "@/customer/studio/types";
 import { flow, type EventParams } from "@/customer/flows/events";
 
 /** Where a share started (the screen), and what was shared: both bounded, never the link itself. */
@@ -80,7 +83,8 @@ export const memoryPath = (stub: Stub) => `/s/${encodeStub(stub)}`;
 
 /** Lean copy for list tokens: only the current design version travels. */
 function lean(stub: Stub): Stub {
-  return { ...stub, photos: [], versions: stub.versions.filter((v) => v.id === stub.currentVersionId).slice(0, 1) };
+  const selected = currentVersion(stub);
+  return { ...stub, photos: [], currentVersionId: selected?.id ?? stub.currentVersionId, versions: selected ? [selected] : [] };
 }
 
 export const WALL_TOKEN_MAX = 6;
@@ -91,10 +95,31 @@ export function encodeWall(stubs: Stub[]): string {
 }
 
 export function decodeWall(token: string): Stub[] {
-  return token
-    .split(".")
-    .map((t) => decodeStub(t))
-    .filter((s): s is Stub => !!s && typeof s === "object" && !!s.event);
+  const stubs: Stub[] = [];
+  for (const segment of token.split(".")) {
+    const stub = decodeStub(segment);
+    if (!stub || typeof stub !== "object" || !stub.event) return [];
+    if (!Array.isArray(stub.event.facts)) return [];
+    stub.event.facts = stub.event.facts.map((f) =>
+      f && typeof f === "object" ? {
+        ...f,
+        source: f.source ?? "",
+        sourceUrl: f.sourceUrl ?? undefined,
+        retrievedAt: f.retrievedAt ?? undefined,
+        kept: f.kept ?? undefined,
+        alternatives: f.alternatives ?? undefined,
+        performances: f.performances ?? undefined,
+        ...publicFactDefaults(f),
+      } : f);
+    // Older links can carry whitespace or duplicate IDs, without a server projection.
+    if (readableGenerationHistory(stub) && (new Set(stub.versions.map((v) => v.id)).size !== stub.versions.length
+      || stub.versions.some((v) => !v.id.trim() || (v.parentId && !v.parentId.trim())))) {
+      stubs.push({ ...stub, ...publicVersionHistory(stub.versions, stub.currentVersionId) });
+    } else {
+      stubs.push(stub);
+    }
+  }
+  return stubs;
 }
 
 export function isStub(s: unknown): s is Stub {

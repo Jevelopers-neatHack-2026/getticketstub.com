@@ -1,10 +1,8 @@
 "use client";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { ApiError, api } from "@/customer/account/api";
+import { api } from "@/customer/account/api";
 import { PaperButton } from "@/customer/desk/Desk";
-import { messageFor } from "@/customer/feedback-messages/messages";
-import type { Stub } from "@/customer/studio/types";
 import { StubView } from "@/customer/studio/stub/StubView";
 import { decodeWall, formatDate, memoryPath } from "@/customer/pages/share";
 import { useMounted } from "@/customer/pages/useMounted";
@@ -14,56 +12,56 @@ import { Canvas } from "@/app/wall/Canvas";
 import { dealMissing } from "@/app/wall/placement";
 import { flow } from "@/customer/flows/events";
 import s from "./public.module.css";
+import { wallFailure, wallResult } from "./wall-result";
 
 export default function PublicWall({ token }: { token: string }) {
   const mounted = useMounted();
   // A short token is the account's public wall on the server; an old link carries the stubs themselves.
-  const legacy = useMemo(() => (mounted ? decodeWall(token) : []), [mounted, token]);
-  const [remote, setRemote] = useState<{ token: string; stubs: Stub[] | null; code?: string } | null>(null);
+  const asked = /^[A-Za-z0-9_-]{6,64}$/.test(token); // Match parseToken on the server.
+  const legacy = useMemo(() => mounted && !asked ? wallResult({ stubs: decodeWall(token) }) : null, [mounted, asked, token]);
+  const [attempt, setAttempt] = useState(0);
+  const navigationId = useMemo(() => ({ token }), [token]);
+  const [remote, setRemote] = useState<{ navigationId: object; attempt: number; result: ReturnType<typeof wallResult> } | null>(null);
   useEffect(() => {
-    if (!mounted || token.includes(".")) return;
+    if (!mounted || !asked) return;
     let live = true;
-    api
-      .publicWall(token)
-      .then((r) => live && setRemote({ token, stubs: r.stubs }))
-      .catch((e: ApiError) => live && setRemote({ token, stubs: null, code: e.status === 404 ? undefined : e.code }));
-    return () => {
-      live = false;
-    };
-  }, [mounted, token]);
-  const asked = !token.includes(".");
-  const settled = !asked || remote?.token === token;
-  // each stub keeps the spot its owner gave it; a stub without one is dealt into the next free slot
-  const stubs = useMemo(() => dealMissing(remote?.token === token && remote.stubs ? remote.stubs : legacy).stubs, [remote, token, legacy]);
+    api.publicWall(token).then(
+      (reply) => { if (live) setRemote({ navigationId, attempt, result: wallResult(reply) }); },
+      (error: unknown) => { if (live) setRemote({ navigationId, attempt, result: wallFailure(error) }); },
+    );
+    return () => { live = false; };
+  }, [mounted, token, asked, navigationId, attempt]);
+
+  const outcome = asked
+    ? remote?.navigationId === navigationId && remote.attempt === attempt ? remote.result : null
+    : legacy;
+  const stubs = useMemo(() => dealMissing(outcome?.status === "success" ? outcome.stubs : []).stubs, [outcome]);
   const cities = new Set(stubs.map((x) => x.event.city).filter(Boolean)).size;
 
-  // The landing, once the link is read: whether it opened and how it was carried, never what is on it.
-  const landed = useRef<string | null>(null);
-  const ready = mounted && settled;
+  // One landing per navigation, using only bounded values and the current link's outcome.
+  const landed = useRef<object | null>(null);
   useEffect(() => {
-    if (!ready || landed.current === token) return;
-    landed.current = token;
-    const server = asked && remote?.token === token && !!remote.stubs;
+    if (!mounted || !outcome || landed.current === navigationId) return;
+    landed.current = navigationId;
     flow("share_landing", {
       surface: "public_wall",
-      result: stubs.length ? "valid" : remote?.code ? "error" : asked ? "not_found" : "invalid",
-      viewer: "visitor", // a public wall has no owner tools: everyone is a visitor here
-      link_kind: server ? "server" : "encoded",
+      result: !asked ? (stubs.length ? "valid" : "invalid")
+        : outcome.status === "success" ? "valid" : outcome.status === "missing" ? "not_found" : "error",
+      viewer: "visitor",
+      link_kind: asked ? "server" : "encoded",
     });
-  }, [ready, token, asked, remote, stubs.length]);
+  }, [mounted, outcome, navigationId, asked, stubs.length]);
 
-  if (!mounted || (stubs.length === 0 && !settled)) return <DeskPage>{null}</DeskPage>;
-  if (stubs.length === 0) {
+  if (!mounted || !outcome) return <DeskPage><div className={s.lost} role="status">Loading wall…</div></DeskPage>;
+  if (outcome.status !== "success" || stubs.length === 0) {
+    const retryable = asked && outcome.status === "error";
+    const empty = outcome.status === "success" && asked;
     return (
       <DeskPage>
-        <div className={s.lost}>
-          <h1 className={c.title}>We couldn&apos;t open this wall.</h1>
-          <p className={s.lede}>{remote?.code ? messageFor(remote.code).message : "The link may be cut short. Ask for the link again, or make a wall of your own."}</p>
-          {remote?.code ? (
-            <PaperButton type="button" onClick={() => window.location.reload()}>
-              Try again
-            </PaperButton>
-          ) : null}
+        <div className={s.lost} role="status">
+          <h1 className={c.title}>{empty ? "This wall is empty." : "We couldn't open this wall."}</h1>
+          <p className={s.lede}>{empty ? "There are no stubs on this wall yet." : retryable ? "We couldn't load this wall. Please try again." : "The link may be cut short. Ask for the link again, or make a wall of your own."}</p>
+          {retryable ? <PaperButton type="button" onClick={() => setAttempt((n) => n + 1)}>Try again</PaperButton> : null}
           <StampLink href="/" onClick={() => flow("cta_select", { cta: "make_own", context: "public_wall" })}>
             Make your own wall
           </StampLink>
