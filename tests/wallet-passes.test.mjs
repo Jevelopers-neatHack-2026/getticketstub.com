@@ -526,22 +526,31 @@ describe("wallet persistence, approval binding, reissue, revocation & phone hand
           assert.equal((await walletSvc.issueWalletPass(ownerCtx, req, qrInput)).action, "reissued");
           await checkQrReads(false);
 
-          // Removing the printed name changes the binding once, even on the same version.
+          // Removing each printed field changes the binding once, even on the same version.
+          async function checkFieldRemoval(edited) {
+            await storage.syncWall(owner.id, [edited], [], edited.updatedAt);
+            await checkQrReads(true);
+            await approvalMod.issueApproval(ownerCtx, stub.id, "print.compose", "v2", "file");
+            const reissue = await walletSvc.issueWalletPass(ownerCtx, req, qrInput);
+            assert.equal(reissue.action, "reissued");
+            assert.equal(reissue.pass.needsReissue, false);
+            await checkQrReads(false);
+            const retry = await walletSvc.issueWalletPass(ownerCtx, req, qrInput);
+            assert.equal(retry.action, "reused");
+            assert.equal(retry.pass.needsReissue, false);
+            await checkQrReads(false);
+          }
           const unnamed = {
             ...stubV2,
             updatedAt: stubV2.updatedAt + 1000,
             personal: { ...stubV2.personal, guestName: null },
           };
-          await storage.syncWall(owner.id, [unnamed], [], unnamed.updatedAt);
-          await checkQrReads(true);
-          await approvalMod.issueApproval(ownerCtx, stub.id, "print.compose", "v2", "file");
-          const withoutName = await walletSvc.issueWalletPass(ownerCtx, req, qrInput);
-          assert.equal(withoutName.action, "reissued");
-          assert.equal(withoutName.pass.needsReissue, false);
-          await checkQrReads(false);
-          const retry = await walletSvc.issueWalletPass(ownerCtx, req, qrInput);
-          assert.equal(retry.action, "reused");
-          assert.equal(retry.pass.needsReissue, false);
+          await checkFieldRemoval(unnamed);
+          await checkFieldRemoval({
+            ...unnamed,
+            updatedAt: unnamed.updatedAt + 1000,
+            event: { ...unnamed.event, subtitle: null },
+          });
 
           // Expired & malformed handoff tokens fail cleanly
           db.prepare("UPDATE wallet_handoffs SET expires_at = ?").run(Date.now() - 1000);
