@@ -42,7 +42,7 @@ export const POST = route(async (req: Request, ctx: Ctx) => {
   const result = await getStorage().claim(
     tokenHash,
     account.id,
-    (view) => ({ ...guestStub(view), id: `${view.stub.id}-g${tokenHash.slice(0, 10)}`, torn: true, photos: [], updatedAt: now, setId: view.stub.setId ?? view.eventId }),
+    (view) => ({ ...publicStub(guestStub(view)), id: `${view.stub.id.slice(0, 116)}-g${tokenHash.slice(0, 10)}`, torn: true, updatedAt: now, setId: view.stub.setId ?? view.eventId }),
     now,
   );
   switch (result.status) {
