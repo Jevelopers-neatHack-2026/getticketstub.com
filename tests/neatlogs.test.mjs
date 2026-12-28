@@ -309,11 +309,23 @@ test("unknown protobuf integers use the full uint64 range at both levels", () =>
   assert.equal(read(...count, 16, 0x80), -1);
 });
 
+test("JSON error messages require paired Unicode surrogates", () => {
+  for (const key of ["errorMessage", "error_message"]) {
+    const read = (message) => rejectedSpans(Buffer.from('{"partialSuccess":{"' + key + '":"' + message + '"}}'), "application/json");
+    assert.equal(read("\\uD800"), -1);
+    assert.equal(read("\\uDC00"), -1);
+    assert.equal(read("\\uD83D\\uDE00"), 0);
+  }
+});
+
 test("sink counts only confirmed responses and never logs response content", async () => {
   const { resetNeatlogsNotes } = await import("../src/server/observability/neatlogs.ts");
   resetNeatlogsNotes();
   const replies = [
     [null, "application/x-protobuf", 0],
+    ["00", "application/JSON", -1],
+    ['{"partialSuccess":{"rejectedSpans":4}}', "Application/JsOn; charset=UTF-8", 4],
+    [Uint8Array.of(0x30, 0x30), "application/x-protobuf; note=json", 0],
     ['{"partialSuccess":{"rejectedSpans":"0","errorMessage":"' + SEED + '"}}', "application/json", 0],
     [Uint8Array.from([0x0a, 0x02, 0x08, 0x03]), "application/x-protobuf", 3],
     ['{"partial_success":{"rejected_spans":"2","error_message":"' + SEED + '"}}', "application/json", 2],
@@ -336,8 +348,14 @@ test("sink counts only confirmed responses and never logs response content", asy
     for (let i = 0; i < replies.length; i++) {
       await sink.write({ schema: "ticketstub.ops/1", name: "api_request", at: Date.now(), environment: "test", mode: "live",
         operationId: `op_${String(i).padStart(16, "A")}`, fields: { route: "research", status: 200, outcome: "success", durationMs: 5 } });
-      assert.deepEqual(neatlogsStats(), { traces: i + 1, accepted: Math.min(i + 1, 2),
-        rejectedSpans: i < 2 ? 0 : i === 2 ? 3 : 5, failed: Math.max(0, i - 3), dropped: 0 });
+      const expected = replies.slice(0, i + 1).map((reply) => reply[2]);
+      assert.deepEqual(neatlogsStats(), {
+        traces: i + 1,
+        accepted: expected.filter((n) => n === 0).length,
+        rejectedSpans: expected.reduce((sum, n) => sum + Math.max(n, 0), 0),
+        failed: expected.filter((n) => n < 0).length,
+        dropped: 0,
+      });
     }
   } finally { console.warn = warn; console.info = info; }
   assert.deepEqual(observed, replies.map((r) => r[2]));
