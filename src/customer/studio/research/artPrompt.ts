@@ -52,15 +52,27 @@ const AFTER_SUBJECT = /\s*(?::\s*)?/.source + OPEN_PAREN;
 const ZERO_PERCENT = /(?<![\w.])(?:0+(?:\.0+)?|\.0+)\s*%/.source;
 const PROBABILITY_AMOUNT = /(?<![\w.])(?:\d+(?:\.\d+)?|\.\d+)\s*%/.source;
 const ANSWER = new RegExp(String.raw`^(?:${SHORT_DENIAL}|no\s+${WEATHER_SUBJECT}|yes\b|${NEGATIVE_START.source}|${OPEN_PAREN}(?:${AMOUNT}|${PROBABILITY_AMOUNT}))`);
-const ZERO_PROBABILITY_BEFORE = new RegExp(String.raw`(?:\b(${WEATHER_SUBJECT})${AFTER_SUBJECT})?${ZERO_PERCENT}\s*(?:(?:chance|probability|risk)\s+)?of\s+(${WEATHER_SUBJECT})`, "g");
-const ZERO_PROBABILITY_AFTER = new RegExp(subjectList(WEATHER_SUBJECT) + AFTER_SUBJECT + ZERO_PERCENT + String.raw`(?:\s+(?:chance|probability|risk)\b)?`, "g");
+const PROBABILITY_KIND = /(?:chance|probability|risk)/.source;
+const PROBABILITY_SUFFIX = String.raw`(?:\s+${PROBABILITY_KIND}\b)?`;
+const PROBABILITY_LABEL = String.raw`(?:${PROBABILITY_KIND}\s+of\s+)?${WEATHER_SUBJECT}${PROBABILITY_SUFFIX}`;
+const AFTER_PERCENT = String.raw`\s*(?:${PROBABILITY_KIND}\s+)?(?:of\s+)?`;
+// Bind "0% snow" like "0% chance of snow", unless snow has its own reading ("Rain: 0% Snow: 80%").
+const ZERO_PROBABILITY_BEFORE = new RegExp(
+  String.raw`(?:\b(${PROBABILITY_LABEL})${AFTER_SUBJECT})?${ZERO_PERCENT}${AFTER_PERCENT}(${WEATHER_SUBJECT})` +
+  String.raw`(?!${PROBABILITY_SUFFIX}\s*[:(]\s*${OPEN_PAREN}(?:${PROBABILITY_AMOUNT}|${AMOUNT}))`, "g",
+);
+const ZERO_PROBABILITY_AFTER = new RegExp(
+  WEATHER_LIST + PROBABILITY_SUFFIX + AFTER_SUBJECT + ZERO_PERCENT + PROBABILITY_SUFFIX, "g",
+);
 // A leading amount measures one item. A trailing zero denies the coordinated subject.
 const ZERO_BEFORE = new RegExp(
   String.raw`(?:\b(${MEASURED_SUBJECT})${AFTER_SUBJECT})?${ZERO_AMOUNT}${BEFORE_SUBJECT}(${MEASURED_SUBJECT})`, "g",
 );
 const ZERO_AFTER = new RegExp(subjectList(MEASURED_SUBJECT) + AFTER_SUBJECT + ZERO_AMOUNT, "g");
+const PRECIPITATION_READING = String.raw`${MEASURED_SUBJECT}${AFTER_SUBJECT}${AMOUNT}|${AMOUNT}${BEFORE_SUBJECT}${MEASURED_SUBJECT}`;
+const PROBABILITY_READING = String.raw`${PROBABILITY_LABEL}${AFTER_SUBJECT}${PROBABILITY_AMOUNT}|${PROBABILITY_AMOUNT}${AFTER_PERCENT}${WEATHER_SUBJECT}`;
 const INDEPENDENT_MEASUREMENT = new RegExp(
-  String.raw`(?:,|\band\b)\s*(?=${MEASURED_SUBJECT}${AFTER_SUBJECT}${AMOUNT}|${AMOUNT}${BEFORE_SUBJECT}${MEASURED_SUBJECT})`, "g",
+  String.raw`(?:,|\band\b)\s*(?=${PRECIPITATION_READING}|${PROBABILITY_READING})`, "g",
 );
 
 function sameCondition(label: string, subject: string): boolean {

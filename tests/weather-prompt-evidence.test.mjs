@@ -508,6 +508,7 @@ test('a repeated denied subject consumes its question but a different one does n
 test('zero probability denies the named condition before or after it', () => {
   for (const [label, value, condition] of [
     ['Rain', '0%', 'rain'], ['Snow', '0.0% chance', 'snow'],
+    ['Chance of rain', '0%', 'rain'], ['Probability of snow', '0.0%', 'snow'],
     ['Weather', '0% chance of rain', 'rain'], ['Weather', '0.00% probability of snow', 'snow'],
     ['Rain', '0% chance of rainfall', 'rain'],
   ]) {
@@ -517,4 +518,49 @@ test('zero probability denies the named condition before or after it', () => {
   for (const rows of [[noSun], [noSun, fact('sunny')], [fact('sunny'), noSun]]) assert.equal(prompt(rows), prompt([]));
   assert.equal(prompt([fact('Rain: 10%')]), prompt([fact('rain')]));
   assert.equal(prompt([fact('Snow: 0% chance of rain')]), prompt([fact('snow')]));
+});
+
+test('a zero percentage directly before a condition denies only that condition', () => {
+  for (const [value, condition] of [['0% rain', 'rain'], ['0.00 % heavy snow', 'snow'], ['.0% showers', 'rain']]) {
+    for (const row of [fact(value, { label: 'Weather' }), fact(value), fact(value, { label: condition })]) {
+      assertZeroReading(row, condition);
+    }
+  }
+  assert.equal(prompt([fact('0% rain and snow')]), prompt([fact('snow')]));
+  assert.equal(prompt([fact('0% rain: dry')]), prompt([fact('dry')]));
+  assert.equal(prompt([fact('0% rain', { label: 'Snow' })]), prompt([fact('snow')]));
+  assert.equal(prompt([fact('0.5% rain')]), prompt([fact('rain')]));
+});
+
+test('a zero percentage answers inline and split probability labels', () => {
+  for (const [label, condition] of [['Rain chance', 'rain'], ['Snow probability', 'snow'], ['Risk of rain', 'rain']]) {
+    for (const row of [fact('0%', { label }), fact(`${label}: 0%`, { label: 'Weather' })]) {
+      assertZeroReading(row, condition);
+    }
+  }
+});
+
+test('positive probabilities after a denial start independent observations', () => {
+  for (const [text, condition, other] of [
+    ['No rain, snow: 80%', 'snow', 'clear'],
+    ['No rain and heavy snow (0.5%)', 'snow', 'clear'],
+    ['No snow, rain chance: 10%', 'rain', 'clear'],
+    ['No snow and chance of rain: 60%', 'rain', 'clear'],
+    ['No rain and 80% snow', 'snow', 'clear'],
+    ['No snow and 20% chance of rain', 'rain', 'clear'],
+    ['No rain, clear skies: 90%', 'clear', 'snow'],
+  ]) {
+    const mixed = fact(text, { label: 'Weather' });
+    const conflict = fact(other);
+    assert.equal(prompt([mixed]), prompt([fact(condition)]), text);
+    for (const rows of [[mixed, conflict], [conflict, mixed]]) assert.equal(prompt(rows), prompt([]), text);
+  }
+});
+
+test('a trailing zero percentage stays with its label before another forecast', () => {
+  for (const text of ['Rain: 0%\nSnow: 80%', 'Rain: 0% Snow (80%)', 'Rain: 0% Snow probability: 80%']) {
+    const mixed = fact(text, { label: 'Weather' });
+    assert.equal(prompt([mixed]), prompt([fact('snow')]), text);
+  }
+  assert.equal(prompt([fact('Rain: 0% Snow: 0%')]), prompt([]));
 });
