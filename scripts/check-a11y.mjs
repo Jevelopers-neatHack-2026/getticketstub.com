@@ -37,7 +37,7 @@ const accepted = [];
 const EXCEPTIONS = [
   { rule: "label-content-name-mismatch", match: /data-stub-id|_stubBtn/, reason: "A wall stub is a picture of a ticket; its printed words are artwork. Its name starts with the event title, which is the one word a voice user would say." },
 ];
-const evidence = { accepted, axeVersion, chrome: chromePath(), base, pages: PAGES, accountPages: ACCOUNT_PAGES, axe: [], overflow: [], keyboard: [], negativeJourney: [], motion: [], contrast: [] };
+const evidence = { accepted, axeVersion, chrome: chromePath(), base, pages: PAGES, accountPages: ACCOUNT_PAGES, axe: [], overflow: [], keyboard: [], negativeJourney: [], orientation: [], motion: [], contrast: [] };
 
 const browser = await launchBrowser();
 const pageErrors = [];
@@ -161,6 +161,59 @@ try {
     const back = await page.eval(`(() => { const e = document.activeElement; return !!(e && e !== document.body && (${opener})); })()`);
     check(`${label}: Esc closes it and focus returns to the control that opened it`, back, await page.eval(`document.activeElement ? document.activeElement.tagName + " " + (document.activeElement.getAttribute("aria-label") || document.activeElement.textContent || "").slice(0, 40) : "none"`));
   };
+
+  // Rotate one mounted editor through the responsive breakpoint. The CDP metrics swap
+  // dimensions while retaining mobile/touch emulation; no navigation happens between sizes.
+  await open(`/studio/${DEMO}`, 480, 1024);
+  await page.eval(`window.__orientationJourney = {}; document.body.focus(); 0`);
+  const initialEdition = await page.eval(`document.querySelector("[data-deck] figure[data-edition]")?.dataset.edition`);
+  const styleReached = await tabTo(`/Classic style/.test(e.getAttribute("aria-label") || "")`);
+  if (styleReached) await page.key("Enter");
+  const selected = await page.waitFor(`document.querySelector("[data-deck] figure[data-edition]")?.dataset.edition === "classic"`, 3000);
+  check("orientation: choose a different style by keyboard in portrait", styleReached && selected && initialEdition !== "classic", JSON.stringify({ initialEdition, styleReached, selected }));
+  try {
+    for (const [label, width, height] of [["portrait", 480, 1024], ["landscape", 1024, 480], ["portrait again", 480, 1024]]) {
+      await page.resize(width, height, 1, true);
+      await sleep(900);
+      const state = await page.eval(`({ width: innerWidth, height: innerHeight, samePage: !!window.__orientationJourney, edition: document.querySelector("[data-deck] figure[data-edition]")?.dataset.edition, desktop: matchMedia("(min-width: 960px)").matches })`);
+      const layout = await page.eval(overflowJs);
+      const cutOff = await page.eval(cutOffJs);
+      check(`orientation ${label}: same mounted page, dimensions and style survive`, state.samePage && state.width === width && state.height === height && state.edition === "classic", JSON.stringify(state));
+      check(`orientation ${label}: no horizontal overflow`, layout.scroll <= layout.client + 1, JSON.stringify(layout));
+      check(`orientation ${label}: no action cut off`, cutOff.length === 0, cutOff.join("; "));
+      await page.eval(`document.body.focus(); 0`);
+      const facts = `(/^Facts/.test((e.textContent || "").trim()) && e.tagName === "BUTTON")`;
+      const reached = await tabTo(facts);
+      let opened = false, control = false, dismissed = false, returned = false;
+      if (reached) {
+        if (state.desktop) {
+          const expanded = await page.eval(`document.activeElement.getAttribute("aria-expanded") === "true"`);
+          if (!expanded) await page.key("Enter");
+          opened = await page.waitFor(`document.activeElement.getAttribute("aria-expanded") === "true"`, 3000);
+          control = await tabTo(`!!e.closest('[role="region"][aria-label="Facts"]') && e.tagName === "BUTTON"`);
+          if (await tabTo(facts)) {
+            await page.key("Enter");
+            dismissed = await page.waitFor(`document.activeElement.getAttribute("aria-expanded") === "false"`, 3000);
+            returned = dismissed;
+          }
+        } else {
+          await page.key("Enter");
+          opened = await page.waitFor(inDialog, 3000);
+          control = await tabTo(`!!e.closest('${OPEN_DIALOG}') && e.tagName === "BUTTON" && !(e.getAttribute("aria-label") || "").startsWith("Close ")`);
+          await page.key("Escape");
+          dismissed = await page.waitFor(noDialog, 3000);
+          returned = await page.eval(`(() => { const e = document.activeElement; return !!e && (${facts}); })()`);
+        }
+      }
+      check(`orientation ${label}: Facts ${state.desktop ? "panel" : "sheet"} and a control are keyboard reachable`, reached && opened && control, JSON.stringify({ reached, opened, control }));
+      check(`orientation ${label}: Facts can be dismissed and focus returns to its entry`, dismissed && returned, JSON.stringify({ dismissed, returned }));
+      const continued = await tabTo(`e.tagName === "BUTTON" && !!e.closest('figure[data-edition], [aria-label="Inspector"], [aria-label="Print your stub"]') && !(${facts}) && (() => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth && s.visibility !== "hidden"; })()`);
+      check(`orientation ${label}: keyboard focus continues to a visible editor control`, continued);
+      evidence.orientation.push({ label, ...state, layout, cutOff, reached, opened, control, dismissed, returned, continued });
+    }
+  } finally {
+    await page.resize(390, 844, 1, true);
+  }
 
   // the cart
   await open("/make", 390, 844);
