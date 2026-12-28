@@ -10,6 +10,35 @@ import ts from 'typescript';
 const browser = process.env.CHROME_BIN || ['chromium', 'chromium-browser', 'google-chrome'].find(name =>
   spawnSync('which', [name], { stdio: 'ignore' }).status === 0);
 
+async function removeBrowserDir(dir, remove = rmSync) {
+  // Chromium helpers can still write to Default after the browser exits.
+  for (let retries = 0; ; retries++) {
+    try {
+      remove(dir, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      if (error.code !== 'ENOTEMPTY' || retries >= 5) throw error;
+      await delay(100 * (retries + 1));
+    }
+  }
+}
+
+test('browser cleanup retries late profile writes and surfaces persistent failures', async () => {
+  const busy = Object.assign(new Error('profile still in use'), { code: 'ENOTEMPTY' });
+  let attempts = 0;
+  await removeBrowserDir('fixture', () => {
+    if (++attempts < 3) throw busy;
+  });
+  assert.equal(attempts, 3);
+
+  attempts = 0;
+  await assert.rejects(removeBrowserDir('fixture', () => {
+    attempts++;
+    throw busy;
+  }), error => error === busy);
+  assert.equal(attempts, 6);
+});
+
 test('painted pinch and interrupted spring reset without a transform transition', { skip: !browser && 'Set CHROME_BIN to a Chromium executable' }, async () => {
   const source = readFileSync(new URL('../src/customer/studio/editor/usePinchLook.ts', import.meta.url), 'utf8');
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
@@ -94,9 +123,15 @@ test('painted pinch and interrupted spring reset without a transform transition'
     } finally {
       socket?.close();
       if (proc.exitCode === null && proc.signalCode === null) {
-        proc.kill();
-        await new Promise(resolve => proc.once('exit', resolve));
+        await new Promise(resolve => {
+          const timeout = setTimeout(() => proc.kill('SIGKILL'), 5000);
+          proc.once('exit', () => {
+            clearTimeout(timeout);
+            resolve();
+          });
+          proc.kill('SIGTERM');
+        });
       }
     }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { await removeBrowserDir(dir); }
 });
