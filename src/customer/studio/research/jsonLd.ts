@@ -147,6 +147,26 @@ function eventDistinctKey(node: Json, pageUrl: string): string {
   ]);
 }
 
+function physicalVenue(node: Json): { name: string; locality: string } {
+  const locations = Array.isArray(node.location) ? node.location : [node.location];
+  const location = locations.find((value) => {
+    if (typeof value === "string") return !!value.trim();
+    return !!value && typeof value === "object" && !hasSchemaType(value as Json, /(^|:)VirtualLocation$/);
+  });
+  const place = location && typeof location === "object" ? location as Json : undefined;
+  const address = place?.address && typeof place.address === "object" && !Array.isArray(place.address)
+    ? place.address as Json : undefined;
+  const normalize = (value: unknown) => typeof value === "string" ? value.trim().replace(/\s+/g, " ").toLowerCase() : "";
+  return { name: normalize(typeof location === "string" ? location : place?.name), locality: normalize(address?.addressLocality) };
+}
+
+function conflictingVenues(a: Json, b: Json): boolean {
+  const left = physicalVenue(a);
+  const right = physicalVenue(b);
+  return !!((left.name && right.name && left.name !== right.name) ||
+    (left.locality && right.locality && left.locality !== right.locality));
+}
+
 function nodeMatchesTargets(node: Json, pageUrl: string, targets: Set<string>): boolean {
   for (const raw of [node.url, node["@id"]]) {
     if (typeof raw !== "string" || !raw.trim()) continue;
@@ -171,13 +191,18 @@ export function analyzeJsonLdEvents(html: string, pageUrl: string): JsonLdAnalys
   const itemListEvents: Json[] = [];
   for (const block of parseJsonLdBlocks(html)) collectNodes(block, standalone, itemListEvents);
 
-  const distinct = new Map<string, Json>();
+  const distinct = new Map<string, Json[]>();
   for (const node of standalone) {
     if (!hasSchemaType(node, EVENT_TYPES)) continue;
     const key = eventDistinctKey(node, pageUrl);
-    if (!distinct.has(key)) distinct.set(key, node);
+    const copies = distinct.get(key) ?? [];
+    copies.push(node);
+    distinct.set(key, copies);
   }
-  const events = [...distinct.values()];
+  const events = [...distinct.values()].flatMap((copies) =>
+    copies.some((node, i) => copies.slice(i + 1).some((other) => conflictingVenues(node, other)))
+      ? copies : [copies[0]],
+  );
 
   if (events.length === 0) {
     return itemListEvents.length > 0 ? { kind: "multi_event" } : { kind: "none" };
