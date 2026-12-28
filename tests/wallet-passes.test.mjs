@@ -587,6 +587,20 @@ describe("wallet persistence, approval binding, reissue, revocation & phone hand
             });
           }
 
+          for (const [label, value] of [["omitted", {}], ["null", { value: null }]]) {
+            updatedAt += 1000;
+            await checkContentEdit({
+              ...edited,
+              updatedAt,
+              event: {
+                ...edited.event,
+                title: `Cleared fact value ${label}`,
+                venue: "Valid venue",
+                facts: [{ id: "venue", label: "Venue", kept: false, ...value }],
+              },
+            });
+          }
+
           // Expired & malformed handoff tokens fail cleanly
           db.prepare("UPDATE wallet_handoffs SET expires_at = ?").run(Date.now() - 1000);
           await assert.rejects(

@@ -79,6 +79,10 @@ test("overview and handoff detect same-version content drift without exposing or
         ["fallback title color", { ...stub, personal: { ...stub.personal, titleColor: null } }, row(token, fallbackColor), false],
         ["null edition", { ...stub, versions: [{ ...stub.versions[0], edition: null }] }, {}, false],
         ["null facts", { ...stub, event: { ...stub.event, facts: null } }, {}, false],
+        ...[{}, { value: null }].map((value) => [
+          `cleared fact value ${JSON.stringify(value)}`,
+          { ...stub, event: { ...stub.event, facts: [{ id: "venue", kept: false, ...value }] } }, {}, false,
+        ]),
         ["null fact key", {
           ...stub, event: { ...stub.event, facts: [{ id: "venue", value: "Old Hall", clientEntityKey: null }] },
         }, {}, false],
@@ -88,7 +92,6 @@ test("overview and handoff detect same-version content drift without exposing or
           ["null fact entry", [null]],
           ["non-array facts", {}],
           ["primitive fact", [42]],
-          ["missing fact value", [{ id: "venue" }]],
           ["invalid fact id", [{ id: 42, value: "Old Hall" }]],
           ["invalid fact key", [{ id: "venue", value: "Old Hall", clientEntityKey: 42 }]],
         ].map(([description, facts]) => [description, { ...stub, event: { ...stub.event, facts } }, {}, true]),

@@ -67,7 +67,7 @@ function hasComparableWalletFields(stub: Stub): boolean {
   const facts = stub.event.facts;
   if (facts != null && (!Array.isArray(facts) || !facts.every((fact) =>
     fact !== null && typeof fact === "object" && typeof fact.id === "string"
-    && typeof fact.value === "string" && nullableText(fact.clientEntityKey)
+    && nullableText(fact.value) && nullableText(fact.clientEntityKey)
   ))) return false;
 
   const { subtitle, venue, city, dateISO, seat } = stub.event;
