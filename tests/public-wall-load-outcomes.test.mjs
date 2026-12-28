@@ -31,8 +31,9 @@ registerHooks({
   },
 });
 const { readableWall } = await import('../src/customer/studio/store.ts');
+const { validateTypographySettings } = await import('../src/customer/studio/stub/fonts.ts');
 const share = await import('../src/customer/pages/share.ts');
-const result = () => compile('../src/app/u/[token]/wall-result.ts', { '@/customer/studio/store': { readableWall } });
+const result = () => compile('../src/app/u/[token]/wall-result.ts', { '@/customer/studio/store': { readableWall }, '@/customer/studio/stub/fonts': { validateTypographySettings } });
 const stub = () => ({ id: 's', event: { title: 'Concert', facts: [], city: 'Paris' }, personal: { hiddenFields: [], friends: [] }, versions: [{ id: 'v', edition: 'classic', createdAt: '', art: { seed: 1, kind: 'procedural', provenance: 'simulated' } }], currentVersionId: 'v', finish: 'matte' });
 
 test('reply validation keeps valid public rows and rejects unusable arrays and rows', () => {
@@ -131,6 +132,41 @@ for (const kind of ['scores', 'assets']) test(`malformed ${kind} are rejected an
     const retry = h.nodes().find(n => n.type === 'button'); assert.ok(retry);
     retry.props.onClick(); h.render(); assert.match(h.text(), /loading/i);
     h.requests[1].resolve({ stubs: [stub()] }); await tick(); h.render();
+    assert.match(h.text(), /A TicketStub wall/);
+  }
+});
+
+test('malformed typography is rejected in encoded walls and server replies can be retried', async () => {
+  const withTypography = typography => ({ ...stub(), personal: { ...stub().personal, typography } });
+  const valid = { catalogVersion: '2026-10-12.1', fields: {}, lockedFields: ['title'] };
+  const bad = [{ ...valid, lockedFields: {} }, { ...valid, lockedFields: ['unknown'] }, { ...valid, fields: [] }];
+  assert.equal(result().wallResult({ stubs: [withTypography(valid)] }).status, 'success');
+  for (const typography of bad) {
+    const row = withTypography(typography);
+    const encoded = harness(share);
+    encoded.render(share.encodeWall([row]));
+    assert.match(encoded.text(), /couldn.t open/i);
+    assert.equal(encoded.nodes().some(n => n.type === 'stub'), false);
+    const h = harness(); h.render('server');
+    h.requests[0].resolve({ stubs: [row] }); await tick(); h.render();
+    const retry = h.nodes().find(n => n.type === 'button'); assert.ok(retry);
+    retry.props.onClick(); h.render(); assert.match(h.text(), /loading/i);
+    h.requests[1].resolve({ stubs: [withTypography(valid)] }); await tick(); h.render();
+    assert.match(h.text(), /A TicketStub wall/);
+  }
+});
+
+test('unknown event types are rejected and server replies can be retried', async () => {
+  const withType = type => ({ ...stub(), event: { ...stub().event, type } });
+  for (const type of ['concert', 'game', 'show', 'generic', undefined]) {
+    assert.equal(result().wallResult({ stubs: [withType(type)] }).status, 'success');
+  }
+  for (const type of ['__proto__', 'other', null, {}]) {
+    const h = harness(); h.render('server');
+    h.requests[0].resolve({ stubs: [withType(type)] }); await tick(); h.render();
+    const retry = h.nodes().find(n => n.type === 'button'); assert.ok(retry);
+    retry.props.onClick(); h.render(); assert.match(h.text(), /loading/i);
+    h.requests[1].resolve({ stubs: [withType('show')] }); await tick(); h.render();
     assert.match(h.text(), /A TicketStub wall/);
   }
 });

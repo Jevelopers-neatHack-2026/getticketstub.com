@@ -1,4 +1,5 @@
 import { readableWall } from "@/customer/studio/store";
+import { validateTypographySettings } from "@/customer/studio/stub/fonts";
 import type { Stub } from "@/customer/studio/types";
 
 type WallResult = { status: "success"; stubs: Stub[] } | { status: "error" } | { status: "missing" };
@@ -18,6 +19,8 @@ export function wallResult(reply: unknown): WallResult {
         && ["contain", "cover", "crop"].includes(overlay.crop.mode as string) && [overlay.crop.x, overlay.crop.y, overlay.crop.zoom].every(finite))
       && s.versions.every((v) => ["researched", "letterpress", "risograph", "minimal", "classic"].includes(v.edition))
       && (s.personal.stubSize === undefined || record(s.personal.stubSize) && (s.personal.stubSize.orientation === "portrait" || s.personal.stubSize.orientation === "landscape"))
+      && (s.personal.typography === undefined || validateTypographySettings(s.personal.typography, s).ok)
+      && (e.type === undefined || ["concert", "game", "show", "generic"].includes(e.type))
       && [e.subtitle, e.venue, e.city, e.dateISO, e.seat].every(optionalString)
       && e.facts.every((f) => record(f) && typeof f.id === "string" && typeof f.label === "string" && typeof f.value === "string" && typeof f.source === "string")
       && s.personal.hiddenFields.every((x) => typeof x === "string")
