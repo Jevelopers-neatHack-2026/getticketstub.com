@@ -23,7 +23,7 @@ function collectNodes(
   value: unknown,
   out: Json[],
   itemListOut?: Json[],
-  parents?: WeakMap<Json, Json>,
+  parents?: Map<Json, Json | undefined>,
   parent?: Json,
 ): void {
   if (Array.isArray(value)) {
@@ -36,7 +36,7 @@ function collectNodes(
     collectItemListEvents(node.itemListElement, itemListOut);
     return;
   }
-  if (parent) parents?.set(node, parent);
+  parents?.set(node, parent);
   out.push(node);
   if (node["@graph"]) collectNodes(node["@graph"], out, itemListOut, parents, node);
   if (node.subEvent) collectNodes(node.subEvent, out, itemListOut, parents, node);
@@ -165,7 +165,7 @@ export type JsonLdAnalysis =
  * - Rejects multi-event pages and ItemList event listings unless exactly one standalone
  *   Event matches the page URL / canonical URL / @id.
  */
-export function analyzeJsonLdEvents(html: string, pageUrl: string, parents?: WeakMap<Json, Json>): JsonLdAnalysis {
+export function analyzeJsonLdEvents(html: string, pageUrl: string, parents?: Map<Json, Json | undefined>): JsonLdAnalysis {
   const standalone: Json[] = [];
   const itemListEvents: Json[] = [];
   for (const block of parseJsonLdBlocks(html)) collectNodes(block, standalone, itemListEvents, parents);

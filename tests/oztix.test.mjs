@@ -247,6 +247,16 @@ const desired = "https://www.oztix.com.au/events/desired-show";
 const other = "https://www.oztix.com.au/events/other-show";
 const legacy = "https://tickets.oztix.com.au/outlet/event/ABCD-1234";
 for (const [label, requested, identity, status, context, markup = ""] of [
+  ["compact URL", desired, { "@context": { schema: "https://schema.org/" }, "schema:url": "/events/other-show" }, 422],
+  ["matching compact URL", desired, { "s:url": "/events/desired-show" }, 200, { s: "http://schema.org/" }],
+  ["inherited URL and ID aliases", desired, { page: { ref: other } }, 422, [
+    { page: { "@id": "s:url", "@type": "@id" }, s: { "@id": "https://schema.org/", "@prefix": true } },
+    { ref: "@id" },
+  ]],
+  ["direct ID alias", desired, { "@context": { ref: { "@id": "@id" } }, ref: other }, 422],
+  ["matching URL alias", desired, { page: desired }, 200, { page: "https://schema.org/url" }],
+  ["shadowed prefix", desired, { "@context": { s: "https://example.org/" }, "s:url": other }, 200, { s: "https://schema.org/" }],
+  ["reset alias", desired, { "@context": null, page: other }, 200, { page: "https://schema.org/url" }],
   ["qualified HTTPS URL", desired, { url: desired, "https://schema.org/url": { "@id": other } }, 422],
   ["qualified HTTP URL", desired, { "@id": desired, "http://schema.org/url": [desired, { "@value": other }] }, 422],
   ["document base", desired, { "@id": "#event" }, 422, null, `<base href="${other}">`],
@@ -293,4 +303,31 @@ for (const [label, requested, identity, status, context, markup = ""] of [
       assert.equal(body.dateISO, "2027-02-20");
     }
   });
+}
+
+for (const [label, description, status] of [
+  ["conflicting URL", { "@id": "#event", url: other }, 422],
+  ["matching URL", { "@id": "#event", url: desired }, 200],
+  ["different fragment", { "@id": "#venue", url: other }, 200],
+  ["different base", { "@context": { "@base": other }, "@id": "#event", url: other }, 200],
+  ["absolute alias and local base", {
+    "@context": { "@base": other, subject: "@id", page: "s:url" },
+    subject: desired + "#event", page: "#details",
+  }, 422],
+]) {
+  for (const first of [true, false]) {
+    test(`Oztix checks a split description with ${label} ${first ? "before" : "after"} the Event`, async () => {
+      const event = { "@type": "Event", "@id": "#event", name: "Summer Show", startDate: "2027-02-20" };
+      const block = {
+        "@context": { s: "https://schema.org/" },
+        "@graph": first ? [description, event] : [event, description],
+      };
+      setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(block)}</script>`));
+      const res = await POST(request(desired));
+      const body = await res.json();
+      assert.equal(res.status, status);
+      if (status === 422) assert.equal(body.error.code, "unsupported_url");
+      else assert.equal(body.dateISO, "2027-02-20");
+    });
+  }
 }

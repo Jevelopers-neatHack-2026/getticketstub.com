@@ -142,49 +142,120 @@ function documentBaseUrl(html: string, pageUrl: string): string {
   return pageUrl;
 }
 
-// Apply local contexts in order without dereferencing remote contexts.
-function localBase(context: unknown, base: string | undefined, documentBase: string): string | undefined {
-  for (const entry of Array.isArray(context) ? context : [context]) {
+interface IdentityContext {
+  base?: string;
+  terms: Map<string, string>;
+  prefixes: Map<string, string>;
+}
+
+function expandPrefix(raw: string, prefixes: Map<string, string>): string {
+  const colon = raw.indexOf(":");
+  if (colon <= 0 || raw.startsWith("//", colon + 1)) return raw;
+  const prefix = prefixes.get(raw.slice(0, colon));
+  return prefix ? prefix + raw.slice(colon + 1) : raw;
+}
+
+// Resolve definitions within each local context before applying the next one.
+// A prefix can appear after its use. Remote contexts are never fetched.
+function localContext(raw: unknown, inherited: IdentityContext, documentBase: string): IdentityContext {
+  let { base, terms, prefixes } = inherited;
+  for (const entry of Array.isArray(raw) ? raw : [raw]) {
     if (entry === null) {
       base = documentBase;
-    } else if (entry && typeof entry === "object") {
-      const raw = (entry as Json)["@base"];
-      if (raw === null) base = undefined;
-      else if (typeof raw === "string") base = URL.parse(raw, base)?.href;
+      terms = new Map();
+      prefixes = new Map();
+      continue;
+    }
+    if (!entry || typeof entry !== "object") continue;
+    if (entry["@base"] === null) base = undefined;
+    else if (typeof entry["@base"] === "string") base = URL.parse(entry["@base"], base)?.href;
+
+    terms = new Map(terms);
+    prefixes = new Map(prefixes);
+    const definitions = new Map<string, string>();
+    for (const [key, value] of Object.entries(entry)) {
+      if (key.startsWith("@")) continue;
+      terms.delete(key);
+      prefixes.delete(key);
+      const definition = value && typeof value === "object" ? value as Json : undefined;
+      const id = definition ? definition["@id"] : value;
+      if (typeof id !== "string") continue;
+      definitions.set(key, id);
+      const prefix = definition?.["@prefix"] ?? (id.endsWith("/") || id.endsWith("#"));
+      if (prefix) prefixes.set(key, id);
+    }
+    // Resolve alias chains once, including forward references, and stop on cycles.
+    for (const key of definitions.keys()) {
+      let id = key;
+      const path: string[] = [];
+      while (definitions.has(id)) {
+        path.push(id);
+        const next = definitions.get(id)!;
+        definitions.delete(id);
+        id = next;
+      }
+      const expanded = terms.get(id) ?? expandPrefix(id, prefixes);
+      for (const alias of path) terms.set(alias, expanded);
     }
   }
-  return base;
+  return { base, terms, prefixes };
+}
+
+function property(key: string, context: IdentityContext): string {
+  return context.terms.get(key) ?? expandPrefix(key, context.prefixes);
+}
+
+function resolveIdentity(raw: string, context: IdentityContext): string | undefined {
+  const id = expandPrefix(raw.trim(), context.prefixes);
+  return id.startsWith("_:") ? id : URL.parse(id, context.base)?.href;
 }
 
 /** Compare only identities expressed in the same Oztix URL format. */
-function hasConflictingIdentity(node: Json, link: OztixEventLink, documentBase: string, parents: WeakMap<Json, Json>): boolean {
+function hasConflictingIdentity(node: Json, link: OztixEventLink, documentBase: string, parents: Map<Json, Json | undefined>): boolean {
   const isOutlet = (url: string) => /^\/outlet\/event\//i.test(new URL(url).pathname);
   const requestedOutlet = isOutlet(link.url);
   const requestedId = decodeUnreserved(link.id).toLowerCase();
-  const contexts: unknown[] = [];
-  for (let current: Json | undefined = node; current; current = parents.get(current)) {
-    contexts.push(current["@context"]);
+  const initial: IdentityContext = { base: documentBase, terms: new Map(), prefixes: new Map() };
+  const contexts = new Map<Json, IdentityContext>();
+  // collectNodes visits parents before their children, including untyped entries.
+  for (const [entry, parent] of parents) {
+    contexts.set(entry, localContext(entry["@context"], parent ? contexts.get(parent)! : initial, documentBase));
   }
-  let eventBase: string | undefined = documentBase;
-  for (const context of contexts.reverse()) eventBase = localBase(context, eventBase, documentBase);
 
-  const conflicts = (raw: unknown, base: string | undefined): boolean => {
-    if (Array.isArray(raw)) return raw.some((item) => conflicts(item, base));
+  function subject(entry: Json, context: IdentityContext): string | undefined {
+    for (const [key, value] of Object.entries(entry)) {
+      if (property(key, context) === "@id" && typeof value === "string") return resolveIdentity(value, context);
+    }
+  }
+
+  function conflicts(raw: unknown, context: IdentityContext): boolean {
+    if (Array.isArray(raw)) return raw.some((item) => conflicts(item, context));
     if (raw && typeof raw === "object") {
-      const value = raw as Json;
-      const nestedBase = localBase(value["@context"], base, documentBase);
-      return ["@id", "@value", "@set", "@list"].some((key) => conflicts(value[key], nestedBase));
+      const nested = localContext((raw as Json)["@context"], context, documentBase);
+      return Object.entries(raw).some(([key, value]) =>
+        ["@id", "@value", "@set", "@list"].includes(property(key, nested)) && conflicts(value, nested));
     }
     if (typeof raw !== "string") return false;
-    const resolved = URL.parse(raw.trim(), base);
+    const href = resolveIdentity(raw, context);
+    const resolved = href && URL.parse(href);
     if (!resolved) return false;
     resolved.pathname = decodeUnreserved(resolved.pathname);
     const identity = parseOztixUrl(resolved);
     return identity?.kind === "event" && isOutlet(identity.url) === requestedOutlet &&
       identity.id.toLowerCase() !== requestedId;
-  };
-  return ["url", "http://schema.org/url", "https://schema.org/url", "@id"]
-    .some((key) => conflicts(node[key], eventBase));
+  }
+
+  const selected = subject(node, contexts.get(node)!);
+  for (const [entry, context] of contexts) {
+    if (entry !== node && (!selected || subject(entry, context) !== selected)) continue;
+    for (const [key, value] of Object.entries(entry)) {
+      const name = property(key, context);
+      if ((name === "@id" || name === "url" || /^https?:\/\/schema\.org\/url$/.test(name)) && conflicts(value, context)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 export type OztixExtractResult =
@@ -195,7 +266,7 @@ export type OztixExtractResult =
 
 /** Extract Oztix structured Event JSON-LD if present; never let the JS shell title become a stub. */
 export function oztixEvent(html: string, link: OztixEventLink, pageUrl = link.url): OztixExtractResult {
-  const parents = new WeakMap<Json, Json>();
+  const parents = new Map<Json, Json | undefined>();
   const analysis = analyzeJsonLdEvents(html, pageUrl, parents);
   if (analysis.kind === "multi_event") {
     return { kind: "not_event", message: OZTIX_NOT_EVENT_MESSAGE };
