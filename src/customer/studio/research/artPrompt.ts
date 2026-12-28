@@ -9,6 +9,7 @@ const NEGATION = /\b(?:no|not|without|never|neither)\b/;
 const CLAUSE_BREAK = new RegExp(`,|(?=${NEGATION.source})`);
 const RAIN = /(?:rain(?:s|y|ed|fall|ing|storms?)?|drizzl(?:e[ds]?|ing|y)|shower[sy]?)/.source;
 const RAIN_OBSERVATION = new RegExp(String.raw`\b${RAIN}\b`);
+const SNOW_OBSERVATION = /\bsnow(?:s|y|ed|fall|ing|storms?)?\b/;
 const MODIFIERS = /(?:(?:light|heavy|scattered|occasional|freezing|blowing|drifting|patchy|moderate|intermittent|persistent|torrential)\s+)*/.source;
 const PRECIPITATION = String.raw`(?:snow\w*|${RAIN}|hail|sleet)`;
 const MEASURED_SUBJECT = String.raw`${MODIFIERS}${PRECIPITATION}\b`;
@@ -20,7 +21,9 @@ function subjectList(subject: string): string {
 }
 
 const WEATHER_LIST = subjectList(WEATHER_SUBJECT);
-const NEGATIVE_ANSWER = new RegExp(WEATHER_LIST + /\s*:\s*(?:no|none)\b/.source, "g");
+// "No snow" is its own observation, whether inline or in a separate field.
+const SHORT_DENIAL = String.raw`(?:none|no(?!\s+${WEATHER_SUBJECT}))\b`;
+const NEGATIVE_ANSWER = new RegExp(WEATHER_LIST + /\s*:\s*/.source + SHORT_DENIAL, "g");
 const AFFIRMATIVE_ANSWER = new RegExp(`\\b(${WEATHER_SUBJECT})` + /\s*:\s*yes\b/.source, "g");
 const NEGATIVE_START = /(?:(?:is|are|was|were|has|have|had|will|would|can|could|do|does|did)\s+)?(?:not|never)\b/;
 const NEGATIVE_PREDICATE = new RegExp(
@@ -42,21 +45,30 @@ const UNIT = /\s*(?:mm|cm|inches|inch|in)\b/.source;
 const AMOUNT = /(?<![\w.])(?:\d+(?:\.\d+)?|\.\d+)/.source + UNIT;
 const ZERO_AMOUNT = /(?<![\w.])(?:0+(?:\.0+)?|\.0+)/.source + UNIT;
 const BEFORE_SUBJECT = /\s+(?:of\s+)?/.source;
-const AFTER_SUBJECT = /(?:\s*:\s*|\s+)/.source;
-// Bind a leading answer even with trailing details. "No snow" is its own observation.
-const SHORT_ANSWER = String.raw`(?:none|yes|no(?!\s+${WEATHER_SUBJECT}))\b`;
-const ANSWER = new RegExp(`^(?:${SHORT_ANSWER}|${NEGATIVE_START.source}|${AMOUNT})`);
+const OPEN_PAREN = /(?:\(\s*)?/.source;
+const AFTER_SUBJECT = /\s*(?::\s*)?/.source + OPEN_PAREN;
+// Bind a leading answer even with trailing details.
+const ANSWER = new RegExp(String.raw`^(?:${SHORT_DENIAL}|yes\b|${NEGATIVE_START.source}|${OPEN_PAREN}${AMOUNT})`);
 // A leading amount measures one item. A trailing zero denies the coordinated subject.
-const ZERO_BEFORE = new RegExp(`${ZERO_AMOUNT}${BEFORE_SUBJECT}(${MEASURED_SUBJECT})`, "g");
+const ZERO_BEFORE = new RegExp(
+  String.raw`(?:\b(${MEASURED_SUBJECT})${AFTER_SUBJECT})?${ZERO_AMOUNT}${BEFORE_SUBJECT}(${MEASURED_SUBJECT})`, "g",
+);
 const ZERO_AFTER = new RegExp(subjectList(MEASURED_SUBJECT) + AFTER_SUBJECT + ZERO_AMOUNT, "g");
 const INDEPENDENT_MEASUREMENT = new RegExp(
   String.raw`(?:,|\band\b)\s*(?=${MEASURED_SUBJECT}${AFTER_SUBJECT}${AMOUNT}|${AMOUNT}${BEFORE_SUBJECT}${MEASURED_SUBJECT})`, "g",
 );
 
+function denyMeasuredSubject(_: string, label: string | undefined, subject: string): string {
+  // "Rain: 0 mm of rainfall" repeats the subject. "Snow: 0 mm of rain" does not.
+  const repeated = label && [RAIN_OBSERVATION, SNOW_OBSERVATION].some(pattern => pattern.test(label) && pattern.test(subject));
+  return `${repeated ? "" : label ?? ""}; no ${subject};`;
+}
+
 function normalizeWeather(text: string): string {
   // Open-Meteo appends the place name and optional forecast tag after the measurement.
   return text.toLowerCase()
     .replace(/^(-?\d+(?:\.\d+)?°c max, \d+(?:\.\d+)? mm (?:rain|precipitation)) in .+$/, "$1")
+    .replace(/\?/g, ":")
     .replace(/\bwon['’]t\b/g, "will not")
     .replace(/\bcan['’]t\b/g, "can not")
     .replace(/n['’]t\b/g, " not");
@@ -78,7 +90,7 @@ function weatherClause(event: EventData): { weather: string; negatives: string[]
     const text = (ANSWER.test(answer) ? `${label}: ${answer}` : `${label}; ${answer}`)
       // Treat showers as part of their condition before moving denials ahead of it.
       .replace(/\b(snow|rain)\s+showers?\b/g, "$1")
-      .replace(ZERO_BEFORE, "; no $1;")
+      .replace(ZERO_BEFORE, denyMeasuredSubject)
       .replace(ZERO_AFTER, "; no $1;")
       // Keep a positive reading independent before splitting at the colon.
       .replace(INDEPENDENT_MEASUREMENT, "; ")
@@ -100,7 +112,7 @@ function weatherClause(event: EventData): { weather: string; negatives: string[]
         const negated: boolean = explicitNegation || (negatedList && !!listItem && !independent);
         negatedList = negated;
         const target = negated ? denied : conditions;
-        if (/\bsnow(?:s|y|ed|fall|ing|storms?)?\b/.test(clause)) target.add("snow");
+        if (SNOW_OBSERVATION.test(clause)) target.add("snow");
         if (RAIN_OBSERVATION.test(clause)) target.add("rain");
         if (/\b(?:dry|clear|sun(?:ny|shine)?)\b/.test(clause)) target.add("clear");
         if (!negated) {

@@ -373,7 +373,67 @@ test('split answers bind the leading response and keep later observations', () =
       }
     }
   }
-  assert.equal(prompt([fact('No snow', { label: 'Rain' })]), prompt([fact('rain')]));
+});
+
+test('inline and split answers keep no with the following weather subject', () => {
+  for (const [label, value, expected] of [
+    ['Rain', 'No snow', 'rain'],
+    ['Snow', 'No heavy rain', 'snow'],
+    ['Sunshine', 'No snow showers', 'clear'],
+  ]) {
+    const split = fact(value, { label });
+    assert.equal(prompt([split]), prompt([fact(expected)]), value);
+    for (const separator of [':', '?']) {
+      const inline = fact(`${label}${separator} ${value}`);
+      assert.equal(prompt([inline]), prompt([split]), inline.value);
+    }
+  }
+});
+
+test('inline weather questions bind answers just like split labels', () => {
+  for (const [label, answer, condition] of [
+    ['Rain?', 'No.', 'rain'],
+    ['Snow?', 'None.', 'snow'],
+    ['Rain and snow?', 'No!', 'rain'],
+    ['Rain and snow?', 'No!', 'snow'],
+    ['Clear skies?', 'Not expected.', 'clear'],
+  ]) {
+    const positive = fact(condition);
+    for (const row of [fact(`${label} ${answer}`, { provenance: 'customer' }), fact(answer, { label })]) {
+      for (const rows of [[row], [row, positive], [positive, row]]) assert.equal(prompt(rows), prompt([]), label);
+    }
+  }
+  assert.equal(prompt([fact('No rain, snow? Yes.')]), prompt([fact('snow')]));
+});
+
+function assertZeroReading(row, condition) {
+  const dry = fact('dry');
+  const positive = fact(condition);
+  for (const rows of [[row, dry], [dry, row]]) assert.equal(prompt(rows), prompt([dry]), row.value);
+  for (const rows of [[row], [row, positive], [positive, row]]) assert.equal(prompt(rows), prompt([]), row.value);
+}
+
+test('a zero reading that repeats its subject leaves compatible dry reports intact', () => {
+  for (const [label, value, condition] of [
+    ['Rain', '0 mm of rainfall', 'rain'],
+    ['Snow showers', '0.0 cm snowfall', 'snow'],
+    ['Light rain', '0 inches of rain', 'rain'],
+  ]) {
+    for (const row of [fact(value, { label: `${label}?` }), fact(`${label}: ${value}`), fact(`${label}? ${value}`)]) {
+      assertZeroReading(row, condition);
+    }
+  }
+  assert.equal(prompt([fact('0 cm of snowfall', { label: 'Rain' })]), prompt([fact('rain')]));
+});
+
+test('parenthesized readings bind to precipitation and preserve positive amounts', () => {
+  for (const [label, amount, condition] of [['Rain', '0.0 mm', 'rain'], ['Snow', '0 cm', 'snow']]) {
+    for (const row of [fact(`${label} (${amount})`), fact(`(${amount})`, { label: `${label}?` })]) {
+      assertZeroReading(row, condition);
+    }
+  }
+  assert.equal(prompt([fact('Rain (0.5 mm)')]), prompt([fact('rain')]));
+  assert.equal(prompt([fact('No rain, snow (2 cm)')]), prompt([fact('snow')]));
 });
 
 test('a trailing zero amount denies the whole precipitation list', () => {
