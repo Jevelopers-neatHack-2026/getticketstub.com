@@ -45,12 +45,18 @@ test("legacy and local references hide date, venue and seat without exposing the
       s.personal.hiddenFields = [ref];
       const model = buildKeepsakePassModel(s);
       if (field === "date") assert.equal(model.dateDisplay, "Date hidden");
-      if (field === "venue") assert.equal(model.venueDisplay, "Venue not listed");
+      if (field === "venue") assert.equal(model.venueDisplay, "Example city", ref);
       if (field === "seat") assert.equal(model.seatDisplay, undefined);
       assert.equal(model.subtitle, "Evening set");
       assert.equal(model.publicArtworkUrl, "https://example.com/poster.png");
     }
   }
+});
+
+test("hiding both venue and city leaves no location to display", () => {
+  const s = stub();
+  s.personal.hiddenFields = ["ce_venue", "city"];
+  assert.equal(buildKeepsakePassModel(s).venueDisplay, "Venue not listed");
 });
 
 test("art must remain public HTTPS and explicitly cleared even after restoring visibility", () => {

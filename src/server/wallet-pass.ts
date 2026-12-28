@@ -113,9 +113,10 @@ export function buildKeepsakePassModel(
     (fact) => fact.id === id && fact.clientEntityKey !== undefined && hidden.has(fact.clientEntityKey),
   );
   const rawTitle = (stub.event.title || "Untitled event").replace(/\s+/g, " ").trim();
-  const venueParts = hiddenFact("venue")
-    ? []
-    : [stub.event.venue?.trim(), hiddenFact("city") ? undefined : stub.event.city?.trim()].filter((x): x is string => Boolean(x));
+  const venueParts = [
+    hiddenFact("venue") ? undefined : stub.event.venue?.trim(),
+    hiddenFact("city") ? undefined : stub.event.city?.trim(),
+  ].filter((x): x is string => Boolean(x));
   const venueDisplay = venueParts.length ? truncate(venueParts.join(", "), 120) : "Venue not listed";
   const dateDisplay = hiddenFact("date") ? "Date hidden" : formatHistoricalDate(stub.event.dateISO);
   const seatDisplay = hiddenFact("seat") ? undefined : stub.event.seat?.trim() ? truncate(stub.event.seat, 60) : undefined;
