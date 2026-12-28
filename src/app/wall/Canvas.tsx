@@ -64,6 +64,50 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
   const areaRef = useRef<HTMLDivElement>(null);
   const [fs, setFs] = useState<Fs>("off");
   const [muted, setMuted] = useMuted();
+  const [toolbarItem, setToolbarItem] = useState("out");
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  const soundFocused = useRef(false);
+  const selectedItem = useRef("out");
+  const currentItem = toolbarItem === "sound" && fs === "off" ? "fullscreen" : toolbarItem;
+
+  useEffect(() => {
+    if (fs === "off" && soundFocused.current) {
+      if (document.activeElement === document.body) {
+        toolbarRef.current?.querySelector<HTMLButtonElement>('[data-toolbar-item="fullscreen"]')?.focus();
+      }
+      soundFocused.current = false;
+    }
+  }, [fs]);
+
+  const onToolbarKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const buttons = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>("button[data-toolbar-item]:not(:disabled)"));
+    const index = buttons.indexOf(e.target as HTMLButtonElement);
+    if (index < 0) return;
+    let next: number;
+    if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = buttons.length - 1;
+    else if (e.key === "ArrowRight" || e.key === "ArrowDown") next = (index + 1) % buttons.length;
+    else if (e.key === "ArrowLeft" || e.key === "ArrowUp") next = (index + buttons.length - 1) % buttons.length;
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+    buttons[next].focus();
+  };
+  const toolbarButton = (item: string) => ({
+    "data-toolbar-item": item,
+    tabIndex: currentItem === item ? 0 : -1,
+  });
+  const onToolbarFocus = (e: React.FocusEvent<HTMLDivElement>) => {
+    const item = (e.target as HTMLElement).dataset.toolbarItem;
+    if (!item) return;
+    soundFocused.current = item === "sound";
+    selectedItem.current = item;
+    setToolbarItem(item);
+  };
+  const onToolbarBlur = (e: React.FocusEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).dataset.toolbarItem === "sound") soundFocused.current = false;
+  };
   const fsRef = useRef<Fs>("off");
   const pendingRef = useRef<{ active: boolean } | null>(null);
   const mountedRef = useRef(false);
@@ -116,6 +160,10 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
     (next: Fs) => {
       const was = fsRef.current;
       fsRef.current = next;
+      if (next === "off" && selectedItem.current === "sound") {
+        selectedItem.current = "fullscreen";
+        setToolbarItem("fullscreen");
+      }
       setFs(next);
       if ((was === "off") !== (next === "off")) {
         play(next === "off" ? "close" : "open", { emphasis: "subtle" });
@@ -224,23 +272,24 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
       <button type="button" className={s.back} data-cam-ui onClick={cam.fit}>
         Back to your stubs
       </button>
-      <div className={s.controls} data-cam-ui data-lamp={overlay ? "" : undefined} role="toolbar" aria-label="Board view">
-        <button type="button" className={s.btn} aria-label="Zoom out" title="Zoom out (−)" onClick={() => cam.zoomBy(1 / 1.25)}>
+      <div ref={toolbarRef} className={s.controls} data-cam-ui data-lamp={overlay ? "" : undefined} role="toolbar" aria-label="Board view" onKeyDown={onToolbarKeyDown} onFocus={onToolbarFocus} onBlur={onToolbarBlur}>
+        <button {...toolbarButton("out")} type="button" className={s.btn} aria-label="Zoom out" title="Zoom out (−)" onClick={() => cam.zoomBy(1 / 1.25)}>
           <Minus />
         </button>
         <span className={s.pct} data-cam-pct aria-live="off">
           100%
         </span>
-        <button type="button" className={s.btn} aria-label="Zoom in" title="Zoom in (+)" onClick={() => cam.zoomBy(1.25)}>
+        <button {...toolbarButton("in")} type="button" className={s.btn} aria-label="Zoom in" title="Zoom in (+)" onClick={() => cam.zoomBy(1.25)}>
           <Plus />
         </button>
-        <button type="button" className={`${s.btn} ${s.fit}`} title="Fit all stubs (0)" onClick={cam.fit}>
+        <button {...toolbarButton("fit")} type="button" className={`${s.btn} ${s.fit}`} title="Fit all stubs (0)" onClick={cam.fit}>
           Fit
         </button>
         <span className={s.sep} aria-hidden="true" />
         {fs !== "off" ? (
           // fullscreen hides the sidebar, where the sound switch lives: it stays one press away here
           <button
+            {...toolbarButton("sound")}
             type="button"
             className={s.btn}
             aria-label={muted ? "Sound off. Press to turn it on" : "Sound on. Press to turn it off"}
@@ -254,6 +303,7 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
           </button>
         ) : null}
         <button
+          {...toolbarButton("fullscreen")}
           type="button"
           className={s.btn}
           aria-label={fs === "off" ? "Fullscreen" : "Exit fullscreen"}
