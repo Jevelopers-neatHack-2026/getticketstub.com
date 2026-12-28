@@ -74,12 +74,16 @@ const listeners = new Set<() => void>();
 // Older tabs also treat every value other than "1" as sound on.
 let printPreference: string | null | undefined;
 
+function isUnmuteRevision(value: string | null | undefined): boolean {
+  return value?.startsWith("0:") ?? false;
+}
+
 function setMutedState(m: boolean) {
   const previous = readPreference();
   const choice = m ? "1" : `0:${Date.now()}:${Math.random()}`;
   try {
     const storage = window.localStorage;
-    if (m || !previous?.startsWith("0:")) {
+    if (m || !isUnmuteRevision(previous)) {
       storage.setItem(MUTE_KEY, choice);
       lastStored = choice;
     }
@@ -100,16 +104,22 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
       const storage = window.localStorage;
       if (event.storageArea !== storage || (event.key !== MUTE_KEY && event.key !== null)) return;
       const queuedMute = event.key === MUTE_KEY && event.newValue === "1";
-      // A queued change can reveal a round trip back to the stale snapshot.
-      // Use the event only to retire the override, then publish the current value.
-      if (failedWrite && event.newValue !== failedWrite.stored) failedWrite = undefined;
+      // Only reusable values can change away and back. For a unique unmute
+      // revision, the reread decides whether the local choice is still current.
+      if (failedWrite && !isUnmuteRevision(failedWrite.stored) && event.newValue !== failedWrite.stored) {
+        failedWrite = undefined;
+      }
       const current = readEffectivePreference();
-      if (current === undefined) return;
+      if (current === undefined) {
+        // A confirmed mute cancels audio even when we can't refresh the controls.
+        if (queuedMute) stopPrint();
+        return;
+      }
       next = current === "1";
       // Only our revision values identify an unmute reliably. Legacy values can
       // be reused across a whole mute cycle, so equality cannot establish order.
       const newerThan = (preference: typeof printPreference) =>
-        current?.startsWith("0:") && current === preference;
+        isUnmuteRevision(current) && current === preference;
       if (next || (queuedMute && !newerThan(printPreference))) stopPrint();
       // An older loop can still be running while the latest request awaits resume.
       else if (queuedMute && printNodes && !newerThan(printNodes.preference)) fadePrint();

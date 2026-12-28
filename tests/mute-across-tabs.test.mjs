@@ -109,6 +109,34 @@ test("queued changes cannot undo a newer local mute", () => {
   }
 });
 
+test("queued toggles cannot undo a failed local mute at the same unmute revision", () => {
+  notifications = [];
+  const [, setMuted] = feedback.useMuted();
+  const mute = queueChange("ticketstub.muted", "1");
+  const unmute = queueChange("ticketstub.muted", "0:before");
+  const original = storage.setItem;
+  try {
+    storage.setItem = () => { throw new Error("quota"); };
+    setMuted(true);
+    storage.setItem = original;
+    mute();
+    unmute();
+    assert.equal(feedback.isMuted(), true);
+    assert.deepEqual(notifications, [true]);
+
+    const laterMute = queueChange("ticketstub.muted", "1");
+    const laterUnmute = queueChange("ticketstub.muted", "0:after");
+    laterMute();
+    laterUnmute();
+    assert.equal(feedback.isMuted(), false);
+    assert.deepEqual(notifications, [true, false]);
+  } finally {
+    storage.setItem = original;
+    unsubscribe();
+    event("ticketstub.muted", "0");
+  }
+});
+
 test("a queued mute cancels pending audio without publishing a stale snapshot", async () => {
   notifications = [];
   feedback.useMuted();
@@ -254,17 +282,42 @@ test("a delayed clear reconciles a newer mute and stops active audio", async () 
   }
 });
 
-test("failed storage reads preserve the snapshot", () => {
-  const original = storage.getItem;
-  storage.getItem = () => { throw new Error("blocked"); };
-  try {
-    event("ticketstub.muted", "1");
-    assert.equal(feedback.isMuted(), false);
-  } finally {
-    storage.getItem = original;
-    event("ticketstub.muted", "0");
-  }
-});
+for (const pending of [false, true]) {
+  test(`a mute with a failed reread cancels printing and preserves the snapshot (${pending ? "pending" : "running"})`, async () => {
+    notifications = [];
+    feedback.useMuted();
+    const original = storage.getItem;
+    try {
+      sources = [];
+      if (pending && FakeAudioContext.last) FakeAudioContext.last.state = "suspended";
+      feedback.play("print");
+      if (pending) assert.equal(resumes.length, 1);
+      else {
+        await resume();
+        assert.equal(loops(), 1);
+      }
+
+      storage.getItem = () => { throw new Error("blocked"); };
+      event("ticketstub.muted", "1");
+      assert.equal(feedback.isMuted(), false);
+      assert.deepEqual(notifications, []);
+      if (pending) {
+        await resume();
+        assert.equal(sources.some((s) => s.started), false);
+      }
+      assert.equal(loops(), 0);
+      storage.getItem = original;
+      event("ticketstub.muted", "0");
+      assert.equal(loops(), 0);
+    } finally {
+      storage.getItem = original;
+      feedback.stopPrint();
+      await resume();
+      unsubscribe();
+      event("ticketstub.muted", "0");
+    }
+  });
+}
 
 test("external mute stops an active loop and unmute needs a new play", async () => {
   feedback.play("print");
