@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { registerHooks } from "node:module";
 import { JSDOM } from "jsdom";
 import "./analytics-hooks.mjs";
@@ -11,7 +11,10 @@ Object.assign(globalThis, {
   IS_REACT_ACT_ENVIRONMENT: true,
 });
 
+after(() => dom.window.close());
+
 const mocks = new Map([
+  ["@/customer/pages/storyImage", "export const photoToDataUrl=async file=>file.name, renderStoryPng=()=>{}, downloadBlob=()=>{}"],
   ["@/customer/account/api", 'export const api = { sharedStub: async () => ({ stub: { id: "a", event: {}, versions: [], personal: { friends: [] }, photos: [] } }) }'],
   ["@/customer/account/share", "export const sharePath = () => null"],
   ["@/customer/desk/Desk", 'export const MarkLegend=()=>null, PaperButton="button", Rule=()=>null, SourceMark=()=>null, Stamp=({children})=>children, Stamped="span", Tool=()=>null, Tools="div", TearLink="button"'],
@@ -43,7 +46,7 @@ test("bad deletion records leave local photos and owner controls available while
   assert.equal(store.readStoredStub("a").status, "present");
 
   const root = createRoot(document.getElementById("root"));
-  t.after(async () => { await act(() => root.unmount()); dom.window.close(); });
+  t.after(async () => { await act(() => root.unmount()); });
   await act(async () => root.render(createElement(MemoryPage, { token: "test", gift: false })));
   const retry = () => Array.from(document.querySelectorAll("button")).find(b => b.textContent === "Try again");
   const remove = () => document.querySelector('[aria-label="Remove photo 1"]');
@@ -78,4 +81,57 @@ test("bad deletion records leave local photos and owner controls available while
   await act(async () => root.render(createElement(MemoryPage, { key: "older", token: "test", gift: false })));
   assert.ok(picker());
   assert.equal(remove(), null);
+});
+
+test("owners can retry rejected photo additions and removals on a readable wall", async t => {
+  localStorage.clear();
+  const stub = newStub(structuredClone(PALE_HOURS), "a");
+  stub.photos = ["old.jpg"];
+  assert.ok(store.upsertStub(stub));
+  const root = createRoot(document.getElementById("root"));
+  t.after(async () => { await act(() => root.unmount()); });
+  const render = token => act(async () => root.render(createElement(MemoryPage, { token, gift: false })));
+  await render("test");
+
+  const storage = dom.window.Storage.prototype;
+  const setItem = storage.setItem;
+  let full = true;
+  t.mock.method(storage, "setItem", function (key, value) {
+    if (full && key === store.WALL_STORAGE_KEY) throw new dom.window.DOMException("Full", "QuotaExceededError");
+    return setItem.call(this, key, value);
+  });
+  const retry = () => Array.from(document.querySelectorAll("button")).find(b => b.textContent === "Try again");
+  const remove = () => document.querySelector('[aria-label="Remove photo 1"]').click();
+  const picker = document.querySelector('input[type="file"]');
+  Object.defineProperty(picker, "files", { value: [new dom.window.File([], "new.jpg")] });
+  await act(async () => { picker.dispatchEvent(new dom.window.Event("change", { bubbles: true })); });
+  assert.deepEqual(store.getStub("a").photos, ["old.jpg"]);
+  assert.equal(document.querySelector('img[src="new.jpg"]'), null);
+  assert.ok(retry());
+  await act(() => retry().click());
+  assert.ok(retry());
+
+  full = false;
+  assert.ok(store.upsertStub({ ...stub, photos: ["old.jpg", "peer.jpg"] }));
+  await act(() => retry().click());
+  assert.deepEqual(store.getStub("a").photos, ["old.jpg", "peer.jpg", "new.jpg"]);
+  assert.ok(document.querySelector('img[src="new.jpg"]'));
+  assert.equal(retry(), undefined);
+
+  full = true;
+  await act(remove);
+  assert.ok(document.querySelector('img[src="old.jpg"]'));
+  assert.deepEqual(store.getStub("a").photos, ["old.jpg", "peer.jpg", "new.jpg"]);
+  assert.ok(retry());
+  full = false;
+  await act(() => retry().click());
+  assert.deepEqual(store.getStub("a").photos, ["peer.jpg", "new.jpg"]);
+  assert.equal(document.querySelector('img[src="old.jpg"]'), null);
+  assert.equal(retry(), undefined);
+
+  full = true;
+  await act(remove);
+  assert.ok(retry());
+  await render("another-token");
+  assert.equal(retry(), undefined);
 });

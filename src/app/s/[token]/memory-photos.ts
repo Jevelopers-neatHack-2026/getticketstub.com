@@ -7,7 +7,7 @@ type PhotoHost<F> = {
   read: () => { stub: Stub; incarnation: number } | undefined;
   write: (stub: Stub) => boolean;
   display: (stub: Stub) => void;
-  say: (text: string, ok?: boolean) => void;
+  say: (text: string, ok?: boolean, retry?: () => void) => void;
   addedEvent: (result: "success" | "error", count: number) => void;
   removedEvent: (storage: "ok" | "failed", count: number) => void;
   added: () => void;
@@ -27,6 +27,11 @@ export function createPhotoActions<F>(host: PhotoHost<F>) {
       try { return await host.decode(file); } catch { return null; }
     }));
     if (!host.isActive() || started !== revision) return;
+    saveAddition(results);
+  }
+
+  function saveAddition(results: (string | null)[]) {
+    if (!host.isActive()) return;
     const row = host.read();
     if (!row) { host.say(failure); return; }
     if (row.stub.id !== host.id || row.incarnation !== host.incarnation) {
@@ -44,10 +49,10 @@ export function createPhotoActions<F>(host: PhotoHost<F>) {
     const next = { ...current, photos: [...photos, ...urls].slice(-12) };
     const saved = host.write(next);
     host.addedEvent(saved ? "success" : "error", saved ? next.photos.length : photos.length);
-    if (!saved) { host.say(failure); return; }
+    if (!saved) { host.say(failure, false, () => saveAddition(results)); return; }
     host.display(next);
     host.added();
-    const unreadable = selected.length - urls.length;
+    const unreadable = results.length - urls.length;
     host.say(`${urls.length} ${urls.length === 1 ? "photo" : "photos"} added${unreadable ? ". We couldn't read some photos. Try a JPG or PNG." : ""}`, true);
   }
 
@@ -64,7 +69,7 @@ export function createPhotoActions<F>(host: PhotoHost<F>) {
     const next = { ...current, photos: photos.filter((_, i) => i !== index) };
     const saved = host.write(next);
     host.removedEvent(saved ? "ok" : "failed", saved ? next.photos.length : photos.length);
-    if (!saved) { host.say(failure); return; }
+    if (!saved) { host.say(failure, false, () => remove(index, photos[index])); return; }
     host.display(next);
     host.say("Photo removed", true);
   }
