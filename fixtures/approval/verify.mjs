@@ -45,10 +45,9 @@ export function canonicalJson(v) {
 }
 const hashJson = (v) => sha256Hex(canonicalJson(v));
 
-// Independent consumer projection. Only the resulting printed rows enter the commitment.
-function keptForApproval(stub, fact) {
-  if (!fact.kept) return false;
-  if (fact.provenance !== "pending" || ["title", "date", "venue"].includes(fact.id)) return true;
+// Only newly printable pending answers carry the extra commitment.
+function printedAnswer(stub, fact) {
+  if (fact.provenance !== "pending" || ["title", "date", "venue"].includes(fact.id)) return false;
   const key = fact.clientEntityKey ?? fact.id;
   const hidden = stub.personal.hiddenFields;
   if (["facts", key, fact.id].some(ref => hidden.includes(ref))) return false;
@@ -76,16 +75,52 @@ export function contentHashes(stub, size) {
   const e = stub.event;
   const p = stub.personal;
   const composition = { edition: version.edition, material: stub.material, finish: stub.finish, size };
+  const hiddenProjection = (refs) => refs.map(ref => {
+    const matches = (e.facts ?? []).filter(f => f.clientEntityKey === ref);
+    if (matches.length !== 1) return ref.startsWith("ce_") ? "unresolved-fact" : ref;
+    const f = matches[0];
+    // Preserve the existing binding for unambiguous legacy source references.
+    if ((e.facts ?? []).filter(other => other.id === f.id).length === 1) return f.id;
+    return `fact:${hashJson({ id: f.id, label: f.label, value: f.value, source: f.source })}`;
+  }).sort();
+  // Do not let client identity in an app-owned version-history snapshot enter the signed design hash.
+  const hidden = version.context?.personal?.hiddenFields;
+  const design = hidden?.some(ref => ref.startsWith("ce_"))
+    ? { ...version, context: { ...version.context, personal: { ...version.context.personal, hiddenFields: hiddenProjection(hidden) } } }
+    : version;
   return {
-    designHash: hashJson(version),
+    designHash: hashJson(design),
     factsHash: hashJson({
       event: { type: e.type, title: e.title, subtitle: e.subtitle, venue: e.venue, city: e.city, dateISO: e.dateISO, seat: e.seat },
       kept: (e.facts ?? [])
-        .filter((f) => keptForApproval(stub, f))
-        .map((f) => ({ id: f.id, label: f.label, value: f.value, source: f.source, provenance: f.provenance }))
+        .filter(f => f.kept)
+        .map(f => ({
+          id: f.id, label: f.label, value: f.value, source: f.source, provenance: f.provenance,
+          ...(printedAnswer(stub, f) ? { printedAnswer: true } : {}),
+        }))
         .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
     }),
-    compositionHash: hashJson({ composition, personal: { titleFont: p.titleFont, titleColor: p.titleColor, foilTitle: p.foilTitle, hiddenFields: [...p.hiddenFields].sort(), note: p.note, guestName: p.guestName } }),
+    compositionHash: hashJson({
+      composition,
+      personal: {
+        titleFont: p.titleFont,
+        titleColor: p.titleColor,
+        foilTitle: p.foilTitle,
+        hiddenFields: hiddenProjection(p.hiddenFields),
+        note: p.note,
+        guestName: p.guestName,
+        stubSize: p.stubSize,
+        ...(p.typography !== undefined ? { typography: p.typography } : {}),
+        ...(p.assetOverlay !== undefined ? { assetOverlay: p.assetOverlay } : {}),
+        ...(stub.ownAssets?.length
+          ? {
+              ownAssets: stub.ownAssets
+                .map((a) => ({ id: a.id, version: a.version, assetHash: a.assetHash, status: a.status }))
+                .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
+            }
+          : {}),
+      },
+    }),
   };
 }
 

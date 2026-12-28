@@ -120,6 +120,24 @@ function sentence(actions: Action[], state: StateSummary): string {
   return `Here is what I would change: ${joined}. Nothing changes until you apply it.`;
 }
 
+// Recognize the request even when no row needs changing or the choice is ambiguous.
+function factCommand(t: string, state: StateSummary) {
+  const keepWord = /\b(keep|include|add|print)\b/.test(t) ? "keep" : /\b(unkeep|drop|remove|hide)\b/.test(t) ? "unkeep" : undefined;
+  if (keepWord && !/\b(date|venue|title|subtitle)\b/.test(t)) {
+    // A named source takes precedence even if it cannot be toggled. Never guess between rows.
+    const mentions = (term: string) => {
+      const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      return new RegExp(`(?:^|[^\\p{L}\\p{N}_-])${escaped}(?=$|[^\\p{L}\\p{N}_-])`, "u").test(t);
+    };
+    const ids = state.facts.filter(f => mentions(f.id.toLowerCase()));
+    const matches = ids.length ? ids : state.facts.filter(f => {
+      const prefix = f.label.toLowerCase().split(/[:(]/)[0].trim();
+      return prefix.length > 2 && /[\p{L}\p{N}]/u.test(prefix) && mentions(prefix);
+    });
+    if (matches.length) return { field: keepWord, matches } as const;
+  }
+}
+
 function fromMessage(message: string, state: StateSummary): AgentPlan {
   const raw = message.trim();
   const t = raw.toLowerCase();
@@ -154,22 +172,12 @@ function fromMessage(message: string, state: StateSummary): AgentPlan {
     const v = valueAfter(raw, new RegExp(`\\b${field}\\b`));
     if (v && v.length <= (field === "title" ? LIMITS.title : LIMITS.subtitle) && !/[<>]/.test(v)) actions.push({ type: "set_text", field, value: v });
   }
-  // keep / unkeep a fact by its label
-  const keepWord = /\b(keep|include|add|print)\b/.test(t) ? "keep" : /\b(unkeep|drop|remove|hide)\b/.test(t) ? "unkeep" : undefined;
-  if (keepWord && !/\b(date|venue|title|subtitle)\b/.test(t)) {
+  const command = factCommand(t, state);
+  if (command) {
+    const { field, matches } = command;
     const eligible = (f: StateSummary["facts"][number]) => f.eligible ?? (f.provenance !== "pending" && !!f.value.trim());
-    // A named source takes precedence even if it cannot be toggled. Never guess between rows.
-    const mentions = (term: string) => {
-      const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      return new RegExp(`(?:^|[^\\p{L}\\p{N}_-])${escaped}(?=$|[^\\p{L}\\p{N}_-])`, "u").test(t);
-    };
-    const ids = state.facts.filter(f => mentions(f.id.toLowerCase()));
-    const matches = ids.length ? ids : state.facts.filter(f => {
-      const prefix = f.label.toLowerCase().split(/[:(]/)[0].trim();
-      return prefix.length > 2 && /[\p{L}\p{N}]/u.test(prefix) && mentions(prefix);
-    });
     const fact = matches.length === 1 && eligible(matches[0]) ? matches[0] : undefined;
-    if (fact && fact.kept !== (keepWord === "keep")) actions.push({ type: "set_fact", field: keepWord, value: fact.id });
+    if (fact && fact.kept !== (field === "keep")) actions.push({ type: "set_fact", field, value: fact.id });
   }
   // style, material, finish
   const styleCue = /\b(style|edition|look|switch|use|change|make it|go|try)\b/.test(t);
@@ -257,7 +265,7 @@ const FIELD_LABEL: Record<AskField, string> = { date: "date", venue: "venue", ti
 const FIELD_MAX: Record<AskField, number> = { date: LIMITS.value, venue: LIMITS.value, title: LIMITS.title, subtitle: LIMITS.subtitle, note: LIMITS.note };
 
 /**
- * A message that is a clear instruction: it parses to an action AND is phrased as one (opens with an instruction verb,
+ * A message that is a clear instruction: it names a fact command or parses to an action, and is phrased as one (opens with an instruction verb,
  * or says "the <field> is/to ..."). A bare field word is not enough: "The Venue" or "Title Bar" is a literal answer.
  */
 const LEAD = String.raw`(?:(?:hi|hey|hello|ok(?:ay)?|so|well|actually|oh|u+m+|uh+|sorry|also|and|then|but|please|pls|kindly|(?:can|could|would|will) you(?: please)?|i'd like you to|i want you to|i (?:want|need|would like) to|i'd like to|let's|lets)\b[\s,.:;!-]*)*`;
@@ -271,7 +279,8 @@ export function namesOtherField(raw: string, field?: string): boolean {
   return FIELDS.filter((f) => f !== field).some((f) => new RegExp(String.raw`\b(?:fix|set|change|update|correct)\s+(?:the\s+)?${f}\b|\bthe\s+${f}\s+(?:is|was|should be)\b`, "i").test(raw));
 }
 function isInstruction(raw: string, state: StateSummary, field?: string): boolean {
-  return (INSTRUCTION.test(raw) || FIELD_STATEMENT.test(raw) || namesOtherField(raw, field)) && fromMessage(raw, state).actions.length > 0;
+  if (!(INSTRUCTION.test(raw) || FIELD_STATEMENT.test(raw) || namesOtherField(raw, field))) return false;
+  return !!factCommand(raw.toLowerCase(), state) || fromMessage(raw, state).actions.length > 0;
 }
 
 /**

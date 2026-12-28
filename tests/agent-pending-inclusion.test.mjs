@@ -29,8 +29,8 @@ const makeStub = () => newStub({ type: "generic", title: "Fixture", venue: "Hall
 const answer = (stub) => applyCorrection(stub, { factId: factKey(stub.event.facts[0]), value: "Red vs Blue" });
 const render = (stub) => renderToStaticMarkup(createElement(AgentChat, { stub, onChange() {}, generation: {} }));
 const act = (stub, field, value = "teams") => applyToStub(stub, { type: "set_fact", field, value });
-const plan = (stub, message) => {
-  const req = { schema: AGENT_SCHEMA, state: summarize(stub), message };
+const plan = (stub, message, pending) => {
+  const req = { schema: AGENT_SCHEMA, state: summarize(stub), message, pending };
   const parsed = parseRequest(req);
   assert.equal(parsed.ok, true);
   return planDemo(parsed.value);
@@ -96,4 +96,17 @@ test("explicit fact IDs take priority over answer labels and ambiguous prefixes 
   }
   assert.deepEqual(remove(answers("Blue (home)", "Blue: away"), "blue"), []);
   assert.deepEqual(remove(answers("A (home)", "Blue"), "a"), []);
+});
+
+test("a redundant fact command clears the venue prompt without proposing a venue", () => {
+  const original = makeStub();
+  const key = factKey(original.event.facts[1]);
+  const hidden = setHidden(applyCorrection(original, { factId: key, value: "Sunny" }), key, true);
+  const [ask] = plan(hidden, "change the venue").actions;
+  assert.equal(ask.type, "ask_user");
+  assert.equal(ask.field, "venue");
+  const pending = { field: ask.field, question: ask.question };
+  for (const message of ["remove weather", "please hide weather", "add teams"]) {
+    assert.deepEqual(plan(hidden, message, pending).actions, []);
+  }
 });

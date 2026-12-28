@@ -142,7 +142,7 @@ test("sharing long answers checks original correction before truncating", async 
   assert.notEqual(first, second);
 });
 
-test("adding one answer leaves siblings under group or legacy source hides hidden", () => {
+test("adding one answer leaves siblings under group or legacy source hides hidden", async () => {
   for (const hide of ["facts", "teams"]) {
     let stub = makeStub([{ ...pending(), id: "teams" }, { ...pending(), id: hide === "facts" ? "winners" : "teams" }]);
     const [a, b] = keys(stub.event.facts);
@@ -151,6 +151,8 @@ test("adding one answer leaves siblings under group or legacy source hides hidde
     stub = toggleKept(setHidden(stub, hide, true), a);
     expectSelected(stub, [a]);
     assert.deepEqual(stub.personal.hiddenFields, [b]);
+    stub.versions[0].context = { personal: { hiddenFields: [b] } };
+    await expectPrintHashes(stub);
     expectSelected(toggleKept(stub, b), [a, b]);
   }
 });
@@ -178,11 +180,18 @@ test("sharing maps a hidden long source ID to the projected row", async () => {
   expectSelected(publicStub(publicStub(setHidden(answered, id, true))), []);
 });
 
+async function expectPrintHashes(stub) {
+  const { bindStub, sha256Hex } = await import("../src/server/approval-token.ts");
+  const { contentHashes, hashBytes } = await import("../fixtures/approval/verify.mjs");
+  const bytes = Buffer.from("fixture art");
+  const { designHash, factsHash, compositionHash, artHash } = bindStub(stub, "classic", { hash: sha256Hex(bytes), source: "bytes" });
+  assert.deepEqual({ ...contentHashes(stub, "classic"), artHash: hashBytes(bytes) }, { designHash, factsHash, compositionHash, artHash });
+}
+
 test("a peer correction changes the approval and review even when kept rows stay identical", async () => {
   const { mergePeerStub } = await import("../src/customer/studio/wall-merge.ts");
   const { bindStub } = await import("../src/server/approval-token.ts");
   const { printedSummary, printedRowKeys } = await import("../src/customer/studio/approval/printed.ts");
-  const { contentHashes } = await import("../fixtures/approval/verify.mjs");
   const original = makeStub([{ ...pending(), id: "weather" }, { ...pending(), id: "winners" }]);
   const [weather, winners] = keys(original.event.facts);
   const mine = applyCorrection(original, { factId: weather, value: "Sunny", now: new Date(1000) });
@@ -194,7 +203,7 @@ test("a peer correction changes the approval and review even when kept rows stay
   expectSelected(merged, [winners]);
   const hash = stub => bindStub(stub, "classic", { hash: "art", source: "ref" }).factsHash;
   assert.notEqual(hash(approved), hash(merged));
-  for (const stub of [approved, merged]) assert.equal(hash(stub), contentHashes(stub, "classic").factsHash);
+  for (const stub of [approved, merged]) await expectPrintHashes(stub);
   const lines = stub => printedSummary(stub).printed.filter(line => line.key.startsWith("fact:")).map(line => line.value);
   assert.deepEqual(lines(approved), ["Sunny", "Blue"]);
   assert.deepEqual(lines(merged), ["Blue"]);

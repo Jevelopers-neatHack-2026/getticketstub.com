@@ -27,8 +27,8 @@ The record:
 | `binding.versionId` | the selected DesignVersion |
 | `binding.designHash` | SHA-256 of that version as canonical JSON. Not the studio's short `versionHash`, which is a display checksum |
 | `binding.artHash`, `binding.artSource` | `bytes`: SHA-256 of the stored art file's bytes. `ref`: SHA-256 of the canonical art reference (procedural seed, or an image url with no bytes held) |
-| `binding.factsHash` | SHA-256 of the printed event facts (title, venue, date, seat) and the kept facts, canonical JSON. Include optional pending rows only when visible and matched by an active customer answer. Supply correction history to `contentHashes` for these rows. The history itself stays out of the hash |
-| `binding.compositionHash` | SHA-256 of edition, material, finish, size and personalization (type, colour, foil, hidden fields, note, guest name), canonical JSON |
+| `binding.factsHash` | SHA-256 of the printed event facts (title, venue, date, seat) and the kept facts, canonical JSON. Keep the legacy fields for every kept row. Add `printedAnswer: true` only for visible optional pending rows with a meaningful active customer answer. Supply correction history to `contentHashes` for these rows. The history itself stays out of the hash |
+| `binding.compositionHash` | SHA-256 of edition, material, finish, size and personalization (type, colour, foil, hidden fields, note, guest name, stub size, typography, asset overlay and owned assets), canonical JSON |
 | `binding.composition` | `{ edition, material, finish, size }` in the clear, so a person can read what was approved |
 | `membershipRevision` | the account's revision at issue; a later change makes the approval stale |
 | `notAuthorizes` | what it never grants (above) |

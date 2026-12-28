@@ -7,7 +7,7 @@
 // grant (notAuthorizes says so inside the signed record). Revocation and staleness are not in the token: they
 // are the issuer's current answer, passed to the verifier as `state` (see verifyApproval).
 // @ts-expect-error Plain Node approval tools require the .ts extension.
-import { approvalFacts, type FactSelection } from "../customer/studio/facts/inclusion.ts";
+import { isCoreFact, isFactIncluded, type FactSelection } from "../customer/studio/facts/inclusion.ts";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 
 export const APPROVAL_SCHEMA = "ticketstub.approval/1";
@@ -158,7 +158,14 @@ export function bindStub(stub: BindableStub, size: string, art: { hash: string; 
     designHash: hashJson(design),
     factsHash: hashJson({
       event: { type: e.type, title: e.title, subtitle: e.subtitle, venue: e.venue, city: e.city, dateISO: e.dateISO, seat: e.seat },
-      kept: approvalFacts(stub).map((f) => ({ id: f.id, label: f.label, value: f.value, source: f.source, provenance: f.provenance })),
+      // Preserve legacy kept rows, but require fresh approval when a previously skipped answer prints.
+      kept: (e.facts ?? [])
+        .filter(f => f.kept)
+        .map(f => ({
+          id: f.id, label: f.label, value: f.value, source: f.source, provenance: f.provenance,
+          ...(f.provenance === "pending" && !isCoreFact(f) && isFactIncluded(stub, f) ? { printedAnswer: true } : {}),
+        }))
+        .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
     }),
     composition,
     compositionHash: hashJson({
