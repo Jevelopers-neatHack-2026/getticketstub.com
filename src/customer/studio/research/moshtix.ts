@@ -1,4 +1,5 @@
 import type { EventData, EventType, Fact } from "../types";
+import { australianTimeZone } from "./australianZones";
 import { localCalendarDate } from "./dates";
 import { decodeHtmlEntities, findJsonLdEvents } from "./jsonLd";
 import { cleanEventName } from "./names";
@@ -8,17 +9,6 @@ const HOST_TLD: Record<string, "com.au" | "co.nz"> = {
   "www.moshtix.com.au": "com.au",
   "moshtix.co.nz": "co.nz",
   "www.moshtix.co.nz": "co.nz",
-};
-
-const AU_REGION_TZ: Record<string, string> = {
-  NSW: "Australia/Sydney",
-  ACT: "Australia/Sydney",
-  VIC: "Australia/Melbourne",
-  QLD: "Australia/Brisbane",
-  SA: "Australia/Adelaide",
-  WA: "Australia/Perth",
-  TAS: "Australia/Hobart",
-  NT: "Australia/Darwin",
 };
 
 export const MOSHTIX_NOT_EVENT_MESSAGE =
@@ -157,7 +147,7 @@ export function moshtixEvent(html: string, link: MoshtixEventLink): MoshtixExtra
   const rawVenue = typeof loc === "string" ? str(loc) : str(place?.name);
   const addr = place?.address && typeof place.address === "object" ? (place.address as Json) : undefined;
   const region = str(addr?.addressRegion);
-  const tz = link.tld === "co.nz" ? "Pacific/Auckland" : AU_REGION_TZ[(region ?? "").toUpperCase()] ?? "Australia/Sydney";
+  const tz = link.tld === "co.nz" ? "Pacific/Auckland" : australianTimeZone(region) ?? "Australia/Sydney";
 
   const dateISO = localCalendarDate(node.startDate, tz);
   if (!title || !dateISO) return undefined;
