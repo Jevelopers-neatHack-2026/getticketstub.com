@@ -50,7 +50,7 @@ delete process.env.TICKETMASTER_API_KEY;
 
 const { POST } = await import("../src/app/api/research/route.ts");
 const { setTransport } = await import("../src/server/intake-url.ts");
-const { parseEplusUrl } = await import("../src/customer/studio/research/eplus.ts");
+const { eplusEvent, parseEplusUrl } = await import("../src/customer/studio/research/eplus.ts");
 
 const fixture = (name) => readFileSync(new URL(`../fixtures/research/eplus/${name}`, import.meta.url), "utf8");
 const request = (url) =>
@@ -59,6 +59,45 @@ const request = (url) =>
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ url }),
   });
+
+const extractPerformances = (dates) => {
+  const link = parseEplusUrl("https://eplus.jp/sf/detail/123");
+  const events = dates.map((startDate) => ({ "@type": "Event", name: "日本の公演", startDate }));
+  const html = `<script type="application/ld+json">${JSON.stringify(events)}</script>`;
+  return eplusEvent(html, link)?.event;
+};
+
+test("performance labels use Tokyo dates and times for equivalent offset instants", () => {
+  const event = extractPerformances([
+    "2026-10-24T16:00:00Z",
+    "2026-10-24T16:00:00+0000",
+    "2026-10-24T16:00:00-00:00",
+    "2026-10-25T01:00:00+09:00",
+    "2026-10-24T20:00:00+04:00",
+    "2026-10-25T01:00",
+    "2026-10-25T16:00",
+  ]);
+  assert.equal(event.dateISO, "2026-10-25");
+  assert.deepEqual(event.facts.find((f) => f.id === "performance")?.alternatives, ["2026-10-25 01:00", "2026-10-25 16:00"]);
+});
+
+test("unsorted performances have chronological choices and an extreme-to-extreme range", () => {
+  const event = extractPerformances([
+    "2026-11-03T18:00",
+    "2026-11-01T19:00",
+    "2026-11-01T13:00",
+    "2026-10-31",
+    "2026-11-01T13:00",
+  ]);
+  assert.equal(event.dateISO, "2026-11-03");
+  assert.equal(event.facts.find((f) => f.id === "date")?.value, event.dateISO);
+  assert.equal(event.facts.find((f) => f.id === "performance")?.value, "2026-11-03 18:00");
+  assert.deepEqual(event.facts.find((f) => f.id === "date")?.alternatives, ["2026-10-31", "2026-11-01", "2026-11-03"]);
+  assert.equal(event.facts.find((f) => f.id === "date_range")?.value, "2026-10-31 – 2026-11-03");
+  assert.deepEqual(event.facts.find((f) => f.id === "performance")?.alternatives, [
+    "2026-10-31", "2026-11-01 13:00", "2026-11-01 19:00", "2026-11-03 18:00",
+  ]);
+});
 
 const oldFetch = globalThis.fetch;
 let pageCalls;

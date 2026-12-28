@@ -2,7 +2,7 @@
 // The start section: paste a link onto a paper ticket and the stub prints right here. Self-contained,
 // so a landing page can drop it under its hero. It brings its own paper desk; nothing outside it is assumed.
 import { useRouter } from "next/navigation";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { PaperButton, Stamp, Tag, Tags, TearLink } from "@/customer/desk/Desk";
 import { LeavesMark } from "@/customer/pages/ui";
 import {
@@ -71,6 +71,8 @@ export function StudioStart({ fill = false }: { fill?: boolean } = {}) {
   const titleId = useId();
   const section = useRef<HTMLElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const printingRef = useRef<HTMLDivElement>(null);
+  const errorFocus = useRef<{ origin: Element | null; cancel: () => void } | null>(null);
   const showcase = useRef<HTMLDivElement>(null);
   const timers = useRef<number[]>([]);
   const [link, setLink] = useState("");
@@ -81,6 +83,16 @@ export function StudioStart({ fill = false }: { fill?: boolean } = {}) {
   const [choices, setChoices] = useState<EventChoice[]>([]);
   const [batchMode, setBatchMode] = useState<{ summary: BatchSummary | null; rawText: string } | null>(null);
   const [mailMode, setMailMode] = useState(false);
+  useLayoutEffect(() => {
+    if (phase !== "idle" || !message || !errorFocus.current) return;
+    const pending = errorFocus.current;
+    pending.cancel();
+    errorFocus.current = null;
+    if (document.activeElement === document.body || document.activeElement === pending.origin) {
+      inputRef.current?.focus();
+    }
+  }, [phase, message]);
+  useEffect(() => () => errorFocus.current?.cancel(), []);
   const phaseRef = useRef(phase);
   useEffect(() => {
     phaseRef.current = phase;
@@ -269,6 +281,7 @@ export function StudioStart({ fill = false }: { fill?: boolean } = {}) {
         ) : printing ? (
           job && (
             <div
+              ref={printingRef}
               className={cx(s.printing, phase === "leaving" && s.printingOut)}
             >
               <Printing
@@ -308,8 +321,21 @@ export function StudioStart({ fill = false }: { fill?: boolean } = {}) {
                   setMessage(
                     msg || "Try a different link, or search for your show.",
                   );
-                  // back to the field with the problem, so the next key goes where the fix is
-                  requestAnimationFrame(() => inputRef.current?.focus());
+                  // Restore only if focus still belongs to the departing print (or was lost to body).
+                  // A later pointer, key or focus action cancels the handoff before React commits.
+                  const origin = document.activeElement;
+                  if (origin === document.body || (origin && printingRef.current?.contains(origin))) {
+                    const cancel = () => {
+                      document.removeEventListener("pointerdown", abandon, true);
+                      document.removeEventListener("keydown", abandon, true);
+                      document.removeEventListener("focusin", abandon, true);
+                    };
+                    const abandon = () => { cancel(); errorFocus.current = null; };
+                    errorFocus.current = { origin, cancel };
+                    document.addEventListener("pointerdown", abandon, true);
+                    document.addEventListener("keydown", abandon, true);
+                    document.addEventListener("focusin", abandon, true);
+                  }
                 }}
               />
             </div>
