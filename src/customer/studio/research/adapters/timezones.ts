@@ -114,15 +114,21 @@ function frenchPlaceKey(place: string): string {
   return place.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[-\s]+/g, " ");
 }
 
+const REIMS_REGION = /^(GES|GRAND EST|51|MARNE)$/;
+
+function frenchRegionKey(region: string): string {
+  return frenchPlaceKey(region.replace(/^FR-/, ""));
+}
+
 function frenchRegionTimeZone(region: string): string | undefined {
-  const key = frenchPlaceKey(region.replace(/^FR-/, ""));
+  const key = frenchRegionKey(region);
   if (/^(GP|GUA|971|GUADELOUPE)$/.test(key)) return "America/Guadeloupe";
   if (/^(MQ|MAR|972|MARTINIQUE)$/.test(key)) return "America/Martinique";
   if (/^(GF|GUY|973|GUYANE( FRANCAISE)?|FRENCH GUIANA)$/.test(key)) return "America/Cayenne";
   if (/^(RE|LRE|974|(LA )?REUNION)$/.test(key)) return "Indian/Reunion";
   if (/^(YT|MAY|976|MAYOTTE)$/.test(key)) return "Indian/Mayotte";
   if (/^(IDF|ILE DE FRANCE|75|PARIS)$/.test(key)) return "Europe/Paris";
-  if (/^(GES|GRAND EST|51|MARNE)$/.test(key)) return "Europe/Paris";
+  if (REIMS_REGION.test(key)) return "Europe/Paris";
   if (/^(ARA|AUVERGNE RHONE ALPES|69|RHONE|69M|METROPOLE DE LYON)$/.test(key)) return "Europe/Paris";
   if (/^(PACA?|PROVENCE ALPES COTE D['’ ]AZUR|13|BOUCHES DU RHONE)$/.test(key)) return "Europe/Paris";
   return undefined;
@@ -188,19 +194,21 @@ export function resolveEventTimeZone(opts: {
   country?: string;
   region?: string;
   city?: string;
-  /** City extracted alongside a postal code when structured locality is absent. */
+  /** City extracted alongside the postal code, independent of the structured locality. */
   postalCity?: string;
   postalCode?: string;
 }): string | undefined {
   if (opts.explicit && isValidTimeZone(opts.explicit)) return opts.explicit;
   const country = opts.country?.trim().toUpperCase();
   const region = opts.region?.trim().toUpperCase();
-  const city = (opts.city ?? opts.postalCity)?.trim().toUpperCase();
+  const postalCity = opts.postalCity?.trim().toUpperCase();
+  const city = opts.city?.trim().toUpperCase() ?? postalCity;
 
   if (!country) {
-    // A five-digit code alone does not identify a country. Only trust verified pairs.
-    if (region || opts.city) return undefined;
-    return opts.postalCode === "51100" && city === "REIMS" ? CITY_TZ.REIMS : undefined;
+    // Require a verified postal pair and agreement with any structured address fields.
+    if (opts.postalCode !== "51100" || postalCity !== "REIMS" || city !== postalCity) return undefined;
+    if (region && !REIMS_REGION.test(frenchRegionKey(region))) return undefined;
+    return CITY_TZ.REIMS;
   }
 
   if (isUSCountry(country)) {

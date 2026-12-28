@@ -68,6 +68,8 @@ function cleanFatsomaTitle(raw: string): string {
 }
 
 const TITLE_STATE = /,\s*(NJ|NY|MA|PA|CT|CA|TX|FL|IL|WA)\b/i;
+// A space alone can be part of a longer locality, as in "West Hollywood".
+const TITLE_CITY_BOUNDARY = /(?:[|,:;(@–—] ?| - |(?:^| )(?:IN|AT|FROM|TO|AND) )$/;
 
 function titleStateForCity(title: string, city: string): string | undefined {
   const locality = city.toUpperCase().replace(/\s+/g, " ");
@@ -75,7 +77,9 @@ function titleStateForCity(title: string, city: string): string | undefined {
   let state: string | undefined;
   for (const match of normalizedTitle.matchAll(/,\s*([A-Z]{2})\b/g)) {
     const before = normalizedTitle.slice(0, match.index).trimEnd();
-    if (!before.endsWith(locality) || /[\p{L}\p{N}_-]$/u.test(before.slice(0, -locality.length))) continue;
+    if (!before.endsWith(locality)) continue;
+    const prefix = before.slice(0, -locality.length);
+    if (prefix && !TITLE_CITY_BOUNDARY.test(prefix)) continue;
     // A second state for this city is ambiguous, even if we cannot resolve that state.
     if (!TITLE_STATE.test(match[0]) || (state && state !== match[1])) return undefined;
     state = match[1];

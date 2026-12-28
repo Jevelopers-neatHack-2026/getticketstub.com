@@ -210,45 +210,63 @@ test("structured Canadian localities take precedence over a misleading postal ci
   }
 });
 
-test("postal description supplies a cited city when locality is absent", () => {
-  const link = parseWeezeventUrl("https://my.weezevent.com/synthetic-postal");
-  assert.equal(link?.kind, "event");
-  const html = `<script type="application/ld+json">${JSON.stringify({
-    "@type": "Event", name: "Synthetic event", startDate: "2026-07-17T23:00:00Z",
-    description: "Halle du Boulingrin, 51100 REIMS",
-    location: { "@type": "Place", name: "Synthetic Hall", address: { "@type": "PostalAddress" } },
-  })}</script>`;
-  const result = weezeventEvent(html, link);
-  assert.equal(result?.kind, "ok");
-  assert.equal(result.event.city, "Reims");
-  assert.equal(result.event.dateISO, "2026-07-18");
-  assert.equal(result.event.facts.find((fact) => fact.id === "doors")?.value, "01:00");
-  const cityFacts = result.event.facts.filter((fact) => fact.id === "city");
-  assert.equal(cityFacts.length, 1);
-  assert.equal(cityFacts[0].value, "Reims");
-  assert.equal(cityFacts[0].source, "Weezevent");
-  assert.equal(cityFacts[0].sourceUrl, link.url);
-  assert.equal(cityFacts[0].provenance, "live");
-});
+for (const [addressLocality, addressRegion] of [
+  [undefined, undefined],
+  ["Reims", undefined],
+  ["REIMS", "Grand Est"],
+]) {
+  test(`51100 REIMS supplies venue time with ${addressLocality ?? "no locality"} and ${addressRegion ?? "no region"}`, () => {
+    const link = parseWeezeventUrl("https://my.weezevent.com/synthetic-postal");
+    assert.equal(link?.kind, "event");
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@type": "Event", name: "Synthetic event", startDate: "2026-07-17T23:00:00Z",
+      description: "Halle du Boulingrin, 51100 REIMS",
+      location: { "@type": "Place", name: "Synthetic Hall", address: { "@type": "PostalAddress", addressLocality, addressRegion } },
+    })}</script>`;
+    const result = weezeventEvent(html, link);
+    assert.equal(result?.kind, "ok");
+    const city = addressLocality ?? "Reims";
+    assert.equal(result.event.city, city);
+    assert.equal(result.event.dateISO, "2026-07-18");
+    assert.equal(result.event.facts.find((fact) => fact.id === "date")?.kept, true);
+    assert.equal(result.event.facts.find((fact) => fact.id === "doors")?.value, "01:00");
+    const cityFacts = result.event.facts.filter((fact) => fact.id === "city");
+    assert.equal(cityFacts.length, 1);
+    assert.equal(cityFacts[0].value, city);
+    assert.equal(cityFacts[0].source, "Weezevent");
+    assert.equal(cityFacts[0].sourceUrl, link.url);
+    assert.equal(cityFacts[0].provenance, "live");
+  });
+}
 
-for (const [description, addressRegion] of [
+for (const [description, addressRegion, addressLocality] of [
   ["35203 Birmingham", undefined],
   ["35203 Birmingham", "AL"],
   ["35203 Reims", undefined],
   ["51100 Birmingham", undefined],
   ["51100 Reims", "AL"],
+  ["51100 Reims", undefined, "Birmingham"],
+  ["51100 Birmingham", undefined, "Reims"],
+  ["35203 Reims", undefined, "Reims"],
+  ["51100 Reims", "Guadeloupe", "Reims"],
+  ["51100 Reims", "Île-de-France", "Reims"],
+  ["No postal address", undefined, "Reims"],
 ]) {
-  test(`Weezevent requires consistent postal evidence for ${description} (${addressRegion ?? "no region"})`, () => {
+  test(`Weezevent requires consistent postal evidence for ${description} (${addressLocality ?? "no city"}, ${addressRegion ?? "no region"})`, () => {
     const link = parseWeezeventUrl("https://my.weezevent.com/synthetic-region");
     const html = `<script type="application/ld+json">${JSON.stringify({
       "@type": "Event", name: "Synthetic event", startDate: "2026-07-18T23:30:00Z",
       description,
-      location: { "@type": "Place", address: { "@type": "PostalAddress", addressRegion } },
+      location: { "@type": "Place", address: { "@type": "PostalAddress", addressRegion, addressLocality } },
     })}</script>`;
     const result = weezeventEvent(html, link);
     assert.equal(result?.kind, "ok");
+    if (addressLocality) assert.equal(result.event.city, addressLocality);
     assert.equal(result.event.dateISO, "2026-07-18");
-    assert.equal(result.event.facts.find((fact) => fact.id === "date")?.confidence, 0.5);
+    const date = result.event.facts.find((fact) => fact.id === "date");
+    assert.equal(date.confidence, 0.5);
+    assert.notEqual(date.kept, true);
+    assert.ok(date.alternatives.includes("2026-07-19"));
     assert.equal(result.event.facts.find((fact) => fact.id === "doors")?.value, "23:30");
   });
 }

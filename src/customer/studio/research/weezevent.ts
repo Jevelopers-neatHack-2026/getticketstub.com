@@ -86,7 +86,7 @@ export function weezeventEvent(html: string, link: WeezeventLink): WeezeventExtr
   if (analysis.kind !== "event") return undefined;
 
   const address = physicalLocation(analysis.node).address;
-  const postal = address.city ? undefined : extractPostalCity(analysis.node);
+  const postal = address.city && address.country ? undefined : extractPostalCity(analysis.node);
   const city = address.city ?? postal?.postalCity;
   const timeZone = resolveEventTimeZone({ ...address, ...postal });
 

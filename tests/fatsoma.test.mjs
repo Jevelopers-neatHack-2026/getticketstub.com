@@ -240,6 +240,25 @@ test("Fatsoma pairs the title state with the venue city regardless of place orde
   }
 });
 
+test("Fatsoma requires a complete locality before the title state", () => {
+  const title = "Guests from Miami, FL and West Hollywood, CA live in Hollywood";
+  const west = fatsomaTitleDate(title, { addressLocality: "West Hollywood", addressCountry: "US" });
+  assert.equal(west.value, "2026-07-17");
+  assert.equal(west.kept, true);
+
+  for (const [name, addressLocality] of [
+    [title, "Hollywood"],
+    ["Show in Long Beach, CA", "Beach"],
+    ["Tour | South San Francisco, CA", "San Francisco"],
+  ]) {
+    const date = fatsomaTitleDate(name, { addressLocality, addressCountry: "US" });
+    assert.equal(date.value, "2026-07-18", name);
+    assert.equal(date.confidence, 0.5, name);
+    assert.notEqual(date.kept, true, name);
+    assert.ok(date.alternatives.includes("2026-07-17"), name);
+  }
+});
+
 test("Fatsoma leaves missing, unrelated and conflicting title places for confirmation", () => {
   const brooklyn = { addressLocality: "Brooklyn", addressCountry: "US" };
   for (const [title, address] of [
