@@ -235,3 +235,27 @@ for (const city of ["El Paso", "Unknown"]) {
     }
   });
 }
+
+for (const [city, state, code] of [
+  ["Phoenix", "Arizona", "AZ"],
+  ["Miami", "Florida", "FL"],
+  ["Las Vegas", "Nevada", "NV"],
+]) {
+  test(`Partiful confirms the previous local day in ${city} with either state spelling`, () => {
+    const link = parsePartifulUrl("https://partiful.com/e/sunset1234");
+    for (const addressRegion of [state, code]) {
+      const html = `<script type="application/ld+json">${JSON.stringify({
+        "@context": "https://schema.org", "@type": "Event", name: "Synthetic event",
+        startDate: "2026-07-18T02:00:00Z",
+        location: { "@type": "Place", address: {
+          "@type": "PostalAddress", addressCountry: "US", addressRegion, addressLocality: city,
+        } },
+      })}</script>`;
+      const result = partifulEvent(html, link);
+      assert.equal(result?.kind, "ok");
+      assert.equal(result.event.dateISO, "2026-07-17", addressRegion);
+      assert.equal(result.dateConfidence, 0.9, addressRegion);
+      assert.equal(result.event.facts.find((fact) => fact.id === "date").kept, true, addressRegion);
+    }
+  });
+}

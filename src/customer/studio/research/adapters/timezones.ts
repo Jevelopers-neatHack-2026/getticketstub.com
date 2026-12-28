@@ -34,27 +34,60 @@ const US_REGION_TZ: Record<string, string> = {
   HI: "Pacific/Honolulu",
 };
 
-// In these states a region alone cannot establish the local calendar date.
-const SPLIT_US_STATES = new Set([
-  "AK", "ALASKA", "AZ", "ARIZONA", "FL", "FLORIDA", "ID", "IDAHO",
-  "IN", "INDIANA", "KS", "KANSAS", "KY", "KENTUCKY", "MI", "MICHIGAN",
-  "NE", "NEBRASKA", "NV", "NEVADA", "ND", "NORTH DAKOTA", "OR", "OREGON",
-  "SD", "SOUTH DAKOTA", "TN", "TENNESSEE", "TX", "TEXAS",
-]);
-
-export function isSplitUSState(region: string | undefined): boolean {
-  return !!region && SPLIT_US_STATES.has(region.trim().toUpperCase());
-}
-
 const QUALIFIED_US_CITIES: Record<string, string> = {
   "SEATTLE|WA": "America/Los_Angeles",
   "MILWAUKEE|WI": "America/Chicago",
   "MORROW|GA": "America/New_York",
-  "EL PASO|TX": "America/Denver",
-  "EL PASO|TEXAS": "America/Denver",
-  "AUSTIN|TX": "America/Chicago",
-  "AUSTIN|TEXAS": "America/Chicago",
 };
+
+// A split state alone cannot establish the local date. Register both spellings
+// for each supported city and keep states without known cities ambiguous.
+const SPLIT_US_STATES = new Set<string>();
+for (const [regions, cities] of Object.entries({
+  "AK|ALASKA": { ANCHORAGE: "America/Anchorage" },
+  "AZ|ARIZONA": { PHOENIX: "America/Phoenix", TUCSON: "America/Phoenix" },
+  "FL|FLORIDA": {
+    MIAMI: "America/New_York",
+    ORLANDO: "America/New_York",
+    TAMPA: "America/New_York",
+    JACKSONVILLE: "America/New_York",
+    PENSACOLA: "America/Chicago",
+  },
+  "ID|IDAHO": {},
+  "IN|INDIANA": {},
+  "KS|KANSAS": {},
+  "KY|KENTUCKY": {},
+  "MI|MICHIGAN": { DETROIT: "America/Detroit" },
+  "NE|NEBRASKA": {},
+  "NV|NEVADA": { "LAS VEGAS": "America/Los_Angeles", RENO: "America/Los_Angeles" },
+  "ND|NORTH DAKOTA": {},
+  "OR|OREGON": { PORTLAND: "America/Los_Angeles", EUGENE: "America/Los_Angeles" },
+  "SD|SOUTH DAKOTA": {},
+  "TN|TENNESSEE": {
+    NASHVILLE: "America/Chicago",
+    MEMPHIS: "America/Chicago",
+    KNOXVILLE: "America/New_York",
+  },
+  "TX|TEXAS": {
+    AUSTIN: "America/Chicago",
+    DALLAS: "America/Chicago",
+    "EL PASO": "America/Denver",
+    "FORT WORTH": "America/Chicago",
+    HOUSTON: "America/Chicago",
+    "SAN ANTONIO": "America/Chicago",
+  },
+})) {
+  for (const region of regions.split("|")) {
+    SPLIT_US_STATES.add(region);
+    for (const [city, zone] of Object.entries(cities)) {
+      QUALIFIED_US_CITIES[`${city}|${region}`] = zone;
+    }
+  }
+}
+
+export function isSplitUSState(region: string | undefined): boolean {
+  return !!region && SPLIT_US_STATES.has(region.trim().toUpperCase());
+}
 
 const AU_REGION_TZ: Record<string, string> = {
   NSW: "Australia/Sydney",

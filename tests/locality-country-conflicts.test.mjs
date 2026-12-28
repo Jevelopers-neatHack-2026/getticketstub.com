@@ -159,3 +159,26 @@ test("split US states require a matching city or explicit zone", () => {
   }
   assert.equal(resolveEventTimeZone({ country: "CA", region: "TX", city: "El Paso" }), undefined);
 });
+
+test("city and state together identify the zone in formerly defaulted US regions", () => {
+  for (const [state, code, cities, zone] of [
+    ["Alaska", "AK", ["Anchorage"], "America/Anchorage"],
+    ["Arizona", "AZ", ["Phoenix", "Tucson"], "America/Phoenix"],
+    ["Florida", "FL", ["Miami", "Orlando", "Tampa", "Jacksonville"], "America/New_York"],
+    ["Florida", "FL", ["Pensacola"], "America/Chicago"],
+    ["Michigan", "MI", ["Detroit"], "America/Detroit"],
+    ["Nevada", "NV", ["Las Vegas", "Reno"], "America/Los_Angeles"],
+    ["Oregon", "OR", ["Portland", "Eugene"], "America/Los_Angeles"],
+    ["Tennessee", "TN", ["Nashville", "Memphis"], "America/Chicago"],
+    ["Tennessee", "TN", ["Knoxville"], "America/New_York"],
+    ["Texas", "TX", ["Dallas", "Houston", "San Antonio", "Fort Worth"], "America/Chicago"],
+  ]) {
+    for (const region of [state, code]) {
+      for (const city of cities) {
+        assert.equal(resolveEventTimeZone({ country: "US", region, city }), zone, `${city}, ${region}`);
+        assert.equal(resolveEventTimeZone({ country: "CA", region, city }), undefined);
+      }
+      assert.equal(resolveEventTimeZone({ country: "US", region, city: "Unknown" }), undefined);
+    }
+  }
+});
