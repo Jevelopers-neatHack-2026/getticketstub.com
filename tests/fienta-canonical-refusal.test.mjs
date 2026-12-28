@@ -60,3 +60,18 @@ test("ignores commented examples and unrelated attributes or raw text", () => {
     assert.equal(fientaEvent(html(tag), link)?.kind, "ok", tag);
   }
 });
+
+test("ignores inert template contents and iframe or other raw-text examples", () => {
+  for (const tag of [
+    '<template><link href="/" rel="canonical"></template>',
+    '<template><template><link href="/" rel="canonical"></template></template>',
+    '<iframe><link href="/" rel="canonical"></iframe>',
+    '<xmp><link href="/" rel="canonical"></xmp>',
+    '<noembed><link href="/" rel="canonical"></noembed>',
+    '<noframes><link href="/" rel="canonical"></noframes>',
+  ]) {
+    assert.equal(fientaEvent(html(`${tag}<link href="/real-event" rel="canonical">`), link)?.kind, "ok", tag);
+    assert.deepEqual(fientaEvent(html(`${tag}<link href="/help" rel="canonical">`), link),
+      { kind: "not_event", message: FIENTA_NOT_EVENT_MESSAGE }, tag);
+  }
+});
