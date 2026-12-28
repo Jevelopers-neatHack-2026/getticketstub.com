@@ -362,8 +362,10 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
       }
     };
     // Capture can be lost before pointerup. Keep click suppression independent
-    // of the active gesture until the click arrives or a fresh press starts.
+    // of the active gesture until that pointer clicks or presses again.
     const movedPointers = new Set<number>();
+    // Older browsers send a MouseEvent click without a pointer ID after pointerup.
+    let lastUpId: number | undefined;
     const cancelStub = (interrupted: boolean) => {
       const id = cancelRef.current(interrupted);
       if (id !== undefined) movedPointers.add(id);
@@ -385,7 +387,8 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
       cancelStub(true);
     };
     const onDown = (e: PointerEvent) => {
-      if (drag.id === -1 && !pinch) movedPointers.clear();
+      lastUpId = undefined;
+      movedPointers.delete(e.pointerId);
       if (onUi(e.target)) return;
       if (!grabRef.current && onStub(e.target)) stubPointers.add(e.pointerId);
       if (e.pointerType === "touch") {
@@ -403,17 +406,18 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
             if (!captures.has(id)) capture(id);
           }
           touched.current = true;
-          // Releasing a mouse or pen on the stub can itself fire capture
-          // loss. Only the touches belong to the new gesture.
+          // Retire the old pan before releasing capture, which can fire loss immediately.
+          drag.id = -1;
           stubPointers.clear();
+          for (const id of captures) {
+            if (!touchPts.has(id)) release(id);
+          }
           cancelStub(false);
           const [a, b] = [...touchPts.values()];
           const r = rectOf();
           const mx = (a.x + b.x) / 2 - r.left;
           const my = (a.y + b.y) / 2 - r.top;
           pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, s: cam.current.s, wx: (mx - cam.current.x) / cam.current.s, wy: (my - cam.current.y) / cam.current.s };
-          // a lone finger that was already panning hands over to the pinch
-          drag.id = -1;
           panning.current = true;
           area.dataset.panning = "true";
           drag.moved = 0;
@@ -469,6 +473,7 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
       jump({ ...cam.current, x: cam.current.x + dx, y: cam.current.y + dy });
     };
     const onUp = (e: PointerEvent) => {
+      lastUpId = e.pointerId;
       touchPts.delete(e.pointerId);
       stubPointers.delete(e.pointerId);
       release(e.pointerId);
@@ -504,12 +509,8 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
     // a drag that moved is not a click
     const onClickCap = (e: MouseEvent) => {
       if (e.detail === 0 || !movedPointers.size) return;
-      if ("pointerId" in e && typeof e.pointerId === "number") {
-        if (!movedPointers.delete(e.pointerId)) return;
-      } else {
-        // Older browsers send a MouseEvent without a pointer ID.
-        movedPointers.clear();
-      }
+      const id = "pointerId" in e && typeof e.pointerId === "number" ? e.pointerId : lastUpId;
+      if (id === undefined || !movedPointers.delete(id)) return;
       e.stopPropagation();
       e.preventDefault();
     };

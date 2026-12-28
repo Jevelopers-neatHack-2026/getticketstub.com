@@ -397,6 +397,19 @@ test("document capture loss after removing a stub frees the remaining stub", () 
   assert.equal(b.doc.listeners.get("lostpointercapture")?.length ?? 0, 0);
 });
 
+test("clicks without pointer IDs follow the released pointer after capture loss", () => {
+  const b = board(true);
+  b.pointer("pointerdown", 1, 0, 0, "mouse");
+  b.pointer("pointermove", 1, 10, 0, "mouse");
+  b.area.releasePointerCapture(1);
+  b.pointer("pointerdown", 2, 20, 0);
+  b.pointer("pointerup", 2, 20, 0);
+  assert.equal(b.area.send("click", { detail: 1 }).defaultPrevented, undefined);
+  b.pointer("pointerup", 1, 10, 0, "mouse");
+  assert.equal(b.area.send("click", { detail: 1 }).defaultPrevented, true);
+  b.cleanup();
+});
+
 for (const personal of [false, true]) {
   test(`capture loss blocks only the moved pointer's trailing click (personal=${personal})`, () => {
     const gesture = personalGestures();
@@ -412,14 +425,17 @@ for (const personal of [false, true]) {
       }
       b.pointer("pointermove", 1, 10, 0, "mouse", target);
       b.captures.get(1).releasePointerCapture(1);
-      b.pointer("pointerup", 1, 10, 0, "mouse", target);
     }
     loseCapture();
-    assert.equal(click(-1, 0), undefined);
+    b.pointer("pointerdown", 2, 20, 0);
+    b.pointer("pointerup", 2, 20, 0);
     assert.equal(click(2), undefined);
+    b.pointer("pointerup", 1, 10, 0, "mouse", target);
+    assert.equal(click(-1, 0), undefined);
     assert.equal(click(1), true);
     assert.equal(click(1), undefined);
     loseCapture();
+    b.pointer("pointerup", 1, 10, 0, "mouse", target);
     b.pointer("pointerdown", 1, 10, 0, "mouse", target);
     b.pointer("pointerup", 1, 10, 0, "mouse", target);
     assert.equal(click(1), undefined);
@@ -428,6 +444,26 @@ for (const personal of [false, true]) {
 }
 
 for (const pointerType of ["mouse", "pen"]) {
+  for (const grab of [false, true]) {
+    test(`pinch survives loss and cancellation of a superseded ${pointerType} pan (grabStubs=${grab})`, () => {
+      const b = board(grab);
+      b.pointer("pointerdown", 1, 0, 0, pointerType);
+      b.pointer("pointermove", 1, 10, 0, pointerType);
+      assert.equal(b.area.hasPointerCapture(1), true);
+      b.pointer("pointerdown", 2, 0, 0);
+      b.pointer("pointerdown", 3, 30, 0);
+      assert.equal(b.area.hasPointerCapture(1), false);
+      b.pointer("lostpointercapture", 1, 10, 0, pointerType);
+      b.pointer("pointercancel", 1, 10, 0, pointerType);
+      assert.equal(b.area.hasPointerCapture(2), true);
+      assert.equal(b.area.hasPointerCapture(3), true);
+      const before = b.paint();
+      b.pointer("pointermove", 3, 50, 0);
+      assert.notEqual(b.paint(), before);
+      b.cleanup();
+    });
+  }
+
   test(`pinch releases a ${pointerType} stub drag and keeps both touches until cancellation`, () => {
     const gesture = personalGestures();
     const b = board(false, gesture.cancelDrag);
