@@ -1,0 +1,90 @@
+import assert from "node:assert/strict";
+import { after, test } from "node:test";
+import { registerHooks } from "node:module";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { randomBytes, randomUUID } from "node:crypto";
+import "./analytics-hooks.mjs";
+
+registerHooks({ resolve(spec, ctx, next) {
+  if (spec === "server-only") return { url: "data:text/javascript,export{}", shortCircuit: true };
+  if (spec === "next/server") return next("next/server.js", ctx);
+  return next(spec, ctx);
+} });
+const dir = mkdtempSync(join(tmpdir(), "wall-correction-"));
+const savedEnv = { ...process.env };
+Object.assign(process.env, { NODE_ENV: "test", TICKETSTUB_RUNTIME_MODE: "demo", TICKETSTUB_DB: join(dir, "app.sqlite"), TICKETSTUB_FILES: join(dir, "files"), CONTEXT_SECRET: "wall-correction-test-key-at-least-32-chars" });
+after(() => {
+  rmSync(dir, { recursive: true, force: true });
+  for (const key of Object.keys(process.env)) if (!(key in savedEnv)) delete process.env[key];
+  Object.assign(process.env, savedEnv);
+});
+const { getStorage } = await import("../src/server/index.ts");
+const { hashToken } = await import("../src/server/crypto.ts");
+const { newStub, PALE_HOURS } = await import("../src/customer/studio/fixtures.ts");
+const { applyCorrection, undoCorrection, activeCorrection } = await import("../src/customer/studio/facts/corrections.ts");
+const { POST } = await import("../src/app/api/wall/sync/route.ts");
+const storage = getStorage();
+const origin = "http://127.0.0.1:3000";
+async function session() {
+  const now = Date.now();
+  const account = await storage.findOrCreateAccount(`correction-${randomUUID()}@example.com`, now);
+  const token = randomBytes(24).toString("base64url");
+  await storage.createSession(hashToken(token), account.id, now, now + 3600000);
+  return `ts_session=${token}`;
+}
+function request(body, cookie) {
+  return POST(new Request(`${origin}/api/wall/sync`, { method: "POST", headers: { origin, cookie, "content-type": "application/json" }, body: JSON.stringify(body) }));
+}
+const stub = (id) => newStub(structuredClone(PALE_HOURS), id);
+const correction = () => ({ id: "c1", factId: "venue", kind: "correct", original: { value: "Old", label: "Old", source: "ticket", provenance: "live", confidence: 0.5, kept: false }, corrected: { value: "New", label: "New" }, by: "you", at: "2026-10-12T00:00:00.000Z", clientEntityKey: "key", reason: "reason" });
+
+test("rejects each incomplete correction batch without changing wall, revision or deletions", async () => {
+  const cookie = await session();
+  const seed = await request({ stubs: [stub("previous")], deleted: ["already-deleted"] }, cookie);
+  assert.equal(seed.status, 200);
+  const before = await seed.json();
+  const bad = [
+    null, {}, { id: "" }, { factId: 1 }, { kind: "other" }, { by: "them" }, { at: null },
+    { clientEntityKey: 1 }, { reason: false }, { unresolvedIdentity: false }, { unresolvedIdentity: "true" },
+    { original: null }, { original: [] }, ...["value", "label", "source", "provenance", "confidence", "kept"].map((key) => ({ original: { ...correction().original, [key]: null } })),
+    { original: { ...correction().original, provenance: "unknown" } },
+    { corrected: null }, { corrected: [] }, { corrected: { value: "New" } }, { corrected: { value: 3, label: "New" } },
+    { kind: "undo" }, { kind: "undo", undoes: "" }, { kind: "undo", undoes: 2 }, { undoes: false },
+  ];
+  for (const patch of bad) {
+    const entry = patch === null ? null : { ...correction(), ...patch };
+    if (patch && Object.keys(patch).length === 0) Object.assign(entry, { id: undefined });
+    const res = await request({ stubs: [stub("good"), { ...stub("bad"), corrections: [entry] }], deleted: ["previous"], expectedRevision: before.revision }, cookie);
+    assert.equal(res.status, 400, `entry ${JSON.stringify(entry)}`);
+    assert.equal((await res.json()).error.code, "bad_request");
+    const read = await (await request({ stubs: [], deleted: [] }, cookie)).json();
+    assert.deepEqual({ stubs: read.stubs, deleted: read.deleted, revision: read.revision, incarnations: read.incarnations }, { stubs: before.stubs, deleted: before.deleted, revision: before.revision, incarnations: before.incarnations });
+  }
+});
+
+test("round trips correction, confirmation, undo, legacy and unresolved audit entries", async () => {
+  const cookie = await session();
+  const base = stub("roundtrip");
+  base.event.facts.push({ id: "venue", label: "Old", value: "Old", source: "ticket", provenance: "live", confidence: 0.5 });
+  const fact = base.event.facts.find((f) => f.id === "venue");
+  assert.ok(fact);
+  const fixed = applyCorrection(base, { factId: fact.clientEntityKey ?? fact.id, value: "New venue", id: "correct" });
+  const confirmed = applyCorrection(fixed, { factId: fact.clientEntityKey ?? fact.id, value: "New venue", id: "confirm" });
+  const undone = undoCorrection(confirmed, fact.clientEntityKey ?? fact.id);
+  const legacy = { ...correction(), id: "legacy" };
+  delete legacy.clientEntityKey;
+  const audit = { ...legacy, id: "audit", factId: "unmatched", unresolvedIdentity: true };
+  undone.corrections.push(legacy, audit);
+  const expected = JSON.parse(JSON.stringify(undone.corrections));
+  const res = await request({ stubs: [undone], deleted: [] }, cookie);
+  assert.equal(res.status, 200);
+  const saved = (await res.json()).stubs[0];
+  assert.deepEqual(saved.corrections, expected);
+  assert.deepEqual(saved.corrections.slice(0, 3).map((c) => c.kind), ["correct", "confirm", "undo"]);
+  const read = (await (await request({ stubs: [], deleted: [] }, cookie)).json()).stubs[0];
+  assert.deepEqual(read.corrections, expected);
+  assert.ok(activeCorrection(read, fact.clientEntityKey ?? fact.id));
+  assert.equal(undoCorrection(read, fact.clientEntityKey ?? fact.id).corrections.at(-1).kind, "undo");
+});

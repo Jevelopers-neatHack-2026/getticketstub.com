@@ -85,7 +85,21 @@ function assertSyncStubValid(stub: Stub): Stub {
       throw new HttpError(400, "bad_request", "A stub correction history is not valid.");
     }
     for (const c of stub.corrections) {
-      if (!isObject(c) || typeof c.id !== "string" || c.id.length < 1 || typeof c.factId !== "string" || typeof c.at !== "string") {
+      if (
+        !isObject(c) || typeof c.id !== "string" || c.id.length < 1 || typeof c.factId !== "string" || typeof c.at !== "string" ||
+        (c.kind !== "correct" && c.kind !== "confirm" && c.kind !== "undo") || c.by !== "you" ||
+        (c.clientEntityKey !== undefined && typeof c.clientEntityKey !== "string") ||
+        (c.reason !== undefined && typeof c.reason !== "string") ||
+        (c.unresolvedIdentity !== undefined && c.unresolvedIdentity !== true) ||
+        (c.undoes !== undefined && typeof c.undoes !== "string") ||
+        (c.kind === "undo" && (typeof c.undoes !== "string" || c.undoes.length === 0)) ||
+        !isObject(c.original) || typeof c.original.value !== "string" || typeof c.original.label !== "string" ||
+        typeof c.original.source !== "string" ||
+        !["live", "sandbox", "simulated", "estimated", "pending", "customer"].includes(c.original.provenance as string) ||
+        typeof c.original.confidence !== "number" || !Number.isFinite(c.original.confidence) ||
+        (c.original.kept !== undefined && typeof c.original.kept !== "boolean") ||
+        !isObject(c.corrected) || typeof c.corrected.value !== "string" || typeof c.corrected.label !== "string"
+      ) {
         throw new HttpError(400, "bad_request", "A stub correction entry is not valid.");
       }
     }
