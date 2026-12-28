@@ -45,8 +45,8 @@ async function call<T>(method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", path
     const err = (data as { error?: { code?: string; message?: string } } | null)?.error;
     if (err?.code === SAVING_OFF_CODE) markSavingOff();
     if (safeApprovalErrors) {
-      const allowed = [SAVING_OFF_CODE, "approval_conflict", "approval_unavailable", "signing_unavailable", "unauthorized", "forbidden", "not_found", "rate_limited", "bad_request"];
-      throw new ApiError(typeof err?.code === "string" && allowed.includes(err.code) ? err.code : "unavailable", "Something went wrong.", res.status);
+      const allowed = [SAVING_OFF_CODE, "approval_conflict", "approval_unavailable", "signing_unavailable", "unauthorized", "forbidden", "not_found", "rate_limited", "bad_request", "bad_origin"];
+      throw new ApiError(typeof err?.code === "string" && allowed.includes(err.code) ? err.code : "unknown", "Something went wrong.", res.status);
     }
     throw new ApiError(err?.code ?? "unavailable", err?.message ?? "Something went wrong.", res.status);
   }

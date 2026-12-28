@@ -3,6 +3,7 @@ import { after, test } from "node:test";
 import "./analytics-hooks.mjs";
 const { api, ApiError } = await import("../src/customer/account/api.ts");
 const { isSavingOff } = await import("../src/customer/account/saving.ts");
+const { messageFor } = await import("../src/customer/feedback-messages/messages.ts");
 
 const originalFetch = globalThis.fetch;
 after(() => { globalThis.fetch = originalFetch; });
@@ -131,7 +132,25 @@ test("conflicts and saving-off remain recoverable without reflecting response da
   await safeFailure(() => api.approvals("s1"), "storage_unavailable");
   assert.equal(isSavingOff(), true);
   respond({ error: { code: "secret-token", message: "secret-token" } }, 500);
-  await safeFailure(() => api.approve("s1", "v1", composition));
+  await safeFailure(() => api.approve("s1", "v1", composition), "unknown");
+});
+
+test("approval HTTP errors preserve origin guidance and hide unrecognized server details", async () => {
+  for (const action of [() => api.approve("s1", "v1", composition), () => api.approvals("s1")]) {
+    for (const [code, expected] of [["bad_origin", "bad_origin"], ["secret-token", "unknown"], [undefined, "unknown"]]) {
+      respond({ error: { code, message: "secret-token" } }, 403);
+      await assert.rejects(action, e => {
+        assert.ok(e instanceof ApiError);
+        assert.equal(e.code, expected);
+        assert.equal(e.status, 403);
+        assert.equal(e.message, "Something went wrong.");
+        assert.ok(!JSON.stringify(e).includes("secret-token"));
+        assert.equal(messageFor(e.code).code, expected);
+        if (expected === "bad_origin") assert.match(messageFor(e.code).message, /Open TicketStub directly/);
+        return true;
+      });
+    }
+  }
 });
 
 
