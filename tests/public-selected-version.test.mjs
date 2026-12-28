@@ -315,31 +315,42 @@ for (const index of [1, 50]) {
   });
 }
 
-for (const index of [1, 50]) {
-  test(`an invalid stored image at index ${index} leaves room for all 50 intact images`, () => {
-    const stub = makeStub(index);
-    stub.versions.length = 51;
-    stub.versions[index].art = { kind: "image", src: "/api/files/old.png" };
-    const expected = stub.versions.filter((_, i) => i !== index).map((v) => v.art.src);
-    const written = publicStub(stub);
-    assert.deepEqual(written.versions.map((v) => v.art.src), expected);
-    assert.equal(currentVersion(written).art.src, expected[0]);
-    assert.deepEqual(publicStub(written), written);
-  });
+for (const src of ["/api/files/old.png", "https://", "/brand/"]) {
+  for (const index of [1, 50]) {
+    test(`invalid image "${src}" at index ${index} leaves room for all 50 intact images`, async () => {
+      const stub = makeStub(index);
+      stub.versions.length = 51;
+      stub.versions[index].art = { kind: "image", src };
+      const expected = stub.versions.filter((_, i) => i !== index).map((v) => v.art.src);
+      const written = publicStub(stub);
+      const read = publicStub(written);
+      assert.deepEqual(written.versions.map((v) => v.art.src), expected);
+      assert.equal(currentVersion(written).art.src, expected[0]);
+      assert.deepEqual(read, written);
+      assert.ok((await renderShare(read)).includes(`src="${expected[0]}"`));
+    });
+  }
 }
 
-test("stored art keeps valid file references and drops invalid sources even with a usable seed", () => {
+test("public art keeps valid image sources and drops invalid sources even with a usable seed", () => {
   const stub = makeStub();
   const hash = "ab".repeat(32);
-  const valid = ["png", "jpg", "webp"].map((ext) => `/api/files/${hash}.${ext}`);
-  const invalid = [`/api/files/${hash}.gif`, `/api/files/${hash.toUpperCase()}.png`, `/api/files/sub/${hash}.jpg`];
+  const valid = [
+    ...["png", "jpg", "webp"].map((ext) => `/api/files/${hash}.${ext}`),
+    "https://example.com:8443/image?id=42", "/brand/mockup-art-glasgow.webp", "/brand/wordmark.svg",
+  ];
+  const invalid = [
+    `/api/files/${hash}.gif`, `/api/files/${hash.toUpperCase()}.png`, `/api/files/sub/${hash}.jpg`,
+    "https://bad host/art.png", "https://example.com:bad/art.png", "https:///art.png",
+    "/brand/?v=1", "/brand/folder/", "/brand/../art.png", "/brand/%2e%2e/art.png", "/brand/file.txt",
+  ];
   stub.versions = [...valid, ...invalid].map((src, i) => ({
     ...stub.versions[i], art: { kind: "image", src, seed: i },
   }));
   const written = publicStub(stub);
-  assert.deepEqual(written.versions.slice(0, 3).map((v) => v.art.src), valid);
-  assert.deepEqual(written.versions.slice(3).map((v) => v.art), invalid.map((_, i) => ({
-    kind: "procedural", seed: i + 3, provenance: "simulated",
+  assert.deepEqual(written.versions.slice(0, valid.length).map((v) => v.art.src), valid);
+  assert.deepEqual(written.versions.slice(valid.length).map((v) => v.art), invalid.map((_, i) => ({
+    kind: "procedural", seed: i + valid.length, provenance: "simulated",
   })));
   assert.deepEqual(publicStub(written), written);
 });

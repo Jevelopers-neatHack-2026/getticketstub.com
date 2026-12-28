@@ -71,12 +71,15 @@ function event(e: EventData): EventData {
 }
 
 const ART_PROVENANCES: readonly Provenance[] = ["live", "sandbox", "simulated", "estimated", "pending", "customer"];
+const BRAND_IMAGE_RE = /^\/brand\/(?:[\w-]+\/)*[\w-]+(?:\.[\w-]+)*\.(?:avif|gif|jpe?g|png|svg|webp)(?:[?#]\S*)?$/;
 
 function publicArtSource(a: DesignVersion["art"]) {
   // Art is a stored file, a bundled image or a procedural seed. Never an inline data URL.
   const { src } = a;
   if (typeof src !== "string") return undefined;
-  return SERVER_FILE_REF_RE.test(src) || src.startsWith("/brand/") || src.startsWith("https://") ? src : undefined;
+  if (SERVER_FILE_REF_RE.test(src) || BRAND_IMAGE_RE.test(src)) return src;
+  // Require an explicit host because URL.canParse("https:///art.png") treats the filename as a host.
+  return /^https:\/\/[^/\\\s][^\\\s]*$/.test(src) && URL.canParse(src) ? src : undefined;
 }
 
 function versionId(id: unknown): string {
