@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { getDynamicParam } from "next/dist/shared/lib/router/utils/get-dynamic-param.js";
+import { getRouteMatcher } from "next/dist/shared/lib/router/utils/route-matcher.js";
+import { getRouteRegex } from "next/dist/shared/lib/router/utils/route-regex.js";
+import * as jsxRuntime from "react/jsx-runtime";
 import ts from "typescript";
 
 // Follow route-matrix's transpiled client module harness, with controllable hook/store stubs.
@@ -71,4 +75,37 @@ test("cart navigation skips malformed stored IDs and keeps valid wall links", ()
   assert.deepEqual(wall.children.map((row) => row.href), [
     "/studio/first", "/studio/last%2F%F0%9F%8E%9F", "/wall",
   ]);
+});
+
+// Run the server page up to the client boundary, where the stub lookup receives its ID.
+function loadPage(route) {
+  const file = new URL(`../src/app/${route}/[id]/page.tsx`, import.meta.url);
+  const { outputText } = ts.transpileModule(readFileSync(file, "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+  });
+  const exports = {};
+  const client = { default: "client", Editor: "client" };
+  new Function("exports", "require", outputText)(exports, (name) => name === "react/jsx-runtime" ? jsxRuntime : client);
+  return exports.default;
+}
+
+test("stub links preserve the stored ID through Next App Router and each destination page", async () => {
+  for (const route of ["studio", "checkout", "wallet", "friends", "gift"]) {
+    const page = loadPage(route);
+    const match = getRouteMatcher(getRouteRegex(`/${route}/[id]`));
+    for (const id of ["100%", "a%2Fb", "a/b", "café"]) {
+      const keys = ["wall", `stub:${id}`, `${route}:${id}`];
+      const tree = nav.buildTree({ keys, stubs: [{ id, title: "Stub" }], cartCount: 0, path: "/wall" });
+      const [, , link] = nav.chainOf(tree, keys);
+      const matched = match(link.href);
+      assert.ok(matched, link.href);
+      // The matcher decodes the path, then App Router encodes the segment for page props.
+      const segment = getDynamicParam(matched, "id", "d", null, null);
+      const element = await page({
+        params: Promise.resolve({ [segment.param]: segment.value }),
+        searchParams: Promise.resolve({}),
+      });
+      assert.equal(element.props.id, id, link.href);
+    }
+  }
 });
