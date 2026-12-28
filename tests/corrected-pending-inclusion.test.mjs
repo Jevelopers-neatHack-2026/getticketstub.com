@@ -219,6 +219,7 @@ async function expectPrintHashes(stub) {
   const bytes = Buffer.from("fixture art");
   const { designHash, factsHash, compositionHash, artHash } = bindStub(stub, "classic", { hash: sha256Hex(bytes), source: "bytes" });
   assert.deepEqual({ ...contentHashes(stub, "classic"), artHash: hashBytes(bytes) }, { designHash, factsHash, compositionHash, artHash });
+  return factsHash;
 }
 
 for (const target of ["fact", "correction"]) {
@@ -364,4 +365,27 @@ test("only a correct entry can print or earn customer credit for a pending answe
     assert.equal(printedLines(stub).find(line => line.key === "fact:weather")?.provenance, valid ? "customer" : undefined);
     await expectPrintHashes(stub);
   }
+});
+
+test("approval binds display order only when a pending answer prints", async () => {
+  const { printedSummary, parseSummary, matchesPrintedSummary, printedRowKeys } = await import("../src/customer/studio/approval/printed.ts");
+  const original = makeStub([{ ...pending(), id: "teams" }, { ...pending(), id: "winners" },
+    { ...pending("Hall A"), id: "room", provenance: "live" }]);
+  const [teams, winners, room] = keys(original.event.facts);
+  const approved = applyCorrection(applyCorrection(original, { factId: teams, value: "Blue vs Red" }), { factId: winners, value: "Blue" });
+  const swap = stub => {
+    const [a, b, c] = stub.event.facts;
+    return { ...stub, event: { ...stub.event, facts: [b, a, c] } };
+  };
+  const reversed = swap(approved);
+  const summary = parseSummary(JSON.stringify(printedSummary(approved)));
+  assert.equal(matchesPrintedSummary(approved, summary), true);
+  assert.notEqual(await expectPrintHashes(approved), await expectPrintHashes(reversed));
+  assert.equal(matchesPrintedSummary(reversed, summary), false);
+  assert.deepEqual(printedRowKeys(reversed).slice(-3), [winners, teams, room]);
+  expectSelected(reversed, [winners, teams, room]);
+  const mixed = { ...approved, event: { ...approved.event, facts: approved.event.facts.toReversed() } };
+  assert.notEqual(await expectPrintHashes(reversed), await expectPrintHashes(mixed));
+  assert.equal(await expectPrintHashes(original), await expectPrintHashes(swap(original)));
+  assert.equal(matchesPrintedSummary(swap(original), printedSummary(original)), true);
 });

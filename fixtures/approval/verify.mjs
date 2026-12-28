@@ -45,14 +45,14 @@ export function canonicalJson(v) {
 }
 const hashJson = (v) => sha256Hex(canonicalJson(v));
 
-// Only newly printable pending answers carry the extra commitment.
-function printedAnswer(stub, fact) {
-  if (fact.provenance !== "pending" || ["title", "date", "venue"].includes(fact.id)) return false;
+function includedExtra(stub, fact) {
+  if (!fact.kept || ["title", "date", "venue"].includes(fact.id)) return false;
   const key = fact.clientEntityKey ?? fact.id;
   const hidden = stub.personal.hiddenFields;
   if (["facts", key, fact.id].some(ref => hidden.includes(ref))) return false;
   if (typeof fact.value !== "string") return false;
   const value = fact.value.trim();
+  if (fact.provenance !== "pending") return !!value;
   if (["", "pending", "not known yet"].includes(value.toLowerCase())) return false;
   const facts = stub.event.facts;
   const uniqueSource = facts.filter(row => row.id === fact.id).length === 1;
@@ -80,6 +80,9 @@ export function contentHashes(stub, size) {
   const version = stub.versions.find((v) => v.id === stub.currentVersionId);
   const e = stub.event;
   const p = stub.personal;
+  const included = (e.facts ?? []).filter(f => includedExtra(stub, f));
+  const bindOrder = included.some(f => f.provenance === "pending");
+  let printIndex = 0;
   const composition = { edition: version.edition, material: stub.material, finish: stub.finish, size };
   const hiddenProjection = (refs) => refs.map(ref => {
     const matches = (e.facts ?? []).filter(f => f.clientEntityKey === ref);
@@ -102,7 +105,10 @@ export function contentHashes(stub, size) {
         .filter(f => f.kept)
         .map(f => ({
           id: f.id, label: f.label, value: f.value, source: f.source, provenance: f.provenance,
-          ...(printedAnswer(stub, f) ? { printedAnswer: true } : {}),
+          ...(bindOrder && included[printIndex] === f ? {
+            ...(f.provenance === "pending" ? { printedAnswer: true } : {}),
+            printIndex: printIndex++,
+          } : {}),
         }))
         .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
     }),

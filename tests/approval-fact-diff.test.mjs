@@ -64,3 +64,18 @@ test("a local change to a hidden kept source needs fresh approval without naming
   assert.equal(diff.same, false);
   assert.deepEqual(diff.items, ["Facts: a source or detail changed"]);
 });
+
+test("legacy review isolates a title edit from hidden and unanswered rows and detects a new answer", () => {
+  const weather = { id: "weather", label: "Weather", value: "Sunny", provenance: "pending", kept: true };
+  const balcony = { id: "seat-note", label: "Balcony", value: "B", provenance: "live", kept: true };
+  const stub = { event: { title: "New", facts: [weather, balcony] }, personal: { hiddenFields: [balcony.id] } };
+  const printed = [
+    { key: "title", label: "Title", value: "Old" },
+    ...[balcony, weather].map(({ id, label, value, provenance }) => ({ key: `fact:${id}`, label, value, provenance })),
+  ];
+  const prev = { id: "apr_abcdef", status: "active", binding: { versionId: "v1", composition }, summary: { printed }, drift };
+  const review = () => changesSince(prev, { stub, printed: printedSummary(stub).printed, composition }).items;
+  assert.deepEqual(review(), ["Facts: Title changed"]);
+  stub.corrections = [{ factId: "weather", kind: "correct", corrected: { value: "Sunny" } }];
+  assert.deepEqual(review(), ["Facts: Title changed", "Facts: Weather changed"]);
+});

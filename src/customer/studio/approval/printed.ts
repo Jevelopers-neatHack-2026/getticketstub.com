@@ -115,9 +115,10 @@ export function parseSummary(json: string | null): ApprovalSummary | null {
       if (!row || typeof row !== "object" || Array.isArray(row) ||
           typeof row.id !== "string" || typeof row.label !== "string" || typeof row.value !== "string" ||
           typeof row.source !== "string" || typeof row.provenance !== "string" ||
-          ("printedAnswer" in row && row.printedAnswer !== true)) return null;
-      const { id, label, value, source, provenance, printedAnswer } = row;
-      boundFacts.push({ id, label, value, source, provenance, ...(printedAnswer ? { printedAnswer: true } : {}) });
+          ("printedAnswer" in row && row.printedAnswer !== true) ||
+          ("printIndex" in row && (!Number.isSafeInteger(row.printIndex) || row.printIndex < 0))) return null;
+      const { id, label, value, source, provenance, printedAnswer, printIndex } = row;
+      boundFacts.push({ id, label, value, source, provenance, ...(printedAnswer ? { printedAnswer: true } : {}), ...(printIndex === undefined ? {} : { printIndex }) });
     }
     return { printed, boundFacts };
   } catch {
@@ -185,7 +186,13 @@ export function changesSince(prev: ChangeSource | undefined, now: { printed: Pri
       return groups;
     };
     const was = group(prev.summary.printed);
-    const is = group(now.printed);
+    // Legacy snapshots include hidden and unanswered kept rows. Compare like
+    // with like, giving customer credit only to answers that now print.
+    const current = now.stub && !prev.summary.boundFacts
+      ? formatLines(now.stub, boundApprovalFacts(now.stub).map(f =>
+          f.printedAnswer ? { ...f, provenance: "customer" as const } : f), true)
+      : now.printed;
+    const is = group(current);
     const names: string[] = [];
     for (const [k, lines] of is) {
       const remaining = [...(was.get(k) ?? [])];
