@@ -103,7 +103,7 @@ test("recognizes Ticket Pia eventBundleCd with and without /en/ and refuses home
   }
 });
 
-test("sanitized live Ticket Pia bundle capture extracts Schema.org Microdata dates, venue, and city with source Ticket Pia", async () => {
+test("sanitized live Ticket Pia bundle capture extracts dates and venue with source Ticket Pia", async () => {
   setTransport(async () => new Response(fixture("bundle-b2451557.html")));
   const res = await POST(request("https://t.pia.jp/en/pia/event/event.do?eventBundleCd=b2451557"));
   assert.equal(res.status, 200);
@@ -111,7 +111,7 @@ test("sanitized live Ticket Pia bundle capture extracts Schema.org Microdata dat
   assert.equal(event.title, "「おかあさんといっしょ」ファンターネ！がやってきた");
   assert.equal(event.dateISO, "2027-01-24");
   assert.equal(event.venue, "Ｊ：ＣＯＭホール八王子");
-  assert.equal(event.city, "東京都");
+  assert.equal(event.city, undefined);
   assert.deepEqual(event.facts.find((f) => f.id === "date")?.alternatives, ["2027-01-24", "2027-01-30"]);
   assert.ok(event.facts.filter((f) => f.id !== "weather").every((f) => f.source === "Ticket Pia" && f.provenance === "live"));
 });
@@ -157,7 +157,7 @@ test("extracts all performances when tagList contains nested <li> elements and s
   const event = await res.json();
   assert.equal(event.title, "東京シンフォニー2027");
   assert.equal(event.venue, "宇都宮市文化会館 大ホール");
-  assert.equal(event.city, "栃木県");
+  assert.equal(event.city, undefined);
   assert.deepEqual(event.facts.find((f) => f.id === "date")?.alternatives, ["2027-01-24", "2027-01-30"]);
   const rangeFact = event.facts.find((f) => f.id === "date_range");
   assert.equal(rangeFact?.value, "2027-01-24 – 2027-01-30");

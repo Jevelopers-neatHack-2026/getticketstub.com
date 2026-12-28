@@ -161,6 +161,9 @@ export function ticketpiaEvent(html: string, link: TicketPiaEventLink): TicketPi
   if (perfs.length > 0) {
     const primary = perfs[0];
     const uniqueDates = [...new Set(perfs.map((p) => p.dateISO))].sort();
+    const venues = [...new Set(perfs.map((p) => p.venue).filter((venue): venue is string => !!venue))];
+    const venueUncertain = venues.length > 1 || perfs.some((p) => !p.venue);
+    const city = primary.city && perfs.every((p) => p.city === primary.city) ? primary.city : undefined;
     const multiDay = uniqueDates.length > 1;
     const dateConfidence = multiDay ? 0.7 : 0.9;
     const fact = (id: string, label: string, value = label, confidence = 0.9, kept?: boolean): Fact => ({
@@ -190,8 +193,15 @@ export function ticketpiaEvent(html: string, link: TicketPiaEventLink): TicketPi
         ),
       );
     }
-    if (primary.venue) facts.push(fact("venue", primary.venue));
-    if (primary.city) facts.push(fact("city", primary.city));
+    if (primary.venue) facts.push({
+      ...fact("venue", primary.venue, primary.venue, venueUncertain ? 0.7 : 0.9),
+      ...(venues.length > 1 ? { alternatives: venues } : {}),
+    });
+    else if (venues.length) facts.push({
+      ...fact("venue", "Venue: pending", "", 0.7),
+      alternatives: venues,
+    });
+    if (city) facts.push(fact("city", city));
     return {
       kind: "ok",
       dateConfidence,
@@ -199,7 +209,7 @@ export function ticketpiaEvent(html: string, link: TicketPiaEventLink): TicketPi
         type: inferType(title),
         title,
         venue: primary.venue,
-        city: primary.city,
+        city,
         dateISO: primary.dateISO,
         sourceUrl: link.canonicalUrl,
         facts,
