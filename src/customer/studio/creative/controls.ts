@@ -6,7 +6,8 @@ import { factKey, requireSourceIdentity, resolveFact, sourceHiddenFields } from 
 import { EDITIONS, TYPOGRAPHY_FIELDS, currentVersion } from "../types";
 import type { Edition, Finish, Stub, TypographyField } from "../types";
 import { CURATED_FONTS, FIELD_LABELS, isTypographyFieldLocked, resolveFieldTypography, typographyBoundsFor } from "../stub/fonts";
-import { TITLE_SWATCHES, addArtVersion, setEdition, setFieldFontFamily, setFieldFontSize, setFinish, setFont, setHidden, setTitleColour, toggleFoil, toggleKept } from "../editor/ops";
+import { TITLE_SWATCHES, addArtVersion, setEdition, setFieldFontFamily, setFieldFontSize, setFinish, setFont, setHidden, setTitleColour, toggleFoil } from "../editor/ops";
+import { isCoreFact, isFactEligible } from "../facts/inclusion";
 import { requiredBlockers } from "../facts/corrections";
 import { pending } from "./contracts";
 import type {
@@ -1074,14 +1075,13 @@ export function applyControlDraftToStub(
         const wanted = new Set(ch.value as string[]);
         const idCounts = new Map<string, number>();
         for (const f of next.event.facts) idCounts.set(f.id, (idCounts.get(f.id) ?? 0) + 1);
-        for (const f of next.event.facts) {
+        const facts = next.event.facts.map((f) => {
           const key = factKey(f);
-          const isKept = !!f.kept;
-          const shouldKeep = wanted.has(key) || (idCounts.get(f.id) === 1 && wanted.has(f.id));
-          if (isKept !== shouldKeep) {
-            next = toggleKept(next, key);
-          }
-        }
+          const kept = wanted.has(key) || (idCounts.get(f.id) === 1 && wanted.has(f.id));
+          if (!!f.kept === kept || isCoreFact(f) || !isFactEligible(next, f) || resolveFact(next.event.facts, key) !== f) return f;
+          return { ...f, kept };
+        });
+        next = { ...next, event: { ...next.event, facts } };
         break;
       }
       case "hidden_facts": {

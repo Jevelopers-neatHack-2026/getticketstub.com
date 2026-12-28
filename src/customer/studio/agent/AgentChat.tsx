@@ -256,6 +256,10 @@ export function AgentChat(props: {
       if (next !== current) commit(next);
     }
     flow("agent_message", { intent: "weather", result: "rules" });
+    if (activeCorrection(current, factKey(f))?.kind === "correct") {
+      say(`Added the weather: ${f.label}. Source: your answer.`, "simulated", "customer");
+      return;
+    }
     say(`Added the weather: ${f.label}. Source: ${f.source}.`, "simulated", f.provenance);
   };
 
@@ -282,7 +286,7 @@ export function AgentChat(props: {
     userSays(text);
     const t = text.toLowerCase();
     const answering = pendingRef.current?.options?.some((o) => o.toLowerCase() === t);
-    if (!answering && /\bweather\b|\brain\b|\btemperature\b/.test(t) && !/\bmood|remix|art\b/.test(t)) {
+    if (!answering && /^(?:please\s+)?add (?:the )?(?:weather|rain|temperature)(?: please)?[.!?]*$/.test(t)) {
       pendingRef.current = undefined;
       return addWeather();
     }

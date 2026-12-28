@@ -1,4 +1,5 @@
 import "server-only";
+import { isFactEligible } from "@/customer/studio/facts/inclusion";
 import { validateTypographySettings } from "@/customer/studio/stub/fonts";
 import type { DesignVersion, EventData, Fact, OwnAssetRecord, Stub } from "@/customer/studio/types";
 
@@ -123,6 +124,18 @@ function publicOwnAsset(a: OwnAssetRecord): OwnAssetRecord | null {
 /** The part of a stub a link holder may see. No friends, note, photos or claim set. */
 export function publicStub(s: Stub): Stub {
   const p = s.personal;
+  const displayEvent = event(s.event);
+  // The public copy carries the answer's provenance across projections without private history.
+  if (Array.isArray(s.corrections) && s.corrections.every(c => c && (c.kind === "undo" || typeof c.corrected?.value === "string"))) {
+    const display = { ...s, event: displayEvent };
+    for (const f of displayEvent.facts) {
+      if (f.provenance === "pending" && isFactEligible(display, f)) {
+        f.provenance = "customer";
+        f.source = "Customer";
+        delete f.sourceUrl;
+      }
+    }
+  }
   const baseVersions = Array.isArray(s.versions)
     ? s.versions
         .slice(0, 50)
@@ -139,7 +152,7 @@ export function publicStub(s: Stub): Stub {
   return {
     id: s.id,
     createdAt: String(s.createdAt ?? "").slice(0, 40),
-    event: event(s.event),
+    event: displayEvent,
     versions: baseVersions,
     currentVersionId,
     personal: {

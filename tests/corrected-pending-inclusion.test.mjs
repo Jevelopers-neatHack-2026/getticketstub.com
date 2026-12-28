@@ -74,3 +74,44 @@ test("correction belongs to one row even when source IDs match and rows reorder"
   const undone = undoCorrection(reordered, b);
   expectSelected(undone, []);
 });
+
+test("kept controls change a hidden answer without changing visibility", async () => {
+  const { localStudioControlSchema, buildDefaultControlDraft, applyControlDraftToStub } = await import("../src/customer/studio/creative/controls.ts");
+  const original = makeStub([pending()]);
+  const key = factKey(original.event.facts[0]);
+  original.versions[0].art.seed = 42;
+  let stub = setHidden(applyCorrection(original, { factId: key, value: "Balcony" }), key, true);
+  for (const kept of [false, true]) {
+    const schema = localStudioControlSchema({ tenantId: "tenant", projectId: stub.id }, "brief",
+      { brief: "v1", design: stub.currentVersionId, composition: "v1" }, stub);
+    const draft = buildDefaultControlDraft(schema);
+    draft.selections.kept_facts = kept ? [key] : [];
+    const result = applyControlDraftToStub(stub, schema, draft);
+    assert.equal(result.ok, true, result.message);
+    stub = result.stub;
+    assert.equal(stub.event.facts[0].kept, kept);
+    assert.deepEqual(stub.personal.hiddenFields, [key]);
+    expectSelected(stub, []);
+  }
+});
+
+test("sharing twice preserves only eligible answers for display without their history", async () => {
+  const { registerHooks } = await import("node:module");
+  registerHooks({ resolve(name, context, next) {
+    if (name === "server-only") return { shortCircuit: true, url: "data:text/javascript,export {}" };
+    return next(name, context);
+  } });
+  const { publicStub } = await import("../src/server/project.ts");
+  const share = stub => publicStub(JSON.parse(JSON.stringify(publicStub(stub))));
+  const original = makeStub([pending(), pending("Unverified")]);
+  const key = factKey(original.event.facts[0]);
+  const answered = applyCorrection(original, { factId: key, value: "Balcony", reason: "Private detail" });
+  const shared = share(answered);
+  assert.equal("corrections" in shared, false);
+  assert.doesNotMatch(JSON.stringify(shared), /Private detail/);
+  assert.equal(answered.event.facts[0].provenance, "pending");
+  expectSelected(shared, [key]);
+  expectSelected(share(setHidden(answered, key, true)), []);
+  expectSelected(share(undoCorrection(answered, key)), []);
+  expectSelected(share({ ...answered, corrections: [] }), []);
+});
