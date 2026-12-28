@@ -54,17 +54,23 @@ test("reserves nonbreaking spaces like ordinary spaces in literal names", () => 
   ]);
 });
 
-test("removes zero-width spaces before composing accents, reserving names and choosing fallbacks", () => {
-  const choices = history.earlierArtChoices(stub([
-    make("original", "\u200B \u200B", "classic", "original", null), make("blank", "\u200B"),
-    make("accent", "Cafe\u200B\u0301"), make("literal", "dusk\u200B 2"),
-    make("duplicate", "dusk"), make("first", "dusk"), make("current", "current"),
-  ]));
-  assert.deepEqual(choices.map(({ version, label }) => [version.id, label]), [
-    ["first", "dusk"], ["duplicate", "dusk 3"], ["literal", "dusk 2"],
-    ["accent", "Café"], ["blank", "Remix"], ["original", "First art"],
-  ]);
-});
+for (const [name, invisible] of [
+  ["zero-width spaces", "\u200B"],
+  ["word joiners", "\u2060"],
+  ["zero-width no-break spaces", "\uFEFF"],
+]) {
+  test(`removes ${name} before composing accents, reserving names and choosing fallbacks`, () => {
+    const choices = history.earlierArtChoices(stub([
+      make("original", `${invisible} ${invisible}`, "classic", "original", null), make("blank", invisible),
+      make("accent", `Cafe${invisible}\u0301`), make("literal", `dusk${invisible} 2`),
+      make("duplicate", "dusk\u200B"), make("first", "dusk"), make("current", "current"),
+    ]));
+    assert.deepEqual(choices.map(({ version, label }) => [version.id, label]), [
+      ["first", "dusk"], ["duplicate", "dusk 3"], ["literal", "dusk 2"],
+      ["accent", "Café"], ["blank", "Remix"], ["original", "First art"],
+    ]);
+  });
+}
 
 test("trims and collapses whitespace before checking used names and fallback labels", () => {
   const choices = history.earlierArtChoices(stub([

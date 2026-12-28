@@ -16,7 +16,7 @@ export function earlierArtChoices(stub: Stub): { version: DesignVersion; label: 
   const bases = earlier.map((v) => {
     // Normalize HTML whitespace and nonbreaking spaces that look like ordinary spaces.
     const name = v.art.vibe === "photo" ? "Your photo" : v.art.vibe;
-    const normalized = name?.replaceAll("\u200B", "").normalize("NFC").trim();
+    const normalized = name?.replace(/[\u200B\u2060\uFEFF]/g, "").normalize("NFC").trim();
     return normalized?.replace(/[ \t\n\f\r\u00a0]+/g, " ") || (v.parentId ? "Remix" : "First art");
   });
   // Reserve every literal base before assigning suffixes, including names appearing later in history.
