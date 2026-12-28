@@ -345,17 +345,47 @@ for (const [country, city, startDate] of [
   });
 }
 
-test("a German Country object prevents DE from selecting Delaware time in Berlin", () => {
-  const link = parseWeezeventUrl("https://my.weezevent.com/synthetic-berlin");
-  const html = `<script type="application/ld+json">${JSON.stringify({
-    "@type": "Event", name: "Synthetic event", startDate: "2026-07-18T23:30:00Z",
-    location: { "@type": "Place", name: "Synthetic Hall", address: {
-      "@type": "PostalAddress", addressLocality: "Berlin", addressRegion: "DE",
-      addressCountry: { "@type": "Country", name: "Germany" },
-    } },
-  })}</script>`;
-  const result = weezeventEvent(html, link);
-  assert.equal(result?.kind, "ok");
-  assert.equal(result.event.dateISO, "2026-07-19");
-  assert.equal(result.event.facts.find((fact) => fact.id === "date")?.kept, true);
+for (const [addressCountry, expected] of [
+  [{ "@type": "Country", name: "Germany" }, "2026-07-19"],
+  [undefined, "2026-07-19"],
+  ["US", "2026-07-18"],
+]) {
+  test(`Berlin with region DE and country ${addressCountry?.name ?? addressCountry ?? "missing"} uses the local date`, () => {
+    const link = parseWeezeventUrl("https://my.weezevent.com/synthetic-berlin");
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@type": "Event", name: "Synthetic event", startDate: "2026-07-18T23:30:00Z",
+      location: { "@type": "Place", name: "Synthetic Hall", address: {
+        "@type": "PostalAddress", addressLocality: "Berlin", addressRegion: "DE",
+        addressCountry,
+      } },
+    })}</script>`;
+    const result = weezeventEvent(html, link);
+    assert.equal(result?.kind, "ok");
+    assert.equal(result.event.dateISO, expected);
+    assert.equal(result.event.facts.find((fact) => fact.id === "date")?.kept, true);
+  });
+}
+
+test("Newcastle uses a valid explicit zone and stays uncertain with an invalid zone", () => {
+  const link = parseWeezeventUrl("https://my.weezevent.com/synthetic");
+  for (const timeZone of ["Australia/Sydney", "invalid/zone"]) {
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@context": "https://schema.org", "@type": "Event", name: "Synthetic event",
+      startDate: "2026-07-18T15:00:00Z", timeZone,
+      location: { "@type": "Place", name: "Synthetic Hall", address: {
+        "@type": "PostalAddress", addressLocality: "Newcastle", addressCountry: "AU",
+      } },
+    })}</script>`;
+    const result = weezeventEvent(html, link);
+    assert.equal(result?.kind, "ok");
+    const date = result.event.facts.find((fact) => fact.id === "date");
+    if (timeZone === "Australia/Sydney") {
+      assert.equal(result.event.dateISO, "2026-07-19");
+      assert.equal(date.kept, true);
+    } else {
+      assert.equal(result.event.dateISO, "2026-07-18");
+      assert.equal(date.confidence, 0.5);
+      assert.deepEqual(date.alternatives, ["2026-07-17", "2026-07-18", "2026-07-19"]);
+    }
+  }
 });

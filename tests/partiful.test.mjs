@@ -212,3 +212,26 @@ test("Australian and Chatham Islands exceptions use the local date across midnig
     assert.equal(result.event.facts.find((fact) => fact.id === "date").confidence, 0.9, city);
   }
 });
+
+for (const city of ["El Paso", "Unknown"]) {
+  test(`Partiful requires a known Texas locality for United States of America (${city})`, () => {
+    const link = parsePartifulUrl("https://partiful.com/e/sunset1234");
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@context": "https://schema.org", "@type": "Event", name: "Synthetic event",
+      startDate: "2026-07-18T05:30:00Z",
+      location: { "@type": "Place", address: {
+        "@type": "PostalAddress", addressCountry: "United States of America", addressRegion: "TX", addressLocality: city,
+      } },
+    })}</script>`;
+    const result = partifulEvent(html, link);
+    assert.equal(result?.kind, "ok");
+    const date = result.event.facts.find((fact) => fact.id === "date");
+    if (city === "El Paso") {
+      assert.equal(result.event.dateISO, "2026-07-17");
+      assert.equal(date.kept, true);
+    } else {
+      assert.equal(date.confidence, 0.5);
+      assert.deepEqual(date.alternatives, ["2026-07-17", "2026-07-18", "2026-07-19"]);
+    }
+  });
+}

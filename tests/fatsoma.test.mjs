@@ -266,3 +266,47 @@ for (const [country, city, currency] of [
     assert.equal(result.event.facts.find((fact) => fact.id === "date")?.kept, true);
   });
 }
+
+test("Newcastle uses a valid explicit zone and stays uncertain with an invalid zone", () => {
+  const link = parseFatsomaUrl("https://www.fatsoma.com/e/1234abcd/synthetic");
+  for (const timeZone of ["Australia/Sydney", "invalid/zone"]) {
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@context": "https://schema.org", "@type": "Event", name: "Synthetic event",
+      startDate: "2026-07-18T15:00:00Z", timeZone,
+      location: { "@type": "Place", name: "Synthetic Hall", address: {
+        "@type": "PostalAddress", addressLocality: "Newcastle", addressCountry: "AU",
+      } },
+    })}</script>`;
+    const result = fatsomaEvent(html, link);
+    assert.equal(result?.kind, "ok");
+    const date = result.event.facts.find((fact) => fact.id === "date");
+    if (timeZone === "Australia/Sydney") {
+      assert.equal(result.event.dateISO, "2026-07-19");
+      assert.equal(date.kept, true);
+    } else {
+      assert.equal(result.event.dateISO, "2026-07-18");
+      assert.equal(date.confidence, 0.5);
+      assert.deepEqual(date.alternatives, ["2026-07-17", "2026-07-18", "2026-07-19"]);
+    }
+  }
+});
+
+test("a split state cannot be overridden by a conflicting title or GBP offer", () => {
+  const link = parseFatsomaUrl("https://www.fatsoma.com/e/1234abcd/synthetic");
+  for (const [addressCountry, addressRegion, name] of [
+    ["US", "TX", "Concert, CA"],
+    [undefined, "Florida", "Concert"],
+    [undefined, undefined, "Concert, TX"],
+  ]) {
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@context": "https://schema.org", "@type": "Event", name,
+      startDate: "2026-07-18T05:30:00Z", offers: { priceCurrency: "GBP" },
+      location: { "@type": "Place", name: "Synthetic Hall", address: {
+        "@type": "PostalAddress", addressCountry, addressRegion,
+      } },
+    })}</script>`;
+    const result = fatsomaEvent(html, link);
+    assert.equal(result?.kind, "ok");
+    assert.equal(result.event.facts.find((fact) => fact.id === "date").confidence, 0.5);
+  }
+});

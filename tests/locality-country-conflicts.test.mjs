@@ -138,3 +138,24 @@ test("Chatham Islands region precedes the New Zealand default", () => {
   assert.equal(resolveEventTimeZone({ country: "NZL", region: "Chatham Islands", explicit: "UTC" }), "UTC");
   assert.equal(resolveEventTimeZone({ country: "US", region: "Chatham Islands" }), undefined);
 });
+
+test("DE needs US evidence to override a known foreign city", () => {
+  assert.equal(resolveEventTimeZone({ region: " de ", city: "Berlin" }), "Europe/Berlin");
+  assert.equal(resolveEventTimeZone({ region: "DE", city: "Toronto" }), "America/Toronto");
+  assert.equal(resolveEventTimeZone({ country: "USA", region: "DE", city: "Berlin" }), "America/New_York");
+});
+
+test("split US states require a matching city or explicit zone", () => {
+  for (const country of ["US", "USA", "United States", "United States of America", undefined]) {
+    for (const region of ["TX", "Texas"]) {
+      assert.equal(resolveEventTimeZone({ country, region, city: "El Paso" }), "America/Denver");
+      assert.equal(resolveEventTimeZone({ country, region, city: "Austin" }), "America/Chicago");
+      assert.equal(resolveEventTimeZone({ country, region, explicit: "UTC" }), "UTC");
+    }
+    for (const region of ["TX", "Texas", "FL", "Florida", "OR", "Oregon", "NV", "Nevada", "AZ", "Arizona", "TN", "MI", "AK"]) {
+      assert.equal(resolveEventTimeZone({ country, region }), undefined, region);
+      assert.equal(resolveEventTimeZone({ country, region, city: "Denver" }), undefined, region);
+    }
+  }
+  assert.equal(resolveEventTimeZone({ country: "CA", region: "TX", city: "El Paso" }), undefined);
+});

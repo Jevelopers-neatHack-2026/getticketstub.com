@@ -3,28 +3,19 @@ import { isValidTimeZone } from "../dates";
 const US_REGION_TZ: Record<string, string> = {
   CA: "America/Los_Angeles",
   CALIFORNIA: "America/Los_Angeles",
-  OR: "America/Los_Angeles",
-  OREGON: "America/Los_Angeles",
   WA: "America/Los_Angeles",
   WASHINGTON: "America/Los_Angeles",
-  NV: "America/Los_Angeles",
-  NEVADA: "America/Los_Angeles",
   CO: "America/Denver",
   COLORADO: "America/Denver",
-  AZ: "America/Phoenix",
-  ARIZONA: "America/Phoenix",
   UT: "America/Denver",
   NM: "America/Denver",
   IL: "America/Chicago",
   ILLINOIS: "America/Chicago",
-  TX: "America/Chicago",
-  TEXAS: "America/Chicago",
   MN: "America/Chicago",
   MINNESOTA: "America/Chicago",
   WI: "America/Chicago",
   MO: "America/Chicago",
   LA: "America/Chicago",
-  TN: "America/Chicago",
   NY: "America/New_York",
   "NEW YORK": "America/New_York",
   MA: "America/New_York",
@@ -35,16 +26,34 @@ const US_REGION_TZ: Record<string, string> = {
   NJ: "America/New_York",
   CT: "America/New_York",
   DC: "America/New_York",
-  FL: "America/New_York",
-  FLORIDA: "America/New_York",
   GA: "America/New_York",
   VA: "America/New_York",
   NC: "America/New_York",
   MD: "America/New_York",
   OH: "America/New_York",
-  MI: "America/New_York",
   HI: "Pacific/Honolulu",
-  AK: "America/Anchorage",
+};
+
+// In these states a region alone cannot establish the local calendar date.
+const SPLIT_US_STATES = new Set([
+  "AK", "ALASKA", "AZ", "ARIZONA", "FL", "FLORIDA", "ID", "IDAHO",
+  "IN", "INDIANA", "KS", "KANSAS", "KY", "KENTUCKY", "MI", "MICHIGAN",
+  "NE", "NEBRASKA", "NV", "NEVADA", "ND", "NORTH DAKOTA", "OR", "OREGON",
+  "SD", "SOUTH DAKOTA", "TN", "TENNESSEE", "TX", "TEXAS",
+]);
+
+export function isSplitUSState(region: string | undefined): boolean {
+  return !!region && SPLIT_US_STATES.has(region.trim().toUpperCase());
+}
+
+const QUALIFIED_US_CITIES: Record<string, string> = {
+  "SEATTLE|WA": "America/Los_Angeles",
+  "MILWAUKEE|WI": "America/Chicago",
+  "MORROW|GA": "America/New_York",
+  "EL PASO|TX": "America/Denver",
+  "EL PASO|TEXAS": "America/Denver",
+  "AUSTIN|TX": "America/Chicago",
+  "AUSTIN|TEXAS": "America/Chicago",
 };
 
 const AU_REGION_TZ: Record<string, string> = {
@@ -196,6 +205,14 @@ export function resolveEventTimeZone(opts: {
   if (countryInput && !country) return undefined;
 
   if (!country || country === "US") {
+    // DE can also mean Germany. Preserve known foreign cities without US evidence.
+    if (!country && region === "DE") {
+      const match = lookup(CITY_TZ, city);
+      if (match && match.country !== "US") return match.zone;
+    }
+    if (isSplitUSState(region)) {
+      return city ? lookup(QUALIFIED_US_CITIES, `${city}|${region}`) : undefined;
+    }
     const zone = lookup(US_REGION_TZ, region);
     if (zone) return zone;
   }
@@ -225,14 +242,6 @@ for (const [zone, states] of Object.entries({
 })) {
   for (const state of states) for (const name of state.split("|")) UNAMBIGUOUS_US_STATES[name] = zone;
 }
-
-const QUALIFIED_US_CITIES: Record<string, string> = {
-  "SEATTLE|WA": "America/Los_Angeles",
-  "MILWAUKEE|WI": "America/Chicago",
-  "MORROW|GA": "America/New_York",
-  "AUSTIN|TX": "America/Chicago",
-  "AUSTIN|TEXAS": "America/Chicago",
-};
 
 /** Resolve only locations whose supplied geography supports the zone. */
 export function resolveTicketbudTimeZone(opts: { country?: string; region?: string; city?: string }): string | undefined {

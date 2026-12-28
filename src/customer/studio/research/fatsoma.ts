@@ -1,7 +1,7 @@
 import type { EventData } from "../types";
 import { analyzeJsonLdEvents } from "./jsonLd";
 import { cleanStr, coerceHttpUrl, firstItem, mapSchemaOrgEvent, readAddressCountry, type Json } from "./adapters/schemaOrg";
-import { normalizeEventCountry, resolveEventTimeZone } from "./adapters/timezones";
+import { isSplitUSState, normalizeEventCountry, resolveEventTimeZone } from "./adapters/timezones";
 
 const FATSOMA_HOSTS = new Set(["fatsoma.com", "www.fatsoma.com"]);
 const CODE_RE = /^[a-z0-9]{8}$/i;
@@ -73,15 +73,17 @@ function inferFatsomaTimeZone(node: Json): string | undefined {
   const country = readAddressCountry(addr?.addressCountry);
   const region = cleanStr(addr?.addressRegion);
   const city = cleanStr(addr?.addressLocality);
-  const resolved = resolveEventTimeZone({ country, region, city });
+  const resolved = resolveEventTimeZone({ explicit: cleanStr(node.timeZone), country, region, city });
   if (resolved) return resolved;
   const countryCode = normalizeEventCountry(country);
+
+  // A title or currency cannot disambiguate a split state in the address.
+  if ((!country || countryCode === "US") && isSplitUSState(region)) return undefined;
 
   const title = cleanStr(node.name) ?? "";
   const stateMatch = /,\s*(NJ|NY|MA|PA|CT|CA|TX|FL|IL|WA)\b/i.exec(title);
   if (stateMatch && (!country || countryCode === "US")) {
-    const usTz = resolveEventTimeZone({ country: "US", region: stateMatch[1] });
-    if (usTz) return usTz;
+    return resolveEventTimeZone({ country: "US", region: stateMatch[1], city });
   }
 
   const offers = Array.isArray(node.offers) ? node.offers : node.offers ? [node.offers] : [];

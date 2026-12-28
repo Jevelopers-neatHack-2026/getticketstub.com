@@ -150,6 +150,7 @@ export function weezeventEvent(html: string, link: WeezeventLink, documentUrl = 
   const city = cleanStr(addr?.addressLocality) ?? extractPostalCity(analysis.node);
   const country = readAddressCountry(addr?.addressCountry);
   const timeZone = resolveEventTimeZone({
+    explicit: cleanStr(analysis.node.timeZone),
     country,
     region: cleanStr(addr?.addressRegion),
     city,
