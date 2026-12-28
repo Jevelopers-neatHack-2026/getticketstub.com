@@ -114,18 +114,30 @@ function inferType(types: string[], text: string): EventType {
   return "generic";
 }
 
+// Decode only unreserved ASCII so escaped delimiters keep their meaning.
+function comparableId(id: string): string {
+  return id.replace(/%[0-9a-f]{2}/gi, (escape) => {
+    const character = String.fromCharCode(parseInt(escape.slice(1), 16));
+    return /[a-z0-9._~-]/i.test(character) ? character : escape;
+  }).toLowerCase();
+}
+
 /** Compare only identities expressed in the same Oztix URL format. */
 function hasConflictingIdentity(node: Json, link: OztixEventLink, pageUrl: string): boolean {
   const isOutlet = (url: string) => /^\/outlet\/event\//i.test(new URL(url).pathname);
   const requestedOutlet = isOutlet(link.url);
+  const requestedId = comparableId(link.id);
   const conflicts = (raw: unknown): boolean => {
     if (Array.isArray(raw)) return raw.some(conflicts);
-    if (raw && typeof raw === "object") return conflicts((raw as Json)["@id"]);
+    if (raw && typeof raw === "object") {
+      const value = raw as Json;
+      return conflicts(value["@id"]) || conflicts(value["@value"]);
+    }
     if (typeof raw !== "string" || !raw.trim()) return false;
     try {
       const identity = parseOztixUrl(new URL(raw.trim(), pageUrl));
       return identity?.kind === "event" && isOutlet(identity.url) === requestedOutlet &&
-        identity.id.toLowerCase() !== link.id.toLowerCase();
+        comparableId(identity.id) !== requestedId;
     } catch {
       return false;
     }

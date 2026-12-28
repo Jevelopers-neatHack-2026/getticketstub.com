@@ -94,6 +94,8 @@ test("recognizes Oztix event and legacy hosts and refuses home, search, about, a
     "https://www.oztix.com.au/",
     "https://www.oztix.com.au/search/?q=rock",
     "https://www.oztix.com.au/about/",
+    "https://www.oztix.com.au/events/desired%2Fshow",
+    "https://www.oztix.com.au/events/desired%5cshow",
     "https://tickets.oztix.com.au/",
   ]) {
     assert.equal(parseOztixUrl(url)?.kind, "not_event", url);
@@ -214,6 +216,28 @@ for (const [requested, identity, expectedStatus] of [
     } else {
       assert.equal(body.dateISO, "2027-02-20");
       assert.equal(body.sourceUrl, requested);
+    }
+  });
+}
+
+for (const [slug, url, expectedStatus] of [
+  ["desired-show", { "@value": "https://www.oztix.com.au/events/unrelated-show" }, 422],
+  ["desired-show", [{ "@id": "/events/desired-show" }, { "@value": "/tickets/unrelated-show" }], 422],
+  ["desired%2Dshow", "/events/desired-show", 200],
+  ["desired-show", "/tickets/%44esired%2dshow", 200],
+  ["desired-show", "/events/%75nrelated%2Dshow", 422],
+]) {
+  test(`Oztix compares ${slug} with JSON-LD url ${JSON.stringify(url)}`, async () => {
+    const node = { "@type": "Event", name: "Summer Show", startDate: "2027-02-20", url };
+    setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(node)}</script>`));
+    const res = await POST(request(`https://www.oztix.com.au/events/${slug}`));
+    const body = await res.json();
+    assert.equal(res.status, expectedStatus);
+    if (expectedStatus === 422) {
+      assert.equal(body.error.code, "unsupported_url");
+      assert.equal(body.facts, undefined);
+    } else {
+      assert.equal(body.dateISO, "2027-02-20");
     }
   });
 }
