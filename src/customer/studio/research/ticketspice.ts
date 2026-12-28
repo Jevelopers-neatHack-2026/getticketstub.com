@@ -84,13 +84,11 @@ export function ticketSpiceEvent(html: string, link: TicketSpiceEventLink, docum
   }
 
   const analysis = analyzeTailHtml(html, documentUrl, link.url);
-  if (analysis.kind === "multi_event") {
+  if (analysis.kind === "multi_event" ||
+      analysis.declarations.some((node) => hasMismatchedTailIdentity(node, link, parseTicketSpiceUrl, documentUrl))) {
     return { kind: "not_event", message: TICKETSPICE_NOT_EVENT_MESSAGE };
   }
   if (analysis.kind === "event") {
-    if (analysis.declarations.some((node) => hasMismatchedTailIdentity(node, link, parseTicketSpiceUrl, documentUrl))) {
-      return { kind: "not_event", message: TICKETSPICE_NOT_EVENT_MESSAGE };
-    }
     const event = mapTailSchemaEvent(analysis.node, {
       sourceName: "TicketSpice",
       canonicalUrl: link.url,

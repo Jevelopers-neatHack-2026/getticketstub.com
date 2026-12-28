@@ -10,7 +10,7 @@ export function hasMismatchedTailIdentity(
   const mismatches = (raw: unknown): boolean => {
     if (Array.isArray(raw)) return raw.some(mismatches);
     if (raw && typeof raw === "object") {
-      return ["@id", "@value", "@set"].some((key) => mismatches((raw as Json)[key]));
+      return ["@id", "@value", "@set", "@list"].some((key) => mismatches((raw as Json)[key]));
     }
     if (typeof raw !== "string" || !raw.trim() || raw.trim().startsWith("#")) return false;
     try {

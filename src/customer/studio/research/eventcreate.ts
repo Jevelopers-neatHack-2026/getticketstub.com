@@ -71,13 +71,11 @@ export function eventCreateEvent(html: string, link: EventCreateLink, documentUr
   }
 
   const analysis = analyzeTailHtml(html, documentUrl, link.url);
-  if (analysis.kind === "multi_event") {
+  if (analysis.kind === "multi_event" ||
+      analysis.declarations.some((node) => hasMismatchedTailIdentity(node, link, parseEventCreateUrl, documentUrl))) {
     return { kind: "not_event", message: EVENTCREATE_NOT_EVENT_MESSAGE };
   }
   if (analysis.kind === "event") {
-    if (analysis.declarations.some((node) => hasMismatchedTailIdentity(node, link, parseEventCreateUrl, documentUrl))) {
-      return { kind: "not_event", message: EVENTCREATE_NOT_EVENT_MESSAGE };
-    }
     const event = mapTailSchemaEvent(analysis.node, {
       sourceName: "EventCreate",
       canonicalUrl: link.url,

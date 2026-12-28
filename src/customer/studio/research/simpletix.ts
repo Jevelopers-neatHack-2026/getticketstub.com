@@ -85,13 +85,11 @@ export function simpleTixEvent(html: string, link: SimpleTixEventLink, documentU
   }
 
   const analysis = analyzeTailHtml(html, documentUrl, link.url);
-  if (analysis.kind === "multi_event") {
+  if (analysis.kind === "multi_event" ||
+      analysis.declarations.some((node) => hasMismatchedTailIdentity(node, link, parseSimpleTixUrl, documentUrl))) {
     return { kind: "not_event", message: SIMPLETIX_NOT_EVENT_MESSAGE };
   }
   if (analysis.kind === "event") {
-    if (analysis.declarations.some((node) => hasMismatchedTailIdentity(node, link, parseSimpleTixUrl, documentUrl))) {
-      return { kind: "not_event", message: SIMPLETIX_NOT_EVENT_MESSAGE };
-    }
     const event = mapTailSchemaEvent(analysis.node, {
       sourceName: "SimpleTix",
       canonicalUrl: link.url,

@@ -151,14 +151,49 @@ function nodeMatchesTargets(node: Json, pageUrl: string, targets: Set<string>): 
 // Entity identity keeps fragments and queries, and can be a non-HTTP IRI such as a URN.
 function resolvedId(node: Json, pageUrl: string): string | undefined {
   const id = node["@id"];
-  if (typeof id !== "string" || !id.trim()) return undefined;
+  if (typeof id !== "string") return undefined;
   return URL.parse(id.trim(), pageUrl)?.href;
+}
+
+// An entity's type and properties may be spread across separate declarations.
+function linkedDeclarations(nodes: Json[], byId: Map<string, Json[]>, pageUrl: string, type?: RegExp): Json[] {
+  const declarations: Json[] = [];
+  const seen = new Set<string>();
+  for (const node of nodes) {
+    const id = resolvedId(node, pageUrl);
+    if (id && seen.has(id)) continue;
+    if (id) seen.add(id);
+    const group = id ? byId.get(id) ?? [node] : [node];
+    if (!type || group.some((entry) => hasSchemaType(entry, type))) {
+      for (const entry of group) declarations.push(entry);
+    }
+  }
+  return declarations;
+}
+
+// A primary event can rule out a preview without being eligible to supply facts.
+function primaryEventDeclarations(nodes: Json[], byId: Map<string, Json[]>, pageUrl: string): Json[] {
+  const pages = linkedDeclarations(nodes, byId, pageUrl, /(^|:)WebPage$/);
+  const pending = pages.map((page) => page.mainEntity);
+  const entities: Json[] = [];
+  while (pending.length) {
+    const value = pending.pop();
+    if (!value || typeof value !== "object") continue;
+    if (Array.isArray(value)) {
+      pending.push(...value);
+      continue;
+    }
+    const node = value as Json;
+    pending.push(node["@list"], node["@set"]);
+    entities.push(node);
+  }
+  return linkedDeclarations(entities, byId, pageUrl, EVENT_TYPES);
 }
 
 export type JsonLdAnalysis =
   | { kind: "event"; node: Json; declarations: Json[] }
   | { kind: "multi_event" }
-  | { kind: "none" };
+  | { kind: "none"; declarations: Json[] };
 
 /**
  * Analyze JSON-LD blocks on a generic event page:
@@ -201,7 +236,8 @@ export function analyzeJsonLdEvents(html: string, pageUrl: string, requestedUrl 
   const events = [...distinct.values()];
 
   if (events.length === 0) {
-    return itemListEvents.length > 0 ? { kind: "multi_event" } : { kind: "none" };
+    if (itemListEvents.length > 0) return { kind: "multi_event" };
+    return { kind: "none", declarations: primaryEventDeclarations(standalone, byResolvedId, pageUrl) };
   }
   let selected = events[0];
   if (events.length > 1) {
@@ -216,11 +252,6 @@ export function analyzeJsonLdEvents(html: string, pageUrl: string, requestedUrl 
 
   // URL-based deduplication can split declarations of the same JSON-LD entity.
   // Include those declarations for validation without changing which node supplies facts.
-  const declarations = new Set(selected);
-  const ids = new Set(selected.map((node) => resolvedId(node, pageUrl)));
-  ids.delete(undefined);
-  for (const id of ids) {
-    if (id) for (const node of byResolvedId.get(id) ?? []) declarations.add(node);
-  }
-  return { kind: "event", node: selected[0], declarations: [...declarations] };
+  const declarations = linkedDeclarations(selected, byResolvedId, pageUrl);
+  return { kind: "event", node: selected[0], declarations };
 }

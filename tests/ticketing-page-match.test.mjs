@@ -222,3 +222,53 @@ test("nested events alone are not eligible for selection", async () => {
   })}</script>`;
   assert.equal(analyzeJsonLdEvents(html, "https://example.org/summer").kind, "none");
 });
+
+for (const provider of providers) {
+  test(`${provider.name}: checks URL lists before mapping or preview`, () => {
+    const link = provider.parse(provider.requested);
+    for (const name of ["Structured Event", ""]) {
+      const listed = (id) => page({ name, url: { "@list": [provider.matching, { "@id": id }] } });
+      assert.equal(provider.extract(listed(provider.otherEvent), link).kind, "not_event");
+      const result = provider.extract(listed(provider.alias), link);
+      assert.equal(result.kind, "ok");
+      assert.equal(result.event.title, name || "Summer Festival");
+    }
+  });
+
+  test(`${provider.name}: validates a WebPage's primary event before using dated preview metadata`, () => {
+    const link = provider.parse(provider.requested);
+    const extract = (mainEntity, ...extra) => {
+      const nodes = [{ "@type": "WebPage", mainEntity }, ...extra];
+      return provider.extract(`${preview}<script type="application/ld+json">${JSON.stringify(nodes)}</script>`, link);
+    };
+    const event = { "@type": "MusicEvent", name: "Nested Event", "@id": "#festival" };
+    const conflict = { ...event, url: provider.otherEvent };
+    assert.equal(extract(conflict).kind, "not_event");
+    assert.equal(extract([event], { "@id": "#festival", url: provider.otherTenant }).kind, "not_event");
+    assert.equal(extract({ "@list": [conflict] }).kind, "not_event");
+    for (const primary of [event, { ...event, url: provider.matching }, { ...conflict, "@type": "Organization" }]) {
+      const result = extract(primary);
+      assert.equal(result.kind, "ok");
+      assert.equal(result.event.title, "Summer Festival");
+    }
+  });
+
+  test(`${provider.name}: only an explicit empty ID links a supplement to the document`, () => {
+    const link = provider.parse(provider.requested);
+    const selected = page({ "@id": link.url });
+    const extract = (id) => provider.extract(selected +
+      `<script type="application/ld+json">${JSON.stringify({ "@id": id, url: provider.otherEvent })}</script>`, link);
+    assert.equal(extract("").kind, "not_event");
+    assert.equal(extract(undefined).kind, "ok");
+  });
+}
+
+test("a WebPage can declare its primary event separately under the same ID", () => {
+  const link = parseSimpleTixUrl("https://alpha.simpletix.com/e/summer");
+  const extract = (id) => simpleTixEvent(preview + `<script type="application/ld+json">${JSON.stringify([
+    { "@type": "WebPage", "@id": link.url },
+    { "@id": id, mainEntity: { "@type": "Event", url: "/e/winter" } },
+  ])}</script>`, link);
+  assert.equal(extract("").kind, "not_event");
+  assert.equal(extract("#other").kind, "ok");
+});
