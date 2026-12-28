@@ -309,8 +309,8 @@ function exactSafeCount(source: string): boolean {
 /** Reads rejected spans from an OTLP protobuf/JSON response; an empty body is full success per the OTLP spec. */
 export function rejectedSpans(body: Uint8Array, contentType: string): number {
   if (body.length === 0) return 0;
-  const mediaType = contentType.split(";", 1)[0].toLowerCase();
-  if (mediaType.includes("json")) {
+  const mediaType = contentType.split(";", 1)[0].trim().toLowerCase();
+  if (mediaType === "application/json") {
     try {
       if (!isUtf8(body)) return -1;
       const text = Buffer.from(body).toString("utf8");
@@ -335,6 +335,7 @@ export function rejectedSpans(body: Uint8Array, contentType: string): number {
       return Number.isSafeInteger(n) && n >= 0 ? n : -1;
     } catch { return -1; }
   }
+  if (mediaType !== "application/x-protobuf") return -1;
   // Each partial_success fragment merges into the same response. Check scalar
   // fields across fragments so a later value cannot hide an earlier one.
   let rejected: number | undefined;

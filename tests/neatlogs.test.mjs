@@ -372,6 +372,11 @@ test("sink counts only confirmed responses and never logs response content", asy
   resetNeatlogsNotes();
   const replies = [
     [null, "application/x-protobuf", 0],
+    [null, "text/plain", 0],
+    ["Error", "text/plain", -1],
+    ["{}", "application/problem+json", -1],
+    [Buffer.from("Error"), "", -1],
+    [Buffer.from("Error"), "Application/X-Protobuf ; version=1", 0],
     ["00", "application/JSON", -1],
     ['{"partialSuccess":{"rejectedSpans":4}}', "Application/JsOn; charset=UTF-8", 4],
     [Uint8Array.of(0x30, 0x30), "application/x-protobuf; note=json", 0],
