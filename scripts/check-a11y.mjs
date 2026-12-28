@@ -13,6 +13,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { launchBrowser, chromePath } from "./lib/cdp.mjs";
 import { contrastRows } from "./lib/contrast.mjs";
+import { reachBoardFullscreen } from "./lib/a11y-board-toolbar.mjs";
 import { sameEditorSurface, factsSheetOpen, inspectOpenFacts, cutOffJs, factsDismissed, factsFocusReturned, continueAfterFacts } from "./lib/orientation-facts.mjs";
 
 const base = (process.argv[2] ?? "http://127.0.0.1:3000").replace(/\/$/, "");
@@ -322,7 +323,7 @@ try {
   await page.key("Enter");
   await dialogCycle("wall lamp (lifted stub)", `e.hasAttribute("data-stub-id")`);
   await page.eval(`document.body.focus(); 0`);
-  check("wall: zoom and fullscreen controls can be reached by Tab", await tabTo(`e.getAttribute("aria-label") === "Fullscreen"`));
+  check("wall: Tab to Board view Zoom out, then End focuses Fullscreen", await reachBoardFullscreen(page, tabTo));
 
   // the sign-in sheet
   await open("/wall", 1280, 800);
