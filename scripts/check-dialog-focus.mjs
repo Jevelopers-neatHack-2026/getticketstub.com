@@ -287,6 +287,39 @@ try {
         });
       }
     }
+    // Close before the scheduled opening frame, both before and after DOM removal.
+    for (const placement of ["nested", "owned-portal"]) for (const removed of [false, true]) {
+      for (const order of [["dialog", "child"], ["child", "dialog"]]) {
+        const name = `${width}:early-close:${placement}:removed=${removed}:${order[0]}-first`;
+        await withPage(width, '<button id="parent-first">parent</button>', async (page) => {
+          const immediately = await page.eval(`(() => {
+            const parent = document.getElementById("dialog");
+            const child = document.createElement("div");
+            child.id = "child";
+            child.setAttribute("aria-modal", "true");
+            child.innerHTML = '<button id="child-first">child</button>';
+            if (${JSON.stringify(placement)} === "nested") parent.append(child);
+            else { parent.setAttribute("aria-owns", "child"); document.body.append(child); }
+            child.firstElementChild.focus();
+            const cleanups = {};
+            for (const id of ${JSON.stringify(order)}) {
+              window.__focus.useDialogFocus({ current: document.getElementById(id) }, true);
+              cleanups[id] = window.__cleanup;
+            }
+            if (${removed}) child.remove();
+            cleanups.child();
+            child.remove();
+            window.__cleanup = cleanups.dialog;
+            return document.activeElement.id;
+          })()`);
+          check(`${name}:parent-immediate`, immediately, "parent-first");
+          await page.eval("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))");
+          check(`${name}:parent-after-frame`, await active(page), "parent-first");
+          await page.eval("window.__cleanup(); window.__cleanup = null; true");
+          check(`${name}:final-opener`, await active(page), "opener");
+        });
+      }
+    }
     // The child may already have focus when only the parent effect is pending.
     await withPage(width, '<button id="parent-first">parent</button>', async (page) => {
       await page.eval(`(() => {
@@ -555,7 +588,7 @@ try {
       });
     }
   }
-  check("complete unique native matrix", [report.checks.length, new Set(report.checks.map((item) => item.name)).size], [586, 586]);
+  check("complete unique native matrix", [report.checks.length, new Set(report.checks.map((item) => item.name)).size], [634, 634]);
   check("no page HTTP requests", requests, 0);
   check("no page exceptions", exceptions, 0);
   check("source and runtime metadata present", /^[a-f0-9]{40}$/.test(report.revision ?? "") && /^[a-f0-9]{40}$/.test(report.tree ?? "") && report.worktreeStatus === "" && /^\d+\.\d+\.\d+$/.test(report.npm ?? ""), true);

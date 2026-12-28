@@ -65,8 +65,7 @@ function compareOpenings(a: HTMLElement, b: HTMLElement) {
 // Resolve the whole frame together. React can register children before parents.
 // Portals can identify their parent through their opener or explicit ownership.
 // Document order breaks ties between unrelated roots mounted together.
-function focusTopOpening() {
-  openingFrame = undefined;
+function resolveOpenings() {
   // A sheet stack knows its own layer order, even when portals reverse DOM order.
   const dialogs = [...pendingOpenings].filter(([root, { topDialog }]) =>
     root.isConnected && (!topDialog || topDialog() === root)).map(([root]) => root).sort(compareOpenings);
@@ -80,7 +79,7 @@ function focusTopOpening() {
     stack.push(top);
     dialogs.splice(dialogs.indexOf(top), 1);
   }
-  const openings = stack.map((root, index) => {
+  return stack.map((root, index) => {
     const opening = pendingOpenings.get(root)!;
     const below = stack.slice(index + 1);
     const opener = modalOpeners.get(root);
@@ -88,6 +87,11 @@ function focusTopOpening() {
       ?? below.find((parent) => opener && parent.contains(opener)) ?? below[0];
     return opening;
   });
+}
+
+function focusTopOpening() {
+  openingFrame = undefined;
+  const openings = resolveOpenings();
   pendingOpenings.clear();
   // A connected child can have become hidden or inert since registration.
   // Only yield to another opening if every attempt failed without a redirect.
@@ -416,6 +420,9 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
     };
     const opening: Opening = { topDialog, enteredFrom, resolveOpener, open };
     pendingOpenings.set(root, opening);
+    // A child can unmount before the frame; remember the stack while its
+    // ownership and DOM ancestry are still available.
+    resolveOpenings();
     openingFrame ??= requestAnimationFrame(focusTopOpening);
     // Retry failed stops on each visit in case their focus handlers have changed.
     const focusInOrder = (list: FocusTarget[], reverse: boolean, start?: FocusTarget) => {
