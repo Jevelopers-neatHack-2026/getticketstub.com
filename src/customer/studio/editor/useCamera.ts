@@ -564,16 +564,16 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
         /* capture may already have gone */
       }
     };
-    const abandonDrag = () => {
+    const abandonDrag = (scope: "touch" | "all") => {
       const ids = new Set(touches.keys());
       // A single touch not owned by the camera may be an editor swipe that
       // transferred capture to the area. Reset it before releasing capture.
       if (touches.size === 1 && !pinch && !touches.has(drag.id)) cancelRef.current();
-      if (drag.id !== -1) ids.add(drag.id);
-      drag.id = -1;
+      if (scope === "all" && drag.id !== -1) ids.add(drag.id);
+      if (ids.has(drag.id)) drag.id = -1;
       touches.clear();
       pinch = null;
-      stop();
+      if (drag.id === -1) stop();
       for (const id of ids) releaseCapture(id);
     };
     const onDown = (e: PointerEvent) => {
@@ -799,7 +799,7 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
       const id = e.pointerId;
       const pinchPointers = pinch ? [...touches.keys()].slice(0, 2) : [];
       if (pinchPointers.includes(id) || (id === drag.id && touches.has(id))) {
-        abandonDrag();
+        abandonDrag("touch");
       } else if (id === drag.id) {
         // A mouse pan can coexist with a pinch or a transferred touch swipe.
         drag.id = -1;
@@ -829,7 +829,7 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
     const onBlur = () => {
       space = false;
       setMode();
-      abandonDrag();
+      abandonDrag("all");
       abandonMini();
     };
 

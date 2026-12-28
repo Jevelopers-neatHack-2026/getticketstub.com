@@ -238,6 +238,33 @@ test('middle-button drag over a minimap child pans the area', () => {
 });
 
 for (const interruption of ['pointercancel', 'lostpointercapture']) {
+  for (const finger of [1, 2]) {
+    test(`pinch finger ${finger} ${interruption} leaves a held mouse pan active`, () => {
+      const h = setup();
+      h.area.emit('pointerdown', { ...pointer(10, 50, 50), button: 1 });
+      for (const id of [1, 2]) {
+        h.area.emit('pointerdown', pointer(id, id * 100, 100, 'touch'));
+        h.area.setPointerCapture(id);
+      }
+      h.area.emit(interruption, pointer(finger, finger * 100, 100, 'touch'));
+      assert.deepEqual([...h.area.captures], [10]);
+      assert.equal(h.api.panning.current, true);
+      assert.equal(h.area.dataset.panning, 'true');
+      h.area.emit('pointermove', pointer(3 - finger, 350, 100, 'touch'));
+      assert.equal(h.api.read().s, 1);
+      h.flush();
+      const before = h.world.style.transform;
+      h.area.emit('pointermove', pointer(10, 90, 50));
+      h.flush();
+      assert.notEqual(h.world.style.transform, before);
+      h.area.emit('pointerup', pointer(10, 90, 50));
+      assert.equal(h.api.panning.current, false);
+      h.area.emit('pointerdown', pointer(3, 300, 100, 'touch'));
+      assert.equal(h.cancels(), 1);
+      h.cleanup();
+    });
+  }
+
   test(`mouse ${interruption} preserves a pinch and its transition to pan`, () => {
     const h = setup();
     h.area.emit('pointerdown', { ...pointer(10, 50, 50), button: 1 });
