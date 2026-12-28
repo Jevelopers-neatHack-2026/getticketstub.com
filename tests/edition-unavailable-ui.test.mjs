@@ -1,0 +1,42 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { test } from "node:test";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import "./analytics-hooks.mjs";
+
+registerHooks({ load(url, context, next) {
+  return url.endsWith(".css") ? { format: "module", shortCircuit: true, source: "export default {}" } : next(url, context);
+} });
+const { RemixPanel } = await import("../src/customer/studio/editor/RemixSheet.tsx");
+const { setEdition, addArtVersion } = await import("../src/customer/studio/editor/ops.ts");
+const { reportVersionChange } = await import("../src/customer/studio/editor/version-events.ts");
+const art = { kind: "procedural", seed: 1, vibe: "photo", unavailable: true };
+const current = { id: "current", edition: "classic", art, createdAt: "2026-01-01T00:00:00.000Z" };
+const stub = { id: "project", versions: [current], currentVersionId: current.id, material: "card", finish: "matte", event: { title: "Show", dateISO: "2026-01-01", venue: "Hall", facts: [] }, personal: { titleFont: 0, titleColor: "", foilTitle: false, hiddenFields: [] } };
+
+test("the remix panel does not offer the selected unavailable version", () => {
+  const generation = { get: () => null, version: () => 0, subscribe: () => () => {} };
+  const render = (s) => renderToStaticMarkup(React.createElement(RemixPanel, { stub: s, generation, onChange() {}, onDescribe() {} }));
+  assert.doesNotMatch(render(stub), /Go back to/);
+  const older = { ...current, id: "older", art: { ...art }, createdAt: "2025-01-01T00:00:00.000Z" };
+  const html = render({ ...stub, versions: [older, current] });
+  assert.match(html, /Go back to Your photo/);
+  assert.equal((html.match(/aria-label="Go back to /g) ?? []).length, 1);
+});
+
+test("a style change with unavailable art emits a version selection; new art still emits art applied", () => {
+  const events = [];
+  const report = (...args) => events.push(args);
+  const styled = setEdition(stub, "minimal");
+  reportVersionChange(stub, styled, "visit", 1, report);
+  assert.deepEqual(events, [["version_selected", { version: styled.currentVersionId, versions: 2 }, "project", { idempotencyKey: `vs:project:${styled.currentVersionId}:visit:1` }]]);
+  events.length = 0;
+  const remixed = addArtVersion(stub, { ...art, unavailable: false, kind: "image", src: "data:image/png;base64,AAAA" });
+  reportVersionChange(stub, remixed, "visit", 2, report);
+  assert.equal(events[0][0], "art_applied");
+  assert.equal(events[0][1].via, "photo");
+  events.length = 0;
+  reportVersionChange(stub, stub, "visit", 3, report);
+  assert.equal(events.length, 0);
+});

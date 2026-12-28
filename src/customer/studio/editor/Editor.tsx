@@ -34,7 +34,7 @@ import { Inspector, TitleStyleControls } from "./Inspector";
 import { TypographyPanel } from "./TypographyPanel";
 import { FactsReview } from "../facts/FactsReview";
 import { VersionsPanel } from "../versions/VersionsPanel";
-import { sameArt } from "../versions/versions";
+import { reportVersionChange } from "./version-events";
 import { Tray } from "./Tray";
 import { FinishSheet, TearStage } from "./TearFlow";
 import { useIsClient, useMediaQuery } from "./useClient";
@@ -220,19 +220,7 @@ function EditorLoaded({ id }: { id: string }) {
           });
         }
       }
-      const prevCur = currentVersion(prev);
-      const nextCur = currentVersion(s);
-      if (s.versions.length > prev.versions.length && s.currentVersionId !== prev.currentVersionId && !sameArt(prevCur.art, nextCur.art)) {
-        const via = nextCur.art.vibe === "photo" ? "photo" : "manual";
-        reportEvent("art_applied", { version: s.currentVersionId, via, versions: s.versions.length }, s.id, {
-          idempotencyKey: `aa:${s.id}:${s.currentVersionId}`,
-        });
-      } else if (s.currentVersionId !== prev.currentVersionId) {
-        // Switching editions or picking from history without changing artwork is a version selection.
-        reportEvent("version_selected", { version: s.currentVersionId, versions: s.versions.length }, s.id, {
-          idempotencyKey: `vs:${s.id}:${s.currentVersionId}:${visitId}:${revisionRef.current}`,
-        });
-      }
+      reportVersionChange(prev, s, visitId, revisionRef.current, reportEvent);
     }
     return stored;
   }, [visitId]);

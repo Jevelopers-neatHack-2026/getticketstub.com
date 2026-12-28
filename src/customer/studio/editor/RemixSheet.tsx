@@ -31,7 +31,7 @@ function earlierVersions(stub: Stub): DesignVersion[] {
   const cur = currentVersion(stub);
   const byArt: DesignVersion[] = [];
   for (const v of listVersions(stub)) {
-    if (sameArt(v.art, cur.art)) continue;
+    if (v.id === cur.id || sameArt(v.art, cur.art)) continue;
     const i = byArt.findIndex((x) => sameArt(x.art, v.art));
     if (i < 0) byArt.push(v);
     else if (v.edition === cur.edition && byArt[i].edition !== cur.edition) byArt[i] = v;

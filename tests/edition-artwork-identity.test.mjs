@@ -39,6 +39,7 @@ for (const [name, candidate] of [
 
 test("unavailable or missing pictures cannot establish identity", () => {
   for (const missing of [
+    { kind: "procedural", seed: 7, vibe: "photo", unavailable: true },
     { ...art, kind: "procedural", src: undefined, unavailable: true },
     { ...art, src: undefined },
     { ...art, src: "" },
@@ -46,13 +47,16 @@ test("unavailable or missing pictures cannot establish identity", () => {
   ]) {
     const input = stub(missing, { ...missing });
     assert.equal(sameArt(missing, { ...missing }), false);
-    assert.notEqual(howMade(input, input.versions[0]).kind, "edition");
-    assert.notEqual(compareVersions(input, "current", "candidate")[0].text, "Art: the same.");
+    assert.match(howMade(input, input.versions[0]).text, /New style: minimal.*cannot be compared/);
+    assert.match(compareVersions(input, "current", "candidate")[0].text, /cannot be compared/);
     assert.equal(previewEdition(input, "minimal").currentVersionId, "preview-minimal");
     const selected = setEdition(input, "minimal");
     assert.equal(selected.versions.length, 3);
     assert.equal(selected.versions.at(-1).parentId, "current");
     assert.equal(selected.currentVersionId, selected.versions.at(-1).id);
+    assert.match(howMade(selected, selected.versions.at(-1)).text, /New style: minimal.*cannot be compared/);
+    assert.match(compareVersions(selected, "current", selected.currentVersionId)[0].text, /cannot be compared/);
+    assert.match(howMade(selected, { ...selected.versions.at(-1), edition: "classic" }).text, /cannot be compared/);
   }
 });
 

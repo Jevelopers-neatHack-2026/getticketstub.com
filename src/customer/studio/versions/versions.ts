@@ -37,10 +37,13 @@ export function contextOf(stub: Stub): VersionContext {
   };
 }
 
+function artNotComparable(a: ArtLayer): boolean {
+  return artUnavailable(a) || (a.kind === "image" && !a.src);
+}
+
 export function sameArt(a: ArtLayer, b: ArtLayer): boolean {
   // Released or missing pictures have no evidence of matching image content.
-  if (artUnavailable(a) || artUnavailable(b)) return false;
-  if ((a.kind === "image" && !a.src) || (b.kind === "image" && !b.src)) return false;
+  if (artNotComparable(a) || artNotComparable(b)) return false;
   return a.kind === b.kind && a.src === b.src && a.seed === b.seed && a.vibe === b.vibe &&
     a.provenance === b.provenance && a.assetId === b.assetId && a.assetVersion === b.assetVersion;
 }
@@ -87,12 +90,17 @@ export function artLabel(
   return { text: "Sample art (not generated)", sample: true };
 }
 
-export type MadeKind = "first" | "edition" | "photo" | "remix" | "procedural";
+export type MadeKind = "first" | "edition" | "photo" | "remix" | "procedural" | "unknown";
 
 /** How a version came to be, from its parent: the first one, a new edition on the same art, or a remix. */
 export function howMade(stub: Stub, v: DesignVersion): { kind: MadeKind; text: string } {
   const parent = v.parentId ? stub.versions.find((x) => x.id === v.parentId) : undefined;
   if (!v.parentId || !parent) return { kind: "first", text: v.parentId ? "From an earlier version no longer kept" : "First version" };
+  if (artNotComparable(parent.art) || artNotComparable(v.art)) {
+    return { kind: "unknown", text: parent.edition !== v.edition
+      ? `New style: ${v.edition}. Artwork cannot be compared.`
+      : "Artwork cannot be compared with the earlier version." };
+  }
   if (sameArt(parent.art, v.art) && parent.edition !== v.edition) return { kind: "edition", text: `New style: ${v.edition}` };
   if (v.art.vibe === "photo") return { kind: "photo", text: "Remix from your photo" };
   if (v.art.vibe) return { kind: "remix", text: `Remix, ${v.art.vibe} vibe` };
@@ -171,7 +179,8 @@ export function compareVersions(stub: Stub, aId: string, bId: string): VersionCh
   const out: VersionChange[] = [];
   const la = artLabel(a.art);
   const lb = artLabel(b.art);
-  if (!sameArt(a.art, b.art)) out.push({ field: "art", text: `Art: ${la.text}${a.art.vibe ? `, ${a.art.vibe}` : ""} became ${lb.text}${b.art.vibe ? `, ${b.art.vibe}` : ""}.` });
+  if (artNotComparable(a.art) || artNotComparable(b.art)) out.push({ field: "art", text: "Art: cannot be compared because an image is unavailable." });
+  else if (!sameArt(a.art, b.art)) out.push({ field: "art", text: `Art: ${la.text}${a.art.vibe ? `, ${a.art.vibe}` : ""} became ${lb.text}${b.art.vibe ? `, ${b.art.vibe}` : ""}.` });
   else out.push({ field: "art", text: "Art: the same." });
   if (a.edition !== b.edition) out.push({ field: "edition", text: `Style: ${a.edition} became ${b.edition}.` });
   const ca = a.id === stub.currentVersionId ? contextOf(stub) : a.context;
