@@ -337,9 +337,15 @@ test("a same-key ID collision cannot undo the retained correction on replay or r
   const saved = await first.json();
   const retry = await request({ stubs: saved.stubs, deleted: [], expectedRevision: saved.revision }, cookie);
   assert.equal(retry.status, 200);
-  const resubmitted = (await retry.json()).stubs[0];
+  const retried = await retry.json();
+  const resubmitted = retried.stubs[0];
   assert.deepEqual(resubmitted.corrections, merged.corrections);
   assert.equal(activeCorrection(resubmitted, "ce_A").corrected.value, "Winner");
+  const validUndo = { ...target, id: "u2", kind: "undo", undoes: target.id, at: "2026-10-13" };
+  const later = { ...resubmitted, corrections: [...resubmitted.corrections, validUndo] };
+  const final = await request({ stubs: [later], deleted: [], expectedRevision: retried.revision }, cookie);
+  assert.equal(final.status, 200);
+  assert.equal(activeCorrection((await final.json()).stubs[0], "ce_A"), undefined);
 });
 
 test("reordered shared target remains replayable after ambiguity clears", async () => {
