@@ -50,6 +50,7 @@ test("rejects each incomplete correction batch without changing wall, revision o
     { clientEntityKey: 1 }, { reason: false }, { unresolvedIdentity: false }, { unresolvedIdentity: "true" },
     { original: null }, { original: [] }, ...["value", "label", "source", "provenance", "confidence", "kept"].map((key) => ({ original: { ...correction().original, [key]: null } })),
     { original: { ...correction().original, provenance: "unknown" } },
+    { original: { ...correction().original, confidence: "0.5" } },
     { corrected: null }, { corrected: [] }, { corrected: { value: "New" } }, { corrected: { value: 3, label: "New" } },
     { kind: "undo" }, { kind: "undo", undoes: "" }, { kind: "undo", undoes: 2 }, { undoes: false },
   ];
@@ -87,4 +88,27 @@ test("round trips correction, confirmation, undo, legacy and unresolved audit en
   assert.deepEqual(read.corrections, expected);
   assert.ok(activeCorrection(read, fact.clientEntityKey ?? fact.id));
   assert.equal(undoCorrection(read, fact.clientEntityKey ?? fact.id).corrections.at(-1).kind, "undo");
+});
+
+test("syncs a correction of unknown confidence with unrelated edits and deletions", async () => {
+  const cookie = await session();
+  const seed = await request({ stubs: [stub("corrected"), stub("edited"), stub("removed")], deleted: [] }, cookie);
+  assert.equal(seed.status, 200);
+  const before = await seed.json();
+  const base = before.stubs.find((s) => s.id === "corrected");
+  base.event.facts.push({ id: "venue", label: "Old", value: "Old", source: "ticket", provenance: "live" });
+  const fixed = applyCorrection(base, { factId: "venue", value: "New venue", id: "unknown-confidence" });
+  assert.equal(fixed.corrections[0].original.confidence, undefined);
+  const priorEdit = before.stubs.find((s) => s.id === "edited");
+  const edited = { ...priorEdit, wallAngle: 2.5, updatedAt: (priorEdit.updatedAt ?? 0) + 1 };
+  const res = await request({ stubs: [fixed, edited], deleted: ["removed"], expectedRevision: before.revision }, cookie);
+  assert.equal(res.status, 200);
+  const saved = await res.json();
+  assert.equal(saved.revision, before.revision + 1);
+  assert.ok(saved.deleted.includes("removed"));
+  assert.equal(saved.stubs.some((s) => s.id === "removed"), false);
+  assert.equal(saved.stubs.find((s) => s.id === "edited").wallAngle, 2.5);
+  assert.deepEqual(saved.stubs.find((s) => s.id === "corrected").corrections, JSON.parse(JSON.stringify(fixed.corrections)));
+  const read = await (await request({ stubs: [], deleted: [] }, cookie)).json();
+  assert.deepEqual(read.stubs.find((s) => s.id === "corrected").corrections, JSON.parse(JSON.stringify(fixed.corrections)));
 });
