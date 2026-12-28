@@ -63,7 +63,7 @@ export interface MatchedEventAdapter {
   destinationAllowed?: (url: URL) => boolean;
   /** Optional custom refusal when an internal redirect lands on a non-event page for the same provider. */
   redirectNotEventMessage?: (url: URL) => string | undefined;
-  extract: (html: string, url: string) => AdapterExtractResult;
+  extract: (html: string, url: string, documentUrl?: string) => AdapterExtractResult;
 }
 
 export type AdapterMatch =
@@ -553,7 +553,7 @@ const fatsomaAdapter: ResearchAdapter = {
           const next = parseFatsomaUrl(destination);
           return next && next.kind !== "event" ? next.message : undefined;
         },
-        extract: (html, pageUrl) => fatsomaEvent(html, parsed, pageUrl),
+        extract: (html, _url, documentUrl) => fatsomaEvent(html, parsed, documentUrl),
       },
     };
   },
@@ -573,6 +573,7 @@ const weezeventAdapter: ResearchAdapter = {
         id: "weezevent",
         url: parsed.url,
         sourceName: "Weezevent",
+        failOnOversize: true,
         destinationAllowed: (destination) => {
           const next = parseWeezeventUrl(destination);
           return next?.kind === "event" && next.canonicalId === parsed.canonicalId;
@@ -581,7 +582,7 @@ const weezeventAdapter: ResearchAdapter = {
           const next = parseWeezeventUrl(destination);
           return next && next.kind !== "event" ? next.message : undefined;
         },
-        extract: (html) => weezeventEvent(html, parsed),
+        extract: (html, _url, documentUrl) => weezeventEvent(html, parsed, documentUrl),
       },
     };
   },

@@ -369,6 +369,7 @@ test("Save your wall closes the phone drawer and focuses sign-in before Tab", as
     "./icons": { HandleIcon: empty },
     "@/customer/desk/icons": { SoundIcon: empty },
     "@/customer/cart/CartCorner": { CartCorner: empty },
+    "@/customer/account/WallRecovery": { WallRecovery: () => React.createElement("section", { id: "wall-recovery" }) },
     "@/customer/a11y/announce": { LiveRegion: empty },
     "@/customer/studio/feedback": { play() {}, useMuted: () => [false] },
     "@/customer/studio/store": { loadWall: () => [{}] },
@@ -395,6 +396,7 @@ test("Save your wall closes the phone drawer and focuses sign-in before Tab", as
   await React.act(() => root.render(React.createElement(NavFrame)));
   await React.act(() => buttons.get("Open the menu")());
   const content = document.getElementById("content");
+  assert.ok(content.contains(document.getElementById("wall-recovery")), "recovery shares the drawer’s inert content");
   assert.ok(content.hasAttribute("inert"));
   await React.act(() => buttons.get("Save your wall")());
   focus.frame();

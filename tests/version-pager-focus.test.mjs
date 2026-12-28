@@ -30,7 +30,7 @@ registerHooks({
     if (specifier === "../store") return moduleStub("export const WALL_STORAGE_KEY='wall';");
     if (specifier === "../approval/ApproveSheet") return moduleStub("export const ApproveSheet=()=>null; export const compositionNow=()=>({});");
     if (specifier === "../approval/printed") return moduleStub("export const printedLines=()=>[]; export const sameComposition=()=>true;");
-    if (specifier === "../editor/ops") return moduleStub("export const atVersion=s=>s;");
+    if (specifier === "./preview") return moduleStub("export const previewStubForVersion=s=>s;");
     if (specifier === "../facts/FactsReview") return moduleStub("export const whenLabel=()=>'';");
     return next(specifier, context);
   },
