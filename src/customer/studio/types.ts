@@ -26,6 +26,12 @@ export interface Fact {
   retrievedAt?: string; // ISO time the source was read, when known (live research only)
 }
 
+export function readablePerformances(value: unknown): value is Fact["performances"] {
+  return value === undefined || (Array.isArray(value) && Array.from(value).every(card =>
+    card !== null && typeof card === "object" && !Array.isArray(card)
+    && typeof card.dateISO === "string" && (card.venue === undefined || typeof card.venue === "string")));
+}
+
 /** A permission-sensitive asset found while researching (an image on a page whose rights we can't confirm). Never "allowed" unless a source says so. */
 export interface ReviewAsset {
   id: string;
