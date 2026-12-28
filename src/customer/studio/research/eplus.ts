@@ -1,7 +1,7 @@
 import { parse, type DefaultTreeAdapterMap } from "parse5";
 import type { EventData, EventType, Fact } from "../types";
 import { localCalendarDate } from "./dates";
-import { decodeHtmlEntities, jsonLdEventsFromBlocks } from "./jsonLd";
+import { decodeHtmlEntities, isJsonLdEvent } from "./jsonLd";
 import { cleanEventName } from "./names";
 
 const HOSTS = new Set(["eplus.jp", "www.eplus.jp"]);
@@ -153,8 +153,6 @@ function resolveReference(raw: string, baseUrl: string): URL | undefined {
 /** Extract eplus event performances with explicit multi-performance choice and Tokyo local dates. */
 export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.url): EplusExtractResult {
   const { blocks, baseUrl } = readDocument(html, pageUrl);
-  const allNodes = jsonLdEventsFromBlocks(blocks);
-  if (allNodes.length === 0) return undefined;
 
   const parseReference = (raw: string): EplusUrlMatch | undefined => {
     if (!raw || raw.startsWith("#")) return undefined;
@@ -175,20 +173,41 @@ export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.ur
     if (typeof id !== "string" || !id.trim()) return node;
     return resolveReference(id.trim(), baseUrl)?.href ?? id.trim();
   };
-  const definitions = new Map<string | Json, Json[]>();
-  for (const event of allNodes) definitions.set(identity(event), []);
-  const pending = [...blocks];
+  // Discover events throughout the active JSON-LD tree, including mainEntity.
+  // Keep document order for selection and collect untyped split definitions too.
+  const allNodes: Json[] = [];
+  const treeNodes: Json[] = [];
+  const pending = [...blocks].reverse();
   while (pending.length) {
     const value = pending.pop();
     if (!value || typeof value !== "object") continue;
     if (!Array.isArray(value)) {
       const node = value as Json;
-      definitions.get(identity(node))?.push(node);
+      treeNodes.push(node);
+      if (isJsonLdEvent(node)) allNodes.push(node);
     }
-    for (const child of Object.values(value)) {
-      if (child && typeof child === "object") pending.push(child);
+    const children = Object.values(value);
+    for (let i = children.length - 1; i >= 0; i--) {
+      if (children[i] && typeof children[i] === "object") pending.push(children[i]);
     }
   }
+  if (!allNodes.length) return undefined;
+  const definitions = new Map<string | Json, Json[]>();
+  for (const event of allNodes) definitions.set(identity(event), []);
+  for (const node of treeNodes) definitions.get(identity(node))?.push(node);
+
+  // Conflicting values cannot safely describe one performance. Ignore that
+  // identity rather than choosing a value based on definition order.
+  const combineDetails = (nodes: Json[]): Json | undefined => {
+    const combined: Json = {};
+    for (const field of ["name", "startDate", "location", "description"]) {
+      const values = nodes.map((node) => node[field]).filter((value) => value != null && value !== "");
+      if (values.some((value) => JSON.stringify(value) !== JSON.stringify(values[0]))) return;
+      if (values.length) combined[field] = values[0];
+    }
+    combined["@type"] = [...new Set(nodes.flatMap(schemaTypes))];
+    return combined;
+  };
 
   let hasReferences = false;
   const classify = (nodes: Json[]) => {
@@ -236,10 +255,14 @@ export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.ur
   for (const [key, nodes] of definitions) ranks.set(key, classify(nodes));
   const matches: Json[] = [];
   const grouped: Json[] = [];
-  for (const node of allNodes) {
-    const rank = ranks.get(identity(node));
-    if (rank === "exact") matches.push(node);
-    if (rank === "grouped") grouped.push(node);
+  const combinedNodes: Json[] = [];
+  for (const [key, nodes] of definitions) {
+    const combined = combineDetails(nodes);
+    if (!combined) continue;
+    combinedNodes.push(combined);
+    const rank = ranks.get(key);
+    if (rank === "exact") matches.push(combined);
+    if (rank === "grouped") grouped.push(combined);
   }
   const selectPerformances = (nodes: Json[]) => {
     const datedPerformances = nodes.flatMap((node) => {
@@ -255,7 +278,7 @@ export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.ur
   };
   const selected = hasReferences
     ? selectPerformances(matches) ?? selectPerformances(grouped)
-    : selectPerformances(allNodes);
+    : selectPerformances(combinedNodes);
   if (!selected) return undefined;
   const { primary, title, datedPerformances } = selected;
 

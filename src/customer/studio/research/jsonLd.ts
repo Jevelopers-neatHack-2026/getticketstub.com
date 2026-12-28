@@ -19,6 +19,10 @@ function hasSchemaType(node: Json, pattern: RegExp): boolean {
   return types.some((t) => typeof t === "string" && pattern.test(t.replace(/^https?:\/\/schema\.org\//, "")));
 }
 
+export function isJsonLdEvent(node: Json): boolean {
+  return hasSchemaType(node, EVENT_TYPES);
+}
+
 function collectNodes(value: unknown, out: Json[], itemListOut?: Json[]): void {
   if (Array.isArray(value)) {
     value.forEach((item) => collectNodes(item, out, itemListOut));

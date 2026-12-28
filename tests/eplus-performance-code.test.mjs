@@ -269,3 +269,44 @@ test("untyped URL definitions across scripts affect only the same fragment", () 
   const result = eplusEvent(html(dated, sibling) + html(other, definition), link());
   assert.deepEqual(result?.event.facts.find((f) => f.id === "date").alternatives, ["2028-02-01", "2028-02-03"]);
 });
+
+test("nested events advertise identifiers before URL-less fallback", () => {
+  for (const field of ["url", "@id"]) {
+    const nested = { ...node(undefined, "2028-10-01", "Wrong"), [field]: path("P0030002") };
+    for (const wrapper of [{ "@type": "WebPage", mainEntity: nested }, { nested: { item: nested } }]) {
+      assert.equal(eplusEvent(html(wrapper, node(undefined, "2028-10-02", "Recommendation")), link()), undefined);
+    }
+  }
+  const nested = node(path("P0030001"), "2028-10-03", "Exact");
+  assert.equal(eplusEvent(html({ "@type": "WebPage", mainEntity: nested }), link())?.event.title, "Exact");
+});
+
+test("split event details combine by resolved ID in either order", () => {
+  const id = `${path("P0030001")}#event`;
+  const named = { "@type": "MusicEvent", "@id": id, name: "Exact", location: { name: "Exact venue" } };
+  for (const typed of [true, false]) {
+    const dated = { ...(typed ? { "@type": "Event" } : {}), "@id": `${link().url}#event`, startDate: "2028-11-01" };
+    for (const entries of [[named, dated], [dated, named]]) {
+      const result = eplusEvent(html(...entries, node(path("P0030001P021001"), "2028-11-02", "Child")), link());
+      assert.equal(result?.event.title, "Exact");
+      assert.equal(result.event.dateISO, "2028-11-01");
+      assert.equal(result.event.venue, "Exact venue");
+      assert.equal(result.event.type, "concert");
+    }
+  }
+});
+
+test("conflicting details and different fragments are not combined", () => {
+  const id = `${path("P0030001")}#event`;
+  const named = { "@type": "Event", "@id": id, name: "Exact" };
+  const child = node(path("P0030001P021001"), "2028-11-02", "Child");
+  for (const extra of [
+    [{ "@id": id, startDate: "2028-11-01" }, { "@id": id, startDate: "2028-11-03" }],
+    [{ "@id": id, startDate: "2028-11-01", name: "Other" }],
+    [{ "@id": `${path("P0030001")}#other`, startDate: "2028-11-01" }],
+  ]) {
+    for (const entries of [[named, ...extra], [...extra, named]]) {
+      assert.equal(eplusEvent(html(...entries, child), link())?.event.dateISO, "2028-11-02");
+    }
+  }
+});
