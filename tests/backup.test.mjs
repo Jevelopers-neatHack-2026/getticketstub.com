@@ -169,7 +169,7 @@ test("listing isolates broken entries and validates completed manifests", (t) =>
     (m) => { m.missing = [1]; },
   ];
   mutations.forEach((mutate, index) => {
-    const id = `invalid-${index}`;
+    const id = `20260101T000000Z-${index.toString(16).padStart(6, "0")}`;
     const m = structuredClone(older);
     m.id = id;
     mutate(m);
@@ -183,6 +183,48 @@ test("listing isolates broken entries and validates completed manifests", (t) =>
   const scheduled = runScheduledBackup({ dbFile, filesDir, everyMs: 7 * DAY, now: new Date(Date.parse(newer.createdAt) + 7 * DAY) });
   assert.ok(scheduled);
   assert.equal(listBackups(dbFile)[0].id, scheduled.id);
+});
+
+test("inconsistent timestamps and art digests do not delay scheduled backups", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "backup-consistency-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dbFile = join(root, "db.sqlite");
+  const db = new DatabaseSync(dbFile);
+  db.exec("CREATE TABLE items (id INTEGER)");
+  db.close();
+  const filesDir = join(root, "art");
+  mkdirSync(filesDir);
+  writeFileSync(join(filesDir, `${sha(PNG)}.png`), PNG);
+  const older = createBackup({ dbFile, filesDir, now: new Date("2026-01-01T00:00:00.123Z") });
+  const future = createBackup({ dbFile, filesDir, now: new Date("2026-01-02T00:00:00.000Z") });
+  future.createdAt = "2096-01-02T00:00:00.000Z";
+  writeFileSync(join(backupsDir(dbFile), future.id, "manifest.json"), JSON.stringify(future));
+  assert.deepEqual(listBackups(dbFile).map((m) => m.id), [older.id]);
+  assert.equal(backupDue(dbFile, Date.parse(older.createdAt) + 7 * DAY, 7 * DAY), true);
+
+  future.createdAt = "2026-01-02T00:00:00.000Z";
+  future.files[0].sha256 = `${future.files[0].sha256[0] === "0" ? "1" : "0"}${future.files[0].sha256.slice(1)}`;
+  writeFileSync(join(backupsDir(dbFile), future.id, "manifest.json"), JSON.stringify(future));
+  assert.deepEqual(listBackups(dbFile).map((m) => m.id), [older.id]);
+  const now = new Date(Date.parse(older.createdAt) + 7 * DAY);
+  assert.equal(backupDue(dbFile, now.getTime(), 7 * DAY), true);
+  assert.ok(runScheduledBackup({ dbFile, filesDir, everyMs: 7 * DAY, now }));
+});
+
+test("backup ids require the writer's lowercase six-digit hex suffix", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "backup-id-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dbFile = join(root, "db.sqlite");
+  const db = new DatabaseSync(dbFile);
+  db.exec("CREATE TABLE items (id INTEGER)");
+  db.close();
+  const backup = createBackup({ dbFile, filesDir: join(root, "art"), now: new Date("2026-01-01T00:00:00.123Z") });
+  for (const suffix of ["abcde", "abcdef0", "ABCDEF", "ghijkl"]) {
+    const id = `20260101T000000Z-${suffix}`;
+    mkdirSync(join(backupsDir(dbFile), id));
+    writeFileSync(join(backupsDir(dbFile), id, "manifest.json"), JSON.stringify({ ...backup, id }));
+  }
+  assert.deepEqual(listBackups(dbFile).map((m) => m.id), [backup.id]);
 });
 
 test("only invalid entries leave a scheduled backup due", (t) => {

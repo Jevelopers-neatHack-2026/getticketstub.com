@@ -34,6 +34,7 @@ export interface BackupManifest {
 }
 
 const sha256 = (b: Buffer) => createHash("sha256").update(b).digest("hex");
+const backupStamp = (date: string) => date.replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
 const quote = (s: string) => `'${s.replaceAll("'", "''")}'`;
 const ident = (s: string) => `"${s.replaceAll('"', '""')}"`;
 const ART_REF = /\/api\/files\/([a-f0-9]{64}\.(?:png|jpg|webp))/g;
@@ -64,7 +65,7 @@ export function inspectDatabase(file: string): { integrity: string; tables: Reco
 
 export function createBackup(opts: { dbFile: string; filesDir: string; now?: Date }): BackupManifest {
   const now = opts.now ?? new Date();
-  const id = `${now.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z")}-${randomBytes(3).toString("hex")}`;
+  const id = `${backupStamp(now.toISOString())}-${randomBytes(3).toString("hex")}`;
   const root = backupsDir(opts.dbFile);
   const partial = join(root, `${id}.partial`);
   mkdirSync(join(partial, "files"), { recursive: true });
@@ -135,10 +136,12 @@ function isManifest(value: unknown, id: string): value is BackupManifest {
       typeof value.ok !== "boolean" || typeof value.downloadable !== "boolean") return false;
   const time = Date.parse(value.createdAt);
   if (!Number.isFinite(time) || new Date(time).toISOString() !== value.createdAt) return false;
+  const stamp = backupStamp(value.createdAt);
+  if (!id.startsWith(`${stamp}-`) || !/^[a-f0-9]{6}$/.test(id.slice(stamp.length + 1))) return false;
   const db = value.database;
   if (!isBackupFile(db) || db.name !== "ticketstub.sqlite" || !isRecord(db) || typeof db.integrity !== "string" ||
       !isRecord(db.tables) || !Object.values(db.tables).every(isCount)) return false;
-  return Array.isArray(value.files) && value.files.every((file: unknown) => isBackupFile(file) && FILE_NAME.test(file.name)) &&
+  return Array.isArray(value.files) && value.files.every((file: unknown) => isBackupFile(file) && FILE_NAME.test(file.name) && file.sha256 === file.name.slice(0, 64)) &&
     Array.isArray(value.missing) && value.missing.every((name: unknown) => typeof name === "string" && FILE_NAME.test(name));
 }
 
