@@ -1,4 +1,4 @@
-import { activeCorrection, originalOf } from "./corrections";
+import { activeCorrection, entries, originalOf } from "./corrections";
 import { factKey } from "./identity";
 import { includedExtraFacts } from "./inclusion";
 import { EDITION_META } from "../stub/editions";
@@ -61,6 +61,24 @@ export interface FactFitSummary {
   advisoryMessages: string[];
 }
 
+function displaysResearchWeather(stub: Stub, f: Fact): boolean {
+  const original = originalOf(stub, f);
+  if (original) return f.value === original.value;
+
+  // Legacy edits snapshot intermediate answers too. For credit alone, trace
+  // the undo back to a live value that no correction supplied, regardless of
+  // peer clock order. A stale intermediate answer can also appear in an undo.
+  const history = entries(stub, factKey(f));
+  const replacements = new Set(history.filter(c => c.kind === "correct").map(c => c.corrected.value));
+  if (replacements.has(f.value)) return false;
+  const roots = history.filter(c => c.kind !== "undo" && c.researchStart !== false &&
+    (c.researchStart || !replacements.has(c.original.value)));
+  return roots.every(c => c.original.value === f.value && c.original.source === f.source &&
+    c.original.provenance === "live") &&
+    roots.some(c => c.researchStart === undefined && history.some(undo =>
+      undo.kind === "undo" && undo.undoes === c.id && undo.corrected.value === f.value));
+}
+
 // Open-Meteo weather is CC BY 4.0: wherever it shows, on screen or in print, its credit sits next to it (#48).
 // "live" matters: demo and pending weather also name Open-Meteo as their source. A value the person typed over the
 // research is theirs, not Open-Meteo's. Public projections carry no correction history, so there it stays credited.
@@ -69,7 +87,7 @@ export const isFromOpenMeteo = (stub: Stub) => (f: Fact): boolean =>
   f.provenance === "live" &&
   f.source.startsWith("Open-Meteo") &&
   activeCorrection(stub, factKey(f))?.kind !== "correct" &&
-  f.value === originalOf(stub, f)?.value;
+  displaysResearchWeather(stub, f);
 
 export function backListOccupiedBy(stub: Pick<Stub, "event">): BackOccupiedBy | null {
   const e = stub.event;

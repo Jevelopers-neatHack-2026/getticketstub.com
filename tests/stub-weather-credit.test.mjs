@@ -260,3 +260,21 @@ test("early peer undo credits only the displayed research weather", async () => 
   assert.equal(count(show(confirmed)), 1);
   assert.equal(count(show(mergePeerStub({ ...confirmed, updatedAt: 2 }, { ...confirmationUndone, updatedAt: 1 }))), 1);
 });
+
+test("both faces credit restored live weather after successive legacy undos", async () => {
+  const { applyCorrection, undoCorrection } = await import("../src/customer/studio/facts/corrections.ts");
+  let stub = newStub(event([weather()], { type: "generic", setlist: undefined }), "legacy-weather");
+  for (const value of ["Sunny", "Windy"]) {
+    stub = applyCorrection(stub, { factId: "weather", value });
+    delete stub.corrections.at(-1).researchStart;
+    delete stub.corrections.at(-1).previousEditId;
+  }
+  const credits = st => count(renderToStaticMarkup(createElement(StubView, { stub: st })));
+  const partial = undoCorrection(stub, "weather");
+  assert.equal(credits(partial), 0);
+  const restored = undoCorrection(partial, "weather");
+  assert.equal(restored.event.facts[0].value, weather().value);
+  assert.equal(credits(restored), 2);
+  // A stale peer can display the intermediate snapshot with the same completed history.
+  assert.equal(credits({ ...restored, event: partial.event }), 0);
+});
