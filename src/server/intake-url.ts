@@ -334,25 +334,30 @@ export async function readCapped(
   max: number = INTAKE_LIMITS.pageBytes,
   opts: { throwOnExceed?: boolean } = {},
 ): Promise<string> {
-  if (!res.body) return "";
+  const { text, exceeded } = await readCappedBody(res, max, { checkOverflow: Boolean(opts.throwOnExceed) });
+  if (exceeded) throw new PageTooLargeError(max);
+  return text;
+}
+
+/** Keep the bounded prefix available for challenge detection even when the page is too large. */
+export async function readCappedBody(
+  res: Response,
+  max: number,
+  { checkOverflow }: { checkOverflow: boolean },
+): Promise<{ text: string; exceeded: boolean }> {
+  if (!res.body) return { text: "", exceeded: false };
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
-  while (total < max) {
+  // At the limit, only strict callers need to distinguish EOF from another nonempty chunk.
+  while (total < max || (checkOverflow && total === max)) {
     const { done, value } = await reader.read();
     if (done) break;
+    if (!value.byteLength) continue;
     chunks.push(value);
     total += value.byteLength;
   }
-  let exceeded = total > max;
-  if (!exceeded && opts.throwOnExceed && total === max) {
-    const extra = await reader.read();
-    if (!extra.done && extra.value && extra.value.byteLength > 0) exceeded = true;
-  }
   await reader.cancel().catch(() => undefined);
-  if (exceeded && opts.throwOnExceed) {
-    throw new PageTooLargeError(max);
-  }
   const bytes = new Uint8Array(Math.min(total, max));
   let at = 0;
   for (const c of chunks) {
@@ -360,5 +365,5 @@ export async function readCapped(
     bytes.set(part, at);
     at += part.length;
   }
-  return new TextDecoder().decode(bytes);
+  return { text: new TextDecoder().decode(bytes), exceeded: checkOverflow && total > max };
 }

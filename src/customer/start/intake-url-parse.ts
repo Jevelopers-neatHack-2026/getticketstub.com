@@ -229,10 +229,13 @@ function normalizeUrlKey(url: URL): string {
   return `${u.protocol}//${host}${port}${pathname}${u.search}`;
 }
 
-/** Canonical deduplication key: platform canonical URL when known, else normalized scheme/host/port/path/query. */
+/** Deduplication key: provider identity or canonical URL when known, else normalized URL. */
 export function normalizeIntakeUrlKey(url: URL): string {
   const luma = parseLumaUrl(url);
-  if (luma?.kind === "event") return luma.url;
+  if (luma?.kind === "event") {
+    // Single-segment slugs keep their existing URL keys; explicit event IDs share one identity.
+    return luma.url === `https://luma.com/${luma.id}` ? luma.url : luma.canonicalId;
+  }
   const eb = parseEventbriteUrl(url);
   if (eb?.kind === "event") return eb.url;
   const dice = parseDiceUrl(url);
@@ -300,7 +303,7 @@ export function normalizeIntakeUrlKey(url: URL): string {
   const ticketco = parseTicketCoUrl(url);
   if (ticketco?.kind === "event") return ticketco.url;
   const ticketpass = parseTicketpassUrl(url);
-  if (ticketpass?.kind === "event") return ticketpass.url;
+  if (ticketpass?.kind === "event") return ticketpass.canonicalId;
   const sistic = parseSisticUrl(url);
   if (sistic?.kind === "event") return sistic.url;
   const sympla = parseSymplaUrl(url);

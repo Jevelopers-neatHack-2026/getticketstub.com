@@ -12,6 +12,7 @@
 import { createRequire } from "node:module";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { openGenerationEditor } from "./lib/generation-editor.mjs";
 import { launchBrowser } from "./lib/cdp.mjs";
 
 const base = (process.argv[2] ?? "http://127.0.0.1:3000").replace(/\/$/, "");
@@ -82,9 +83,7 @@ const visible = (page) => page.eval(`(() => { const e = document.querySelector('
 async function open(browser, label, vp) {
   const page = await browser.newPage(vp);
   await page.send("Page.addScriptToEvaluateOnNewDocument", { source: HOOK });
-  await page.goto(`${base}/wall`);
-  await page.eval(`localStorage.clear(); localStorage.setItem("ticketstub.wall.v1", ${JSON.stringify(JSON.stringify([stub]))}); localStorage.setItem("ticketstub.hint.swipe.v1", "1")`);
-  await page.goto(`${base}/studio/s1`, { settle: 1500 });
+  await openGenerationEditor(page, base, stub);
   return page;
 }
 const openRemix = async (page) => {

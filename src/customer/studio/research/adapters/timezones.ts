@@ -182,3 +182,66 @@ export function resolveEventTimeZone(opts: {
   }
   return lookup(COUNTRY_TZ, country);
 }
+
+// Ticketbud addresses do not reliably identify a zone. Only use state-wide
+// zones and explicitly qualified cities; a bare city can have namesakes.
+const UNAMBIGUOUS_US_STATES: Record<string, string> = {};
+for (const [zone, states] of Object.entries({
+  "America/Los_Angeles": ["CA|CALIFORNIA", "WA|WASHINGTON"],
+  "America/Denver": ["CO|COLORADO", "MT|MONTANA", "NM|NEW MEXICO", "UT|UTAH", "WY|WYOMING"],
+  "America/Chicago": ["AL|ALABAMA", "AR|ARKANSAS", "IA|IOWA", "IL|ILLINOIS", "LA|LOUISIANA", "MN|MINNESOTA", "MO|MISSOURI", "MS|MISSISSIPPI", "OK|OKLAHOMA", "WI|WISCONSIN"],
+  "America/New_York": ["CT|CONNECTICUT", "DE|DELAWARE", "DC|DISTRICT OF COLUMBIA", "GA|GEORGIA", "MA|MASSACHUSETTS", "MD|MARYLAND", "ME|MAINE", "NC|NORTH CAROLINA", "NH|NEW HAMPSHIRE", "NJ|NEW JERSEY", "NY|NEW YORK", "OH|OHIO", "PA|PENNSYLVANIA", "RI|RHODE ISLAND", "SC|SOUTH CAROLINA", "VA|VIRGINIA", "VT|VERMONT", "WV|WEST VIRGINIA"],
+  "Pacific/Honolulu": ["HI|HAWAII"],
+})) {
+  for (const state of states) for (const name of state.split("|")) UNAMBIGUOUS_US_STATES[name] = zone;
+}
+
+const QUALIFIED_US_CITIES: Record<string, string> = {
+  "SEATTLE|WA": "America/Los_Angeles",
+  "MILWAUKEE|WI": "America/Chicago",
+  "MORROW|GA": "America/New_York",
+  "AUSTIN|TX": "America/Chicago",
+  "AUSTIN|TEXAS": "America/Chicago",
+};
+
+/** Resolve only locations whose supplied geography supports the zone. */
+export function resolveTicketbudTimeZone(opts: { country?: string; region?: string; city?: string }): string | undefined {
+  const country = opts.country?.trim().toUpperCase();
+  const region = opts.region?.trim().toUpperCase();
+  const city = opts.city?.trim().toUpperCase();
+  const australia = country === "AU" || country === "AUSTRALIA";
+  // NSW and Western Australia each span multiple zones.
+  if (region && (australia || !country)) {
+    if (region === "NSW" || region === "NEW SOUTH WALES") {
+      if (city === "BROKEN HILL") return "Australia/Broken_Hill";
+      if (city === "LORD HOWE ISLAND") return "Australia/Lord_Howe";
+      if (city === "SYDNEY") return "Australia/Sydney";
+      return undefined;
+    }
+    if (region === "WA" || region === "WESTERN AUSTRALIA") {
+      if (city === "PERTH") return "Australia/Perth";
+      if (city === "EUCLA") return "Australia/Eucla";
+      if (australia) return undefined;
+    }
+  }
+  if (australia) return region ? AU_REGION_TZ[region] : undefined;
+
+  if (!country || country === "US" || country === "USA" || country === "UNITED STATES" || country === "UNITED STATES OF AMERICA") {
+    if (!region) return undefined;
+    // Short codes can refer to regions in other countries, e.g. WA.
+    if (country || region.length > 2) {
+      const zone = UNAMBIGUOUS_US_STATES[region];
+      if (zone) return zone;
+    }
+    return city ? QUALIFIED_US_CITIES[`${city}|${region}`] : undefined;
+  }
+  const singleZoneCountries: Record<string, string> = {
+    GB: "Europe/London", UK: "Europe/London", "UNITED KINGDOM": "Europe/London",
+    DE: "Europe/Berlin", GERMANY: "Europe/Berlin",
+    IN: "Asia/Kolkata", INDIA: "Asia/Kolkata",
+    JP: "Asia/Tokyo", JAPAN: "Asia/Tokyo",
+    KR: "Asia/Seoul", "SOUTH KOREA": "Asia/Seoul",
+    AE: "Asia/Dubai", UAE: "Asia/Dubai", "UNITED ARAB EMIRATES": "Asia/Dubai",
+  };
+  return singleZoneCountries[country];
+}
