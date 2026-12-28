@@ -87,13 +87,27 @@ test('legacy facts cannot make a mixed public wall unreadable or print unsupport
     { id: 'unknown', label: 'Unknown', value: 'Claim', provenance: 'unrecognized', confidence: 4, kept: true },
     { id: 'known', label: 'Known', value: 'Supported', provenance: 'live', confidence: 0.8, kept: true },
   ];
-  const projected = publicStub(row);
-  const wall = result().wallResult({ stubs: [projected, publicStub(stub())] });
-  assert.equal(wall.status, 'success');
-  assert.deepEqual(wall.stubs.map(s => s.id), ['legacy', 's']);
-  assert.deepEqual(projected.event.facts.map(f => f.provenance), ['pending', 'pending', 'live']);
-  assert.equal(projected.event.facts[1].confidence, 0);
-  assert.deepEqual(includedExtraFacts(projected).map(f => f.id), ['known']);
+  const pair = [row, stub()];
+  for (const token of ['shared', share.encodeWall(pair)]) {
+    const h = harness(share);
+    h.render(token);
+    if (token === 'shared') {
+      h.requests[0].resolve({ stubs: pair.map(s => publicStub(s)) });
+      await tick();
+      h.render();
+    }
+    const shown = h.nodes().filter(n => n.type === 'stub').map(n => n.props.stub);
+    const memories = h.nodes().filter(n => n.props.href?.startsWith('/s/')).map(n => decodeStub(n.props.href.slice(3)));
+    for (const rows of [shown, memories]) {
+      assert.deepEqual(rows.map(s => s.id), ['legacy', 's']);
+      assert.ok(readableWall(rows));
+      const facts = rows[0].event.facts;
+      assert.deepEqual(facts.map(f => f.source), ['', '', '']);
+      assert.deepEqual(facts.map(f => f.provenance), ['pending', 'pending', 'live']);
+      assert.equal(facts[1].confidence, 0);
+      assert.deepEqual(includedExtraFacts(rows[0]).map(f => f.id), ['known']);
+    }
+  }
   assert.equal(row.event.facts[0].provenance, undefined);
 });
 
@@ -481,6 +495,7 @@ test('mixed encoded walls open both memories and keep unsupported facts off the 
   for (const rows of [shown, memories]) {
     assert.deepEqual(rows.map(s => s.id), ['legacy', 's']);
     assert.ok(readableWall(rows));
+    assert.equal(rows[0].event.facts[0].source, 'archive');
     assert.deepEqual(rows[0].event.facts.map(f => [f.provenance, f.confidence]), [['pending', 0], ['pending', 0], ['live', 0.9]]);
     assert.deepEqual(includedExtraFacts(rows[0]).map(f => f.id), ['known']);
   }
