@@ -124,6 +124,25 @@ test("a queued mute cancels pending audio without publishing a stale snapshot", 
   assert.deepEqual(notifications, []);
 });
 
+for (const pending of [false, true]) {
+  test(`a delayed mute preserves a new print after local unmute (${pending ? "pending resume" : "active"})`, async () => {
+    const [, setMuted] = feedback.useMuted();
+    const mute = queueChange("ticketstub.muted", "1");
+    setMuted(true);
+    setMuted(false);
+    FakeAudioContext.last.state = pending ? "suspended" : "running";
+    feedback.play("print");
+    if (pending) assert.equal(resumes.length, 1);
+    else assert.equal(loops(), 1);
+    mute();
+    if (pending) await resume();
+    assert.equal(feedback.isMuted(), false);
+    assert.equal(loops(), 1);
+    feedback.stopPrint();
+    unsubscribe();
+  });
+}
+
 test("a delayed clear reconciles a newer mute and stops active audio", async () => {
   feedback.play("print");
   await resume();

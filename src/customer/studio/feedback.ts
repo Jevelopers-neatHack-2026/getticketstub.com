@@ -52,15 +52,26 @@ let muted: boolean = (() => {
   }
 })();
 const listeners = new Set<() => void>();
+// A local mute may see a remote mute before its storage event is delivered.
+let supersededMute = false;
+let unmutePrintGen: number | null = null;
 
 function setMutedState(m: boolean) {
-  muted = m;
+  if (m && !muted) {
+    try {
+      if (window.localStorage.getItem(MUTE_KEY) === "1") supersededMute = true;
+    } catch {
+      /* storage unavailable */
+    }
+  }
   try {
     window.localStorage.setItem(MUTE_KEY, m ? "1" : "0");
   } catch {
     /* storage unavailable */
   }
+  muted = m;
   if (m) stopPrint();
+  else if (supersededMute) unmutePrintGen = printGen;
   listeners.forEach((l) => l());
 }
 
@@ -71,11 +82,14 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
     try {
       const storage = window.localStorage;
       if (event.storageArea !== storage || (event.key !== MUTE_KEY && event.key !== null)) return;
-      // A queued mute still cancels old work, but only current storage sets the snapshot.
       const queuedMute = event.key === MUTE_KEY && event.newValue === "1";
-      if (queuedMute) stopPrint();
       next = storage.getItem(MUTE_KEY) === "1";
-      if (next && !queuedMute) stopPrint();
+      const newerPrint = supersededMute && unmutePrintGen !== null && printGen > unmutePrintGen;
+      if (next || (queuedMute && !newerPrint)) stopPrint();
+      if (queuedMute) {
+        supersededMute = false;
+        unmutePrintGen = null;
+      }
     } catch {
       return; // storage unavailable
     }
