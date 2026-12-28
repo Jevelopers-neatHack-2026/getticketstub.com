@@ -1,7 +1,7 @@
 import type { EventData } from "../types";
 import { analyzeJsonLdEvents } from "./jsonLd";
 import { cleanStr, coerceHttpUrl, firstItem, mapSchemaOrgEvent, type Json } from "./adapters/schemaOrg";
-import { resolveEventTimeZone } from "./adapters/timezones";
+import { normalizeEventCountry, resolveEventTimeZone } from "./adapters/timezones";
 
 const FATSOMA_HOSTS = new Set(["fatsoma.com", "www.fatsoma.com"]);
 const CODE_RE = /^[a-z0-9]{8}$/i;
@@ -75,17 +75,18 @@ function inferFatsomaTimeZone(node: Json): string | undefined {
   const city = cleanStr(addr?.addressLocality);
   const resolved = resolveEventTimeZone({ country, region, city });
   if (resolved) return resolved;
+  const countryCode = normalizeEventCountry(country);
 
   const title = cleanStr(node.name) ?? "";
   const stateMatch = /,\s*(NJ|NY|MA|PA|CT|CA|TX|FL|IL|WA)\b/i.exec(title);
-  if (stateMatch) {
+  if (stateMatch && (!country || countryCode === "US")) {
     const usTz = resolveEventTimeZone({ country: "US", region: stateMatch[1] });
     if (usTz) return usTz;
   }
 
   const offers = Array.isArray(node.offers) ? node.offers : node.offers ? [node.offers] : [];
   const gbpOffer = offers.some((o) => o && typeof o === "object" && (o as Json).priceCurrency === "GBP");
-  if (gbpOffer) return "Europe/London";
+  if (gbpOffer && (!country || countryCode === "GB")) return "Europe/London";
 
   return undefined;
 }

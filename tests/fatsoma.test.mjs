@@ -199,3 +199,28 @@ test("resolves floating, offset and GBP-inferred summer dates without alternativ
     assert.equal(date.sourceUrl, link.canonicalUrl);
   }
 });
+
+test("country evidence constrains title and currency time zone fallbacks", () => {
+  const link = parseFatsomaUrl("https://www.fatsoma.com/e/1234abcd/synthetic");
+  for (const [country, name, offers] of [
+    ["CA", "Concert in London, CA", undefined],
+    ["Canada", "Concert in London", { priceCurrency: "GBP" }],
+    ["Unknown country", "Concert in London, CA", { priceCurrency: "GBP" }],
+    ["US", "Concert in London", { priceCurrency: "GBP" }],
+  ]) {
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@context": "https://schema.org", "@type": "Event", name,
+      startDate: "2026-07-18T05:00:00Z",
+      location: { "@type": "Place", name: "The Hall", address: {
+        "@type": "PostalAddress", addressCountry: country, addressLocality: "London",
+      } }, offers,
+    })}</script>`;
+    const result = fatsomaEvent(html, link);
+    assert.equal(result?.kind, "ok");
+    assert.equal(result.event.dateISO, "2026-07-18");
+    const date = result.event.facts.find((fact) => fact.id === "date");
+    assert.equal(date.confidence, 0.5);
+    assert.notEqual(date.kept, true);
+    assert.deepEqual(date.alternatives, ["2026-07-17", "2026-07-18", "2026-07-19"]);
+  }
+});

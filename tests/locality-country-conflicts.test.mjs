@@ -56,3 +56,17 @@ test("valid explicit zones override conflicting address evidence and preserve lo
   assert.equal(localCalendarDate("2026-07-18T02:00:00Z", zone), "2026-07-17");
   assert.equal(resolveEventTimeZone({ explicit: "not/a-zone", country: "GB", city: "London" }), "Europe/London");
 });
+
+test("full country names resolve their supported cities and local dates", () => {
+  for (const [country, city, expected] of [
+    ["Germany", "Berlin", "Europe/Berlin"],
+    ["Japan", "Tokyo", "Asia/Tokyo"],
+    ["Brazil", "Rio de Janeiro", "America/Sao_Paulo"],
+    ["South Korea", "Seoul", "Asia/Seoul"],
+  ]) {
+    assert.equal(resolveEventTimeZone({ country, city }), expected);
+    assert.equal(resolveEventTimeZone({ country }), expected);
+  }
+  const zone = resolveEventTimeZone({ country: "Germany", city: "Berlin" });
+  assert.equal(localCalendarDate("2026-07-18T22:30:00Z", zone), "2026-07-19");
+});

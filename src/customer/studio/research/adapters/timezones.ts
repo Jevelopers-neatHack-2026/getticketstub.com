@@ -74,11 +74,15 @@ const COUNTRY_ALIASES: Record<string, string> = {
   UK: "GB",
   "UNITED KINGDOM": "GB",
   DE: "DE",
+  GERMANY: "DE",
   FR: "FR",
   FRANCE: "FR",
   BR: "BR",
+  BRAZIL: "BR",
   KR: "KR",
+  "SOUTH KOREA": "KR",
   JP: "JP",
+  JAPAN: "JP",
   IN: "IN",
   INDIA: "IN",
   AE: "AE",
@@ -152,6 +156,10 @@ function lookup<T>(table: Record<string, T>, key: string | undefined): T | undef
   return key && Object.hasOwn(table, key) ? table[key] : undefined;
 }
 
+export function normalizeEventCountry(country: string | undefined): string | undefined {
+  return lookup(COUNTRY_ALIASES, country?.trim().toUpperCase());
+}
+
 /** Resolve an IANA timezone from explicit tz, PostalAddress country/region/city, or undefined if ambiguous. */
 export function resolveEventTimeZone(opts: {
   explicit?: string;
@@ -161,7 +169,7 @@ export function resolveEventTimeZone(opts: {
 }): string | undefined {
   if (opts.explicit && isValidTimeZone(opts.explicit)) return opts.explicit;
   const countryInput = opts.country?.trim().toUpperCase();
-  const country = lookup(COUNTRY_ALIASES, countryInput);
+  const country = normalizeEventCountry(countryInput);
   const region = opts.region?.trim().toUpperCase();
   const city = opts.city?.trim().toUpperCase();
 
