@@ -224,8 +224,19 @@ export function ambiguousCoreField(result: ActionResult): "date" | "venue" | "ti
   return undefined;
 }
 
+/** A retry could overwrite another version or repeat a request that already succeeded. */
+export function needsRemixCheck({ action, status, code }: ActionResult): boolean {
+  return action.type === "remix_art" && status !== "applied" && (code === "version_conflict" || code === "commit_unknown");
+}
+
 function remixFollowUp({ action, status, code }: ActionResult, applied = ""): AgentPlan | undefined {
   if (action.type !== "remix_art") return undefined;
+  if (code === "commit_unknown") {
+    return { reply: "I couldn't confirm whether the new art was applied or saved. Check the open design and your wall before generating again.", actions: [] };
+  }
+  if (code === "version_conflict") {
+    return { reply: "The draft and saved project histories differ. Please reopen the project from your wall.", actions: [] };
+  }
   if (status === "rejected") {
     let reply = "The art remix was declined.";
     if (code === "review_required") reply = "Review the required details in Facts before remixing the art.";
@@ -257,13 +268,14 @@ function fromResults(results: ActionResult[], state: StateSummary): AgentPlan {
   }
   const conflicts = [...new Set(failed.map(ambiguousCoreField).filter((field) => field !== undefined))];
   const applied = done.length ? ` ${summary} went through.` : "";
-  if (conflicts.length) {
-    const remix = failed.find((r) => r.action.type === "remix_art" && (r.status === "rejected" || !r.action.procedural));
+  const check = failed.find(needsRemixCheck);
+  if (conflicts.length || check) {
+    const remix = check ?? failed.find((r) => r.action.type === "remix_art" && (r.status === "rejected" || !r.action.procedural));
     const fields = conflicts.join(", ");
-    const conflict = `I could not identify a unique ${fields} fact to change. Please review the conflicting ${fields} rows on your stub.`;
-    const otherFailures = failed.some((r) => r !== remix && !ambiguousCoreField(r)) ? " Other changes also could not be applied." : "";
+    const conflict = fields ? `I could not identify a unique ${fields} fact to change. Please review the conflicting ${fields} rows on your stub.` : "";
+    const otherFailures = failed.some((r) => r !== remix && !ambiguousCoreField(r)) ? "Other changes also could not be applied." : "";
     const followUp = remix && remixFollowUp(remix);
-    const reply = conflict + otherFailures + (followUp ? ` ${followUp.reply}` : "");
+    const reply = [conflict, otherFailures, followUp?.reply].filter(Boolean).join(" ");
     const progress = reply.length + applied.length <= LIMITS.reply ? applied : " Other changes went through.";
     return { reply: reply + progress, actions: followUp?.actions ?? [] };
   }

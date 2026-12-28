@@ -43,7 +43,7 @@ delete process.env.TICKETSTUB_OPS_TELEMETRY;
 const P = await import("../src/customer/studio/agent/protocol.ts");
 const { validateAgentActionAgainstControls, studioControlSchema } = await import("../src/customer/studio/creative/controls.ts");
 const { planDemo, findDate, INSTRUCTION, namesOtherField } = await import("../src/customer/studio/agent/planner.ts");
-const { applyToStub, remixResult } = await import("../src/customer/studio/agent/apply.ts");
+const { applyToStub, remixResult, resultAnnouncement, resultLabel } = await import("../src/customer/studio/agent/apply.ts");
 const { PALE_HOURS, newStub } = await import("../src/customer/studio/fixtures.ts");
 const { currentVersion } = await import("../src/customer/studio/types.ts");
 const { memoryCollector, setOpsSink } = await import("../src/server/observability/sink.ts");
@@ -922,6 +922,7 @@ for (const [started, op, code] of [
   [false, { phase: "discarded", code: "project_removed" }, "project_removed"],
   [true, { phase: "discarded", code: "project_removed" }, "project_removed"],
   [true, { phase: "discarded", code: "project_changed" }, "project_changed"],
+  [true, { phase: "discarded", code: "version_conflict" }, "version_conflict"],
 ]) {
   test(`agent reports ${code} for ${op.code ?? op.phase} (started=${started})`, () => {
     assert.deepEqual(remixResult({ started, op }), { status: "rejected", code });
@@ -972,4 +973,44 @@ test("a failed remix keeps recovery and acknowledges applied edits", () => {
   assert.match(plan.reply, /foil.*went through/i);
   assert.doesNotMatch(plan.reply, /unchanged/i);
   assert.deepEqual(plan.actions, [{ type: "remix_art", procedural: true }, { type: "remix_art" }]);
+});
+
+for (const [phase, code, field, guidance] of [
+  ["discarded", "version_conflict", "venue", /histories differ.*reopen the project/i],
+  ["interrupted", "commit_unknown", "date", /confirm whether.*applied or saved.*check the open design.*wall/i],
+]) {
+  const outcome = remixResult({ started: true, op: { phase, code } });
+  const remix = { action: { type: "remix_art" }, ...outcome };
+  const edit = (field, code) => ({
+    action: { type: "set_fact", field, value: field === "date" ? "2024-10-11" : "Hall" },
+    status: "rejected", code,
+  });
+  const conflict = edit(field, "not_found");
+  const unchanged = edit(field === "date" ? "venue" : "date", "unchanged");
+
+  for (const mode of ["rules", "live"]) {
+    test(`${mode} explains ${code} without offering another remix`, async () => {
+      if (mode === "live") {
+        live();
+        globalThis.fetch = () => { assert.fail("unexpected provider call"); };
+      }
+      for (const results of [[conflict, remix], [remix, conflict], [unchanged, conflict, remix], [unchanged, remix], [remix]]) {
+        const input = request({ results });
+        const plan = mode === "live" ? await (await agent.POST(post(input))).json() : planDemo(input);
+        if (results.includes(conflict)) assert.match(plan.reply, new RegExp(`review the conflicting ${field} rows`, "i"));
+        assert.match(plan.reply, guidance);
+        assert.doesNotMatch(plan.reply, /not remixed|stub is unchanged|procedural|try the remix/i);
+        assert.deepEqual(plan.actions, []);
+      }
+    });
+  }
+}
+
+
+test("an interrupted save shows an unknown outcome in chat", () => {
+  const result = remixResult({ started: true, op: { phase: "interrupted", code: "commit_unknown" } });
+  assert.equal(resultLabel(result), "Outcome unknown");
+  const finish = { action: { type: "set_finish", finish: "foil" }, status: "applied" };
+  assert.equal(resultAnnouncement([finish, { action: { type: "remix_art" }, ...result }]), "1 change confirmed. Art remix outcome unknown.");
+  assert.equal(resultLabel({ status: "failed", code: "network" }), "Failed");
 });

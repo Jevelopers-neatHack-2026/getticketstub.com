@@ -20,7 +20,7 @@ import { announce } from "@/customer/a11y/announce";
 import { MESSAGE_CODES } from "@/customer/feedback-messages/messages";
 import { AGENT_SCHEMA, describeAction, summarize } from "./protocol";
 import type { Action, ActionResult, PendingQuestion, ResultStatus } from "./protocol";
-import { applyToStub, proceduralArt, remixResult, withArt } from "./apply";
+import { applyToStub, proceduralArt, remixResult, resultAnnouncement, resultLabel, withArt } from "./apply";
 import { validateAgentActionAgainstControls } from "../creative/controls";
 import { DesignControlsPanel } from "../creative/DesignControlsPanel";
 import type { GenerationController } from "../generation/operations";
@@ -237,7 +237,7 @@ export function AgentChat(props: {
     }
     setBusy(undefined);
     lastResults.current = results;
-    announce(`${results.filter((r) => r.status === "applied").length} of ${results.length} changes applied.`);
+    announce(resultAnnouncement(results));
     await turn(undefined, results);
   };
   const addWeather = () => {
@@ -400,13 +400,7 @@ export function AgentChat(props: {
                         <span className={styles.actionText}>{describeAction(it.action, state, stub.personal.note)}</span>
                         {st && st.status !== "applying" ? (
                           <span className={styles.actionState}>
-                            {st.status === "applied"
-                              ? "Applied"
-                              : st.status === "failed"
-                                ? "Failed"
-                                : st.code === "locked"
-                                  ? "Not applied · locked"
-                                  : "Not applied"}
+                            {resultLabel({ status: st.status, code: st.code })}
                           </span>
                         ) : (
                           <PaperButton className={styles.apply} disabled={!!busy || !!st} onClick={() => void apply([it])}>

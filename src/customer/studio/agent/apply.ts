@@ -22,9 +22,24 @@ function setCoreFact(stub: Stub, field: "date" | "venue" | "title", value: strin
   return applied === value ? { ok: true, stub: next } : refuse("not_found");
 }
 
+export function resultAnnouncement(results: ActionResult[]): string {
+  const applied = results.filter((r) => r.status === "applied").length;
+  if (results.some((r) => r.code === "commit_unknown")) {
+    return `${applied} ${applied === 1 ? "change" : "changes"} confirmed. Art remix outcome unknown.`;
+  }
+  return `${applied} of ${results.length} changes applied.`;
+}
+
+export function resultLabel({ status, code }: Pick<ActionResult, "status" | "code">): string {
+  if (status === "applied") return "Applied";
+  if (code === "commit_unknown") return "Outcome unknown";
+  if (status === "failed") return "Failed";
+  return code === "locked" ? "Not applied · locked" : "Not applied";
+}
+
 export function remixResult({ started, op }: StartResult): Pick<ActionResult, "status" | "code"> {
   if (!started) return { status: "rejected", code: op.phase === "pending" ? "busy" : op.code };
-  if (op.phase === "discarded" && (op.code === "project_removed" || op.code === "project_changed")) {
+  if (op.phase === "discarded" && (op.code === "project_removed" || op.code === "project_changed" || op.code === "version_conflict")) {
     return { status: "rejected", code: op.code };
   }
   if (op.phase === "applied") return { status: "applied" };
