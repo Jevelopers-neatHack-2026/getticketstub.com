@@ -109,7 +109,10 @@ function hasContradictoryPageIdentity(html: string, link: WeezeventLink, documen
   }
   for (const value of declarations) {
     try {
-      const declared = parseWeezeventUrl(new URL(value, baseUrl));
+      const resolved = new URL(value, baseUrl);
+      // Match providerForUrl's handling of the DNS root dot.
+      if (resolved.hostname.endsWith(".")) resolved.hostname = resolved.hostname.slice(0, -1);
+      const declared = parseWeezeventUrl(resolved);
       if (declared && (declared.kind !== "event" || declared.canonicalId !== link.canonicalId)) return true;
     } catch {
       // An invalid URL does not declare a recognizable Weezevent destination.

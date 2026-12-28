@@ -46,6 +46,15 @@ test("refuses every contradictory active Weezevent page declaration", () => {
   ]) assert.equal(check(hints), "not_event", hints);
 });
 
+test("recognizes a DNS root dot in resolved Weezevent page identities", () => {
+  for (const hints of [
+    '<link rel="canonical" href="https://my.weezevent.com./other-event">',
+    '<link rel="canonical" href="https://weezevent.com./fr/">',
+    '<base href="https://my.weezevent.com./"><meta property="og:url" content="other-event">',
+  ]) assert.equal(check(hints), "not_event", hints);
+  assert.equal(check('<link rel="canonical" href="https://my.weezevent.com./REIMS2026">'), "ok");
+});
+
 test("accepts matching, absent, commented and unrelated hints and organizer links", () => {
   for (const hints of [
     '',
