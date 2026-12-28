@@ -600,6 +600,49 @@ test("first sync upgrades saved concurrent undos along with unrelated edits and 
   assert.deepEqual(saved.stubs.find((s) => s.id === "legacy").corrections.map((c) => [c.id, c.unresolvedIdentity]), [["target", undefined], ["undo-1", undefined], ["undo-2", true]]);
 });
 
+test("conflict retry repairs server-only concurrent undos and saves an unrelated edit", async () => {
+  const { account, cookie } = await makeAccountSession();
+  const edited = makeStub("edited", 100);
+  globalThis.fetch = async (_url, init) => POST_WALL_SYNC(syncReq(JSON.parse(init.body), cookie));
+  assert.equal(store.upsertStub(edited), true);
+  assert.equal((await sync.syncNow()).ok, true);
+  const target = makeCorrection("target", "New", "2026-10-12T00:00:01Z");
+  const undo = { ...target, id: "undo-1", kind: "undo", undoes: target.id, at: "2026-10-12T00:00:02Z" };
+  const legacy = makeStub("remote-only", 200, { corrections: [target, undo, { ...undo, id: "undo-2" }] });
+  await storage.syncWall(account.id, [legacy], [], 200);
+  assert.equal(store.writeWall([{ ...store.getStub("edited"), updatedAt: Date.now() + 1000, wallAngle: 3 }]), true);
+  const statuses = [];
+  globalThis.fetch = async (_url, init) => {
+    const response = await POST_WALL_SYNC(syncReq(JSON.parse(init.body), cookie));
+    statuses.push(response.status);
+    return response;
+  };
+  assert.equal((await sync.syncNow()).ok, true);
+  assert.deepEqual(statuses, [409, 200]);
+  const saved = await (await POST_WALL_SYNC(syncReq({ stubs: [], deleted: [] }, cookie))).json();
+  assert.equal(saved.stubs.find((s) => s.id === "edited").wallAngle, 3);
+  assert.deepEqual(saved.stubs.find((s) => s.id === "remote-only").corrections.map((c) => [c.id, c.unresolvedIdentity]), [["target", undefined], ["undo-1", undefined], ["undo-2", true]]);
+});
+
+test("server tie preserves a repaired clock-skewed undo after sync", async () => {
+  const { account, cookie } = await makeAccountSession();
+  const { activeCorrection } = await import("../src/customer/studio/facts/corrections.ts");
+  const target = makeCorrection("target", "New", "2026-10-12T12:00:00Z");
+  const undo = { ...target, id: "early", kind: "undo", undoes: target.id, at: "2026-10-12T11:59:00Z" };
+  const legacy = makeStub("skew-tie", 200, { corrections: [undo, target] });
+  legacy.event.facts = [{ id: "venue", clientEntityKey: "ce_venue", label: "Venue", value: "Old", source: "ticket", provenance: "live" }];
+  assert.equal(activeCorrection(legacy, "venue").id, "target");
+  await storage.syncWall(account.id, [legacy], [], 200);
+  tabBytes.set(WALL, JSON.stringify([legacy]));
+  assert.equal(activeCorrection(store.readWall().stubs[0], "venue"), undefined);
+  globalThis.fetch = async (_url, init) => POST_WALL_SYNC(syncReq(JSON.parse(init.body), cookie));
+  assert.equal((await sync.syncNow()).ok, true);
+  assert.equal(activeCorrection(store.readWall().stubs[0], "venue"), undefined);
+  const saved = await (await POST_WALL_SYNC(syncReq({ stubs: [], deleted: [] }, cookie))).json();
+  assert.deepEqual(saved.stubs[0].corrections, [target, undo]);
+  assert.equal(activeCorrection(saved.stubs[0], "venue"), undefined);
+});
+
 test("first sync restores a clock-skewed undo before reconciling concurrent undos", async () => {
   const { cookie } = await makeAccountSession();
   const target = makeCorrection("target", "New", "2026-10-12T12:00:00Z");

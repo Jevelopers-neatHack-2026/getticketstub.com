@@ -30,6 +30,8 @@ export function acceptCorrection(outstanding: Correction[], c: Correction, facts
 /** Combine immutable histories, retaining entries that cannot apply as audit records. */
 export function mergeCorrections(primary: Correction[] | undefined, secondary: Correction[] | undefined, facts: Fact[]): Correction[] | undefined {
   if (!primary?.length && !secondary?.length) return primary;
+  const originalPrimary = primary;
+  primary = repairStoredUndos(primary, facts);
   const seen = new Set((primary ?? []).map((c) => c.id));
   const extra = (secondary ?? []).filter((c) => !seen.has(c.id));
   const history = [...(primary ?? []), ...extra];
@@ -45,7 +47,7 @@ export function mergeCorrections(primary: Correction[] | undefined, secondary: C
     });
   }
   const outstanding: Correction[] = [];
-  let changed = extra.length > 0 || !primary?.length;
+  let changed = primary !== originalPrimary || extra.length > 0 || !primary?.length;
   const result = history.map((c) => {
     if (acceptCorrection(outstanding, c, facts)) return c;
     changed = true;
