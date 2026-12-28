@@ -281,8 +281,7 @@ function replayTerms(order: Omit<Order, "id" | "mode" | "createdAt">) {
   const b = order.bulk;
   return JSON.stringify({
     stubIds: order.stubIds,
-    lines: order.lines.map(({ title, material, finish, size, totalMinor, variantStatus }) => ({ title, material, finish, size, totalMinor, variantStatus })),
-    capabilityVersion: order.capabilityVersion,
+    lines: order.lines.map(({ title, material, finish, size, totalMinor }) => ({ title, material, finish, size, totalMinor })),
     totalMinor: order.totalMinor,
     currency: order.currency,
     method: order.method,
@@ -296,7 +295,7 @@ function replayTerms(order: Omit<Order, "id" | "mode" | "createdAt">) {
         shipmentId: s.shipmentId, participantRowIds: s.participantRowIds, recipientLabel: s.recipientLabel,
         destination: { recipient: s.destination.recipient, line1: s.destination.line1, line2: s.destination.line2, city: s.destination.city, region: s.destination.region, postalCode: s.destination.postalCode, country: s.destination.country },
         ticketCount: s.ticketCount, parcelCount: s.parcelCount, productionMinor: s.productionMinor,
-        shippingMinor: s.shippingMinor, totalMinor: s.totalMinor, estimateLabel: s.estimateLabel,
+        shippingMinor: s.shippingMinor, totalMinor: s.totalMinor,
       })),
     },
   });

@@ -147,3 +147,64 @@ test("signed-in retries keep the original checkout email after an account email 
   assert.equal(providerCalls, calls);
   assert.equal(globalThis.receipts, receipts);
 });
+
+test("retries preserve paid orders when server-derived catalog metadata changes", async () => {
+  const input = digital("attempt-old-catalog-0001");
+  const first = await post(input);
+  assert.equal(first.status, 200);
+  await store.updateOrderPayment(first.body.order.id, (o) => ({ ...o.payment, status: "paid", updatedAt: "later" }));
+  const calls = providerCalls;
+  const receipts = globalThis.receipts;
+  const originalGet = store.getOrder;
+  let skipFirst = false;
+  let oldField = "version";
+  store.getOrder = async function (...args) {
+    if (skipFirst) { skipFirst = false; return null; }
+    const found = await originalGet.apply(this, args);
+    if (found) {
+      if (oldField === "version") found.order.capabilityVersion = "previous-version";
+      else found.order.lines[0].variantStatus = "previous-status";
+    }
+    return found;
+  };
+  try {
+    for (oldField of ["version", "status"]) {
+      for (const collision of [false, true]) {
+        skipFirst = collision;
+        const replay = await post(input);
+        assert.equal(replay.status, 200);
+        assert.equal(replay.body.order.id, first.body.order.id);
+        if (oldField === "version") assert.equal(replay.body.order.capabilityVersion, "previous-version");
+        else assert.equal(replay.body.order.lines[0].variantStatus, "previous-status");
+        assert.equal(replay.body.order.payment.status, "paid");
+        assert.equal(replay.body.checkoutUrl, undefined);
+      }
+    }
+    const changed = structuredClone(input);
+    changed.order.lines[0].finish = "foil";
+    conflict(await post(changed));
+  } finally { store.getOrder = originalGet; }
+  // A collision can reach the provider before detecting the stored order.
+  assert.equal(providerCalls, calls + 2);
+  assert.equal(globalThis.receipts, receipts);
+});
+
+test("bulk replay ignores historical delivery estimate text", async () => {
+  const input = bulk("attempt-old-estimate-0001");
+  const first = await post(input);
+  assert.equal(first.status, 200);
+  const originalGet = store.getOrder;
+  store.getOrder = async function (...args) {
+    const found = await originalGet.apply(this, args);
+    if (found) found.order.bulk.shipments[0].estimateLabel = "previous estimate";
+    return found;
+  };
+  try {
+    const replay = await post(input);
+    assert.equal(replay.status, 200);
+    assert.equal(replay.body.order.bulk.shipments[0].estimateLabel, "previous estimate");
+    const changed = structuredClone(input);
+    changed.order.bulk.shipments[0].destination.city = "Dallas";
+    conflict(await post(changed));
+  } finally { store.getOrder = originalGet; }
+});
