@@ -52,8 +52,11 @@ export interface MailScanResult {
   provider: MailProviderId;
   range: MailRange;
   candidates: SanitizedMailCandidate[];
+  /** Cumulative messages examined in this range through the current page, including unrelated messages. */
   scannedMessages: number;
+  /** Cumulative unrelated messages skipped among the messages examined so far. */
   excludedUnrelated: number;
+  /** Total matching messages in the range, regardless of how many candidates each message produces. */
   totalMatchedMessages: number;
   nextCursor: string | null;
   partial: boolean;
@@ -393,7 +396,6 @@ export function scanMailbox(
   const maxDays = RANGE_MAX_DAYS[range];
   const inRange = SYNTHETIC_MAILBOX.filter((m) => m.ageDays <= maxDays);
   const ticketMessages = inRange.filter((m) => m.kind === "ticket");
-  const excludedUnrelated = inRange.length - ticketMessages.length;
 
   const pageSize = Math.max(1, Math.min(10, Math.floor(opts.pageSize ?? 4)));
   const start = opts.cursor ? Number(opts.cursor) : 0;
@@ -404,6 +406,10 @@ export function scanMailbox(
   const effectiveEnd = rec.scenario === "partial" ? Math.min(ticketMessages.length, start + Math.min(pageSize, 2)) : Math.min(ticketMessages.length, start + pageSize);
   const slice = ticketMessages.slice(start, effectiveEnd);
   const hasMore = effectiveEnd < ticketMessages.length;
+  // The cursor counts ticket messages. Map it back to the mailbox position so unrelated
+  // messages are counted only once they have actually been passed by the scan.
+  const scannedMessages = hasMore ? inRange.indexOf(ticketMessages[effectiveEnd - 1]) + 1 : inRange.length;
+  const excludedUnrelated = scannedMessages - effectiveEnd;
   const scanLimitReached = rec.scenario === "partial" && hasMore;
   const nextCursor = hasMore && !scanLimitReached ? String(effectiveEnd) : null;
   const partial = hasMore || scanLimitReached;
@@ -446,8 +452,8 @@ export function scanMailbox(
     provider: rec.provider,
     range,
     candidates,
-    scannedMessages: start + slice.length + (start === 0 ? excludedUnrelated : 0),
-    excludedUnrelated: start === 0 ? excludedUnrelated : 0,
+    scannedMessages,
+    excludedUnrelated,
     totalMatchedMessages: ticketMessages.length,
     nextCursor,
     partial,
