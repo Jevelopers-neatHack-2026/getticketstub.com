@@ -528,8 +528,8 @@ describe("wallet persistence, approval binding, reissue, revocation & phone hand
           assert.equal((await walletSvc.issueWalletPass(ownerCtx, req, qrInput)).action, "reissued");
           await checkQrReads(false);
 
-          // Removing each printed field changes the binding once, even on the same version.
-          async function checkFieldRemoval(edited) {
+          // Changing printed content changes the binding once, even on the same version.
+          async function checkContentEdit(edited) {
             await storage.syncWall(owner.id, [edited], [], edited.updatedAt);
             await checkQrReads(true);
             await approvalMod.issueApproval(ownerCtx, stub.id, "print.compose", "v2", "file");
@@ -547,7 +547,7 @@ describe("wallet persistence, approval binding, reissue, revocation & phone hand
             updatedAt: stubV2.updatedAt + 1000,
             personal: { ...stubV2.personal, guestName: null },
           };
-          await checkFieldRemoval(unnamed);
+          await checkContentEdit(unnamed);
           let edited = unnamed;
           for (const field of ["subtitle", "seat", "city", "venue", "dateISO"]) {
             edited = {
@@ -555,16 +555,37 @@ describe("wallet persistence, approval binding, reissue, revocation & phone hand
               updatedAt: edited.updatedAt + 1000,
               event: { ...edited.event, [field]: null },
             };
-            await checkFieldRemoval(edited);
+            await checkContentEdit(edited);
           }
 
-          await checkFieldRemoval({
+          edited = {
             ...edited,
             updatedAt: edited.updatedAt + 1000,
             versions: edited.versions.map((version) => version.id === edited.currentVersionId
               ? { ...version, art: { ...version.art, src: null } }
               : version),
-          });
+          };
+          await checkContentEdit(edited);
+
+          // Force a real reissue even when the cleared field does not affect Google.
+          let updatedAt = edited.updatedAt;
+          for (const [field, patch] of Object.entries({
+            titleColor: { personal: { ...edited.personal, titleColor: null } },
+            edition: { versions: edited.versions.map((version) => version.id === edited.currentVersionId
+              ? { ...version, edition: null } : version) },
+            facts: { event: { ...edited.event, facts: null } },
+            clientEntityKey: { event: { ...edited.event, facts: [
+              { id: "venue", label: "Venue", value: "Old Hall", clientEntityKey: null },
+            ] } },
+          })) {
+            updatedAt += 1000;
+            await checkContentEdit({
+              ...edited,
+              ...patch,
+              updatedAt,
+              event: { ...(patch.event ?? edited.event), title: `Cleared ${field}` },
+            });
+          }
 
           // Expired & malformed handoff tokens fail cleanly
           db.prepare("UPDATE wallet_handoffs SET expires_at = ?").run(Date.now() - 1000);

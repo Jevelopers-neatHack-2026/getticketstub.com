@@ -55,25 +55,24 @@ export interface WalletOverview {
 // Wall sync permits optional fields with non-text values. Do not build a model
 // from those records: their issued content cannot be compared reliably.
 function hasComparableWalletFields(stub: Stub): boolean {
-  const optionalText = (value: unknown) => value === undefined || typeof value === "string";
-  // Wall sync can store cleared display fields as null. The pass omits them.
-  const nullableText = (value: unknown) => value === null || optionalText(value);
+  // The pass builder omits cleared fields or supplies their defaults.
+  const nullableText = (value: unknown) => value == null || typeof value === "string";
   const hiddenFields = stub.personal.hiddenFields;
   if (hiddenFields !== undefined && (!Array.isArray(hiddenFields) || !hiddenFields.every((field) => typeof field === "string"))) return false;
   if (!Array.isArray(stub.versions) || !stub.versions.every((version) =>
     version !== null && typeof version === "object" && typeof version.id === "string"
-    && optionalText(version.edition)
+    && nullableText(version.edition)
     && (version.art == null || (typeof version.art === "object" && nullableText(version.art.src)))
   )) return false;
   const facts = stub.event.facts;
-  if (facts !== undefined && (!Array.isArray(facts) || !facts.every((fact) =>
+  if (facts != null && (!Array.isArray(facts) || !facts.every((fact) =>
     fact !== null && typeof fact === "object" && typeof fact.id === "string"
-    && typeof fact.value === "string" && optionalText(fact.clientEntityKey)
+    && typeof fact.value === "string" && nullableText(fact.clientEntityKey)
   ))) return false;
 
   const { subtitle, venue, city, dateISO, seat } = stub.event;
   return [subtitle, venue, city, dateISO, seat, stub.personal.guestName].every(nullableText)
-    && optionalText(stub.personal.titleColor)
+    && nullableText(stub.personal.titleColor)
     && (stub.event.assets == null || (Array.isArray(stub.event.assets)
       && stub.event.assets.every((asset) => asset !== null && typeof asset === "object")));
 }

@@ -14,9 +14,9 @@ const stub = {
   personal: { titleColor: "#123456", foilTitle: false, hiddenFields: [] },
 };
 const ctx = { actor: { kind: "account", id: "owner" }, tenant: { id: "owner" }, role: "owner" };
-const row = (shareToken = null) => ({
+const row = (shareToken = null, source = stub) => ({
   id: "pass1", tenant: "owner", stubId: stub.id, provider: "apple", passTypeId: "type", serialNumber: "serial",
-  revisionId: "v1", bindingHash: passBindingHash(buildKeepsakePassModel(stub, {
+  revisionId: "v1", bindingHash: passBindingHash(buildKeepsakePassModel(source, {
     memoryUrl: shareToken ? `http://localhost:3000/s/${shareToken}` : undefined,
   }), "apple"), approvalId: "private-approval", shareToken, status: "active", reissueCount: 0,
   createdAt: 1, updatedAt: 1, revokedAt: null,
@@ -42,6 +42,7 @@ test("overview and handoff detect same-version content drift without exposing or
   try {
     for (const token of [null, "opaqueToken123"]) {
       const issued = row(token);
+      const fallbackColor = { ...stub, personal: { ...stub.personal, titleColor: "#17140F" } };
       passes = [issued];
       for (const [description, next, override, expected] of [
         ["unchanged", stub, {}, false],
@@ -74,12 +75,18 @@ test("overview and handoff detect same-version content drift without exposing or
           ...stub, versions: [{ ...stub.versions[0], art: { ...stub.versions[0].art, kind: "image", src: null } }],
         }, {}, false],
         ["null guest name", { ...stub, personal: { ...stub.personal, guestName: null } }, {}, false],
+        ["invalid title color", { ...stub, personal: { ...stub.personal, titleColor: 42 } }, row(token, fallbackColor), true],
+        ["fallback title color", { ...stub, personal: { ...stub.personal, titleColor: null } }, row(token, fallbackColor), false],
+        ["null edition", { ...stub, versions: [{ ...stub.versions[0], edition: null }] }, {}, false],
+        ["null facts", { ...stub, event: { ...stub.event, facts: null } }, {}, false],
+        ["null fact key", {
+          ...stub, event: { ...stub.event, facts: [{ id: "venue", value: "Old Hall", clientEntityKey: null }] },
+        }, {}, false],
         ["null title color", { ...stub, personal: { ...stub.personal, titleColor: null } }, {}, true],
         ...[
           ["numeric venue fact", [{ id: "venue", label: "Venue", value: 42 }]],
           ["null fact entry", [null]],
           ["non-array facts", {}],
-          ["null facts", null],
           ["primitive fact", [42]],
           ["missing fact value", [{ id: "venue" }]],
           ["invalid fact id", [{ id: 42, value: "Old Hall" }]],

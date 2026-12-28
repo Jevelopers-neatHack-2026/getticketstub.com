@@ -16,7 +16,7 @@ export interface KeepsakePassStub {
   finish: string;
   versions: {
     id: string;
-    edition: string;
+    edition: string | null;
     art: { kind: string; src?: string | null; seed: number; vibe?: string; provenance: string };
   }[];
   event: {
@@ -27,11 +27,11 @@ export interface KeepsakePassStub {
     city?: string | null;
     dateISO?: string | null;
     seat?: string | null;
-    facts?: { id: string; clientEntityKey?: string; value?: string }[];
+    facts?: { id: string; clientEntityKey?: string | null; value?: string }[] | null;
     assets?: { id: string; label: string; sourceUrl?: string; status: "allowed" | "blocked" | "unknown" }[];
   };
   personal: {
-    titleColor: string;
+    titleColor: string | null;
     foilTitle: boolean;
     guestName?: string | null;
     hiddenFields: string[];
@@ -116,7 +116,7 @@ export function buildKeepsakePassModel(
     // one supplier, other local facts do not control it. Ambiguous data stays hidden.
     const matching = facts.filter((fact) => value != null && fact.value?.trim() === value.trim());
     const candidates = facts.length > 1 && matching.length === 1 ? matching : facts;
-    return candidates.some((fact) => fact.clientEntityKey !== undefined && hidden.has(fact.clientEntityKey));
+    return candidates.some((fact) => fact.clientEntityKey != null && hidden.has(fact.clientEntityKey));
   };
   const rawTitle = (stub.event.title || "Untitled event").replace(/\s+/g, " ").trim();
   const venueParts = [
@@ -128,7 +128,7 @@ export function buildKeepsakePassModel(
   const seatDisplay = hiddenFact("seat", stub.event.seat) ? undefined : stub.event.seat?.trim() ? truncate(stub.event.seat, 60) : undefined;
   const publicArtworkUrl = hidden.has("art") ? undefined : clearedPublicArtwork(stub);
   const memoryUrl = opts.memoryUrl && /^https?:\/\//i.test(opts.memoryUrl) ? opts.memoryUrl : undefined;
-  const accent = HEX_COLOR.test(stub.personal.titleColor) ? stub.personal.titleColor : "#17140F";
+  const accent = stub.personal.titleColor != null && HEX_COLOR.test(stub.personal.titleColor) ? stub.personal.titleColor : "#17140F";
 
   return {
     stubId: stub.id,
