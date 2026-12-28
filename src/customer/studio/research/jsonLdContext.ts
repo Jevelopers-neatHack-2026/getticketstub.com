@@ -1,5 +1,5 @@
 type Json = Record<string, unknown>;
-type Term = { iri?: string; scope?: unknown; prefix: boolean; type?: string; idMap?: boolean };
+type Term = { iri?: string; scope?: unknown; prefix: boolean; type?: string; idMap?: boolean; indexMap?: boolean; typeMap?: boolean };
 export type JsonLdContext = { terms: Map<string, Term>; base: string | undefined; documentBase?: string; vocab?: string; child?: JsonLdContext };
 
 function expandTerm(key: string, { terms, vocab = "" }: JsonLdContext): string {
@@ -50,6 +50,8 @@ function defineTerms(active: JsonLdContext, value: unknown): JsonLdContext {
       iri = expandTerm(id, { ...active, terms, vocab });
     } else if (id === null) {
       iri = "";
+    } else if (definition) {
+      iri = (vocab ?? "") + key;
     }
     const type = definition?.["@type"];
     const container = definition?.["@container"];
@@ -57,6 +59,8 @@ function defineTerms(active: JsonLdContext, value: unknown): JsonLdContext {
       iri, scope: definition?.["@context"], prefix: definition?.["@prefix"] !== false,
       type: typeof type === "string" ? type : undefined,
       idMap: container === "@id" || (Array.isArray(container) && container.includes("@id")),
+      indexMap: container === "@index" || (Array.isArray(container) && container.includes("@index")),
+      typeMap: container === "@type" || (Array.isArray(container) && container.includes("@type")),
     });
   }
   if (typeof rawVocab === "string") {
@@ -76,7 +80,7 @@ function defineTerms(active: JsonLdContext, value: unknown): JsonLdContext {
   return { terms, base, vocab, documentBase: active.documentBase };
 }
 
-export type JsonLdValue = { value: unknown; context: JsonLdContext; mapId?: string };
+export type JsonLdValue = { value: unknown; context: JsonLdContext; mapId?: string; mapType?: string };
 type Property = JsonLdValue & { key: string; iri: string; type?: string };
 export type JsonLdNode = { source: Json; node: Json; types: string[]; properties: Property[]; valid: boolean };
 
@@ -135,12 +139,12 @@ export function readJsonLdNode(node: Json, active: JsonLdContext, mapId?: string
         scoped = context.child || child.child ? { ...applyContext(context, scope), child } : child;
       }
       const property = { key, iri, value, context: scoped, type: term?.type };
-      if (term?.idMap && value && typeof value === "object" && !Array.isArray(value)) {
+      if ((term?.idMap || term?.indexMap || term?.typeMap) && value && typeof value === "object" && !Array.isArray(value)) {
         const entries = Object.entries(value);
         if (!entries.length) properties.push(property);
         for (const [index, items] of entries) {
-          const mapId = expandTerm(index, scoped) === "@none" ? undefined : index;
-          properties.push({ ...property, value: items, mapId });
+          const key = expandTerm(index, scoped) === "@none" ? undefined : index;
+          properties.push({ ...property, value: items, mapId: term.idMap ? key : undefined, mapType: term.typeMap && key ? expandTerm(key, scoped) : undefined });
         }
       } else properties.push(property);
     }
@@ -161,11 +165,13 @@ export function readJsonLdNode(node: Json, active: JsonLdContext, mapId?: string
   return { source, node, types, properties, valid };
 }
 
-export function* jsonLdNodes({ value, context, mapId }: JsonLdValue): Generator<JsonLdNode> {
+export function* jsonLdNodes({ value, context, mapId, mapType }: JsonLdValue): Generator<JsonLdNode> {
   if (Array.isArray(value)) {
-    for (const item of value) yield* jsonLdNodes({ value: item, context, mapId });
+    for (const item of value) yield* jsonLdNodes({ value: item, context, mapId, mapType });
   } else if (value && typeof value === "object") {
-    yield readJsonLdNode(value as Json, context, mapId);
+    const node = readJsonLdNode(value as Json, context, mapId);
+    if (mapType) node.types.push(mapType);
+    yield node;
   }
 }
 

@@ -16,7 +16,6 @@ type Json = Record<string, unknown>;
 const EVENT_TYPES =
   /(^|:)(Event|MusicEvent|SportsEvent|TheaterEvent|ComedyEvent|DanceEvent|Festival|ExhibitionEvent|SocialEvent|EducationEvent|BusinessEvent|FoodEvent|LiteraryEvent|ScreeningEvent|SaleEvent|ChildrensEvent|VisualArtsEvent|Hackathon|PublicationEvent)$/;
 const ITEM_LIST_TYPE = /(^|:)ItemList$/;
-const WEB_PAGE_TYPE = /(^|:)(WebPage|AboutPage|CheckoutPage|CollectionPage|ContactPage|FAQPage|ItemPage|ProfilePage|QAPage|SearchResultsPage)$/;
 
 function schemaTerm(iri: string): string {
   return iri.replace(/^https?:\/\/schema\.org\//, "");
@@ -40,18 +39,17 @@ function collectNodes(
   topLevel = true,
 ): void {
   for (const node of jsonLdNodes(input)) {
-    if (itemListOut && hasSchemaType(node, ITEM_LIST_TYPE)) {
+    if (hasSchemaType(node, ITEM_LIST_TYPE)) {
       for (const property of node.properties) {
-        if (schemaTerm(property.iri) === "itemListElement") collectItemListEvents(property, itemListOut);
+        if (itemListOut && schemaTerm(property.iri) === "itemListElement") collectItemListEvents(property, itemListOut);
       }
       continue;
     }
     out.push({ ...node, graph });
-    const isPage = !node.types.length || hasSchemaType(node, WEB_PAGE_TYPE);
     for (const property of node.properties) {
       const { iri } = property;
       const term = schemaTerm(iri);
-      if (iri === "@graph" || isCollection(iri) || term === "subEvent" || (isPage && term === "mainEntity")) {
+      if (iri === "@graph" || isCollection(iri) || term === "subEvent" || term === "mainEntity") {
         let childGraph = graph;
         if (iri === "@graph" && (!topLevel || node.properties.length > 1)) {
           const id = node.properties.find((property) => property.iri === "@id");
@@ -117,6 +115,8 @@ function htmlBaseUrl(href: string | undefined, documentUrl?: string): string | u
 
 function providerEvent(entry: JsonLdNode): Json {
   const node = { ...entry.node };
+  const types = entry.types.map(schemaTerm);
+  if (types.length) node["@type"] = types.length === 1 ? types[0] : types;
   const fields = { "@id": new Set<string | null>(), url: new Set<string | null>() };
   for (const [key, identity] of declaredIdentities(entry)) fields[key].add(identity?.href ?? null);
   for (const [key, values] of Object.entries(fields)) {
@@ -131,7 +131,7 @@ export function findJsonLdEvents(html: string, pageUrl?: string): Json[] {
   const base = htmlBaseUrl(baseHref, pageUrl);
   const nodes: CollectedNode[] = [];
   collectNodes({ value: blocks, context: { terms: new Map(), base, documentBase: base } }, nodes);
-  type Group = { hasDescription: boolean };
+  type Group = { descriptions: Json[] };
   const graphs = new Map<CollectedNode["graph"], Map<string, Group>>();
   const events = nodes.filter((entry) => hasSchemaType(entry, EVENT_TYPES)).map((entry) => {
     const { graph, properties } = entry;
@@ -141,13 +141,26 @@ export function findJsonLdEvents(html: string, pageUrl?: string): Json[] {
     if (!id) return { node };
     const groups = graphs.get(graph) ?? new Map<string, Group>();
     graphs.set(graph, groups);
-    const group = groups.get(id) ?? { hasDescription: false };
+    const group = groups.get(id) ?? { descriptions: [] };
     groups.set(id, group);
-    const reference = entry.valid && properties.every(({ iri }) => iri === "@id" || iri === "@type");
-    if (!reference) group.hasDescription = true;
+    const reference = entry.valid && properties.every((property) => property.iri === "@id" || property.iri === "@type" || isUrlProperty(property));
+    if (!reference) group.descriptions.push(node);
     return { node, group, reference };
   });
-  return events.flatMap(({ node, group, reference }) => reference && group?.hasDescription ? [] : [node]);
+  return events.flatMap(({ node, group, reference }) => {
+    const urls = node.url === undefined ? [] : [node.url].flat();
+    const compatible = urls.every((url) => typeof url === "string" && group?.descriptions.every((description) =>
+      description.url === undefined || [description.url].flat().includes(url)));
+    if (reference && group?.descriptions.length && compatible) {
+      for (const description of group.descriptions) {
+        if (description.url === undefined && urls.length) description.url = node.url;
+        const types = new Set([description["@type"], node["@type"]].flat());
+        description["@type"] = [...types];
+      }
+      return [];
+    }
+    return [node];
+  });
 }
 
 /** Index all JSON-LD nodes carrying `@id` so cross-referenced `@graph` entities (e.g. Organizer) can be resolved. */

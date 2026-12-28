@@ -86,6 +86,7 @@ const ticketinoAdapter: ResearchAdapter = {
         message: "Open a single TICKETINO event and copy its link. Event groups and categories cannot make a dated stub.",
       };
     }
+    let documentUrl = parsed.url;
     return {
       kind: "event",
       adapter: {
@@ -94,10 +95,12 @@ const ticketinoAdapter: ResearchAdapter = {
         sourceName: "TICKETINO",
         destinationAllowed: (destination) => {
           const next = parseTicketinoUrl(destination);
-          return next?.kind === "event" && next.id === parsed.id;
+          const allowed = next?.kind === "event" && next.id === parsed.id;
+          if (allowed) documentUrl = destination.href;
+          return allowed;
         },
         extract: (html) => {
-          const event = ticketinoEvent(findJsonLdEvents(html, parsed.url), parsed);
+          const event = ticketinoEvent(findJsonLdEvents(html, documentUrl), parsed);
           return event ? { kind: "ok", event } : undefined;
         },
       },

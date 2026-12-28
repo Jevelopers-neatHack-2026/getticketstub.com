@@ -186,3 +186,12 @@ test("eplus refuses a mainEntity with a conflicting aliased event URL", async ()
   setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(page)}</script>`));
   assert.equal((await POST(request(url))).status, 422);
 });
+
+test("eplus checks resolved mainEntity IDs against the requested code", async () => {
+  const url = "https://eplus.jp/sf/detail/0228060001";
+  for (const [id, status] of [["/sf/detail/4635300001", 422], ["/sf/detail/0228060001#show", 200]]) {
+    const page = { "@type": "WebPage", mainEntity: { "@type": "Event", "@id": id, name: "Winter", startDate: "2026-12-25" } };
+    setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(page)}</script>`));
+    assert.equal((await POST(request(url))).status, status);
+  }
+});

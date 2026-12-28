@@ -750,3 +750,33 @@ test("TicketCo validates every URL inside ordered lists and ID maps", async () =
   await checkShow({ ...show, "@context": context, url: { "/no/en/e/other": {} } }, 422);
   await checkShow({ ...show, "@context": context, url: {} }, 422);
 });
+
+for (const container of ["@index", "@type"]) {
+  test(`${container} maps expose primary events for identity checks`, async () => {
+    const key = container === "@type" ? "Event" : "first";
+    const page = (url) => ({
+      "@context": ["https://schema.org", { mainEntity: { "@container": container } }],
+      "@type": "WebPage", mainEntity: { [key]: { ...(container === "@index" ? { "@type": "Event" } : {}), name: show.name, startDate: show.startDate, url } },
+    });
+    await checkShow(page("/no/en/e/show"), 200);
+    await checkShow(page("/no/en/e/other"), 422);
+  });
+}
+
+test("CreativeWork primary events are checked and selected", async () => {
+  for (const type of ["CreativeWork", "Article", "Movie"]) {
+    const page = (url) => ({ "@type": type, mainEntity: { ...show, url } });
+    await checkShow(page("/no/en/e/other"), 422);
+    await checkShow(page("/no/en/e/show"), 200);
+    await checkShow([{ mainEntity: { "@type": "Event", name: "Other", startDate: "2026-12-23" } }, page("/no/en/e/show")], 200, { fallback: "" });
+  }
+});
+
+test("implicit term mappings retain their original vocabulary", async () => {
+  const page = (url) => ({
+    "@context": [{ "@vocab": "https://schema.org/", url: { "@type": "@id" } }, { "@vocab": "https://example.org/" }],
+    "@type": "https://schema.org/Event", name: show.name, startDate: show.startDate, url,
+  });
+  await checkShow(page("/no/en/e/show"), 200);
+  await checkShow(page("/no/en/e/other"), 422);
+});

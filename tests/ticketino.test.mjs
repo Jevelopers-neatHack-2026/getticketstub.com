@@ -305,3 +305,49 @@ test('TICKETINO checks every identity on a lone mainEntity event', async () => {
   }
   assert.equal((await read({ id: same, url, 'schema:url': { id: same } })).status, 200);
 });
+
+test('TICKETINO folds compatible typed references with URLs and keeps conflicts visible', async () => {
+  const url = 'https://www.ticketino.com/de/Event/example/217466';
+  const event = { '@id': '#show', '@type': 'Event', name: 'Winter', startDate: '2026-12-25', url };
+  for (const referenceUrl of [url, 'https://www.ticketino.com/de/Event/other/42']) {
+    for (const reverse of [false, true]) {
+      const reference = { '@id': '#show', '@type': 'Event', url: referenceUrl };
+      const graph = [event, { '@type': 'WebPage', mainEntity: reference }];
+      if (reverse) graph.reverse();
+      setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify({ '@graph': graph })}</script>`));
+      assert.equal((await POST(request(url))).status, referenceUrl === url ? 200 : 422);
+    }
+  }
+});
+
+test('TICKETINO uses the resolved type alias of a primary event', async () => {
+  const url = 'https://www.ticketino.com/de/Event/example/217466';
+  const data = { '@context': 'https://schema.org', '@type': 'WebPage', mainEntity: { type: 'MusicEvent', name: 'Winter', startDate: '2026-12-25', url } };
+  setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(data)}</script>`));
+  const response = await POST(request(url));
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).type, 'concert');
+});
+
+test('TICKETINO resolves event identities against the final redirect destination', async () => {
+  const url = 'https://www.ticketino.com/de/Event/example/217466';
+  for (const [identity, status] of [['./', 200], ['./217466', 422]]) {
+    const data = { '@type': 'WebPage', mainEntity: { '@type': 'Event', name: 'Winter', startDate: '2026-12-25', url: identity } };
+    setTransport(async (destination) => destination.pathname.endsWith('/') ? new Response(`<script type="application/ld+json">${JSON.stringify(data)}</script>`) : Response.redirect(url + '/', 302));
+    assert.equal((await POST(request(url))).status, status);
+  }
+});
+
+
+test('TICKETINO preserves URL and type from a compatible reference', () => {
+  const url = 'https://www.ticketino.com/de/Event/example/217466';
+  const event = { '@id': '#show', '@type': 'Event', name: 'Winter', startDate: '2026-12-25' };
+  const reference = { '@id': '#show', '@type': 'MusicEvent', url };
+  for (const graph of [[event, { mainEntity: reference }], [{ mainEntity: reference }, event]]) {
+    const html = `<script type="application/ld+json">${JSON.stringify({ '@graph': graph })}</script>`;
+    const nodes = findJsonLdEvents(html, url);
+    assert.equal(nodes.length, 1);
+    assert.equal(ticketinoEvent(nodes, parseTicketinoUrl(url))?.type, 'concert');
+    assert.equal(nodes[0].url, url);
+  }
+});

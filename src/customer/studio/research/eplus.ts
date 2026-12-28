@@ -100,6 +100,11 @@ export function eplusEvent(html: string, link: EplusEventLink): EplusExtractResu
   const matchingCode: Json[] = [];
   const perfFiltered: Json[] = [];
   for (const node of allNodes) {
+    const ids = node["@id"] === undefined ? [] : [node["@id"]].flat();
+    if (ids.some((id) => {
+      const parsed = typeof id === "string" ? parseEplusUrl(id) : undefined;
+      return parsed?.kind === "event" && parsed.code !== link.code;
+    })) continue;
     const urls = node.url === undefined ? [] : [node.url].flat();
     const links = urls.map((url) => typeof url === "string" ? parseEplusUrl(url) : undefined);
     if (!links.every((item) => item?.kind === "event" && item.code === link.code)) continue;
