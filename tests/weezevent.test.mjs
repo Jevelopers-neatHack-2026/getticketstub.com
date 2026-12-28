@@ -222,6 +222,7 @@ test("postal description supplies a cited city when locality is absent", () => {
   assert.equal(result?.kind, "ok");
   assert.equal(result.event.city, "Reims");
   assert.equal(result.event.dateISO, "2026-07-18");
+  assert.equal(result.event.facts.find((fact) => fact.id === "doors")?.value, "01:00");
   const cityFacts = result.event.facts.filter((fact) => fact.id === "city");
   assert.equal(cityFacts.length, 1);
   assert.equal(cityFacts[0].value, "Reims");
@@ -230,18 +231,27 @@ test("postal description supplies a cited city when locality is absent", () => {
   assert.equal(cityFacts[0].provenance, "live");
 });
 
-test("a postal city cannot override structured region evidence without a country", () => {
-  const link = parseWeezeventUrl("https://my.weezevent.com/synthetic-region");
-  const html = `<script type="application/ld+json">${JSON.stringify({
-    "@type": "Event", name: "Synthetic event", startDate: "2026-07-18T23:30:00Z",
-    description: "35203 Birmingham",
-    location: { "@type": "Place", address: { "@type": "PostalAddress", addressRegion: "AL" } },
-  })}</script>`;
-  const result = weezeventEvent(html, link);
-  assert.equal(result?.kind, "ok");
-  assert.equal(result.event.dateISO, "2026-07-18");
-  assert.equal(result.event.facts.find((fact) => fact.id === "date")?.confidence, 0.5);
-});
+for (const [description, addressRegion] of [
+  ["35203 Birmingham", undefined],
+  ["35203 Birmingham", "AL"],
+  ["35203 Reims", undefined],
+  ["51100 Birmingham", undefined],
+  ["51100 Reims", "AL"],
+]) {
+  test(`Weezevent requires consistent postal evidence for ${description} (${addressRegion ?? "no region"})`, () => {
+    const link = parseWeezeventUrl("https://my.weezevent.com/synthetic-region");
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@type": "Event", name: "Synthetic event", startDate: "2026-07-18T23:30:00Z",
+      description,
+      location: { "@type": "Place", address: { "@type": "PostalAddress", addressRegion } },
+    })}</script>`;
+    const result = weezeventEvent(html, link);
+    assert.equal(result?.kind, "ok");
+    assert.equal(result.event.dateISO, "2026-07-18");
+    assert.equal(result.event.facts.find((fact) => fact.id === "date")?.confidence, 0.5);
+    assert.equal(result.event.facts.find((fact) => fact.id === "doors")?.value, "23:30");
+  });
+}
 
 test("unknown location requires confirmation for UTC but preserves an explicit offset date", () => {
   const link = parseWeezeventUrl("https://my.weezevent.com/synthetic-unknown");

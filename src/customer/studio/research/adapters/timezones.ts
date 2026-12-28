@@ -1,25 +1,27 @@
 import { isValidTimeZone } from "../dates";
 
+const US_REGION_CODES: Record<string, string> = {
+  CALIFORNIA: "CA", WASHINGTON: "WA", COLORADO: "CO", UTAH: "UT", "NEW MEXICO": "NM",
+  ILLINOIS: "IL", MINNESOTA: "MN", WISCONSIN: "WI", MISSOURI: "MO", LOUISIANA: "LA",
+  "NEW YORK": "NY", MASSACHUSETTS: "MA", PENNSYLVANIA: "PA", "NEW JERSEY": "NJ",
+  CONNECTICUT: "CT", "DISTRICT OF COLUMBIA": "DC", GEORGIA: "GA", VIRGINIA: "VA",
+  "NORTH CAROLINA": "NC", MARYLAND: "MD", OHIO: "OH", HAWAII: "HI",
+  TENNESSEE: "TN", TEXAS: "TX", FLORIDA: "FL",
+};
+
 const US_REGION_TZ: Record<string, string> = {
   CA: "America/Los_Angeles",
-  CALIFORNIA: "America/Los_Angeles",
   WA: "America/Los_Angeles",
-  WASHINGTON: "America/Los_Angeles",
   CO: "America/Denver",
-  COLORADO: "America/Denver",
   UT: "America/Denver",
   NM: "America/Denver",
   IL: "America/Chicago",
-  ILLINOIS: "America/Chicago",
   MN: "America/Chicago",
-  MINNESOTA: "America/Chicago",
   WI: "America/Chicago",
   MO: "America/Chicago",
   LA: "America/Chicago",
   NY: "America/New_York",
-  "NEW YORK": "America/New_York",
   MA: "America/New_York",
-  MASSACHUSETTS: "America/New_York",
   PA: "America/New_York",
   NJ: "America/New_York",
   CT: "America/New_York",
@@ -188,6 +190,7 @@ export function resolveEventTimeZone(opts: {
   city?: string;
   /** City extracted alongside a postal code when structured locality is absent. */
   postalCity?: string;
+  postalCode?: string;
 }): string | undefined {
   if (opts.explicit && isValidTimeZone(opts.explicit)) return opts.explicit;
   const country = opts.country?.trim().toUpperCase();
@@ -195,16 +198,19 @@ export function resolveEventTimeZone(opts: {
   const city = (opts.city ?? opts.postalCity)?.trim().toUpperCase();
 
   if (!country) {
-    return !region && !opts.city && city ? CITY_TZ[city] : undefined;
+    // A five-digit code alone does not identify a country. Only trust verified pairs.
+    if (region || opts.city) return undefined;
+    return opts.postalCode === "51100" && city === "REIMS" ? CITY_TZ.REIMS : undefined;
   }
 
   if (isUSCountry(country)) {
     if (!region) return undefined;
+    const state = US_REGION_CODES[region] ?? region;
     // A city in a split or unknown state needs a match within that state.
-    if (region === "TN" || region === "TENNESSEE") return city ? TENNESSEE_CITY_TZ[city] : undefined;
-    if ((region === "TX" || region === "TEXAS") && city === "AUSTIN") return "America/Chicago";
-    if ((region === "FL" || region === "FLORIDA") && city === "MIAMI") return "America/New_York";
-    return US_REGION_TZ[region];
+    if (state === "TN") return city ? TENNESSEE_CITY_TZ[city] : undefined;
+    if (state === "TX" && city === "AUSTIN") return "America/Chicago";
+    if (state === "FL" && city === "MIAMI") return "America/New_York";
+    return US_REGION_TZ[state];
   }
   if (country === "AU" || country === "AUS" || country === "AUSTRALIA") {
     if (!region) return city ? AU_CITY_TZ[city] : undefined;

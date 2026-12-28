@@ -117,13 +117,18 @@ test("maps UK live capture (stripping heavy emojis) and converts NJ Z midnight c
   assert.doesNotMatch(uk.title, /🎃|‼️/);
   assert.equal(uk.facts.find((f) => f.id === "date")?.source, "Fatsoma");
 
-  setTransport(async () => new Response(fixture("nj-candlelight-utc-crossing.synthetic.html"), { status: 200 }));
-  const njRes = await POST(request("https://www.fatsoma.com/e/b2he728o/a-queen-vs-elton-john-candlelight-experience-in-summit-nj"));
-  assert.equal(njRes.status, 200);
-  const nj = await njRes.json();
-  assert.equal(nj.dateISO, "2026-11-20", "01:00Z EST is Nov 20 local, not Nov 21 UTC");
-  assert.equal(nj.venue, "United Methodist Church of Summit");
-  assert.equal(nj.city, "Summit");
+  const summit = fixture("nj-candlelight-utc-crossing.synthetic.html");
+  for (const region of ["NJ", "New Jersey"]) {
+    const html = summit.replace('"addressRegion": "NJ"', `"addressRegion": "${region}"`);
+    setTransport(async () => new Response(html, { status: 200 }));
+    const njRes = await POST(request("https://www.fatsoma.com/e/b2he728o/a-queen-vs-elton-john-candlelight-experience-in-summit-nj"));
+    assert.equal(njRes.status, 200);
+    const nj = await njRes.json();
+    assert.equal(nj.dateISO, "2026-11-20", "01:00Z EST is Nov 20 local, not Nov 21 UTC");
+    assert.equal(nj.venue, "United Methodist Church of Summit");
+    assert.equal(nj.city, "Summit");
+    assert.equal(nj.facts.find((f) => f.id === "date").kept, true);
+  }
 });
 
 test("refuses Fatsoma home and /discover pre-fetch and rejects home HTML without producing a stub", async () => {
@@ -226,6 +231,7 @@ test("Fatsoma pairs the title state with the venue city regardless of place orde
     [name, { addressLocality: "Oakland", addressCountry: "US" }, "2026-07-17"],
     ["From Brooklyn, NY to Los  Angeles, CA", { addressLocality: "Los Angeles", addressCountry: "US" }, "2026-07-17"],
     ["Brooklyn, NY tour | BROOKLYN, ny", brooklyn, "2026-07-18"],
+    ["Summit, CA", { addressLocality: "Summit", addressRegion: "New Jersey", addressCountry: "US" }, "2026-07-18"],
     ["Brooklyn, CA", { ...brooklyn, addressRegion: "NY" }, "2026-07-18"],
   ]) {
     const date = fatsomaTitleDate(title, address);

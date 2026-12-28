@@ -64,12 +64,13 @@ export type WeezeventExtractResult =
   | { kind: "not_event"; message: string }
   | undefined;
 
-function extractPostalCity(node: Json): string | undefined {
+function extractPostalCity(node: Json) {
   const description = cleanStr(node.description) ?? "";
-  const frPostal = /\b\d{5}\s+([A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ'-]{2,30})\b/.exec(description);
-  if (!frPostal) return undefined;
-  const raw = frPostal[1].trim();
-  return raw === raw.toUpperCase() ? raw.charAt(0).toUpperCase() + raw.slice(1).toLowerCase() : raw;
+  const match = /\b(\d{5})\s+([A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ'-]{2,30})\b/.exec(description);
+  if (!match) return undefined;
+  const [, postalCode, raw] = match;
+  const postalCity = raw === raw.toUpperCase() ? raw.charAt(0).toUpperCase() + raw.slice(1).toLowerCase() : raw;
+  return { postalCode, postalCity };
 }
 
 /**
@@ -85,9 +86,9 @@ export function weezeventEvent(html: string, link: WeezeventLink): WeezeventExtr
   if (analysis.kind !== "event") return undefined;
 
   const address = physicalLocation(analysis.node).address;
-  const postalCity = address.city ? undefined : extractPostalCity(analysis.node);
-  const city = address.city ?? postalCity;
-  const timeZone = resolveEventTimeZone({ ...address, postalCity });
+  const postal = address.city ? undefined : extractPostalCity(analysis.node);
+  const city = address.city ?? postal?.postalCity;
+  const timeZone = resolveEventTimeZone({ ...address, ...postal });
 
   const event = mapSchemaOrgEvent(analysis.node, {
     sourceName: "Weezevent",
