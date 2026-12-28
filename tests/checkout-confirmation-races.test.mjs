@@ -17,8 +17,8 @@ const deferred = () => { let resolve, reject; const promise = new Promise((a, b)
 const descendants = (n) => Array.isArray(n) ? n.flatMap(descendants) : !n || typeof n !== "object" ? [] : [n, ...descendants(n.props?.children)];
 const text = (n) => typeof n === "string" || typeof n === "number" ? String(n) : Array.isArray(n) ? n.map(text).join("") : n?.props ? text(n.props.children) : "";
 
-async function setup({ serverAuthIds = [], digitalApproval = false } = {}) {
-  let index = 0, dirty = false, now = Date.parse("2026-10-25T00:00:00Z"), interval, unmounted = false, writesAfterUnmount = 0;
+async function setup({ serverAuthIds = [], digitalApproval = false, realFlow = false } = {}) {
+  let index = 0, dirty = false, now = realFlow ? Date.now() : Date.parse("2026-10-25T00:00:00Z"), interval, unmounted = false, writesAfterUnmount = 0;
   const cells = [], effects = [], requests = [], revocations = [], orders = [];
   let signedIn = true;
   const react = {
@@ -64,6 +64,44 @@ async function setup({ serverAuthIds = [], digitalApproval = false } = {}) {
     "@/customer/account/useOrderFlow": { useOrderFlow: () => flow, fetchOrderStanding: async () => standing, toBoundAuthorization: (view) => view.bound,
       revokeOrderConfirmation: (...args) => { const d = deferred(); revocations.push({ ...d, args }); return d.promise; } },
   };
+  const issued = [], posted = [];
+  if (realFlow) {
+    let sequence = 0;
+    class ApiError extends Error { constructor(code, message) { super(message); this.code = code; } }
+    const flowExports = {};
+    const flowSource = ts.transpileModule(readFileSync(new URL("../src/customer/account/useOrderFlow.ts", import.meta.url), "utf8"), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    const flowModules = {
+      react,
+      "@/customer/feedback-messages/messages": { codeOf: (e) => e.code, messageFor: () => ({ message: "failed" }) },
+      "@/customer/feedback-messages/progress": { useProgress: () => ({ state: {}, run: async (fn) => { try { return await fn(); } catch { return undefined; } } }) },
+      "@/customer/pages/commerce": { ...commerce, addOrderStored: (draft) => ({ order: { ...draft, id: "local" }, stored: true }), dropOrder() {} },
+      "@/customer/flows/events": { flow() {}, count: (n) => n, errorCode: () => "error" },
+      "./api": { ApiError },
+      "./saving": { isSavingOff: () => false, markSavingOff() {} },
+      "./orders": { newAttemptId: () => `attempt_${++sequence}`, isPayable: () => false, goToCheckout: () => false, reportOrder() {} },
+    };
+    const fetchFlow = async (path, options) => {
+      const body = JSON.parse(options.body);
+      if (path === "/api/order-authorizations") {
+        issued.push(body);
+        const a = { id: `auth-${issued.length}`, actionId: "action", provider: body.provider,
+          issuedAt: new Date(now).toISOString(), expiresAt: new Date(now + 3600000).toISOString(),
+          project: { id: body.stubId }, terms: { orderRef: body.orderRef, options: { material: "print", finish: "matte", size, quantity: 1 },
+            quote: body.quote, destination: body.destination, design: { versionId: body.expectedVersionId },
+            approvalId: body.approvalId, capabilityVersion: q.capabilityVersion } };
+        return { ok: true, json: async () => ({ status: "active", token: "token", authorization: a }) };
+      }
+      if (path === "/api/orders") {
+        posted.push(body);
+        return { ok: true, json: async () => ({ order: { ...body.order, id: "server" } }) };
+      }
+      throw new Error(`unexpected request ${path}`);
+    };
+    vm.runInNewContext(flowSource, { exports: flowExports, require: (name) => flowModules[name] ?? {}, fetch: fetchFlow });
+    modules["@/customer/account/useOrderFlow"].useOrderFlow = flowExports.useOrderFlow;
+  }
   const exported = {};
   vm.runInNewContext(source, { exports: exported, require: (name) => name.endsWith(".css") ? { default: {} } : modules[name] ?? primitives,
     fetch() {}, Date: Object.assign(function (...args) { return args.length ? new Date(...args) : new Date(now); }, { now: () => now, parse: Date.parse, UTC: Date.UTC }),
@@ -75,7 +113,7 @@ async function setup({ serverAuthIds = [], digitalApproval = false } = {}) {
   function button(label) { return find((n) => (n.type === "PaperButton" || n.type === "TearLink") && text(n).includes(label)); }
   function confirm() { return button("Confirm & authorize order").props.onClick(); }
   function complete(req, name) { const a = req.args; req.resolve({ ok: true, authorization: { authorizationId: name, actionId: name, orderRef: name, token: "fixture", issuedAt: new Date(now).toISOString(), expiresAt: new Date(now + 3600000).toISOString(), stubId: a.stubId, versionId: a.expectedVersionId, material: a.material, finish: a.finish, size: a.size, quantity: a.quantity, quoteId: a.quote.id, amountMinor: a.quote.amountMinor, currency: a.quote.currency, capabilityVersion: a.capabilityVersion, destination: a.destination, designGrantId: a.approvalId, provider: a.provider } }); }
-  return { render, find, button, confirm, complete, requests, revocations, orders,
+  return { render, find, button, confirm, complete, requests, revocations, orders, issued, posted,
     change(material) { find((n) => n.type === "PunchTabs" && n.props.label === "Material").props.onChange(material); render(); },
     advance(ms, tick = true) { now += ms; if (tick) interval(); render(); },
     setId(value) { id = value; render(); },
@@ -280,3 +318,37 @@ for (const recovery of ["independent approval", "fresh confirmation"]) {
     if (!independent) assert.equal(e.orders[0][2].existing.authorizationId, "fresh");
   });
 }
+
+
+test("stale successful revocation frees the revoked attempt before replacement approval pays", async () => {
+  const e = await setup({ realFlow: true });
+  await e.confirm();
+  const revoke = e.button("Revoke confirmation").props.onClick();
+  e.setSignedIn(false);
+  e.revocations[0].resolve();
+  await revoke;
+  await e.signInAgain("replacement");
+  assert.equal(e.find((n) => n.type === "Stamp").props.disabled, false);
+  e.find((n) => n.type === "Stamp").props.onClick();
+  for (let i = 0; i < 20 && !e.posted.length; i++) await Promise.resolve();
+  assert.equal(e.issued.length, 2);
+  assert.equal(e.issued[1].approvalId, "replacement");
+  assert.notEqual(e.issued[1].idempotencyKey, e.issued[0].idempotencyKey);
+  assert.equal(e.posted.length, 1);
+  assert.equal(e.posted[0].orderAuthorization.authorizationId, "auth-2");
+});
+
+test("a stale revocation does not reset a newer confirmation's attempt", async () => {
+  const e = await setup({ realFlow: true });
+  await e.confirm();
+  const revoke = e.button("Revoke confirmation").props.onClick();
+  e.change("digital"); e.change("print");
+  await e.confirm();
+  e.revocations[0].resolve(); await revoke;
+  e.find((n) => n.type === "Stamp").props.onClick();
+  for (let i = 0; i < 20 && !e.posted.length; i++) await Promise.resolve();
+  assert.equal(e.issued.length, 2);
+  assert.equal(e.posted.length, 1);
+  assert.equal(e.posted[0].attemptId, e.issued[1].orderRef.slice(4));
+  assert.equal(e.posted[0].orderAuthorization.authorizationId, "auth-2");
+});

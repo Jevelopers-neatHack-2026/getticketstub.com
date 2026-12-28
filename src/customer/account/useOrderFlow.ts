@@ -285,6 +285,7 @@ export function useOrderFlow() {
   const payable = useRef(false);
   // One id per checkout attempt, kept until the order is placed, so a double press or a retry can't start a second checkout.
   const attempt = useRef<string | undefined>(undefined);
+  const attemptAuthorization = useRef<string | null>(null);
   const heldAuth = useRef<BoundOrderAuthorization | null>(null);
   const heldOnDenied = useRef<((code: string, message: string) => void) | undefined>(undefined);
 
@@ -299,6 +300,7 @@ export function useOrderFlow() {
     // A closed checkout can't be retried: the next press starts a fresh attempt.
     if (!p.code || p.code === "checkout_closed") {
       attempt.current = undefined;
+      attemptAuthorization.current = null;
       heldAuth.current = null;
       heldOnDenied.current = undefined;
     }
@@ -306,8 +308,10 @@ export function useOrderFlow() {
     setPlaced(p);
   }
 
-  function resetAttempt() {
+  function resetAttempt(authorizationId?: string) {
+    if (authorizationId !== undefined && attemptAuthorization.current !== authorizationId) return;
     attempt.current = undefined;
+    attemptAuthorization.current = null;
     heldAuth.current = null;
     heldOnDenied.current = undefined;
   }
@@ -317,13 +321,18 @@ export function useOrderFlow() {
     // Always allocate a fresh attempt/idempotency key for explicit confirmation so re-confirming after revoke or expiry never replays a dead row.
     const nextAttempt = newAttemptId();
     attempt.current = nextAttempt;
+    attemptAuthorization.current = null;
     try {
       const authorization = await issueOrderConfirmation(input, nextAttempt);
+      if (attempt.current === nextAttempt) attemptAuthorization.current = authorization.authorizationId;
       return { ok: true, authorization };
     } catch (e) {
       const code = codeOf(e);
       const message = e instanceof ApiError && e.message ? e.message : messageFor(code).message;
-      attempt.current = undefined;
+      if (attempt.current === nextAttempt) {
+        attempt.current = undefined;
+        attemptAuthorization.current = null;
+      }
       return { ok: false, code, message };
     } finally {
       setAuthorizing(false);
@@ -335,6 +344,7 @@ export function useOrderFlow() {
     payable.current = isPayable(draft);
     attempt.current ??= newAttemptId();
     const attemptId = attempt.current;
+    attemptAuthorization.current = authInput?.existing?.authorizationId ?? null;
     setPlaced(null);
 
     if (!authInput?.requireAuthorization) {
@@ -368,6 +378,7 @@ export function useOrderFlow() {
           auth = await issueOrderConfirmation(authInput, attemptId);
           authInput.onAuthorized?.(auth);
         }
+        if (attempt.current === attemptId) attemptAuthorization.current = auth!.authorizationId;
         heldAuth.current = auth;
         return await postAuthorizedOrder(draft, attemptId, auth!);
       } catch (e) {

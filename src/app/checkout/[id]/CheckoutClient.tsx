@@ -426,6 +426,7 @@ export default function CheckoutClient({ id }: { id: string }) {
     const attempt = ++authAttempt.current;
     try {
       await revokeOrderConfirmation(stub.id, authorizationId);
+      orderFlow.resetAttempt?.(authorizationId);
       if (!authMounted.current) return;
       setRevokedAuthIds((ids) => new Set(ids).add(authorizationId));
       setRevokedTerms((previous) => ({
@@ -434,7 +435,6 @@ export default function CheckoutClient({ id }: { id: string }) {
       }));
       if (authAttempt.current !== attempt || Date.now() >= expiresAt) return;
       setActiveAuth(null);
-      orderFlow.resetAttempt?.();
       setAuthNotice({ revokedBinding: terms });
     } catch {
       if (!authMounted.current || authAttempt.current !== attempt || Date.now() >= expiresAt) return;
