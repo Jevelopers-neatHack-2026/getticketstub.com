@@ -113,6 +113,69 @@ test("deduplicates www.ticketleap.events and events.ticketleap.com in bulk paste
   assert.equal(pasted.duplicateCount, 1);
 });
 
+test("maps synthetic structured buyer pages from both hosts with canonical citations", async () => {
+  const canonical = "https://events.ticketleap.com/tickets/synthetic-show";
+  const image = "https://images.example.test/synthetic-show.jpg";
+  const event = {
+    "@context": "https://schema.org",
+    "@type": "MusicEvent",
+    name: "The Lantern Ensemble",
+    startDate: "2027-06-12T20:00:00-04:00",
+    doorTime: "2027-06-12T19:00:00-04:00",
+    location: { "@type": "Place", name: "Paper Hall", address: { "@type": "PostalAddress", addressLocality: "Exampleton" } },
+    image,
+  };
+  setTransport(async (url) => {
+    pageCalls.push(url.href);
+    assert.equal(url.href, canonical);
+    return new Response(`<title>Tempting Page Title</title><script type="application/ld+json">${JSON.stringify(event)}</script>`);
+  });
+
+  for (const host of ["events.ticketleap.com", "www.ticketleap.events"]) {
+    const res = await POST(request(`https://${host}/tickets/synthetic-show?ref=test`));
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.title, event.name);
+    assert.equal(body.dateISO, "2027-06-12");
+    assert.equal(body.venue, "Paper Hall");
+    assert.equal(body.city, "Exampleton");
+    assert.equal(body.sourceUrl, canonical);
+    const doors = body.facts.find((fact) => fact.id === "doors");
+    assert.equal(doors?.value, "19:00");
+    for (const id of ["date", "doors", "venue", "city"]) {
+      const fact = body.facts.find((item) => item.id === id);
+      assert.equal(fact?.source, "TicketLeap");
+      assert.equal(fact?.sourceUrl, canonical);
+    }
+    assert.equal(body.assets?.[0]?.sourceUrl, image);
+    assert.equal(body.assets?.[0]?.status, "unknown");
+  }
+  assert.deepEqual(pageCalls, [canonical, canonical]);
+});
+
+test("refuses unrelated structured events despite a tempting buyer page title on both hosts", async () => {
+  const canonical = "https://events.ticketleap.com/tickets/synthetic-show";
+  const events = [
+    { "@type": "MusicEvent", name: "First Unrelated Concert", startDate: "2027-06-12T20:00:00-04:00" },
+    { "@type": "MusicEvent", name: "Second Unrelated Concert", startDate: "2027-06-13T20:00:00-04:00" },
+  ];
+  setTransport(async (url) => {
+    pageCalls.push(url.href);
+    assert.equal(url.href, canonical);
+    return new Response(`<title>Tempting Page Title</title><script type="application/ld+json">${JSON.stringify(events)}</script>`);
+  });
+
+  for (const host of ["events.ticketleap.com", "www.ticketleap.events"]) {
+    const res = await POST(request(`https://${host}/tickets/synthetic-show`));
+    assert.equal(res.status, 422);
+    const body = await res.json();
+    assert.equal(body.error.code, "unsupported_url");
+    assert.equal(body.title, undefined);
+    assert.doesNotMatch(JSON.stringify(body), /First Unrelated Concert|Second Unrelated Concert|Tempting Page Title/);
+  }
+  assert.deepEqual(pageCalls, [canonical, canonical]);
+});
+
 test("refuses storefronts pre-fetch, never emits '... Events Home' stubs, and prefills manual fallback on JS-only buyer shell", async () => {
   const pre = await POST(request("https://events.ticketleap.com/events/brightline-presents"));
   assert.equal(pre.status, 422);

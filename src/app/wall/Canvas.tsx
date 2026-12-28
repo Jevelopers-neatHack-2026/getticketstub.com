@@ -65,6 +65,8 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
   const [fs, setFs] = useState<Fs>("off");
   const [muted, setMuted] = useMuted();
   const fsRef = useRef<Fs>("off");
+  const pendingRef = useRef<{ active: boolean } | null>(null);
+  const mountedRef = useRef(false);
   const cancelRef = useRef(onCancelGesture);
   const notifyRef = useRef(onFullscreen);
   useEffect(() => {
@@ -127,27 +129,49 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
 
   const enter = useCallback(() => {
     const el = stageRef.current;
-    if (!el) return;
+    if (!el || pendingRef.current || document.fullscreenElement) return;
     if (document.fullscreenEnabled && typeof el.requestFullscreen === "function") {
-      el.requestFullscreen().then(
-        () => apply("native"),
-        () => apply("css"),
-      );
+      const pending = { active: true };
+      pendingRef.current = pending;
+      const settle = (failed: boolean) => {
+        if (pendingRef.current === pending) pendingRef.current = null;
+        if (!pending.active || !mountedRef.current) {
+          if (document.fullscreenElement === el) void document.exitFullscreen().catch(() => {});
+        } else if (document.fullscreenElement === el) {
+          apply("native");
+        } else if (failed && !document.fullscreenElement) {
+          apply("css");
+        }
+      };
+      try {
+        void el.requestFullscreen().then(() => settle(false), () => settle(true));
+      } catch {
+        settle(true);
+      }
     } else {
       // iOS Safari has no element fullscreen: fill the viewport instead
       apply("css");
     }
   }, [apply]);
   const exit = useCallback(() => {
-    if (fsRef.current === "native" && document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+    if (pendingRef.current) pendingRef.current.active = false;
+    if (document.fullscreenElement === stageRef.current && stageRef.current) void document.exitFullscreen().catch(() => {});
     else apply("off");
   }, [apply]);
-  const toggle = useCallback(() => (fsRef.current === "off" ? enter() : exit()), [enter, exit]);
+  const toggle = useCallback(() => (fsRef.current === "off" && !pendingRef.current ? enter() : exit()), [enter, exit]);
 
   useEffect(() => {
     const onChange = () => {
-      // Esc (or the browser's own control) left fullscreen
-      if (fsRef.current === "native" && document.fullscreenElement !== stageRef.current) apply("off");
+      const pending = pendingRef.current;
+      if (stageRef.current && document.fullscreenElement === stageRef.current) {
+        if (pending?.active) apply("native");
+        else if (pending && !pending.active) void document.exitFullscreen().catch(() => {});
+      } else if (fsRef.current === "native") {
+        if (pending) pending.active = false;
+        apply("off");
+      } else if (pending && document.fullscreenElement) {
+        pending.active = false;
+      }
     };
     document.addEventListener("fullscreenchange", onChange);
     return () => document.removeEventListener("fullscreenchange", onChange);
@@ -158,7 +182,7 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
     if (fs !== "css") return;
     const onKey = (e: KeyboardEvent) => {
       // the lamp takes Esc first when a stub is lifted
-      if (e.key === "Escape" && !stageRef.current?.querySelector('[role="dialog"]')) exit();
+      if (e.key === "Escape" && !e.defaultPrevented && !e.repeat && !stageRef.current?.querySelector('[role="dialog"], dialog[open]')) exit();
     };
     const root = document.documentElement;
     const prev = root.style.overflow;
@@ -171,15 +195,18 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
       window.removeEventListener("keydown", onKey);
     };
   }, [fs, exit]);
-  useEffect(
-    () => () => {
-      if (fsRef.current === "native" && document.fullscreenElement) void document.exitFullscreen().catch(() => {});
-    },
-    [],
-  );
+  useEffect(() => {
+    mountedRef.current = true;
+    const stage = stageRef.current;
+    return () => {
+      mountedRef.current = false;
+      if (pendingRef.current) pendingRef.current.active = false;
+      if (stage && document.fullscreenElement === stage) void document.exitFullscreen().catch(() => {});
+    };
+  }, []);
 
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.defaultPrevented || e.repeat || e.metaKey || e.ctrlKey || e.altKey || stageRef.current?.querySelector('[role="dialog"], dialog[open]')) return;
     if ((e.key === "f" || e.key === "F") && !(e.target as HTMLElement).closest("input, textarea, select, [contenteditable='true']")) {
       e.preventDefault();
       toggle();
