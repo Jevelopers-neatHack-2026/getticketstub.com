@@ -75,7 +75,11 @@ export function MiniCart() {
 
   useEffect(() => {
     if (phase !== "open") return;
-    const onKey = (e: globalThis.KeyboardEvent) => e.key === "Escape" && closeMiniCart();
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.repeat) return;
+      e.preventDefault();
+      closeMiniCart();
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [phase]);
@@ -149,7 +153,8 @@ export function MiniCart() {
         ref={sheetRef}
         className={m.sheet}
         role="dialog"
-        aria-modal="true"
+        id="mini-cart"
+        aria-modal={open}
         aria-label="Your cart"
         onKeyDown={trap}
         onPointerDown={down}
