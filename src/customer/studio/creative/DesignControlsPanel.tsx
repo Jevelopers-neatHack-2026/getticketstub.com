@@ -17,6 +17,7 @@ import {
   buildControlApplySubmission,
   buildDefaultControlDraft,
   canonicalJson,
+  inheritedVibe,
   localStudioControlSchema,
   validateControlDraft,
   validateControlSchema,
@@ -127,7 +128,7 @@ export async function submitDesignControlsApply(params: {
       };
     }
     const vibeChange = applied.artworkChanges.find((c) => c.controlId === "art_vibe");
-    const vibe = vibeChange ? ((vibeChange.value as string) || undefined) : currentVersion(applied.stub).art.vibe;
+    const vibe = vibeChange ? ((vibeChange.value as string) || undefined) : inheritedVibe(currentVersion(applied.stub).art.vibe);
     const { started, op: genOp } = await generation.start({
       via: "sheet",
       vibe,
@@ -401,7 +402,7 @@ export function DesignControlsPanel({
     if (!generation || busy || blockers.length > 0) return;
     setApplyError(null);
     const vibeSel = activeDraft.selections.art_vibe;
-    const vibe = typeof vibeSel === "string" && vibeSel ? vibeSel : curVersion.art.vibe;
+    const vibe = typeof vibeSel === "string" && vibeSel ? vibeSel : inheritedVibe(curVersion.art.vibe);
     play("remix");
     const { started, op: genOp } = await generation.start({
       via: "sheet",

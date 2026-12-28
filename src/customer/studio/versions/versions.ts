@@ -213,9 +213,11 @@ export function compareVersions(stub: Stub, aId: string, bId: string): VersionCh
 export function selectedSummary(
   stub: Stub,
   resolutions?: Readonly<Record<string, ResolvedArtifactRef>>,
+  viewStub: Stub = stub,
 ): { hash: string; text: string } {
   const v = stub.versions.find((x) => x.id === stub.currentVersionId) ?? stub.versions[0];
-  return { hash: versionHash(v), text: `${v.edition} style, ${artLabel(v.art, resolutions?.[v.id]).text.toLowerCase()}, ${stub.material}, ${stub.finish}` };
+  const art = viewStub.versions.find((x) => x.id === v.id)?.art ?? v.art;
+  return { hash: versionHash(v), text: `${v.edition} style, ${artLabel(art, resolutions?.[v.id]).text.toLowerCase()}, ${stub.material}, ${stub.finish}` };
 }
 
 /* ---------------- GT-06A.1: Version status badges ---------------- */

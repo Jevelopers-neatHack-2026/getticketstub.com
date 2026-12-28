@@ -287,3 +287,22 @@ test("a recovered candidate cannot replace the current inline image with a sampl
   }
   assert.deepEqual(input, snapshot);
 });
+
+test("version IDs stay tied to saved art through verification and revalidation", () => {
+  const src = `/api/files/${shaOf(PNG_1X1)}.png`;
+  const stub = makeStub("stable", src, src);
+  const [parent, selected] = stub.versions.map(versions.versionHash);
+  const verified = Object.fromEntries(stub.versions.map(({ id }) => [
+    id, { stubId: stub.id, versionId: id, status: "resolved", src: dataUrlFor(PNG_1X1) },
+  ]));
+  for (const resolutions of [{}, verified, {}]) {
+    const html = renderToStaticMarkup(React.createElement(VersionsPanel, {
+      stub, resolutions, layout: "side", onChange() {}, retryArtifacts() {},
+    }));
+    assert.equal(html.split(`#${selected}`).length - 1, 2);
+    assert.ok(html.includes(`Made from #${parent}`));
+    assert.ok(html.includes(`Select version ${parent}`));
+    assert.ok(html.includes(`Compare version ${selected}`));
+    assert.equal(html.includes("Art unavailable"), resolutions !== verified);
+  }
+});

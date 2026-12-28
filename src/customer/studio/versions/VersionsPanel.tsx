@@ -100,19 +100,26 @@ function BadgeList({ badges }: { badges: readonly VersionStatusBadge[] }) {
   );
 }
 
+function displayedVersion(viewStub: Stub, saved: DesignVersion): DesignVersion {
+  return viewStub.versions.find((v) => v.id === saved.id) ?? saved;
+}
+
 function Identity({
   stub,
+  viewStub,
   v,
   resolution,
 }: {
   stub: Stub;
+  viewStub: Stub;
   v: DesignVersion;
   resolution?: ResolvedArtifactRef;
 }) {
-  const made = howMade(stub, v);
-  const art = artLabel(v.art, resolution);
+  const displayed = displayedVersion(viewStub, v);
+  const made = howMade(viewStub, displayed);
+  const art = artLabel(displayed.art, resolution);
   const parent = v.parentId ? stub.versions.find((x) => x.id === v.parentId) : undefined;
-  const artifactStatus = resolution?.status ?? (artUnavailable(v.art) ? "unavailable" : "inline");
+  const artifactStatus = resolution?.status ?? (artUnavailable(displayed.art) ? "unavailable" : "inline");
   return (
     <span className={styles.meta}>
       <span className={styles.hash}>#{versionHash(v)}</span>
@@ -294,11 +301,12 @@ export function VersionsPanel({ stub, onChange, layout, resolutions, retryArtifa
     [approvals, stub.currentVersionId, compNow, printedNowJson],
   );
 
-  const versions = listVersions(viewStub);
+  // Keep IDs tied to saved versions even when verification replaces the displayed artwork.
+  const versions = listVersions(stub);
   const pageInfo = paginateVersions(versions, page, pageSize);
-  const selected = selectedSummary(viewStub, resolutions);
+  const selected = selectedSummary(stub, resolutions, viewStub);
   const selectedPage = findVersionPage(versions, stub.currentVersionId, pageSize);
-  const [a, b] = picks.map((p) => viewStub.versions.find((v) => v.id === p));
+  const [a, b] = picks.map((p) => stub.versions.find((v) => v.id === p));
   const changes = a && b ? compareVersions(viewStub, a.id, b.id) : [];
   const factDiff = a && b ? compareFactRevisions(viewStub, a.id, b.id) : null;
 
@@ -317,7 +325,7 @@ export function VersionsPanel({ stub, onChange, layout, resolutions, retryArtifa
       setSaid(`Selected #${versionHash(v)}, but its saved image is missing or was revoked on the server, so a sample is shown. Nothing was overwritten and nothing was made again.`);
     } else if (res?.status === "invalid" || res?.status === "error") {
       setSaid(`Selected #${versionHash(v)}, but its server image could not be verified, so a sample is shown. Nothing was overwritten and nothing was made again.`);
-    } else if (res?.status !== "resolved" && artUnavailable(v.art)) {
+    } else if (res?.status !== "resolved" && artUnavailable(displayedVersion(viewStub, v).art)) {
       setSaid(`Selected #${versionHash(v)}, but its image is not kept on this device, so a sample is shown. Nothing was overwritten and nothing was made again.`);
     } else {
       setSaid(`Selected #${versionHash(v)}. Nothing was overwritten and nothing was made again.`);
@@ -372,14 +380,14 @@ export function VersionsPanel({ stub, onChange, layout, resolutions, retryArtifa
         {pageInfo.items.map((v) => {
           const current = v.id === stub.currentVersionId;
           const res = resolutions[v.id];
-          const badges = versionStatusBadges(viewStub, v, badgeApprovals, res);
+          const badges = versionStatusBadges(viewStub, displayedVersion(viewStub, v), badgeApprovals, res);
           const canRetry = res?.status === "error" || (signedIn && res?.status === "unavailable");
           return (
             <li key={v.id} className={styles.row} aria-current={current || undefined} data-current={current || undefined}>
               <Thumb stub={viewStub} v={v} />
               <div className={styles.body}>
                 <BadgeList badges={badges} />
-                <Identity stub={viewStub} v={v} resolution={res} />
+                <Identity stub={stub} viewStub={viewStub} v={v} resolution={res} />
                 <Tags label={`Version ${versionHash(v)}`}>
                   <Tag disabled={current} onClick={() => restore(v)} aria-label={current ? `Version ${versionHash(v)} is selected` : `Select version ${versionHash(v)}`}>
                     {current ? "Selected" : "Select"}
@@ -480,8 +488,8 @@ export function VersionsPanel({ stub, onChange, layout, resolutions, retryArtifa
                   <Thumb stub={viewStub} v={v} flipped={face === "back"} />
                   <figcaption>
                     <span className={styles.line}>{face === "back" ? "Back preview" : "Front preview"}</span>
-                    <BadgeList badges={versionStatusBadges(viewStub, v, badgeApprovals, resolutions[v.id])} />
-                    <Identity stub={viewStub} v={v} resolution={resolutions[v.id]} />
+                    <BadgeList badges={versionStatusBadges(viewStub, displayedVersion(viewStub, v), badgeApprovals, resolutions[v.id])} />
+                    <Identity stub={stub} viewStub={viewStub} v={v} resolution={resolutions[v.id]} />
                     {v.id === stub.currentVersionId && <span className={styles.flag}>Selected</span>}
                   </figcaption>
                 </figure>

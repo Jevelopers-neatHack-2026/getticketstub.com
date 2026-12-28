@@ -549,3 +549,34 @@ test("Ask and Design controls use the editor's failed and successful artwork loo
     }
   }
 });
+
+test("regenerating after an upload produces reusable procedural art across style changes", async () => {
+  const { setEdition, addArtVersion } = await import("../src/customer/studio/editor/ops.ts");
+  const { artLabel } = await import("../src/customer/studio/versions/versions.ts");
+  const stub = makeStub();
+  const cur = currentVersion(stub);
+  cur.edition = "classic";
+  cur.art = { kind: "image", src: "data:image/png;base64,AAAA", seed: 7, vibe: "own-asset", provenance: "customer", assetId: "upload", assetVersion: 1 };
+  const schema = localStudioControlSchema(scope, "brief-apply", { brief: "b1", design: cur.id, composition: "c1" }, stub);
+  const validSchema = validateControlSchema(schema, { requireStudioAllowlist: true }).schema;
+  const activeDraft = buildDefaultControlDraft(validSchema);
+  activeDraft.selections.art_seed = 777;
+  let fallback;
+  await submitDesignControlsApply({
+    stub, validSchema, activeDraft, usingOverride: false, onChange() {},
+    generation: {
+      async start({ vibe }) {
+        fallback = addArtVersion(stub, { kind: "procedural", seed: 777, vibe, provenance: "simulated" });
+        return { started: true, op: { phase: "applied" } };
+      },
+    },
+  });
+  const local = applyControlDraftToStub(stub, validSchema, activeDraft, { allowArtworkUpdates: true });
+  for (const regenerated of [fallback, local.stub]) {
+    const styled = setEdition(regenerated, "minimal");
+    const restored = setEdition(styled, "classic");
+    assert.equal(restored.currentVersionId, regenerated.currentVersionId);
+    assert.equal(restored.versions.length, styled.versions.length);
+    assert.equal(artLabel(currentVersion(restored).art).text, "Procedural art (sample)");
+  }
+});

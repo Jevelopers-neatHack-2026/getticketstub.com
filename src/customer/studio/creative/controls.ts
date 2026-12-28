@@ -25,6 +25,11 @@ import type {
 } from "./contracts";
 
 const FINISHES: Finish[] = ["matte", "foil", "holo"];
+/** Upload and photo markers describe the source image, not a style for new art. */
+export function inheritedVibe(vibe?: string): string | undefined {
+  return vibe === "own-asset" || vibe === "photo" ? undefined : vibe;
+}
+
 /** Mirrors VIBES in editor/RemixSheet.tsx (a .tsx file, so it can't be imported from a node check). /api/art itself accepts any text up to 120 chars. */
 export const ART_VIBES = ["Neon", "Risograph", "70s", "Minimal"] as const;
 export const NOTE_MAX_LENGTH = 140; // Memories.tsx maxLength
@@ -1123,7 +1128,7 @@ export function applyControlDraftToStub(
     const baseArt = currentVersion(next).art;
     const vibeChange = draftCheck.artworkChanges.find((c) => c.controlId === "art_vibe");
     const seedChange = draftCheck.artworkChanges.find((c) => c.controlId === "art_seed");
-    const vibe = vibeChange ? ((vibeChange.value as string) || undefined) : baseArt.vibe;
+    const vibe = vibeChange ? ((vibeChange.value as string) || undefined) : inheritedVibe(baseArt.vibe);
     const seed = seedChange ? (seedChange.value as number) : baseArt.seed;
     next = addArtVersion(next, {
       kind: "procedural",
