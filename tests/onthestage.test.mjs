@@ -446,3 +446,68 @@ test("keeps separately listed performances alongside nested dates", async () => 
   const selected = await POST(request(url + "?date=2026-07-03"));
   assert.equal((await selected.json()).dateISO, "2026-07-03");
 });
+
+test("a sibling zone must agree with the inherited show venue in the prompt and selection", async () => {
+  const url = "https://www.onthestage.com/show/civic-theatre/summer-show";
+  const location = { name: "Civic Theatre", address: { addressLocality: "London", addressRegion: "Ontario", addressCountry: "Canada" } };
+  const oakland = { name: "Civic Theatre", address: { addressLocality: "Oakland", addressRegion: "CA", addressCountry: "US" } };
+  const schedule = { "@type": "TheaterEvent", name: "Summer Show", url, location, subEvent: [
+    { "@type": "TheaterEvent", startDate: "2026-06-30", location: oakland },
+    { "@type": "TheaterEvent", startDate: "2026-07-02T05:00:00Z" },
+  ] };
+  setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(schedule)}</script>`));
+  const prompt = await POST(request(url));
+  assert.equal(prompt.status, 422);
+  assert.match((await prompt.json()).error.message, /2026-06-30, 2026-07-02/);
+  const selected = await POST(request(url + "?date=2026-07-02"));
+  assert.equal(selected.status, 200);
+  const event = await selected.json();
+  assert.equal(event.city, "London");
+  assert.equal(event.dateISO, "2026-07-02");
+  const date = event.facts.find(f => f.id === "date");
+  assert.equal(date.confidence, 0.5);
+  assert.notEqual(date.kept, true);
+});
+
+test("standalone performances share only an unambiguous missing title", async () => {
+  const url = "https://www.onthestage.com/show/civic-theatre/summer-show";
+  const show = { "@type": "TheaterEvent", location: { name: "Civic Theatre" } };
+  const records = [
+    { ...show, name: "Summer Show", startDate: "2026-07-01" },
+    { ...show, startDate: "2026-07-03" },
+  ];
+  setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(records)}</script>`));
+  const selected = await POST(request(url + "?date=2026-07-03"));
+  assert.equal(selected.status, 200);
+  const event = await selected.json();
+  assert.equal(event.title, "Summer Show");
+  assert.equal(event.dateISO, "2026-07-03");
+  records.push({ ...show, name: "Other Show", startDate: "2026-07-04" });
+  assert.equal((await POST(request(url + "?date=2026-07-03"))).status, 422);
+  const other = await POST(request(url + "?date=2026-07-04"));
+  assert.equal((await other.json()).title, "Other Show");
+});
+
+test("a single performance inherits online attendance with the host address and skips weather", async () => {
+  const url = "https://www.onthestage.com/show/civic-theatre/summer-show";
+  const schedule = {
+    "@type": "TheaterEvent", name: "Summer Show", url,
+    eventAttendanceMode: "https://schema.org/OnlineEventAttendanceMode",
+    location: { name: "Civic Theatre", address: { addressLocality: "Oakland", addressRegion: "CA", addressCountry: "US" } },
+    subEvent: { "@type": "TheaterEvent", startDate: new Date().toISOString().slice(0, 10) },
+  };
+  setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(schedule)}</script>`));
+  const calls = [];
+  globalThis.fetch = async url => {
+    calls.push(String(url));
+    return Response.json({ results: [] });
+  };
+  const response = await POST(request(url));
+  assert.equal(response.status, 200);
+  const event = await response.json();
+  assert.equal(event.facts.find(f => f.id === "attendance")?.value, "Online");
+  assert.equal(event.venue, undefined);
+  assert.equal(event.city, undefined);
+  assert.equal(event.facts.some(f => f.id === "weather"), false);
+  assert.deepEqual(calls, []);
+});
