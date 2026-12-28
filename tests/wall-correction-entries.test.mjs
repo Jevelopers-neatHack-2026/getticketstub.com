@@ -23,7 +23,7 @@ after(() => {
 const { getStorage } = await import("../src/server/index.ts");
 const { hashToken } = await import("../src/server/crypto.ts");
 const { newStub, PALE_HOURS } = await import("../src/customer/studio/fixtures.ts");
-const { applyCorrection, undoCorrection, activeCorrection, entries, unresolvedHistory } = await import("../src/customer/studio/facts/corrections.ts");
+const { applyCorrection, undoCorrection, activeCorrection, entries, requiredBlockers, unresolvedHistory } = await import("../src/customer/studio/facts/corrections.ts");
 const { POST } = await import("../src/app/api/wall/sync/route.ts");
 const storage = getStorage();
 const origin = "http://127.0.0.1:3000";
@@ -147,6 +147,8 @@ test("validates undo targets in history order before saving any batch changes", 
   const deferred = (patch = {}) => undo({ unresolvedIdentity: true, deferredUndo: true, ...patch });
   const cases = [
     [deferred({ at: "2026-10-12T11:59:00Z" }), entry({ at: "2026-10-12T12:00:00Z" })],
+    [entry(), entry({ corrected: { value: "Other", label: "Other" } }), undo()],
+    [entry(), entry({ kind: "confirm" }), deferred()],
     [entry(), deferred()],
     [entry(), deferred({ undoes: "missing" })],
     [entry({ unresolvedIdentity: true }), deferred()],
@@ -173,7 +175,7 @@ test("validates undo targets in history order before saving any batch changes", 
     const read = await (await request({ stubs: [], deleted: [] }, cookie)).json();
     assert.deepEqual({ stubs: read.stubs, deleted: read.deleted, revision: read.revision, incarnations: read.incarnations }, { stubs: before.stubs, deleted: before.deleted, revision: before.revision, incarnations: before.incarnations });
   }
-  const valid = [entry(), undo({ unresolvedIdentity: true, undoes: "missing" }), undo(), entry({ id: "c2", kind: "confirm" }), undo({ id: "u2", undoes: "c2" })];
+  const valid = [entry({ clientEntityKey: "ce_other" }), entry(), undo({ unresolvedIdentity: true, undoes: "missing" }), undo(), entry({ id: "c2", kind: "confirm" }), undo({ id: "u2", undoes: "c2" })];
   const res = await request({ stubs: [{ ...base, corrections: valid }], deleted: [], expectedRevision: before.revision }, cookie);
   assert.equal(res.status, 200);
   assert.deepEqual((await res.json()).stubs.find((s) => s.id === "history").corrections, valid);
@@ -368,6 +370,47 @@ test("reordered shared target remains replayable after ambiguity clears", async 
   const retry = await request({ stubs: [recovered], deleted: [], expectedRevision: saved.revision }, cookie);
   assert.equal(retry.status, 200);
   assert.equal(activeCorrection((await retry.json()).stubs[0], "ce_A"), undefined);
+});
+
+test("a shared ID on another row does not hide the peer undo's actual target", async () => {
+  const { mergePeerStub } = await import("../src/customer/studio/wall-merge.ts");
+  const base = stub("shared-id");
+  const target = { ...correction(), clientEntityKey: "ce_A" };
+  const other = { ...target, clientEntityKey: "ce_B" };
+  const undo = { ...target, id: "u1", kind: "undo", undoes: target.id };
+  const winner = { ...base, updatedAt: 200, corrections: [target] };
+  const peer = { ...base, updatedAt: 100, corrections: [other, target, undo] };
+  assert.deepEqual(mergePeerStub(winner, peer).corrections, [target, undo]);
+});
+
+test("ambiguous local undo neither selects a target nor appends an invalid reference", () => {
+  const base = stub("duplicate");
+  const first = applyCorrection(base, { factId: "venue", value: "First", id: "c1" });
+  const second = applyCorrection(first, { factId: "venue", value: "Second", id: "c1" });
+  const undo = { ...second.corrections[1], kind: "undo", id: "u1", undoes: "c1" };
+  const saved = { ...second, corrections: [...second.corrections, undo] };
+  assert.equal(undoCorrection(second, "venue"), second);
+  assert.equal(undoCorrection(saved, "venue"), saved);
+});
+
+test("merging an unrelated edit keeps a same-time venue confirmation after the date undo", async () => {
+  const { mergePeerStub } = await import("../src/customer/studio/wall-merge.ts");
+  const base = stub("tied");
+  base.event.facts.push({ id: "venue", value: base.event.venue, label: "Venue", source: "ticket", provenance: "live" });
+  base.event.facts.find((f) => f.id === "date").performances = [
+    { dateISO: "2024-10-11" }, { dateISO: "2024-10-12", venue: base.event.venue },
+  ];
+  const now = new Date("2026-10-12T12:00:00Z");
+  const first = applyCorrection(base, { factId: "date", value: "2024-10-11", now });
+  const second = applyCorrection(first, { factId: "date", value: "2024-10-12", now });
+  const restored = undoCorrection(second, "date", now);
+  assert.equal(requiredBlockers(restored).length, 2);
+  const confirmed = applyCorrection(restored, { factId: "venue", value: base.event.venue, now });
+  assert.deepEqual(requiredBlockers(confirmed), []);
+  const peer = applyCorrection(base, { factId: "weather", value: "Clear", id: "peer", now });
+  const merged = mergePeerStub({ ...confirmed, updatedAt: 200 }, { ...peer, updatedAt: 100 });
+  assert.equal(merged.corrections.length, 5);
+  assert.deepEqual(requiredBlockers(merged), []);
 });
 
 test("a peer clock behind the correction cannot move its undo ahead of the target", async () => {

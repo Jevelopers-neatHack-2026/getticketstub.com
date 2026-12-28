@@ -22,6 +22,17 @@ function undoMatch(target: Correction, undo: Correction, facts: Fact[]): "match"
   return matches.length > 1 ? "ambiguous" : "invalid";
 }
 
+/** Only a unique outstanding match can be consumed. Null distinguishes duplicates from no match. */
+export function uniqueUndoTarget(outstanding: Correction[], matches: (c: Correction) => boolean): Correction | null | undefined {
+  let match: Correction | undefined;
+  for (const target of outstanding) {
+    if (!matches(target)) continue;
+    if (match) return null;
+    match = target;
+  }
+  return match;
+}
+
 /** Replay in history order, retaining validated undos while their identity is unavailable. */
 export class CorrectionHistory {
   private readonly outstanding: Correction[] = [];
@@ -32,6 +43,13 @@ export class CorrectionHistory {
     this.facts = facts;
   }
 
+  targetFor(c: Correction): Correction | null | undefined {
+    if (c.kind !== "undo" || !c.undoes || (c.unresolvedIdentity && !c.deferredUndo)) return undefined;
+    const match = uniqueUndoTarget(this.outstanding, target => undoMatch(target, c, this.facts) === "match");
+    // Only fall back to a historical target for deferred or redundant undos.
+    return match === undefined ? this.targets.get(c.undoes) : match;
+  }
+
   private advance(c: Correction): "apply" | "defer" | "ambiguous" | "invalid" | "audit" {
     if (c.unresolvedIdentity && !c.deferredUndo) return "audit";
     if (c.kind !== "undo") {
@@ -39,14 +57,15 @@ export class CorrectionHistory {
       this.outstanding.push(c);
       return "apply";
     }
-    const index = this.outstanding.findIndex((target) => undoMatch(target, c, this.facts) === "match");
-    if (index >= 0) {
+    const target = this.targetFor(c);
+    if (!target) return "invalid";
+    const match = undoMatch(target, c, this.facts);
+    const index = this.outstanding.indexOf(target);
+    if (match === "match" && index >= 0) {
       this.outstanding.splice(index, 1);
       return "apply";
     }
-    const target = c.undoes && this.targets.get(c.undoes);
-    const match = target && undoMatch(target, c, this.facts);
-    return match === "ambiguous" ? "ambiguous" : match && match !== "invalid" ? "defer" : "invalid";
+    return match === "ambiguous" ? "ambiguous" : match !== "invalid" ? "defer" : "invalid";
   }
 
   /** Incoming histories must already be in replay order with the correct markers. */
@@ -100,33 +119,43 @@ export function mergeCorrections(winner: Stub, loser: Stub): Correction[] | unde
   // will be discarded because the winner already has an entry with the same ID.
   const peerFacts = loser.event?.facts ?? [];
   const peer = new CorrectionHistory(peerFacts);
-  const validPeerUndos = new Set<Correction>();
+  const peerTargets = new Map<Correction, Correction>();
   const seen = new Set((primary ?? []).map((c) => c.id));
   const extra: Correction[] = [];
   const repairedPeer = repairStoredUndos(loser.corrections, peerFacts) ?? [];
   for (const c of repairedPeer) {
+    const target = peer.targetFor(c);
     const valid = peer.accept(c);
     if (seen.has(c.id)) continue;
-    if (valid && c.kind === "undo") validPeerUndos.add(c);
+    if (valid && target) peerTargets.set(c, target);
     extra.push(c);
   }
   if (!extra.length) return primary;
   const history = [...(primary ?? []), ...extra];
   if (primary?.length) {
-    const times = new Map(history.filter((c) => c.kind !== "undo").map((c) => [c.id, c.at]));
+    // Each source is already in replay order. Clamp clock skew to the actual
+    // target and let stable sorting preserve unrelated answers at that time.
+    const times = new Map<Correction, string>();
+    const source = new CorrectionHistory(facts);
+    for (const c of primary) {
+      const target = source.targetFor(c);
+      if (target) times.set(c, target.at);
+      source.accept(c);
+    }
+    for (const [undo, target] of peerTargets) times.set(undo, target.at);
     const sortTime = (c: Correction) => {
-      const target = c.kind === "undo" && c.undoes ? times.get(c.undoes) : undefined;
+      const target = times.get(c);
       return target && target > c.at ? target : c.at;
     };
     history.sort((a, b) => {
       const left = sortTime(a), right = sortTime(b);
-      return left !== right ? (left < right ? -1 : 1) : Number(a.kind === "undo") - Number(b.kind === "undo");
+      return left < right ? -1 : left > right ? 1 : 0;
     });
   }
   const replay = new CorrectionHistory(facts);
   return history.map((c) => {
-    const peerTarget = validPeerUndos.has(c) && repairedPeer.find((entry) => entry.id === c.undoes && entry.kind !== "undo");
-    const winningTarget = peerTarget && history.find((entry) => entry.id === c.undoes && entry.kind !== "undo");
+    const peerTarget = peerTargets.get(c);
+    const winningTarget = peerTarget && replay.targetFor(c);
     // A discarded peer target must never consume a different retained correction.
     if (peerTarget && winningTarget && !sameCorrection(peerTarget, winningTarget)) {
       return { ...replayCandidate(c), unresolvedIdentity: true };
@@ -135,8 +164,8 @@ export function mergeCorrections(winner: Stub, loser: Stub): Correction[] | unde
     if (entry) return entry;
     // Retry a valid peer link after temporary ambiguity; collisions stay audit-only.
     // Leave references that were already invalid for server validation.
-    if (validPeerUndos.has(c)) {
-      if (peerTarget && winningTarget && sameCorrection(peerTarget, winningTarget) && undoMatch(winningTarget, c, facts) === "ambiguous") {
+    if (peerTarget) {
+      if (winningTarget && undoMatch(winningTarget, c, facts) === "ambiguous") {
         return deferUndo(c);
       }
       return { ...replayCandidate(c), unresolvedIdentity: true };

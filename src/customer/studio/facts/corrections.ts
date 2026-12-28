@@ -1,7 +1,7 @@
 // Pure logic for reviewing researched facts (GT-05): grouping, targeted questions, and the correction history.
 // A correction never rewrites the research. It adds an entry to stub.corrections (oldest first) that keeps the original
 // value, the new value, who, when and why. Undo is another entry. The fact itself is updated only so the stub renders the new value.
-import { CorrectionHistory } from "./correction-history";
+import { CorrectionHistory, uniqueUndoTarget } from "./correction-history";
 import { factKey, resolveFact, uniqueFacts } from "./identity";
 import type { Correction, Fact, ReviewAsset, Stub } from "../types";
 
@@ -43,16 +43,20 @@ export function entries(stub: History, factId?: string): Correction[] {
     : !c.clientEntityKey && c.factId === factId));
 }
 
-/** The entry that currently decides a fact: corrections and confirmations not yet undone, latest first. Undefined when there is none. */
-export function activeCorrection(stub: History, factId: string): Correction | undefined {
+function outstandingCorrections(stub: History, factId: string): Correction[] {
   const stack: Correction[] = [];
   for (const c of entries(stub, factId)) {
     if (c.kind === "undo") {
-      const i = stack.findIndex((s) => s.id === c.undoes);
-      if (i >= 0) stack.splice(i, 1);
+      const target = uniqueUndoTarget(stack, s => s.id === c.undoes);
+      if (target) stack.splice(stack.indexOf(target), 1);
     } else stack.push(c);
   }
-  return stack[stack.length - 1];
+  return stack;
+}
+
+/** The entry that currently decides a fact: corrections and confirmations not yet undone, latest first. Undefined when there is none. */
+export function activeCorrection(stub: History, factId: string): Correction | undefined {
+  return outstandingCorrections(stub, factId).at(-1);
 }
 
 /** The original researched value of a fact: the first thing the history recorded about it, or the fact as it stands. */
@@ -262,9 +266,10 @@ export function applyCorrection(stub: Stub, input: CorrectionInput): Stub {
 
 /** Undo the entry currently deciding a fact by adding a new entry that restores the value before it. Nothing is rewritten. */
 export function undoCorrection(stub: Stub, factId: string, now = new Date()): Stub {
-  const active = activeCorrection(stub, factId);
+  const stack = outstandingCorrections(stub, factId);
+  const active = stack.at(-1);
   const f = resolveFact(stub.event.facts, factId);
-  if (!active || !f) return stub;
+  if (!active || !f || !uniqueUndoTarget(stack, c => c.id === active.id)) return stub;
   const back = active.original;
   const entry: Correction = {
     id: entryId(stub, now),
