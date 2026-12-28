@@ -501,26 +501,36 @@ test('mixed encoded walls open both memories and keep unsupported facts off the 
   }
 });
 
-test('mixed encoded walls accept null optional fact URLs and preserve memory links', () => {
-  const row = { ...stub(), id: 'legacy' };
-  row.event.facts = [
-    { id: 'null', label: 'One', value: 'First', source: 'archive', sourceUrl: null },
-    { id: 'missing', label: 'Two', value: 'Second', source: 'archive' },
-    { id: 'present', label: 'Three', value: 'Third', source: 'archive', sourceUrl: 'https://example.com/' },
-  ];
-  const h = harness(share);
-  h.render(share.encodeWall([row, stub()]));
-  const shown = h.nodes().filter(n => n.type === 'stub').map(n => n.props.stub);
-  const memories = h.nodes().filter(n => n.props.href?.startsWith('/s/')).map(n => decodeStub(n.props.href.slice(3)));
-  for (const rows of [shown, memories]) {
-    assert.deepEqual(rows.map(s => s.id), ['legacy', 's']);
-    assert.ok(readableWall(rows));
-    assert.deepEqual(rows[0].event.facts.map(f => f.sourceUrl), [undefined, undefined, 'https://example.com/']);
-  }
-  assert.equal(row.event.facts[0].sourceUrl, null);
-  row.event.facts[0].sourceUrl = 42;
-  assert.equal(result().wallResult({ stubs: share.decodeWall(share.encodeWall([row, stub()])) }).status, 'error');
-});
+for (const [field, value] of Object.entries({
+  sourceUrl: 'https://example.com/',
+  retrievedAt: '2026-01-02T03:04:05Z',
+  kept: false,
+  alternatives: ['Another'],
+  performances: [{ dateISO: '2026-01-02' }],
+})) {
+  test(`mixed encoded walls accept null fact ${field} and preserve both memory links`, () => {
+    const row = { ...stub(), id: 'legacy' };
+    const fact = { source: 'archive', provenance: 'live', confidence: 1 };
+    row.event.facts = [
+      { ...fact, id: 'null', label: 'One', value: 'First', [field]: null },
+      { ...fact, id: 'missing', label: 'Two', value: 'Second' },
+      { ...fact, id: 'present', label: 'Three', value: 'Third', [field]: value },
+    ];
+    assert.equal(readableWall([row]), false);
+    const h = harness(share);
+    h.render(share.encodeWall([row, stub()]));
+    const shown = h.nodes().filter(n => n.type === 'stub').map(n => n.props.stub);
+    const memories = h.nodes().filter(n => n.props.href?.startsWith('/s/')).map(n => decodeStub(n.props.href.slice(3)));
+    for (const rows of [shown, memories]) {
+      assert.deepEqual(rows.map(s => s.id), ['legacy', 's']);
+      assert.ok(readableWall(rows));
+      assert.deepEqual(rows[0].event.facts.map(f => f[field]), [undefined, undefined, value]);
+    }
+    assert.equal(row.event.facts[0][field], null);
+    row.event.facts[0][field] = 42;
+    assert.equal(result().wallResult({ stubs: share.decodeWall(share.encodeWall([row, stub()])) }).status, 'error');
+  });
+}
 
 test('public walls omit inactive unknown editions but reject an unknown selection', () => {
   const row = { ...stub(), torn: true, id: 'mixed' };
