@@ -256,6 +256,16 @@ for (const [label, requested, identity, status, context, markup = ""] of [
   ["direct ID alias", desired, { "@context": { ref: { "@id": "@id" } }, ref: other }, 422],
   ["matching URL alias", desired, { page: desired }, 200, { page: "https://schema.org/url" }],
   ["shadowed prefix", desired, { "@context": { s: "https://example.org/" }, "s:url": other }, 200, { s: "https://schema.org/" }],
+  ["disabled URL term", desired, {
+    "@context": { "@vocab": "https://schema.org/", url: null }, "@id": "#event", url: "/events/other-show",
+  }, 200],
+  ["disabled inherited URL term", desired, {
+    "@context": { url: { "@id": null } }, "@id": "#event", url: other,
+  }, 200, { url: "https://schema.org/url" }],
+  ["disabled alias target", desired, { page: other }, 200, { page: "url", url: null }],
+  ["redefined URL term", desired, {
+    "@context": [{ url: null }, { url: "https://schema.org/url" }], "@id": "#event", url: other,
+  }, 422],
   ["reset alias", desired, { "@context": null, page: other }, 200, { page: "https://schema.org/url" }],
   ["qualified HTTPS URL", desired, { url: desired, "https://schema.org/url": { "@id": other } }, 422],
   ["qualified HTTP URL", desired, { "@id": desired, "http://schema.org/url": [desired, { "@value": other }] }, 422],

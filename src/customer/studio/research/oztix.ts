@@ -144,7 +144,7 @@ function documentBaseUrl(html: string, pageUrl: string): string {
 
 interface IdentityContext {
   base?: string;
-  terms: Map<string, string>;
+  terms: Map<string, string | null>;
   prefixes: Map<string, string>;
 }
 
@@ -179,6 +179,8 @@ function localContext(raw: unknown, inherited: IdentityContext, documentBase: st
       prefixes.delete(key);
       const definition = value && typeof value === "object" ? value as Json : undefined;
       const id = definition ? definition["@id"] : value;
+      // A null mapping excludes the key, even when its literal name is "url".
+      if (id === null) terms.set(key, null);
       if (typeof id !== "string") continue;
       definitions.set(key, id);
       const prefix = definition?.["@prefix"] ?? (id.endsWith("/") || id.endsWith("#"));
@@ -194,15 +196,16 @@ function localContext(raw: unknown, inherited: IdentityContext, documentBase: st
         definitions.delete(id);
         id = next;
       }
-      const expanded = terms.get(id) ?? expandPrefix(id, prefixes);
+      const expanded = property(id, { terms, prefixes });
       for (const alias of path) terms.set(alias, expanded);
     }
   }
   return { base, terms, prefixes };
 }
 
-function property(key: string, context: IdentityContext): string {
-  return context.terms.get(key) ?? expandPrefix(key, context.prefixes);
+function property(key: string, context: IdentityContext): string | null {
+  const term = context.terms.get(key);
+  return term === undefined ? expandPrefix(key, context.prefixes) : term;
 }
 
 function resolveIdentity(raw: string, context: IdentityContext): string | undefined {
@@ -232,8 +235,10 @@ function hasConflictingIdentity(node: Json, link: OztixEventLink, documentBase: 
     if (Array.isArray(raw)) return raw.some((item) => conflicts(item, context));
     if (raw && typeof raw === "object") {
       const nested = localContext((raw as Json)["@context"], context, documentBase);
-      return Object.entries(raw).some(([key, value]) =>
-        ["@id", "@value", "@set", "@list"].includes(property(key, nested)) && conflicts(value, nested));
+      return Object.entries(raw).some(([key, value]) => {
+        const name = property(key, nested);
+        return name !== null && ["@id", "@value", "@set", "@list"].includes(name) && conflicts(value, nested);
+      });
     }
     if (typeof raw !== "string") return false;
     const href = resolveIdentity(raw, context);
@@ -250,6 +255,7 @@ function hasConflictingIdentity(node: Json, link: OztixEventLink, documentBase: 
     if (entry !== node && (!selected || subject(entry, context) !== selected)) continue;
     for (const [key, value] of Object.entries(entry)) {
       const name = property(key, context);
+      if (name === null) continue;
       if ((name === "@id" || name === "url" || /^https?:\/\/schema\.org\/url$/.test(name)) && conflicts(value, context)) {
         return true;
       }
