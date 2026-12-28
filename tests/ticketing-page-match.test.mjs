@@ -84,3 +84,53 @@ for (const provider of providers) {
     }
   });
 }
+
+function listing(events) {
+  return `${preview}<script type="application/ld+json">${JSON.stringify(events.map((event) => ({
+    "@type": "Event", name: "Structured Event", startDate: "2026-10-03", ...event,
+  })))}</script>`;
+}
+
+for (const provider of providers) {
+  test(`${provider.name}: selects the requested event after a redirect`, () => {
+    const link = provider.parse(provider.requested);
+    const result = provider.extract(listing([
+      { url: provider.requested, name: "Summer" },
+      { url: provider.otherTenant, name: "Winter" },
+    ]), link, new URL(provider.matching, provider.requested).href);
+    assert.equal(result.kind, "ok");
+    assert.equal(result.event.title, "Summer");
+  });
+
+  test(`${provider.name}: checks value-object identities before mapping or preview`, () => {
+    const link = provider.parse(provider.requested);
+    for (const name of ["Structured Event", ""]) {
+      for (const url of [{ "@value": provider.otherTenant }, [provider.matching, { "@value": provider.otherTenant }]]) {
+        assert.equal(provider.extract(page({ url, name }), link).kind, "not_event");
+      }
+      const matching = provider.extract(page({ url: [{ "@value": provider.matching }], name }), link);
+      assert.equal(matching.kind, "ok");
+      assert.equal(matching.event.title, name || "Summer Festival");
+    }
+  });
+
+  test(`${provider.name}: validates every duplicate of the selected event in either order`, () => {
+    const link = provider.parse(provider.requested);
+    for (const name of ["Structured Event", ""]) {
+      const copies = [
+        { url: provider.requested, name },
+        { url: provider.requested, "@id": provider.otherTenant, name },
+      ];
+      for (const ordered of [copies, [...copies].reverse()]) {
+        assert.equal(provider.extract(listing([...ordered, { url: provider.otherEvent, name: "Winter" }]), link).kind, "not_event");
+      }
+      const unrelated = [
+        { url: provider.requested, name: "Summer" },
+        { url: provider.otherEvent, "@id": provider.otherTenant, name: "Winter" },
+      ];
+      const result = provider.extract(listing(unrelated), link);
+      assert.equal(result.kind, "ok");
+      assert.equal(result.event.title, "Summer");
+    }
+  });
+}

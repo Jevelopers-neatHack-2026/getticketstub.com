@@ -83,12 +83,12 @@ export function ticketSpiceEvent(html: string, link: TicketSpiceEventLink, docum
     return { kind: "not_event", message: TICKETSPICE_NOT_EVENT_MESSAGE };
   }
 
-  const analysis = analyzeTailHtml(html, documentUrl);
+  const analysis = analyzeTailHtml(html, documentUrl, link.url);
   if (analysis.kind === "multi_event") {
     return { kind: "not_event", message: TICKETSPICE_NOT_EVENT_MESSAGE };
   }
   if (analysis.kind === "event") {
-    if (hasMismatchedTailIdentity(analysis.node, link, parseTicketSpiceUrl, documentUrl)) {
+    if (analysis.declarations.some((node) => hasMismatchedTailIdentity(node, link, parseTicketSpiceUrl, documentUrl))) {
       return { kind: "not_event", message: TICKETSPICE_NOT_EVENT_MESSAGE };
     }
     const event = mapTailSchemaEvent(analysis.node, {

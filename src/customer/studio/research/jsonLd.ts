@@ -149,7 +149,7 @@ function nodeMatchesTargets(node: Json, pageUrl: string, targets: Set<string>): 
 }
 
 export type JsonLdAnalysis =
-  | { kind: "event"; node: Json }
+  | { kind: "event"; node: Json; declarations: Json[] }
   | { kind: "multi_event" }
   | { kind: "none" };
 
@@ -158,16 +158,18 @@ export type JsonLdAnalysis =
  * - Rejects multi-event pages and ItemList event listings unless exactly one standalone
  *   Event matches the page URL / canonical URL / @id.
  */
-export function analyzeJsonLdEvents(html: string, pageUrl: string): JsonLdAnalysis {
+export function analyzeJsonLdEvents(html: string, pageUrl: string, requestedUrl = pageUrl): JsonLdAnalysis {
   const standalone: Json[] = [];
   const itemListEvents: Json[] = [];
   for (const block of parseJsonLdBlocks(html)) collectNodes(block, standalone, itemListEvents);
 
-  const distinct = new Map<string, Json>();
+  const distinct = new Map<string, Json[]>();
   for (const node of standalone) {
     if (!hasSchemaType(node, EVENT_TYPES)) continue;
     const key = eventDistinctKey(node, pageUrl);
-    if (!distinct.has(key)) distinct.set(key, node);
+    const group = distinct.get(key) ?? [];
+    group.push(node);
+    distinct.set(key, group);
   }
   const events = [...distinct.values()];
 
@@ -175,12 +177,14 @@ export function analyzeJsonLdEvents(html: string, pageUrl: string): JsonLdAnalys
     return itemListEvents.length > 0 ? { kind: "multi_event" } : { kind: "none" };
   }
   if (events.length === 1) {
-    return { kind: "event", node: events[0] };
+    return { kind: "event", node: events[0][0], declarations: events[0] };
   }
   const targets = extractPageIdentityUrls(html, pageUrl);
-  const matches = events.filter((node) => nodeMatchesTargets(node, pageUrl, targets));
+  const requestedTarget = normalizePathUrl(requestedUrl, pageUrl);
+  if (requestedTarget) targets.add(requestedTarget);
+  const matches = events.filter((group) => group.some((node) => nodeMatchesTargets(node, pageUrl, targets)));
   if (matches.length === 1) {
-    return { kind: "event", node: matches[0] };
+    return { kind: "event", node: matches[0][0], declarations: matches[0] };
   }
   return { kind: "multi_event" };
 }

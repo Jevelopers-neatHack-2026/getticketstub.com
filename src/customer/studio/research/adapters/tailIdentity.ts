@@ -9,7 +9,9 @@ export function hasMismatchedTailIdentity(
 ): boolean {
   const mismatches = (raw: unknown): boolean => {
     if (Array.isArray(raw)) return raw.some(mismatches);
-    if (raw && typeof raw === "object") return mismatches((raw as Json)["@id"]);
+    if (raw && typeof raw === "object") {
+      return ["@id", "@value"].some((key) => mismatches((raw as Json)[key]));
+    }
     if (typeof raw !== "string" || !raw.trim() || raw.trim().startsWith("#")) return false;
     try {
       const match = parse(new URL(raw.trim(), documentUrl));
