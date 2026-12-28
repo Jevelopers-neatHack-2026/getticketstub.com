@@ -55,6 +55,7 @@ const { isRestrictedEvent, readManualFallback, restrictedMessageFor } = await im
 const { parseTicketmasterUrl, isTicketWebHost, isTicketWebNonEvent } = await import("../src/customer/studio/research/ticketmaster.ts");
 const { memoryCollector, setOpsSink } = await import("../src/server/observability/sink.ts");
 const { EVENT_SPEC } = await import("../src/server/events.ts");
+const { getStorage } = await import("../src/server/index.ts");
 const { OPS_SPEC } = await import("../src/server/observability/schema.ts");
 
 const uniEvent = JSON.parse(readFileSync(new URL("../scripts/fixtures/universe-discovery-event.json", import.meta.url), "utf8"));
@@ -140,6 +141,41 @@ test("recognizes Universe, FrontGate storefronts/events, and TicketWeb hosts whi
     assert.equal(res.status, 422, nonEvent);
     assert.equal((await res.json()).error.code, "unsupported_url", nonEvent);
   }
+});
+
+test("malformed encoded event slugs are refused before fixture or upstream lookup", async () => {
+  const pageCalls = [];
+  const fetchCalls = [];
+  setTransport(async (url) => { pageCalls.push(url.href); throw new Error("Unexpected page request"); });
+  globalThis.fetch = async (url) => { fetchCalls.push(String(url)); throw new Error("Unexpected upstream request"); };
+  process.env.TICKETMASTER_API_KEY = "test-tm-key";
+  for (const base of [
+    "https://universe.com/events/",
+    "https://www.universe.com/events/",
+    "https://frontgatetickets.com/events/",
+    "https://www.frontgatetickets.com/events/",
+    "https://festival.frontgatetickets.com/event/",
+    "https://festival.frontgatetickets.com/events/",
+  ]) {
+    for (const slug of ["rosewood%C3", "rosewood%ZZ", "rosewood%"]) {
+      const url = `${base}${slug}${base.includes("universe") ? "-tickets-ABCD1" : ""}`;
+      const req = request(url);
+      const requestId = `malformed_${ipSeq}`;
+      req.headers.set("x-request-id", requestId);
+      const response = await POST(req);
+      assert.equal(response.status, 422, url);
+      assert.equal((await response.json()).error.code, "unreadable_link", url);
+      const events = (await getStorage().listEvents({ limit: 20 })).filter((event) => event.requestId === requestId);
+      const validated = events.filter((event) => event.type === "intake_validated");
+      const rejected = events.filter((event) => event.type === "intake_rejected");
+      assert.equal(validated.length, 1, url);
+      assert.equal(validated[0].fields.valid, true, url);
+      assert.equal(rejected.length, 1, url);
+      assert.equal(rejected[0].fields.code, "unreadable_link", url);
+    }
+  }
+  assert.deepEqual(pageCalls, []);
+  assert.deepEqual(fetchCalls, []);
 });
 
 test("Universe Discovery lookup maps EventData, Universe attribution, and package source_refs; JS-shell fallback never emits marketing title", async () => {

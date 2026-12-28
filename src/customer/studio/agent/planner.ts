@@ -215,27 +215,78 @@ const REASON_WORDS: Record<string, string> = {
   unavailable: "that is not available from here",
 };
 
+/** Core corrections can only return not_found when the matching rows are ambiguous. */
+export function ambiguousCoreField(result: ActionResult): "date" | "venue" | "title" | undefined {
+  if (result.status === "applied" || result.code !== "not_found") return undefined;
+  const a = result.action;
+  if (a.type === "set_fact" && (a.field === "date" || a.field === "venue")) return a.field;
+  if (a.type === "set_text" && a.field === "title") return a.field;
+  return undefined;
+}
+
+/** Avoid suggesting a retry after cancellation or when the saved version is uncertain. */
+export function needsRemixCheck({ action, status, code }: ActionResult): boolean {
+  return action.type === "remix_art" && status !== "applied" && (code === "version_conflict" || code === "commit_unknown" || code === "canceled");
+}
+
+function remixFollowUp({ action, status, code }: ActionResult, applied = ""): AgentPlan | undefined {
+  if (action.type !== "remix_art") return undefined;
+  if (code === "canceled") {
+    return { reply: "You canceled the remix. The art service may still finish, but the app will ignore the result locally.", actions: [] };
+  }
+  if (code === "commit_unknown") {
+    return { reply: "I couldn't confirm whether the new art was applied or saved. Check the open design and your wall before generating again.", actions: [] };
+  }
+  if (code === "version_conflict") {
+    return { reply: "The draft and saved project histories differ. Please reopen the project from your wall.", actions: [] };
+  }
+  if (status === "rejected") {
+    let reply = "The art remix was declined.";
+    if (code === "review_required") reply = "Review the required details in Facts before remixing the art.";
+    if (code === "needs_review") reply = "Your new art is ready for review. You can apply it to your stub.";
+    if (code === "art_unverifiable") reply = "I cannot compare the two copies of an earlier picture, so the new art is on hold. Discard it and try again, or reopen the project.";
+    if (code === "project_removed") reply = "This project was removed from this device. This open draft cannot start another art generation request.";
+    if (code === "project_changed") reply = "The project changed or was removed, so the new art was not applied. Check your wall and reopen the project if available.";
+    if (code === "busy") reply = "Art generation is already in progress.";
+    return { reply: reply + applied, actions: [] };
+  }
+  if (status !== "failed" || action.procedural) return undefined;
+  const reason = REASON_WORDS[code ?? ""] ?? "something went wrong";
+  const retry: Action = { type: "remix_art", ...(action.vibe ? { vibe: action.vibe } : {}) };
+  return {
+    reply: `The art was not remixed: ${reason}.${applied} I can use procedural art instead, which needs no art service, or try the remix again.`,
+    actions: [{ ...retry, procedural: true }, retry],
+  };
+}
+
 function fromResults(results: ActionResult[], state: StateSummary): AgentPlan {
   const done = results.filter((r) => r.status === "applied");
   const failed = results.filter((r) => r.status !== "applied");
+  const summary = done.map((r) => describeDone(r.action, state)).join("; ");
   const where = `Your stub is ${editionLabel(state.edition)}, ${state.material}, ${state.finish}, with ${state.versions} ${state.versions === 1 ? "version" : "versions"}.`;
   if (!failed.length) {
     const recovered = done.some((r) => r.action.type === "remix_art" && r.action.procedural);
-    const summary = done.map((r) => describeDone(r.action, state)).join("; ");
     if (recovered) return { reply: `Recovered: ${summary}. It is procedural art, labelled simulated. ${where} Say “remix the art” to try generated art again.`, actions: [] };
     return { reply: `Done: ${summary}. ${where}`, actions: [] };
   }
-  const first = failed[0];
-  const reason = REASON_WORDS[first.code ?? ""] ?? "something went wrong";
-  const applied = done.length ? ` ${done.map((r) => describeDone(r.action, state)).join("; ")} went through.` : "";
-  const a = first.action;
-  if (a.type === "remix_art" && !a.procedural) {
-    const retry: Action = { type: "remix_art", ...(a.vibe ? { vibe: a.vibe } : {}) };
-    return {
-      reply: `The art was not remixed: ${reason}. Your stub is unchanged.${applied} I can use procedural art instead, which needs no art service, or try the remix again.`,
-      actions: [{ type: "remix_art", procedural: true, ...(a.vibe ? { vibe: a.vibe } : {}) }, retry],
-    };
+  const conflicts = [...new Set(failed.map(ambiguousCoreField).filter((field) => field !== undefined))];
+  const applied = done.length ? ` ${summary} went through.` : "";
+  const check = failed.find(needsRemixCheck);
+  if (conflicts.length || check) {
+    const remix = check ?? failed.find((r) => r.action.type === "remix_art" && (r.status === "rejected" || !r.action.procedural));
+    const fields = conflicts.join(", ");
+    const conflict = fields ? `I could not identify a unique ${fields} fact to change. Please review the conflicting ${fields} rows on your stub.` : "";
+    const otherFailures = failed.some((r) => r !== remix && !ambiguousCoreField(r)) ? "Other changes also could not be applied." : "";
+    const followUp = remix && remixFollowUp(remix);
+    const reply = [conflict, otherFailures, followUp?.reply].filter(Boolean).join(" ");
+    const progress = reply.length + applied.length <= LIMITS.reply ? applied : " Other changes went through.";
+    return { reply: reply + progress, actions: followUp?.actions ?? [] };
   }
+  const first = failed[0];
+  const followUp = remixFollowUp(first, first.status === "failed" && !done.length ? " Your stub is unchanged." : applied);
+  if (followUp) return followUp;
+  const reason = REASON_WORDS[first.code ?? ""] ?? "something went wrong";
+  const a = first.action;
   if (a.type === "set_fact" || a.type === "set_text") {
     return { reply: `I could not apply that: ${reason}. Your stub is unchanged.${applied}`, actions: [a.type === "set_fact" ? (a.field === "date" || a.field === "venue" ? ask(a.field === "date" ? "Which date was it? Give a day, month and year." : "Where was it?", undefined, a.field) : ask("What should it say instead?")) : ask("What should it say instead?", undefined, a.field)] };
   }
