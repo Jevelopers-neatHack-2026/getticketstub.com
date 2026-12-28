@@ -90,7 +90,7 @@ function assertSyncStubValid(stub: Stub): Stub {
       if (
         !isObject(c) || typeof c.id !== "string" || c.id.length < 1 || typeof c.factId !== "string" || typeof c.at !== "string" ||
         (c.kind !== "correct" && c.kind !== "confirm" && c.kind !== "undo") || c.by !== "you" ||
-        (c.clientEntityKey !== undefined && typeof c.clientEntityKey !== "string") ||
+        (c.clientEntityKey !== undefined && (typeof c.clientEntityKey !== "string" || c.clientEntityKey.length === 0)) ||
         (c.reason !== undefined && typeof c.reason !== "string") ||
         (c.unresolvedIdentity !== undefined && c.unresolvedIdentity !== true) ||
         (c.deferredUndo !== undefined && (c.deferredUndo !== true || c.kind !== "undo" || !c.unresolvedIdentity)) ||

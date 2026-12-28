@@ -319,7 +319,7 @@ export function unresolvedHistory(stub: Stub): boolean {
   const appliedUndos: { fact: Fact; targetId: string }[] = [];
   const auditUndos: typeof appliedUndos = [];
   for (const c of stub.corrections ?? []) {
-    const fact = resolveFact(facts, c.clientEntityKey ?? c.factId);
+    const fact = resolveFact(facts, c.clientEntityKey || c.factId);
     if (!fact || fact.id !== c.factId) return true;
     if (c.unresolvedIdentity) {
       if (c.kind !== "undo" || !c.undoes) return true;

@@ -6,18 +6,23 @@ export function readableConfidence(value: unknown): boolean {
 }
 
 /** Only a mixed legacy/keyed pair can lose its link when another peer's facts win. */
-function undoMatch(target: Correction, undo: Correction, facts: Fact[]): "match" | "lost" | "invalid" {
+function undoMatch(target: Correction, undo: Correction, facts: Fact[]): "match" | "lost" | "ambiguous" | "invalid" {
   if (target.id !== undo.undoes || target.factId !== undo.factId) return "invalid";
-  if (target.clientEntityKey === undo.clientEntityKey) return "match";
-  if (target.clientEntityKey !== undefined && undo.clientEntityKey !== undefined) return "invalid";
-  const key = target.clientEntityKey ?? undo.clientEntityKey;
+  const targetKey = target.clientEntityKey || undefined;
+  const undoKey = undo.clientEntityKey || undefined;
+  if (targetKey === undoKey) return "match";
+  if (targetKey !== undefined && undoKey !== undefined) return "invalid";
+  const key = targetKey ?? undoKey;
   if (!key) return "invalid";
-  if (!facts.some((fact) => fact.clientEntityKey === key)) return "lost";
+  const keyedFacts = facts.filter((fact) => fact.clientEntityKey === key);
+  if (!keyedFacts.length) return "lost";
+  if (keyedFacts.length !== 1 || keyedFacts[0].id !== undo.factId) return "invalid";
   const matches = facts.filter((fact) => fact.id === undo.factId);
-  return matches.length === 1 && matches[0].clientEntityKey === key ? "match" : "invalid";
+  if (matches.length === 1 && matches[0].clientEntityKey === key) return "match";
+  return matches.length > 1 ? "ambiguous" : "invalid";
 }
 
-/** Replay in history order. Only a missing key or a prior effective undo justifies deferral. */
+/** Replay in history order, retaining validated undos while their identity is unavailable. */
 export class CorrectionHistory {
   private readonly outstanding: Correction[] = [];
   private readonly targets = new Map<string, Correction | null>();
@@ -27,7 +32,7 @@ export class CorrectionHistory {
     this.facts = facts;
   }
 
-  private advance(c: Correction): "apply" | "defer" | "invalid" | "audit" {
+  private advance(c: Correction): "apply" | "defer" | "ambiguous" | "invalid" | "audit" {
     if (c.unresolvedIdentity && !c.deferredUndo) return "audit";
     if (c.kind !== "undo") {
       this.targets.set(c.id, this.targets.has(c.id) ? null : c);
@@ -40,13 +45,14 @@ export class CorrectionHistory {
       return "apply";
     }
     const target = c.undoes && this.targets.get(c.undoes);
-    return target && undoMatch(target, c, this.facts) !== "invalid" ? "defer" : "invalid";
+    const match = target && undoMatch(target, c, this.facts);
+    return match === "ambiguous" ? "ambiguous" : match && match !== "invalid" ? "defer" : "invalid";
   }
 
   /** Incoming histories must already be in replay order with the correct markers. */
   accept(c: Correction): boolean {
     const disposition = this.advance(c);
-    return disposition === "audit" || disposition === (c.deferredUndo ? "defer" : "apply");
+    return disposition === "audit" || (c.deferredUndo && disposition === "ambiguous") || disposition === (c.deferredUndo ? "defer" : "apply");
   }
 
   /** Reclassify peer undos after a key change without reviving audit entries. */
@@ -54,6 +60,7 @@ export class CorrectionHistory {
     switch (this.advance(c)) {
       case "apply": return replayCandidate(c);
       case "defer": return deferUndo(c);
+      case "ambiguous": return c.deferredUndo ? deferUndo(c) : undefined;
       case "audit": return c;
       case "invalid": return undefined;
     }
@@ -86,7 +93,8 @@ export function mergeCorrections(winner: Stub, loser: Stub): Correction[] | unde
   const validPeerUndos = new Set<Correction>();
   const seen = new Set((primary ?? []).map((c) => c.id));
   const extra: Correction[] = [];
-  for (const c of orderStoredUndos(loser.corrections, peerFacts)) {
+  const repairedPeer = repairStoredUndos(loser.corrections, peerFacts) ?? [];
+  for (const c of repairedPeer) {
     const valid = peer.accept(c);
     if (seen.has(c.id)) continue;
     if (valid && c.kind === "undo") validPeerUndos.add(c);
@@ -109,9 +117,14 @@ export function mergeCorrections(winner: Stub, loser: Stub): Correction[] | unde
   return history.map((c) => {
     const entry = replay.reconcile(c);
     if (entry) return entry;
-    // A collision or newly ambiguous legacy ID can break a valid peer link.
+    // Retry a valid peer link after temporary ambiguity; collisions stay audit-only.
     // Leave references that were already invalid for server validation.
     if (validPeerUndos.has(c)) {
+      const peerTarget = repairedPeer.find((entry) => entry.id === c.undoes && entry.kind !== "undo");
+      const winningTarget = history.find((entry) => entry.id === c.undoes && entry.kind !== "undo");
+      if (peerTarget && winningTarget && JSON.stringify(peerTarget) === JSON.stringify(winningTarget) && undoMatch(winningTarget, c, facts) === "ambiguous") {
+        return deferUndo(c);
+      }
       return { ...replayCandidate(c), unresolvedIdentity: true };
     }
     return c;
@@ -144,7 +157,13 @@ function orderStoredUndos(history: Correction[], facts: Fact[]): Correction[] {
 
 export function repairStoredUndos(history: Correction[] | undefined, facts: Fact[]): Correction[] | undefined {
   if (!Array.isArray(history) || !history.length || history.some((c) => !c || typeof c !== "object")) return history;
-  const ordered = orderStoredUndos(history, facts);
+  const normalized = history.map((c) => {
+    if (c.clientEntityKey !== "") return c;
+    const copy = { ...c };
+    delete copy.clientEntityKey;
+    return copy;
+  });
+  const ordered = orderStoredUndos(normalized, facts);
   const replay = new CorrectionHistory(facts);
   // Preserve invalid stored references for server validation.
   const result = ordered.map((c) => replay.reconcile(c) ?? c);

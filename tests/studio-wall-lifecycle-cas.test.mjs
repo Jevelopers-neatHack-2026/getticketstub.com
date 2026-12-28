@@ -608,6 +608,61 @@ test("first sync upgrades saved concurrent undos along with unrelated edits and 
   assert.equal(unresolvedHistory(upgraded), true);
 });
 
+test("stored redundant undos survive ambiguity and replay when the original venue becomes unique", async () => {
+  const { activeCorrection } = await import("../src/customer/studio/facts/corrections.ts");
+  const { account, cookie } = await makeAccountSession();
+  const venue = { id: "venue", clientEntityKey: "ce_A", label: "Venue", value: "Old", source: "ticket", provenance: "live" };
+  const target = makeCorrection("target", "New", "2026-10-12T00:00:01Z");
+  const undo = { ...target, id: "u1", kind: "undo", undoes: target.id, clientEntityKey: "ce_A", at: "2026-10-12T00:00:02Z" };
+  const audit = { ...undo, id: "audit", unresolvedIdentity: true };
+  const old = makeStub("ambiguous", 100, { corrections: [target, undo, { ...undo, id: "u2" }, audit] });
+  old.event.facts = [venue];
+  await storage.syncWall(account.id, [old], [], 100);
+  const newer = makeStub("ambiguous", 200);
+  newer.event.facts = [venue, { ...venue, clientEntityKey: "ce_B" }];
+  const first = await POST_WALL_SYNC(syncReq({ stubs: [newer], deleted: [] }, cookie));
+  assert.equal(first.status, 200);
+  const ambiguous = await first.json();
+  assert.deepEqual(ambiguous.stubs[0].corrections.map((c) => [c.id, c.unresolvedIdentity, c.deferredUndo]), [
+    ["target", undefined, undefined], ["u1", true, true], ["u2", true, true], ["audit", true, undefined],
+  ]);
+  tabBytes.set(WALL, JSON.stringify(ambiguous.stubs));
+  const snapshot = store.readWallSyncSnapshot();
+  assert.equal(snapshot.status, "known");
+  const retry = await POST_WALL_SYNC(syncReq({ stubs: snapshot.stubs, deleted: [], expectedRevision: ambiguous.revision }, cookie));
+  assert.equal(retry.status, 200);
+  const retried = await retry.json();
+  const unique = makeStub("ambiguous", 300);
+  unique.event.facts = [venue];
+  const restored = await POST_WALL_SYNC(syncReq({ stubs: [unique], deleted: [], expectedRevision: retried.revision }, cookie));
+  assert.equal(restored.status, 200);
+  const result = await restored.json();
+  assert.equal(activeCorrection(result.stubs[0], "ce_A"), undefined);
+  assert.deepEqual(result.stubs[0].corrections.map((c) => [c.id, c.unresolvedIdentity, c.deferredUndo]), [
+    ["target", undefined, undefined], ["u1", undefined, undefined], ["u2", true, true], ["audit", true, undefined],
+  ]);
+  assert.equal((await POST_WALL_SYNC(syncReq({ stubs: result.stubs, deleted: [], expectedRevision: result.revision }, cookie))).status, 200);
+});
+
+test("saved empty correction keys are read as legacy before undo and sync", async () => {
+  const { undoCorrection, activeCorrection } = await import("../src/customer/studio/facts/corrections.ts");
+  const { cookie } = await makeAccountSession();
+  const saved = makeStub("empty-key", 100, { corrections: [{ ...makeCorrection("target", "New", "2026-10-12T00:00:01Z"), clientEntityKey: "" }] });
+  saved.event.facts = [{ id: "venue", clientEntityKey: "ce_A", label: "Venue", value: "New", source: "ticket", provenance: "live" }];
+  assert.equal((await POST_WALL_SYNC(syncReq({ stubs: [saved], deleted: [] }, cookie))).status, 400);
+  tabBytes.set(WALL, JSON.stringify([saved]));
+  const snapshot = store.readWallSyncSnapshot();
+  assert.equal(snapshot.status, "known");
+  assert.equal(snapshot.stubs[0].corrections[0].clientEntityKey, undefined);
+  assert.ok(activeCorrection(snapshot.stubs[0], "ce_A"));
+  const undone = undoCorrection(snapshot.stubs[0], "ce_A");
+  assert.equal(undone.corrections.at(-1).clientEntityKey, "ce_A");
+  const response = await POST_WALL_SYNC(syncReq({ stubs: [undone], deleted: [] }, cookie));
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal((await POST_WALL_SYNC(syncReq({ stubs: result.stubs, deleted: [], expectedRevision: result.revision }, cookie))).status, 200);
+});
+
 test("conflict retry repairs server-only concurrent undos and saves an unrelated edit", async () => {
   const { account, cookie } = await makeAccountSession();
   const edited = makeStub("edited", 100);

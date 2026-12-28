@@ -47,7 +47,7 @@ test("rejects each incomplete correction batch without changing wall, revision o
   const before = await seed.json();
   const bad = [
     null, {}, { id: "" }, { factId: 1 }, { kind: "other" }, { by: "them" }, { at: null },
-    { clientEntityKey: 1 }, { reason: false }, { unresolvedIdentity: false }, { unresolvedIdentity: "true" },
+    { clientEntityKey: 1 }, { clientEntityKey: "" }, { reason: false }, { unresolvedIdentity: false }, { unresolvedIdentity: "true" },
     { original: null }, { original: [] }, ...["value", "label", "source", "provenance", "kept"].map((key) => ({ original: { ...correction().original, [key]: null } })),
     { original: { ...correction().original, provenance: "unknown" } },
     ...["0.5", -0.1, 1.1].map((confidence) => ({ original: { ...correction().original, confidence } })),
@@ -252,16 +252,16 @@ function venuePeers() {
   return { older, newer, target, undo };
 }
 
-test("client and SQLite keep an undo as audit when a peer adds a second venue", async () => {
+test("client and SQLite defer an undo when a peer adds a second venue", async () => {
   const { older, newer, target, undo } = venuePeers();
   for (const copy of await mergeAndResubmit(older, newer)) {
-    assert.deepEqual(copy.corrections, [target, { ...undo, unresolvedIdentity: true }]);
+    assert.deepEqual(copy.corrections, [target, { ...undo, unresolvedIdentity: true, deferredUndo: true }]);
     assert.deepEqual(entries(copy, "ce_A"), []);
     assert.deepEqual(entries(copy, "ce_B"), []);
   }
 });
 
-test("both cross-tab choices retire legacy and deferred undos made ambiguous by local facts", async () => {
+test("both cross-tab choices defer legacy undos made ambiguous by local facts", async () => {
   const { detectCrossTabSelectionConflict, keepCrossTabSelection, adoptCrossTabSelection } = await import("../src/customer/studio/versions/versions.ts");
   const { older, newer, target, undo } = venuePeers();
   const keyed = { ...target, clientEntityKey: "ce_A", kind: "confirm" };
@@ -275,8 +275,8 @@ test("both cross-tab choices retire legacy and deferred undos made ambiguous by 
   assert.ok(conflict);
   for (const select of [keepCrossTabSelection, adoptCrossTabSelection]) {
     const merged = select(newer, conflict);
-    const audit = { ...legacy, unresolvedIdentity: true };
-    assert.deepEqual(merged.corrections, [keyed, audit, { ...audit, id: "u2" }]);
+    const deferred = { ...legacy, unresolvedIdentity: true, deferredUndo: true };
+    assert.deepEqual(merged.corrections, [keyed, deferred, { ...deferred, id: "u2" }]);
     assert.deepEqual(entries(merged, "ce_A"), [keyed]);
   }
 });
