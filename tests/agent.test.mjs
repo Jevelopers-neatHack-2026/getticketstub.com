@@ -923,6 +923,7 @@ for (const [started, op, code] of [
   [true, { phase: "discarded", code: "project_removed" }, "project_removed"],
   [true, { phase: "discarded", code: "project_changed" }, "project_changed"],
   [true, { phase: "discarded", code: "version_conflict" }, "version_conflict"],
+  [true, { phase: "canceled", code: "canceled" }, "canceled"],
 ]) {
   test(`agent reports ${code} for ${op.code ?? op.phase} (started=${started})`, () => {
     assert.deepEqual(remixResult({ started, op }), { status: "rejected", code });
@@ -977,6 +978,7 @@ test("a failed remix keeps recovery and acknowledges applied edits", () => {
 
 for (const [phase, code, field, guidance] of [
   ["discarded", "version_conflict", "venue", /histories differ.*reopen the project/i],
+  ["canceled", "canceled", "date", /canceled.*service may still finish.*ignore the result.*locally/i],
   ["interrupted", "commit_unknown", "date", /confirm whether.*applied or saved.*check the open design.*wall/i],
 ]) {
   const outcome = remixResult({ started: true, op: { phase, code } });
@@ -999,7 +1001,7 @@ for (const [phase, code, field, guidance] of [
         const plan = mode === "live" ? await (await agent.POST(post(input))).json() : planDemo(input);
         if (results.includes(conflict)) assert.match(plan.reply, new RegExp(`review the conflicting ${field} rows`, "i"));
         assert.match(plan.reply, guidance);
-        assert.doesNotMatch(plan.reply, /not remixed|stub is unchanged|procedural|try the remix/i);
+        assert.doesNotMatch(plan.reply, /something went wrong|not remixed|stub is unchanged|procedural|try the remix/i);
         assert.deepEqual(plan.actions, []);
       }
     });

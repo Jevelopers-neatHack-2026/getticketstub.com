@@ -43,6 +43,7 @@ export function remixResult({ started, op }: StartResult): Pick<ActionResult, "s
     return { status: "rejected", code: op.code };
   }
   if (op.phase === "applied") return { status: "applied" };
+  if (op.phase === "canceled") return { status: "rejected", code: "canceled" };
   if (op.phase === "ready") {
     // Explicit Apply repeats the comparison and cannot resolve an unverifiable picture.
     return { status: "rejected", code: op.code === "art_unverifiable" ? op.code : "needs_review" };

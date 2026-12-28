@@ -224,13 +224,16 @@ export function ambiguousCoreField(result: ActionResult): "date" | "venue" | "ti
   return undefined;
 }
 
-/** A retry could overwrite another version or repeat a request that already succeeded. */
+/** Avoid suggesting a retry after cancellation or when the saved version is uncertain. */
 export function needsRemixCheck({ action, status, code }: ActionResult): boolean {
-  return action.type === "remix_art" && status !== "applied" && (code === "version_conflict" || code === "commit_unknown");
+  return action.type === "remix_art" && status !== "applied" && (code === "version_conflict" || code === "commit_unknown" || code === "canceled");
 }
 
 function remixFollowUp({ action, status, code }: ActionResult, applied = ""): AgentPlan | undefined {
   if (action.type !== "remix_art") return undefined;
+  if (code === "canceled") {
+    return { reply: "You canceled the remix. The art service may still finish, but the app will ignore the result locally.", actions: [] };
+  }
   if (code === "commit_unknown") {
     return { reply: "I couldn't confirm whether the new art was applied or saved. Check the open design and your wall before generating again.", actions: [] };
   }
