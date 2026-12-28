@@ -65,3 +65,18 @@ test("adopting a serialized cross-tab style selection reports selection even whe
   assert.match(editor, /<Inspector stub=\{stub\} selected=\{selected\} onChange=\{update\}/);
   assert.match(inspector, /<VersionsPanel stub=\{stub\} onChange=\{onChange\}/);
 });
+
+test("editor shares artwork resolution with style controls and both history layouts", () => {
+  const editor = readFileSync(new URL("../src/customer/studio/editor/Editor.tsx", import.meta.url), "utf8");
+  const inspector = readFileSync(new URL("../src/customer/studio/editor/Inspector.tsx", import.meta.url), "utf8");
+  const grid = readFileSync(new URL("../src/customer/studio/editor/StyleGrid.tsx", import.meta.url), "utf8");
+  assert.match(editor, /useArtifactResolutions\(stub\)/);
+  assert.match(editor, /stepEdition\(stub, dir, resolutions\)/);
+  assert.match(editor, /setEdition\(stub, ed, resolutions\)/);
+  assert.match(editor, /<StyleGrid resolutions=\{resolutions\}/);
+  assert.match(editor, /<StyleGridItems resolutions=\{resolutions\}/);
+  assert.match(grid, /previewEdition\(stub, ed, resolutions\)/);
+  assert.match(editor, /<VersionsPanel stub=\{stub\} onChange=\{update\} resolutions=\{resolutions\}/);
+  assert.match(editor, /<Inspector stub=\{stub\} selected=\{selected\} onChange=\{update\} resolutions=\{resolutions\}/);
+  assert.match(inspector, /<VersionsPanel stub=\{stub\} onChange=\{onChange\} resolutions=\{resolutions\}/);
+});

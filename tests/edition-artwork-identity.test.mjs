@@ -100,3 +100,24 @@ test("matching procedural art remains reusable", () => {
   assert.equal(howMade(input, input.versions[0]).kind, "edition");
   assert.equal(compareVersions(input, "current", "candidate")[0].text, "Art: the same.");
 });
+
+test("a missing server image prevents reuse in history, previews and selection without changing saved versions", async () => {
+  const { resolveStubVersionArtifacts, applyResolvedArtifacts } = await import("../src/customer/studio/versions/retention.ts");
+  const ref = `/api/files/${"a".repeat(64)}.png`;
+  const layer = { ...art, src: ref };
+  const input = { ...stub(layer, { ...layer }), id: "project" };
+  const snapshot = structuredClone(input);
+  const resolutions = await resolveStubVersionArtifacts(input, { fetchImpl: async () => new Response(null, { status: 404 }) });
+  assert.equal(resolutions.current.status, "missing");
+  assert.equal(resolutions.candidate.status, "missing");
+  assert.match(compareVersions(applyResolvedArtifacts(input, resolutions), "current", "candidate")[0].text, /cannot be compared/);
+  assert.equal(previewEdition(input, "minimal", resolutions).currentVersionId, "preview-minimal");
+  const selected = setEdition(input, "minimal", resolutions);
+  assert.equal(selected.versions.length, 3);
+  assert.equal(selected.versions[2].parentId, "current");
+  assert.deepEqual(selected.versions.slice(0, 2), snapshot.versions);
+  assert.deepEqual(input, snapshot);
+  for (const id of ["current", "candidate"]) {
+    assert.equal(setEdition(input, "minimal", { [id]: resolutions[id] }).versions.length, 3);
+  }
+});

@@ -20,7 +20,6 @@ import { whenLabel } from "../facts/FactsReview";
 import {
   applyResolvedArtifacts,
   artUnavailable,
-  resolveStubVersionArtifacts,
   type ResolvedArtifactRef,
 } from "./retention";
 import {
@@ -52,6 +51,8 @@ interface Props {
   layout: "side" | "switch";
   /** Optional page size override for history pagination (defaults to DEFAULT_VERSION_PAGE_SIZE). */
   pageSize?: number;
+  resolutions: Readonly<Record<string, ResolvedArtifactRef>>;
+  retryArtifacts: () => void;
 }
 
 /** Build the preview stub for a specific version, reflecting recorded historical material/finish/personalization when available. */
@@ -238,16 +239,14 @@ function PrintApproval({
   );
 }
 
-export function VersionsPanel({ stub, onChange, layout, pageSize = DEFAULT_VERSION_PAGE_SIZE }: Props) {
+export function VersionsPanel({ stub, onChange, layout, resolutions, retryArtifacts, pageSize = DEFAULT_VERSION_PAGE_SIZE }: Props) {
   const [picks, setPicks] = useState<string[]>([]);
   const [side, setSide] = useState<"a" | "b">("a");
   const [face, setFace] = useState<"front" | "back">("front");
   const [page, setPage] = useState(1);
   const [said, setSaid] = useState("");
-  const [retryTick, setRetryTick] = useState(0);
   const [conflict, setConflict] = useState<CrossTabSelectionConflict | null>(null);
   const [fetchedApprovals, setFetchedApprovals] = useState<{ stubId: string; list: ApprovalInfo[] | null } | null>(null);
-  const [artifactState, setArtifactState] = useState<{ stubId: string; map: Record<string, ResolvedArtifactRef> } | null>(null);
 
   const id = useId();
   const account = useAccount();
@@ -262,43 +261,6 @@ export function VersionsPanel({ stub, onChange, layout, pageSize = DEFAULT_VERSI
     setFetchedApprovals({ stubId: forStubId, list });
   }, []);
 
-  // Resolve authorized /api/files (and /api/creative fallback) artifact refs for pruned or server-referenced versions.
-  // Never runs network lookups when all versions have local inline/procedural/brand art.
-  const needsResolutionKey = useMemo(() => {
-    return stub.versions
-      .filter((v) => !v.id.startsWith("preview-"))
-      .map((v) => {
-        if (artUnavailable(v.art)) return `${v.id}:unavail`;
-        const src = v.art.src ?? "";
-        if (src && !src.startsWith("data:") && !src.startsWith("/brand/")) return `${v.id}:ref:${src}`;
-        return "";
-      })
-      .filter(Boolean)
-      .join("|");
-  }, [stub.versions]);
-
-  useEffect(() => {
-    if (!needsResolutionKey || account.status === "loading") return;
-    const ac = new AbortController();
-    const targetId = stubRef.current.id;
-    void resolveStubVersionArtifacts(stubRef.current, {
-      signedIn,
-      signal: ac.signal,
-    }).then((map) => {
-      if (ac.signal.aborted || stubRef.current.id !== targetId) return;
-      setArtifactState({ stubId: targetId, map });
-    });
-    return () => ac.abort();
-  }, [stubId, needsResolutionKey, signedIn, account.status, retryTick]);
-
-  // Re-verify artifact access when account wall sync lands.
-  useEffect(() => {
-    if (!signedIn || !needsResolutionKey) return;
-    const onSynced = () => setRetryTick((n) => n + 1);
-    window.addEventListener(WALL_SYNCED, onSynced);
-    return () => window.removeEventListener(WALL_SYNCED, onSynced);
-  }, [signedIn, needsResolutionKey]);
-
   // Cross-tab selection-conflict detection: never silently switches selection.
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
@@ -309,10 +271,6 @@ export function VersionsPanel({ stub, onChange, layout, pageSize = DEFAULT_VERSI
     return () => window.removeEventListener("storage", onStorage);
   }, []);
 
-  const resolutions = useMemo(
-    () => (needsResolutionKey && artifactState?.stubId === stubId ? artifactState.map : {}),
-    [needsResolutionKey, artifactState, stubId],
-  );
   const viewStub = useMemo(() => applyResolvedArtifacts(stub, resolutions), [stub, resolutions]);
 
   const approvals = fetchedApprovals?.stubId === stubId ? fetchedApprovals.list : null;
@@ -430,7 +388,7 @@ export function VersionsPanel({ stub, onChange, layout, pageSize = DEFAULT_VERSI
                     Compare
                   </Tag>
                   {canRetry && (
-                    <Tag onClick={() => setRetryTick((n) => n + 1)} aria-label={`Retry loading artwork for version ${versionHash(v)}`}>
+                    <Tag onClick={retryArtifacts} aria-label={`Retry loading artwork for version ${versionHash(v)}`}>
                       Retry artwork
                     </Tag>
                   )}

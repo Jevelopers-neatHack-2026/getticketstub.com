@@ -12,6 +12,7 @@ import { isTypographyFieldLocked, resolveFieldTypography, typographyBoundsFor } 
 import { TypographyPanel } from "./TypographyPanel";
 import { includedExtraFacts } from "../facts/inclusion";
 import { FactsReview, openCount } from "../facts/FactsReview";
+import type { ResolvedArtifactRef } from "../versions/retention";
 import { VersionsPanel } from "../versions/VersionsPanel";
 import { MaterialPicker } from "./MaterialPicker";
 import { SizePicker } from "./SizePicker";
@@ -58,6 +59,8 @@ export function DeskPanel({ title, meta, defaultOpen = true, children }: { title
 }
 
 interface Props {
+  resolutions: Readonly<Record<string, ResolvedArtifactRef>>;
+  retryArtifacts: () => void;
   stub: Stub;
   selected: Selectable | null;
   onChange: (s: Stub, opts?: { intent?: "selection" }) => void;
@@ -169,7 +172,7 @@ export function TitleStyleControls({
   );
 }
 
-export function Inspector({ stub, selected: sel, onChange, onToggleFact, onDeselect, onRemix }: Props) {
+export function Inspector({ stub, selected: sel, onChange, onToggleFact, onDeselect, onRemix, resolutions, retryArtifacts }: Props) {
   const hidden = stub.personal.hiddenFields;
   const [editText, setEditText] = useState(false);
   const selTypoField = sel === "title" || sel === "subtitle" || sel === "facts" ? sel : undefined;
@@ -246,7 +249,7 @@ export function Inspector({ stub, selected: sel, onChange, onToggleFact, onDesel
       </DeskPanel>
 
       <DeskPanel title="Versions" meta={<span className={`${styles.num} ${styles.plain}`}>{stub.versions.filter((v) => !v.id.startsWith("preview-")).length} made</span>} defaultOpen={false}>
-        <VersionsPanel stub={stub} onChange={onChange} layout="side" />
+        <VersionsPanel stub={stub} onChange={onChange} resolutions={resolutions} retryArtifacts={retryArtifacts} layout="side" />
       </DeskPanel>
 
       <DeskPanel

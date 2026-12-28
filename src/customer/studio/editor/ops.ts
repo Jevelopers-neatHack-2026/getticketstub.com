@@ -5,6 +5,7 @@ import type { ArtLayer, DesignVersion, Edition, Finish, Material, Stub, StubSize
 import { CURATED_FONT_CATALOG_VERSION, curatedFontById, isTypographyFieldLocked, typographyBoundsFor } from "../stub/fonts";
 import { applyCorrection } from "../facts/corrections";
 import { isCoreFact, isFactIncluded } from "../facts/inclusion";
+import { applyResolvedArtifacts, type ResolvedArtifactRef } from "../versions/retention";
 import { contextOf, sameArt } from "../versions/versions";
 
 export type Selectable = "title" | "subtitle" | "facts" | "art";
@@ -19,32 +20,35 @@ export function atVersion(stub: Stub, versionId: string): Stub {
 }
 
 /** The same stub, viewed in another edition with the current art (for the style grid). */
-export function previewEdition(stub: Stub, edition: Edition): Stub {
+export function previewEdition(stub: Stub, edition: Edition, resolutions: Readonly<Record<string, ResolvedArtifactRef>> = {}): Stub {
   const cur = currentVersion(stub);
-  const existing = findVersion(stub, edition, cur.art);
+  const existing = findVersion(stub, edition, resolutions);
   if (existing) return atVersion(stub, existing.id);
   const v: DesignVersion = { ...cur, id: `preview-${edition}`, edition };
   return { ...stub, versions: [...stub.versions, v], currentVersionId: v.id };
 }
 
-function findVersion(stub: Stub, edition: Edition, art: ArtLayer): DesignVersion | undefined {
-  return stub.versions.find((v) => v.edition === edition && sameArt(v.art, art));
+function findVersion(stub: Stub, edition: Edition, resolutions: Readonly<Record<string, ResolvedArtifactRef>>): DesignVersion | undefined {
+  const view = applyResolvedArtifacts(stub, resolutions);
+  const art = currentVersion(view).art;
+  const match = view.versions.find((v) => v.edition === edition && sameArt(v.art, art));
+  return match && stub.versions.find((v) => v.id === match.id);
 }
 
 /** Switch edition, keeping the data and the art. Reuses a matching version so history stays short. */
-export function setEdition(stub: Stub, edition: Edition): Stub {
+export function setEdition(stub: Stub, edition: Edition, resolutions: Readonly<Record<string, ResolvedArtifactRef>> = {}): Stub {
   const cur = currentVersion(stub);
   if (cur.edition === edition) return stub;
-  const existing = findVersion(stub, edition, cur.art);
+  const existing = findVersion(stub, edition, resolutions);
   if (existing) return atVersion(stub, existing.id);
   const v: DesignVersion = { id: uid(), parentId: cur.id, edition, art: cur.art, createdAt: new Date().toISOString(), context: contextOf(stub) };
   return { ...stub, versions: [...stub.versions, v], currentVersionId: v.id };
 }
 
-export function stepEdition(stub: Stub, dir: 1 | -1): Stub {
+export function stepEdition(stub: Stub, dir: 1 | -1, resolutions: Readonly<Record<string, ResolvedArtifactRef>> = {}): Stub {
   const i = EDITIONS.indexOf(currentVersion(stub).edition);
   const next = EDITIONS[(i + dir + EDITIONS.length) % EDITIONS.length];
-  return setEdition(stub, next);
+  return setEdition(stub, next, resolutions);
 }
 
 /** An art change is always a new design version. */
