@@ -15,7 +15,7 @@ const sheetCode = compile("SignInSheet.tsx");
 const signinCode = compile("signin.ts");
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
-function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage) {
+function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock = Date) {
   const cells = [], effects = [], events = [], opens = [], listeners = new Map();
   let refreshCalls = 0, resumes = 0, index = 0, state = { status: "loading" }, savingOff = false, syncCalls = 0;
   const refresh = deferred(), sync = deferred(), exports = {};
@@ -38,7 +38,7 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage) {
     "./sync": { syncNow: () => { syncCalls++; const accountId = state.status === "in" ? state.account.id : null; return sync.promise.then(result => ({ ...result, accountId: result.accountId ?? accountId })); }, startSync: () => () => {}, WALL_SYNC_RESULT: "sync" },
     "./useAccount": { useAccount: () => ({ status: state.status, savingOff }), getAccountState: () => state, refreshAccount: () => { refreshCalls++; return refresh.promise; } },
     "./saving": { isSavingOff: () => savingOff, SAVING_OFF_LINE: "Saving is off on this preview. Your stubs stay on this device." },
-    "@/customer/flows/events": { flow: (name, data) => name === "sign_in_return" && events.push([name, data.result]) }, "./account.module.css": { default: {} },
+    "@/customer/flows/events": { storageFailure() {}, flow: (name, data) => name === "sign_in_return" && events.push([name, data.result]) }, "./account.module.css": { default: {} },
   };
   const signin = {};
   vm.runInNewContext(signinCode, { exports: signin, require: name => modules[name], window, URL, URLSearchParams });
@@ -58,11 +58,13 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage) {
   };
   const storage = clientStorage ?? new Map(), organizer = {};
   const localStorage = {
+    get length() { return storage.size; },
+    key: index => [...storage.keys()][index] ?? null,
     getItem: key => storage.get(key) ?? null,
     setItem: (key, value) => storage.set(key, value),
     removeItem: key => storage.delete(key),
   };
-  vm.runInNewContext(organizerCode, { exports: organizer, require: name => modules[name], localStorage, window, URL, crypto: { randomUUID } });
+  vm.runInNewContext(organizerCode, { exports: organizer, require: name => modules[name], localStorage, window, URL, Date: clock, crypto: { randomUUID } });
   modules["./organizerSignIn"] = organizer;
   const client = {}, publications = [];
   if (clientStorage) {
@@ -217,6 +219,99 @@ test("anonymous sharing cancels named publication through banner retry and a sec
     f.setState(account("a")); f.render();
     assert.equal(f.publications.length, 0);
   }
+});
+
+const namedDraft = { ...claimDraft, design: { setId: "same", locks: {}, allowed: [] } };
+
+for (const choice of ["anonymous sharing", "print"]) {
+  test(`${choice} cancels both sign-in attempts and preserves the same set in another tab`, async () => {
+    const storage = new Map();
+    const f = fixture("", "/organizer", storage);
+    f.organizer.signInToPublish(namedDraft);
+    f.goReturn();
+    f.signin.closeSignIn();
+    f.render();
+    f.setState({ status: "out" });
+    const other = fixture("", "/organizer", storage);
+    other.organizer.signInToPublish(namedDraft);
+    const returns = [];
+    for (let i = 0; i < 2; i++) {
+      f.buttons().find(b => b.props.children === "Sign in to publish").props.onClick();
+      returns.push(f.opens.at(-1).returnTo);
+      f.signin.closeSignIn();
+    }
+    assert.notEqual(returns[0], returns[1]);
+    if (choice === "print") f.controls().find(c => c.props.label === "How to publish").props.onChange("print");
+    else f.buttons().find(b => b.props.children === "Share one link without guest names").props.onClick();
+    for (const url of returns) {
+      const next = fixture("", "/organizer", storage);
+      next.goReturn(url + "&signedIn=1");
+      next.render(); next.setState(account("a")); next.refresh.resolve(); await flush(); next.render();
+      assert.equal(next.publications.length, 0);
+    }
+    other.goReturn();
+    assert.equal(other.organizer.takeDraft()?.design.setId, "same");
+    assert.equal(storage.size, 0);
+  });
+}
+
+test("reopening sign-in retires the earlier URL before the new one returns", () => {
+  const f = fixture();
+  f.organizer.signInToPublish(namedDraft);
+  f.organizer.signInToPublish({ ...namedDraft, fileName: "edited.csv" });
+  assert.equal(f.storage.size, 1);
+  f.goReturn(f.opens[0].returnTo);
+  assert.equal(f.organizer.takeDraft(), null);
+  f.goReturn();
+  assert.equal(f.organizer.takeDraft()?.fileName, "edited.csv");
+});
+
+test("a failed replacement cannot restore the superseded guest list", () => {
+  const f = fixture();
+  f.organizer.signInToPublish(namedDraft);
+  f.storage.set = () => { throw new Error("quota"); };
+  f.organizer.signInToPublish({ ...namedDraft, fileName: "edited.csv" });
+  assert.equal(f.opens[1].returnTo, "/organizer");
+  assert.match(f.opens[1].lede, /couldn't save/i);
+  f.goReturn(f.opens[0].returnTo);
+  assert.equal(f.organizer.takeDraft(), null);
+});
+
+for (const action of ["entry", "save"]) {
+  test(`organizer ${action} prunes abandoned, malformed and legacy drafts only`, () => {
+    const storage = new Map([["unrelated", "keep"]]);
+    let now = Date.now();
+    const tab = () => fixture("", "/organizer", storage, { now: () => now });
+    tab().organizer.signInToPublish(namedDraft);
+    now += 60_000;
+    const live = tab();
+    live.organizer.signInToPublish(namedDraft);
+    now += 29 * 60_000;
+    storage.set("ticketstub.organizer.draft.v1", JSON.stringify(namedDraft));
+    storage.set("ticketstub.organizer.draft.v2." + randomUUID(), "{");
+    const next = tab();
+    if (action === "entry") next.render();
+    else next.organizer.signInToPublish(namedDraft);
+    assert.equal(storage.size, action === "entry" ? 2 : 3);
+    assert.equal(storage.get("unrelated"), "keep");
+    live.goReturn();
+    assert.equal(live.organizer.takeDraft()?.design.setId, "same");
+  });
+}
+
+test("a full draft store preserves active links and lets an existing tab replace its draft", () => {
+  const storage = new Map();
+  const tabs = Array.from({ length: 9 }, () => fixture("", "/organizer", storage));
+  for (const tab of tabs) tab.organizer.signInToPublish(namedDraft);
+  assert.equal(storage.size, 8);
+  assert.equal(tabs[8].opens[0].returnTo, "/organizer");
+  assert.match(tabs[8].opens[0].lede, /couldn't save/i);
+  tabs[0].organizer.signInToPublish(namedDraft);
+  for (const tab of tabs.slice(0, 8)) {
+    tab.goReturn();
+    assert.ok(tab.organizer.takeDraft());
+  }
+  assert.equal(storage.size, 0);
 });
 
 test("switching to print drops the saved guest link retry only for the same set", () => {

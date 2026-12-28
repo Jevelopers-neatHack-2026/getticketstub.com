@@ -10,7 +10,9 @@ import { openSignIn } from "./signin";
 const DRAFT_KEY = "ticketstub.organizer.draft.v2.";
 const DRAFT_PARAM = "publishDraft";
 const DRAFT_MAX_AGE = 30 * 60_000;
-let activeDraftId: string | null = null;
+const MAX_DRAFTS = 8;
+// Only this tab's requests may be superseded or cancelled, even for the same set.
+const activeKeys = new Map<string, string>();
 interface Draft {
   at: number;
   design: OrganizerDesign;
@@ -34,14 +36,48 @@ function canResumePublish({ publish, list, map }: CurrentDraft): boolean {
   });
 }
 
-// Another tab may have saved a different organizer's work since we restored ours.
+function readDraft(key: string): Draft | null {
+  const raw = localStorage.getItem(key);
+  if (!raw) return null;
+  try {
+    const draft = JSON.parse(raw) as Draft;
+    const age = Date.now() - draft.at;
+    return Number.isFinite(draft.at) && age >= 0 && age < DRAFT_MAX_AGE && draft.design && canResumePublish(draft)
+      ? draft : null;
+  } catch {
+    return null;
+  }
+}
+
+function pruneDrafts(): number {
+  localStorage.removeItem("ticketstub.organizer.draft.v1");
+  const keys = new Set<string>();
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i);
+    if (key?.startsWith(DRAFT_KEY)) keys.add(key);
+  }
+  for (const key of keys) {
+    if (!readDraft(key)) {
+      localStorage.removeItem(key);
+      keys.delete(key);
+    }
+  }
+  for (const [setId, key] of activeKeys) {
+    if (!keys.has(key)) activeKeys.delete(setId);
+  }
+  return keys.size;
+}
+
+function retireDraft(setId: string) {
+  const key = activeKeys.get(setId);
+  if (!key) return;
+  localStorage.removeItem(key);
+  activeKeys.delete(setId);
+}
+
 export function discardPublishDraft(setId: string) {
   try {
-    if (!activeDraftId) return;
-    const key = DRAFT_KEY + activeDraftId;
-    const raw = localStorage.getItem(key);
-    if (raw && JSON.parse(raw)?.design?.setId === setId) localStorage.removeItem(key);
-    activeDraftId = null;
+    retireDraft(setId);
   } catch (e) {
     storageFailure("prefs", "write", e);
   }
@@ -49,17 +85,17 @@ export function discardPublishDraft(setId: string) {
 
 export function takeDraft(): Draft | null {
   try {
+    pruneDrafts();
     const url = new URL(window.location.href);
     const id = url.searchParams.get(DRAFT_PARAM);
     if (!id || !/^[a-f0-9-]{36}$/i.test(id)) return null;
     url.searchParams.delete(DRAFT_PARAM);
     window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
     const key = DRAFT_KEY + id;
-    const raw = localStorage.getItem(key);
+    const draft = readDraft(key);
     localStorage.removeItem(key);
-    activeDraftId = id;
-    const d = raw ? (JSON.parse(raw) as Draft) : null;
-    return d && Date.now() - d.at < DRAFT_MAX_AGE && d.design && canResumePublish(d) ? d : null;
+    if (draft && activeKeys.get(draft.design.setId) === key) activeKeys.delete(draft.design.setId);
+    return draft;
   } catch {
     return null;
   }
@@ -79,13 +115,21 @@ export function useOrganizerSignIn(draft: CurrentDraft, pendingPublish: boolean)
 
 export function signInToPublish(draft = currentDraft) {
   let returnTo = "/organizer";
+  let saveFailed = false;
   if (draft && canResumePublish(draft)) {
     try {
-      const id = crypto.randomUUID();
-      localStorage.setItem(DRAFT_KEY + id, JSON.stringify({ ...draft, at: Date.now() }));
-      activeDraftId = id;
-      returnTo += `?${DRAFT_PARAM}=${id}`;
+      retireDraft(draft.design.setId);
+      if (pruneDrafts() < MAX_DRAFTS) {
+        const id = crypto.randomUUID();
+        const key = DRAFT_KEY + id;
+        localStorage.setItem(key, JSON.stringify({ ...draft, at: Date.now() }));
+        activeKeys.set(draft.design.setId, key);
+        returnTo += `?${DRAFT_PARAM}=${id}`;
+      } else {
+        saveFailed = true;
+      }
     } catch (e) {
+      saveFailed = true;
       storageFailure("prefs", "write", e);
     }
   }
@@ -93,6 +137,8 @@ export function signInToPublish(draft = currentDraft) {
     reason: "claim",
     returnTo,
     title: "Sign in to publish",
-    lede: "Guest links live in your account, so you can find them again. We'll email you a link.",
+    lede: saveFailed
+      ? "We couldn't save this draft. Keep this tab open and return here after signing in to publish."
+      : "Guest links live in your account, so you can find them again. We'll email you a link.",
   });
 }
