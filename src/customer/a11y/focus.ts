@@ -12,6 +12,7 @@ const isEditingHost = (el: FocusTarget) => el instanceof HTMLElement && !el.hasA
   && el.isContentEditable && !el.parentElement?.isContentEditable;
 let lastOutside: FocusTarget | null = null;
 let lastFocused: FocusTarget | null = null;
+let modalsAtOutsideFocus = new WeakSet<Element>();
 const modalOpeners = new WeakMap<Element, FocusTarget>();
 // When a child closes, retry focus with the remaining sheet's own Tab history.
 const sheetFocus = new WeakMap<HTMLElement, (preferred?: FocusTarget) => boolean>();
@@ -38,9 +39,21 @@ function ownsFocus(root: Element, target: Element, seen = new Set<Element>()): b
   });
 }
 
+// A portal inserted since outside focus can autofocus before its existing
+// parent. Treat a subsequent visit to the parent as a return.
+function addedAfter(dialog: HTMLElement, other: HTMLElement) {
+  return !modalsAtOutsideFocus.has(dialog) && modalsAtOutsideFocus.has(other);
+}
+
+function compareOpenings(a: HTMLElement, b: HTMLElement) {
+  if (addedAfter(a, b)) return 1;
+  if (addedAfter(b, a)) return -1;
+  return a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1;
+}
+
 // Resolve the whole frame together. React can register children before parents.
 // Portals can identify their parent through their opener or explicit ownership.
-// For unrelated roots, use document order (portals normally append to body).
+// Document order breaks ties between unrelated roots mounted together.
 function focusTopOpening() {
   openingFrame = undefined;
   // A sheet stack knows its own layer order, even when portals reverse DOM order.
@@ -66,13 +79,19 @@ function topOpening(dialogs: HTMLElement[]) {
     const opener = modalOpeners.get(child);
     return child !== parent && opener && parent.contains(opener) && !ownsFocus(child, opener);
   }));
-  return (leaves.length ? leaves : explicitLeaves.length ? explicitLeaves : dialogs).sort((a, b) =>
-    a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1).at(-1);
+  return (leaves.length ? leaves : explicitLeaves.length ? explicitLeaves : dialogs).sort(compareOpenings).at(-1);
 }
 
 if (typeof document !== "undefined") {
   const current = document.activeElement;
-  if (isFocusTarget(current) && current !== document.body) lastFocused = current;
+  const rememberOutside = (target: FocusTarget) => {
+    lastOutside = target;
+    modalsAtOutsideFocus = new WeakSet(document.body.querySelectorAll('[aria-modal="true"]'));
+  };
+  if (isFocusTarget(current) && current !== document.body) {
+    lastFocused = current;
+    if (!current.closest('[aria-modal="true"]')) rememberOutside(current);
+  }
   document.addEventListener(
     "focusin",
     (e) => {
@@ -84,7 +103,7 @@ if (typeof document !== "undefined") {
       if (modal && lastFocused?.isConnected && !modalOpeners.has(modal) && !ownsFocus(modal, lastFocused)) {
         modalOpeners.set(modal, lastFocused);
       }
-      if (!modal) lastOutside = t;
+      if (!modal) rememberOutside(t);
       lastFocused = t;
     },
     true,
@@ -272,7 +291,8 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
       const recordedParent = (dialog: HTMLElement) => {
         const entry = pendingOpenings.get(dialog)?.enteredFrom;
         if (!entry) return undefined;
-        return dialogs.find((other) => other !== dialog && other.contains(entry) && !dialog.contains(other));
+        return dialogs.find((other) => other !== dialog && other.contains(entry)
+          && !ownsFocus(dialog, other) && !addedAfter(other, dialog));
       };
       const recordedChain = (dialog: HTMLElement) => {
         const chain: HTMLElement[] = [];
@@ -286,11 +306,9 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
         return parent ? [] : chain;
       };
       const chain = recordedChain(root);
-      const recordedParentHasEntry = chain[0] && pendingOpenings.get(chain[0])?.enteredFrom
-        && (root.compareDocumentPosition(chain[0]) & Node.DOCUMENT_POSITION_FOLLOWING);
+      const recordedParentHasEntry = chain[0] && pendingOpenings.get(chain[0])?.enteredFrom;
       const snapshotIsChild = opener && dialogs.some((other) =>
-        other !== root && other.contains(opener!) && recordedChain(other).includes(root)
-        && (other.compareDocumentPosition(root) & Node.DOCUMENT_POSITION_FOLLOWING));
+        other !== root && other.contains(opener!) && recordedChain(other).includes(root));
       if (enteredFrom?.isConnected && !ownsFocus(root, enteredFrom)
         && (recordedParentHasEntry || snapshotIsChild)) {
         opener = enteredFrom;
@@ -298,11 +316,11 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
         return;
       }
       // Both the effect snapshot and the recorded entry can be controls in
-      // the same appended portal. Follow original entries, independent of
+      // the same newly opened portal. Follow original entries, independent of
       // the order in which effects update modalOpeners.
       const portalOf = (target: FocusTarget) => dialogs.find((other) =>
         ownsFocus(other, target) && !ownsFocus(other, root)
-        && (root.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING));
+        && compareOpenings(root, other) < 0);
       if (!opener || !portalOf(opener)) return;
       const seen = new Set<HTMLElement>();
       let source: FocusTarget | undefined = enteredFrom ?? opener;

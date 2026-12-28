@@ -223,6 +223,7 @@ try {
     }
     for (const placement of [
       "portal", "portal-autofocus", "portal-return", "portal-reentry",
+      "portal-prepended-autofocus", "portal-prepended-return", "portal-prepended-reentry",
       "nested", "nested-hidden", "nested-inert",
       "owned-portal", "owned-portal-autofocus", "owned-portal-return",
     ]) {
@@ -233,16 +234,16 @@ try {
             const parent = document.getElementById("dialog");
             const child = '<div id="child" role="dialog" aria-modal="true"><button id="child-first">first</button><button id="child-last">last</button></div>';
             const placement = ${JSON.stringify(placement)};
-            if (placement.startsWith("owned-portal")) {
-              parent.setAttribute("aria-owns", "child");
+            if (placement.startsWith("owned-portal")) parent.setAttribute("aria-owns", "child");
+            if (placement.startsWith("owned-portal") || placement.startsWith("portal-prepended")) {
               parent.insertAdjacentHTML("beforebegin", child);
             } else {
               (placement.startsWith("nested") ? parent : document.body).insertAdjacentHTML("beforeend", child);
             }
-            const returnsToParent = placement.endsWith("-return") || placement === "portal-reentry";
+            const returnsToParent = placement.endsWith("-return") || placement.endsWith("-reentry");
             if (placement.endsWith("-autofocus") || returnsToParent) document.getElementById("child-first").focus();
             if (returnsToParent) document.getElementById("parent-first").focus();
-            if (placement === "portal-reentry") document.getElementById("child-last").focus();
+            if (placement.endsWith("-reentry")) document.getElementById("child-last").focus();
             const cleanups = {};
             for (const id of ${JSON.stringify(order)}) {
               window.__focus.useDialogFocus({ current: document.getElementById(id) }, true);
@@ -258,7 +259,7 @@ try {
             check(`${name}-open`, await active(page), "parent-first");
             return;
           }
-          const reentry = placement === "portal-reentry";
+          const reentry = placement.endsWith("-reentry");
           check(`${name}-open`, await active(page), reentry ? "child-last" : "child-first");
           await page.key("Tab");
           check(`${name}-tab`, await active(page), reentry ? "child-first" : "child-last");
@@ -537,7 +538,7 @@ try {
       });
     }
   }
-  check("complete unique native matrix", [report.checks.length, new Set(report.checks.map((item) => item.name)).size], [450, 450]);
+  check("complete unique native matrix", [report.checks.length, new Set(report.checks.map((item) => item.name)).size], [486, 486]);
   check("no page HTTP requests", requests, 0);
   check("no page exceptions", exceptions, 0);
   check("source and runtime metadata present", /^[a-f0-9]{40}$/.test(report.revision ?? "") && /^[a-f0-9]{40}$/.test(report.tree ?? "") && report.worktreeStatus === "" && /^\d+\.\d+\.\d+$/.test(report.npm ?? ""), true);
