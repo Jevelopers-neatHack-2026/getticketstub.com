@@ -296,6 +296,55 @@ test("external mute invalidates a print waiting for resume even after unmute", a
   feedback.stopPrint();
 });
 
+for (const cycle of [false, true]) {
+  test(`resume before storage events stays silent after a remote ${cycle ? "mute cycle" : "mute"}`, async () => {
+    event("ticketstub.muted", "0:before");
+    FakeAudioContext.last.state = "suspended";
+    sources = [];
+    feedback.play("print");
+    assert.equal(resumes.length, 1);
+    const mute = queueChange("ticketstub.muted", "1");
+    const unmute = cycle && queueChange("ticketstub.muted", "0:after");
+    try {
+      await resume();
+      assert.equal(sources.some((s) => s.started), false);
+    } finally {
+      mute();
+      if (unmute) unmute();
+      event("ticketstub.muted", "0");
+      feedback.stopPrint();
+    }
+  });
+}
+
+test("a running context respects a stored mute before event delivery", () => {
+  FakeAudioContext.last.state = "running";
+  sources = [];
+  const mute = queueChange("ticketstub.muted", "1");
+  try {
+    feedback.play("print");
+    assert.equal(sources.some((s) => s.started), false);
+  } finally {
+    mute();
+    event("ticketstub.muted", "0");
+    feedback.stopPrint();
+  }
+});
+
+test("resume keeps sound on if storage becomes unavailable", async () => {
+  FakeAudioContext.last.state = "suspended";
+  feedback.play("print");
+  const original = storage.getItem;
+  storage.getItem = () => { throw new Error("blocked"); };
+  try {
+    await resume();
+    assert.equal(loops(), 1);
+  } finally {
+    storage.getItem = original;
+    feedback.stopPrint();
+  }
+});
+
 test("storage failures keep the default and local controls working", async () => {
   const original = window.localStorage;
   Object.defineProperty(window, "localStorage", { configurable: true, get() { throw new Error("blocked"); } });

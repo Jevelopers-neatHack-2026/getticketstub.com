@@ -737,14 +737,26 @@ export function play(cue: Cue, opts: PlayOptions = {}): void {
     if (!c) return;
     // A print stopped (or replaced) while the context was still resuming must not start late.
     const gen = name === "print" ? ++printGen : 0;
-    if (name === "print") printPreference = readPreference();
+    if (name === "print") {
+      printPreference = readPreference();
+      if (printPreference === "1") return stopPrint();
+    }
+    const running = c.state === "running";
     const go = () => {
       if (muted || c.state !== "running") return;
-      if (name === "print" && gen !== printGen) return;
+      if (name === "print") {
+        if (gen !== printGen) return;
+        // Storage writes can be visible before their events reach this tab.
+        if (!running) {
+          const current = readPreference();
+          const cycled = printPreference !== undefined && current?.startsWith("0:") && current !== printPreference;
+          if (current === "1" || cycled) return stopPrint();
+        }
+      }
       render(c, name, opts);
       if (name === "print") startPrint(c, opts.schedule, opts.voice);
     };
-    if (c.state === "running") go();
+    if (running) go();
     else if (userActive()) c.resume().then(go, () => {});
   } catch {
     /* audio unavailable */
