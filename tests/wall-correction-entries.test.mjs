@@ -48,9 +48,9 @@ test("rejects each incomplete correction batch without changing wall, revision o
   const bad = [
     null, {}, { id: "" }, { factId: 1 }, { kind: "other" }, { by: "them" }, { at: null },
     { clientEntityKey: 1 }, { reason: false }, { unresolvedIdentity: false }, { unresolvedIdentity: "true" },
-    { original: null }, { original: [] }, ...["value", "label", "source", "provenance", "confidence", "kept"].map((key) => ({ original: { ...correction().original, [key]: null } })),
+    { original: null }, { original: [] }, ...["value", "label", "source", "provenance", "kept"].map((key) => ({ original: { ...correction().original, [key]: null } })),
     { original: { ...correction().original, provenance: "unknown" } },
-    { original: { ...correction().original, confidence: "0.5" } },
+    ...["0.5", -0.1, 1.1].map((confidence) => ({ original: { ...correction().original, confidence } })),
     { corrected: null }, { corrected: [] }, { corrected: { value: "New" } }, { corrected: { value: 3, label: "New" } },
     { kind: "undo" }, { kind: "undo", undoes: "" }, { kind: "undo", undoes: 2 }, { undoes: false },
   ];
@@ -111,6 +111,25 @@ test("syncs a correction of unknown confidence with unrelated edits and deletion
   assert.deepEqual(saved.stubs.find((s) => s.id === "corrected").corrections, JSON.parse(JSON.stringify(fixed.corrections)));
   const read = await (await request({ stubs: [], deleted: [] }, cookie)).json();
   assert.deepEqual(read.stubs.find((s) => s.id === "corrected").corrections, JSON.parse(JSON.stringify(fixed.corrections)));
+});
+
+test("correction and undo preserve null, omitted and boundary confidence scores", async () => {
+  const cookie = await session();
+  const scores = [null, undefined, 0, 1];
+  const stubs = scores.map((confidence) => {
+    const base = stub(`confidence-${confidence}`);
+    base.event.facts = [{ id: "venue", label: "Old", value: "Old", source: "ticket", provenance: "live", confidence }];
+    const fixed = applyCorrection(base, { factId: "venue", value: "New venue", id: "correct" });
+    return undoCorrection(fixed, "venue");
+  });
+  const res = await request({ stubs, deleted: [] }, cookie);
+  assert.equal(res.status, 200);
+  const read = await (await request({ stubs: [], deleted: [] }, cookie)).json();
+  for (const confidence of scores) {
+    const saved = read.stubs.find((s) => s.id === `confidence-${confidence}`);
+    assert.equal(saved.event.facts[0].confidence, confidence);
+    assert.deepEqual(saved.corrections.map((c) => [c.kind, c.original.confidence]), [["correct", confidence], ["undo", confidence]]);
+  }
 });
 
 test("validates undo targets in history order before saving any batch changes", async () => {

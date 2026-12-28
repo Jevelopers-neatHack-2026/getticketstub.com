@@ -1,5 +1,10 @@
 import type { Correction, Fact } from "../types";
 
+/** Undo restores the snapshot score to the fact, including unknown scores. */
+export function readableConfidence(value: unknown): boolean {
+  return value == null || (typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1);
+}
+
 /** Advance the history by one entry. An undo must consume an earlier, still outstanding target. */
 export function acceptCorrection(outstanding: Correction[], c: Correction, facts: Fact[]): boolean {
   // Unresolved records are audit-only and cannot add or consume correction authority.
@@ -49,26 +54,48 @@ export function mergeCorrections(primary: Correction[] | undefined, secondary: C
   return changed ? result : primary;
 }
 
-/** Upgrade persisted concurrent undos only; unrelated invalid histories remain subject to validation. */
-export function repairConcurrentUndos(history: Correction[] | undefined, facts: Fact[]): Correction[] | undefined {
+/** Older peer merges sorted by device time and copied losing histories across local fact keys. */
+export function repairStoredUndos(history: Correction[] | undefined, facts: Fact[]): Correction[] | undefined {
   if (!Array.isArray(history) || !history.length || history.some((c) => !c || typeof c !== "object")) return history;
-  const outstanding: Correction[] = [];
-  const consumed: Correction[] = [];
-  let changed = false;
-  const result = history.map((c) => {
-    const before = [...outstanding];
-    if (acceptCorrection(outstanding, c, facts)) {
-      if (c.kind === "undo" && !c.unresolvedIdentity) {
-        const target = before.find((entry) => !outstanding.includes(entry));
-        if (target) consumed.push(target);
-      }
-      return c;
+
+  const targets = new Map<string, Correction | null>();
+  for (const c of history) {
+    if (!c.unresolvedIdentity && (c.kind === "correct" || c.kind === "confirm")) {
+      targets.set(c.id, targets.has(c.id) ? null : c);
     }
-    if (c.kind === "undo" && consumed.some((target) => acceptCorrection([target], c, facts))) {
-      changed = true;
+  }
+
+  const ordered: Correction[] = [];
+  const deferred = new Map<Correction, Correction[]>();
+  for (const c of history) {
+    const target = c.kind === "undo" && !c.unresolvedIdentity && c.undoes ? targets.get(c.undoes) : undefined;
+    if (target && target.factId === c.factId) {
+      // A mixed legacy/keyed pair may refer to a key that no longer exists on this peer.
+      const key = c.clientEntityKey ?? target.clientEntityKey;
+      if (key && (!c.clientEntityKey || !target.clientEntityKey) &&
+          facts.some((f) => f.id === c.factId) && !facts.some((f) => f.clientEntityKey === key)) {
+        ordered.push({ ...c, unresolvedIdentity: true });
+        continue;
+      }
+      if (c.at <= target.at && !ordered.includes(target) && acceptCorrection([target], c, facts)) {
+        const pending = deferred.get(target) ?? [];
+        pending.push(c);
+        deferred.set(target, pending);
+        continue;
+      }
+    }
+    ordered.push(c, ...(deferred.get(c) ?? []));
+  }
+
+  // Only a previously applicable target can explain a redundant concurrent undo.
+  const outstanding: Correction[] = [];
+  const seen: Correction[] = [];
+  const result = ordered.map((c) => {
+    if (!c.unresolvedIdentity && c.kind !== "undo") seen.push(c);
+    if (!acceptCorrection(outstanding, c, facts) && seen.some((target) => acceptCorrection([target], c, facts))) {
       return { ...c, unresolvedIdentity: true as const };
     }
     return c;
   });
-  return changed ? result : history;
+  return result.every((c, i) => c === history[i]) ? history : result;
 }

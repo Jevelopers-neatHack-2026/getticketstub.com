@@ -1,4 +1,4 @@
-import { acceptCorrection } from "@/customer/studio/facts/correction-history";
+import { acceptCorrection, readableConfidence } from "@/customer/studio/facts/correction-history";
 import { readableGenerationHistory } from "@/customer/studio/generation/readable-history";
 import type { Stub } from "@/customer/studio/types";
 import { accountOf, getRequestContext, requireCapability } from "@/server/context";
@@ -98,7 +98,7 @@ function assertSyncStubValid(stub: Stub): Stub {
         !isObject(c.original) || typeof c.original.value !== "string" || typeof c.original.label !== "string" ||
         typeof c.original.source !== "string" ||
         !["live", "sandbox", "simulated", "estimated", "pending", "customer"].includes(c.original.provenance as string) ||
-        (c.original.confidence !== undefined && (typeof c.original.confidence !== "number" || !Number.isFinite(c.original.confidence))) ||
+        !readableConfidence(c.original.confidence) ||
         (c.original.kept !== undefined && typeof c.original.kept !== "boolean") ||
         !isObject(c.corrected) || typeof c.corrected.value !== "string" || typeof c.corrected.label !== "string"
       ) {

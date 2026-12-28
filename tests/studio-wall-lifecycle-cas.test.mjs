@@ -600,6 +600,31 @@ test("first sync upgrades saved concurrent undos along with unrelated edits and 
   assert.deepEqual(saved.stubs.find((s) => s.id === "legacy").corrections.map((c) => [c.id, c.unresolvedIdentity]), [["target", undefined], ["undo-1", undefined], ["undo-2", true]]);
 });
 
+test("first sync restores a clock-skewed undo before reconciling concurrent undos", async () => {
+  const { cookie } = await makeAccountSession();
+  const target = makeCorrection("target", "New", "2026-10-12T12:00:00Z");
+  const early = { ...target, id: "early", kind: "undo", undoes: target.id, at: "2026-10-12T11:59:00Z" };
+  const later = { ...early, id: "later", at: "2026-10-12T12:01:00Z" };
+  tabBytes.set(WALL, JSON.stringify([makeStub("skew", 200, { corrections: [early, target, later] })]));
+  globalThis.fetch = async (_url, init) => POST_WALL_SYNC(syncReq(JSON.parse(init.body), cookie));
+  assert.equal((await sync.syncNow()).ok, true);
+  const saved = await (await POST_WALL_SYNC(syncReq({ stubs: [], deleted: [] }, cookie))).json();
+  assert.deepEqual(saved.stubs[0].corrections, [target, early, { ...later, unresolvedIdentity: true }]);
+});
+
+test("first sync keeps a losing peer's keyed undo of a legacy correction as audit only", async () => {
+  const { cookie } = await makeAccountSession();
+  const target = makeCorrection("target", "New", "2026-10-12T12:00:00Z");
+  const undo = { ...target, id: "undo", kind: "undo", undoes: target.id, clientEntityKey: "ce_older", at: "2026-10-12T12:01:00Z" };
+  const winner = makeStub("legacy", 200, { corrections: [target, undo] });
+  winner.event.facts = [{ id: "venue", clientEntityKey: "ce_newer", label: "Venue", value: "Old", source: "ticket", provenance: "live" }];
+  tabBytes.set(WALL, JSON.stringify([winner]));
+  globalThis.fetch = async (_url, init) => POST_WALL_SYNC(syncReq(JSON.parse(init.body), cookie));
+  assert.equal((await sync.syncNow()).ok, true);
+  const saved = await (await POST_WALL_SYNC(syncReq({ stubs: [], deleted: [] }, cookie))).json();
+  assert.deepEqual(saved.stubs[0].corrections, [target, { ...undo, unresolvedIdentity: true }]);
+});
+
 test("merging independently keyed legacy facts and both version conflict choices produces syncable histories", async () => {
   const { cookie } = await makeAccountSession();
   const { normalizeStubFacts } = await import("../src/customer/studio/facts/identity.ts");
