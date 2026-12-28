@@ -97,22 +97,35 @@ export function eplusEvent(html: string, link: EplusEventLink): EplusExtractResu
   const allNodes = findJsonLdEvents(html);
   if (allNodes.length === 0) return undefined;
 
-  const matchingCode = allNodes.filter((node) => {
+  const advertised = allNodes.map((node) => {
     const rawUrl = typeof node.url === "string" ? node.url.trim() : "";
-    if (!rawUrl) return true;
-    const parsed = parseEplusUrl(rawUrl);
-    return parsed?.kind === "event" && parsed.code === link.code;
+    let parsed: EplusUrlMatch | undefined;
+    if (rawUrl) {
+      try {
+        parsed = parseEplusUrl(new URL(rawUrl, link.url));
+      } catch {
+        // An invalid advertised URL cannot identify this event.
+      }
+    }
+    return { node, rawUrl, parsed };
   });
-  if (matchingCode.length === 0) return undefined;
-
-  const perfFiltered = link.perf
-    ? matchingCode.filter((node) => {
-        const rawUrl = typeof node.url === "string" ? node.url.trim() : "";
-        const parsed = parseEplusUrl(rawUrl);
-        return parsed?.kind === "event" && parsed.perf?.startsWith(link.perf!);
-      })
-    : matchingCode;
-  const nodes = perfFiltered.length > 0 ? perfFiltered : matchingCode;
+  const matchingCode = advertised.filter(({ parsed }) => parsed?.kind === "event" && parsed.code === link.code);
+  let nodes: Json[];
+  if (link.perf) {
+    const exact = matchingCode.filter(({ parsed }) => parsed?.kind === "event" && parsed.perf === link.perf);
+    // The saved eplus capture uses P021 performance children beneath a P003 group.
+    const grouped = /^P003\d{4}$/.test(link.perf)
+      ? matchingCode.filter(({ parsed }) => parsed?.kind === "event" &&
+          parsed.perf?.startsWith(`${link.perf}P021`) && /^P003\d{4}P021\d{3}$/.test(parsed.perf))
+      : [];
+    const selected = exact.length ? exact : grouped;
+    if (selected.length) nodes = selected.map(({ node }) => node);
+    else if (advertised.every(({ rawUrl }) => !rawUrl)) nodes = allNodes;
+    else return undefined;
+  } else {
+    nodes = advertised.filter(({ rawUrl, parsed }) => !rawUrl || (parsed?.kind === "event" && parsed.code === link.code))
+      .map(({ node }) => node);
+  }
 
   const datedPerformances: { node: Json; dateISO: string; label: string }[] = [];
   for (const node of nodes) {
