@@ -558,7 +558,7 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
       const ids = new Set(touches.keys());
       // A single touch not owned by the camera may be an editor swipe that
       // transferred capture to the area. Reset it before releasing capture.
-      if (touches.size && drag.id === -1 && !pinch) cancelRef.current();
+      if (touches.size === 1 && !pinch && !touches.has(drag.id)) cancelRef.current();
       if (drag.id !== -1) ids.add(drag.id);
       drag.id = -1;
       touches.clear();

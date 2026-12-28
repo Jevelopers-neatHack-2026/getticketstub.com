@@ -160,11 +160,12 @@ test('nested minimap touch capture loss leaves the next mat touch free to pan', 
   h.cleanup();
 });
 
-test('blur cancels a transferred stub swipe before releasing its capture', () => {
+function checkSwipeBlur(withPan) {
   let h;
   const swipe = { dragging: true, transform: 'translateX(30px)' };
   h = setup(() => {
     assert.equal(h.area.hasPointerCapture(1), true);
+    if (withPan) assert.equal(h.area.hasPointerCapture(3), true);
     swipe.dragging = false;
     swipe.transform = '';
   });
@@ -173,15 +174,21 @@ test('blur cancels a transferred stub swipe before releasing its capture', () =>
   stub.emit('pointerdown', pointer(1, 100, 100, 'touch'));
   h.area.setPointerCapture(1);
   stub.emit('lostpointercapture', pointer(1, 130, 100, 'touch'));
+  if (withPan) h.area.emit('pointerdown', { ...pointer(3, 200, 100), button: 1 });
   h.win.emit('blur');
+  assert.equal(h.cancels(), 1);
+  assert.equal(h.api.panning.current, false);
   assert.deepEqual(swipe, { dragging: false, transform: '' });
-  assert.equal(h.area.hasPointerCapture(1), false);
+  assert.equal(h.area.captures.size, 0);
   new Element().emit('pointerup', pointer(1, 130, 100, 'touch'));
   stub.emit('pointerdown', pointer(2, 100, 100, 'touch'));
   assert.equal(swipe.transform, '');
   stub.emit('pointerup', pointer(2, 100, 100, 'touch'));
   h.cleanup();
-});
+}
+
+test('blur cancels a transferred stub swipe before releasing its capture', () => checkSwipeBlur(false));
+test('blur cancels a transferred swipe before releasing touch and middle mouse captures', () => checkSwipeBlur(true));
 
 test('capture loss preserves pan click suppression until a fresh press', () => {
   const h = setup();
