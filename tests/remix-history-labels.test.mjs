@@ -87,6 +87,24 @@ for (const [name, invisible] of [["left-to-right marks", "\u200E"], ["soft hyphe
   });
 }
 
+test("strips bidi overrides before displaying literal names alongside generated suffixes", () => {
+  const choices = history.earlierArtChoices(stub([
+    make("reversed", "\u202E3 ksud\u202C"), make("literal", "\u202Ddusk 2\u202C"),
+    make("duplicate", "dusk"), make("first", "dusk"), make("current", "current"),
+  ]));
+  assert.deepEqual(choices.map(({ version, label }) => [version.id, label]), [
+    ["first", "dusk"], ["duplicate", "dusk 3"], ["literal", "dusk 2"], ["reversed", "3 ksud"],
+  ]);
+});
+
+test("removes bidi embeddings and isolates before composing accents and collapsing spaces", () => {
+  const choices = history.earlierArtChoices(stub([
+    make("accent", "\u2068Cafe\u202A\u202C\u0301 \u2069 \u2066\u202B2\u202C\u2069"),
+    make("shaped", "\u2067می\u200Cروم\u2069"), make("current", "current"),
+  ]));
+  assert.deepEqual(choices.map(({ label }) => label), ["می\u200Cروم", "Café 2"]);
+});
+
 test("preserves shaping characters in labels while comparing normalized keys", () => {
   const choices = history.earlierArtChoices(stub([
     make("literal", "Caf\u200De\u0301 2"), make("duplicate", "Café"),

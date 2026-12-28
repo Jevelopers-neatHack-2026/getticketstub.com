@@ -20,9 +20,10 @@ export function earlierArtChoices(stub: Stub): { version: DesignVersion; label: 
   }
 
   const bases = earlier.map((v) => {
-    // Normalize HTML whitespace and nonbreaking spaces that look like ordinary spaces.
     const name = v.art.vibe === "photo" ? "Your photo" : v.art.vibe;
-    const normalized = name?.replace(/[\u200B\u2060\uFEFF]/g, "").normalize("NFC").trim();
+    // Strip bidi embeddings, overrides and isolates so they cannot reorder the displayed label.
+    const normalized = name?.replace(/[\u200B\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g, "")
+      .normalize("NFC").trim();
     const display = normalized?.replace(/[ \t\n\f\r\u00a0]+/g, " ") || "";
     return labelKey(display) ? display : (v.parentId ? "Remix" : "First art");
   });
