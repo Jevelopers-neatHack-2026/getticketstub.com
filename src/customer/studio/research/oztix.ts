@@ -2,7 +2,7 @@ import { html as htmlSpec, parse } from "parse5";
 import type { EventData, EventType, Fact } from "../types";
 import { australianTimeZone } from "./australianZones";
 import { localCalendarDate } from "./dates";
-import { analyzeJsonLdEvents, decodeHtmlEntities, parseJsonLdBlocks } from "./jsonLd";
+import { analyzeJsonLdEvents, decodeHtmlEntities } from "./jsonLd";
 import { cleanEventName } from "./names";
 
 const HOSTS = new Set(["oztix.com.au", "www.oztix.com.au", "tickets.oztix.com.au"]);
@@ -123,23 +123,36 @@ function decodeUnreserved(path: string): string {
   });
 }
 
-function documentBaseUrl(html: string, pageUrl: string): string {
-  if (!/<base\b/i.test(html)) return pageUrl;
+function oztixDocument(html: string, pageUrl: string) {
+  const blocks: unknown[] = [];
+  let documentBase: string | undefined;
   // Walk in document order, excluding inert template contents and foreign elements.
   const pending = parse(html).childNodes.slice().reverse();
   while (pending.length) {
     const node = pending.pop()!;
     if (!("tagName" in node)) continue;
-    if (node.tagName === "base" && node.namespaceURI === htmlSpec.NS.HTML) {
-      const href = node.attrs.find((attr) => attr.name === "href")?.value;
-      if (href !== undefined) {
-        const base = URL.parse(href, pageUrl);
-        return base && !["javascript:", "data:"].includes(base.protocol) ? base.href : pageUrl;
+    if (node.namespaceURI === htmlSpec.NS.HTML) {
+      if (node.tagName === "base" && documentBase === undefined) {
+        const href = node.attrs.find((attr) => attr.name === "href")?.value;
+        if (href !== undefined) {
+          const base = URL.parse(href, pageUrl);
+          documentBase = base && !["javascript:", "data:"].includes(base.protocol) ? base.href : pageUrl;
+        }
+      } else if (node.tagName === "script") {
+        const type = node.attrs.find((attr) => attr.name === "type")?.value;
+        if (type?.trim().toLowerCase() === "application/ld+json") {
+          const text = node.childNodes.map((child) => "value" in child ? child.value : "").join("");
+          try {
+            blocks.push(JSON.parse(text.trim()));
+          } catch {
+            // Ignore malformed blocks without losing later scripts.
+          }
+        }
       }
     }
     for (let i = node.childNodes.length - 1; i >= 0; i--) pending.push(node.childNodes[i]);
   }
-  return pageUrl;
+  return { blocks, documentBase: documentBase ?? pageUrl };
 }
 
 interface IdentityContext {
@@ -203,8 +216,9 @@ function localContext(raw: unknown, inherited: IdentityContext, documentBase: st
       const id = definition ? ("@id" in definition ? definition["@id"] : definition["@reverse"]) : value;
       // A null mapping excludes the key, even when its literal name is "url".
       if (id === null) terms.set(key, null);
-      if (typeof id !== "string") continue;
-      aliases.set(key, id);
+      if (typeof id === "string") aliases.set(key, id);
+      // Bind implicit IRIs now, before later entries can replace the vocabulary or prefix.
+      else if (definition && id === undefined) aliases.set(key, key);
     }
     // A compact IRI depends on its prefix just as an alias depends on its
     // target. Unwind each path in dependency order, visiting each term once.
@@ -468,14 +482,14 @@ export type OztixExtractResult =
 
 /** Extract Oztix structured Event JSON-LD if present; never let the JS shell title become a stub. */
 export function oztixEvent(html: string, link: OztixEventLink, pageUrl = link.url): OztixExtractResult {
-  const blocks = parseJsonLdBlocks(html);
+  const { blocks, documentBase } = oztixDocument(html, pageUrl);
   const analysis = analyzeJsonLdEvents(html, pageUrl, blocks);
   if (analysis.kind === "multi_event") {
     return { kind: "not_event", message: OZTIX_NOT_EVENT_MESSAGE };
   }
   if (analysis.kind === "event") {
     const node = analysis.node;
-    if (hasConflictingIdentity(node, link, documentBaseUrl(html, pageUrl), blocks)) {
+    if (hasConflictingIdentity(node, link, documentBase, blocks)) {
       return { kind: "not_event", message: OZTIX_NOT_EVENT_MESSAGE };
     }
     const rawName = str(node.name);

@@ -332,6 +332,18 @@ for (const [label, requested, identity, status, context, markup = ""] of [
   ["property-scoped ID alias", desired, { url: { ref: other } }, 422, {
     url: { "@id": "https://schema.org/url", "@context": { ref: "@id" } },
   }],
+  ["schema URL defined before a vocabulary change", desired, { url: "/events/other-show" }, 422, [
+    { ...customVocabulary, "@vocab": "https://schema.org/", url: { "@type": "@id" } },
+    { "@vocab": "https://example.org/" },
+  ]],
+  ["custom URL defined before a vocabulary change", desired, { url: "/events/other-show" }, 200, [
+    { ...customVocabulary, url: { "@type": "@id" } },
+    { "@vocab": "https://schema.org/" },
+  ]],
+  ["compact URL defined before a prefix change", desired, { "s:url": other }, 422, [
+    { "s:url": { "@type": "@id" }, s: "https://schema.org/" },
+    { s: "https://example.org/" },
+  ]],
   ["non-schema vocabulary", desired, { "@context": customVocabulary, "@id": "#event", url: "/events/other-show" }, 200],
   ["schema vocabulary", desired, { "@id": "#event", url: other }, 422, { "@vocab": "https://schema.org/" }],
   ["inherited non-schema vocabulary", desired, { "@context": { ref: "@id" }, ref: desired, url: other }, 200, customVocabulary],
@@ -583,4 +595,30 @@ for (const [label, description, status] of [
       }
     });
   }
+}
+
+const eventScript = `<script type="application/ld+json">${JSON.stringify({
+  "@type": "Event", "@id": "#event", name: "Summer Show", startDate: "2027-02-20", url: desired,
+})}</script>`;
+const conflictScript = '<script type="application/ld+json">{"@id":"#event","url":"/events/other-show"}</script>';
+
+for (const [label, html, error] of [
+  ["ignores a description in textarea text", eventScript + `<textarea>${conflictScript}</textarea>`],
+  ["checks a separate script describing the event", eventScript + conflictScript, "unsupported_url"],
+  ["ignores a template description", eventScript + `<template>${conflictScript}</template>`],
+  ["cannot select an event from textarea text", `<textarea>${eventScript}</textarea>`, "access_restricted"],
+]) {
+  test(`Oztix ${label}`, async () => {
+    setTransport(async () => new Response(html));
+    const res = await POST(request(desired));
+    const body = await res.json();
+    if (error) {
+      assert.equal(res.status, 422);
+      assert.equal(body.error.code, error);
+      assert.equal(body.facts, undefined);
+    } else {
+      assert.equal(res.status, 200);
+      assert.equal(body.dateISO, "2027-02-20");
+    }
+  });
 }
