@@ -217,6 +217,7 @@ export function mapTailSchemaEvent(
     sourceName: string;
     canonicalUrl: string;
     defaultTimeZone?: string;
+    timeZoneOverride?: string | null;
     defaultType?: EventType;
     stripTitleSuffixRe?: RegExp;
   },
@@ -228,7 +229,8 @@ export function mapTailSchemaEvent(
 
   const { online, venue, city, country } = extractNodeLocation(node);
 
-  const timeZone = resolveTailNodeTimeZone(node, opts.defaultTimeZone);
+  const timeZone = opts.timeZoneOverride === null ? undefined :
+    opts.timeZoneOverride ?? resolveTailNodeTimeZone(node, opts.defaultTimeZone);
   const dateISO = localCalendarDate(node.startDate, timeZone);
   const endISO = localCalendarDate(node.endDate, timeZone);
   const needsUtcConfirm = !!(dateISO && !timeZone && typeof node.startDate === "string" && /(?:Z|[+-]00:?00)$/i.test(node.startDate.trim()));

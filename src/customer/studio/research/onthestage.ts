@@ -5,6 +5,7 @@ import {
   extractTailOpenGraphEvent,
   mapTailSchemaEvent,
   resolveTailNodeTimeZone,
+  resolveTailTimeZone,
   titleFromSlug,
   type Json,
   type TailExtractOutcome,
@@ -89,6 +90,32 @@ function collectPerformanceNodes(analysisNode: Json | undefined, allSubNodes?: J
   return list;
 }
 
+// Compare the fields actually supplied by each venue; a shared country alone does not
+// identify a theatre. Missing fields are compatible only when some venue detail matches.
+function venueFields(location: unknown): Record<string, string> {
+  const loc = Array.isArray(location) ? location[0] : location;
+  if (typeof loc === "string") return { name: loc.trim().toLowerCase() };
+  if (!loc || typeof loc !== "object") return {};
+  const place = loc as Json;
+  const address = place.address && typeof place.address === "object" ? place.address as Json : {};
+  const country = address.addressCountry && typeof address.addressCountry === "object"
+    ? (address.addressCountry as Json).name : address.addressCountry;
+  const values: Json = { name: place.name, city: address.addressLocality, region: address.addressRegion,
+    country, street: address.streetAddress, postal: address.postalCode,
+    address: typeof place.address === "string" ? place.address : undefined };
+  return Object.fromEntries(Object.entries(values)
+    .filter((entry): entry is [string, string] => typeof entry[1] === "string" && !!entry[1].trim())
+    .map(([key, value]) => [key, value.trim().toLowerCase()]));
+}
+
+function sameVenue(a: unknown, b: unknown): boolean {
+  const left = venueFields(a);
+  const right = venueFields(b);
+  const shared = Object.keys(left).filter(key => right[key]);
+  return shared.some(key => ["name", "city", "street", "postal", "address"].includes(key)) &&
+    shared.every(key => left[key] === right[key]);
+}
+
 /**
  * Extracts On The Stage theatre show data (#171). When multiple distinct performance dates exist
  * and no `?date=YYYY-MM-DD` was selected, asks the user which performance they attended instead of guessing.
@@ -103,22 +130,37 @@ export function onTheStageEvent(html: string, link: OnTheStageShowLink): TailExt
     const multi = analysis.kind === "multi_event";
     const candidates = multi ? findJsonLdEvents(html) : collectPerformanceNodes(analysis.node);
     const parent = multi
-      ? candidates.find(n => Array.isArray(n.subEvent)) ?? candidates.find(n => n.location)
+      ? candidates.find(n => Array.isArray(n.subEvent))
       : analysis.node;
-    const location = parent?.location ?? candidates.find(n => n.location)?.location;
-    const venueTimeZone = (parent && resolveTailNodeTimeZone(parent)) ??
-      candidates.map(n => resolveTailNodeTimeZone(n)).find(Boolean);
+    const located = candidates.filter(n => n.location);
+    const sameSiblingVenue = located.every((node, index) =>
+      located.slice(index + 1).every(other => sameVenue(node.location, other.location)));
+    const siblingLocation = sameSiblingVenue ? located[0]?.location : undefined;
+    const siblingZones = candidates.filter(n => n.location || n.timeZone).map(n => resolveTailNodeTimeZone(n));
+    const siblingZone = siblingZones.length && siblingZones.every(zone => zone && zone === siblingZones[0])
+      ? siblingZones[0] : undefined;
+    const parentZone = parent && resolveTailNodeTimeZone(parent);
+    const explicitParentZone = parent && resolveTailTimeZone({
+      explicit: typeof parent.timeZone === "string" ? parent.timeZone : undefined,
+    });
     const performances = candidates.map(node => {
-      // Preserve the chosen zone when adding the inherited address for display.
-      const timeZone = resolveTailNodeTimeZone(node, venueTimeZone);
-      const effective = { ...node, name: parent?.name ?? node.name, location: node.location ?? location, timeZone };
-      return { node: effective, date: localCalendarDate(node.startDate, timeZone) };
+      const parentCompatible = !!parent && (!node.location || !parent.location || sameVenue(node.location, parent.location));
+      const inheritedLocation = parent?.location ?? siblingLocation;
+      // A show zone is stronger than a provider default, but only follows compatible venues.
+      const inheritedZone = parentCompatible && explicitParentZone ? explicitParentZone :
+        !node.location ? (parentZone ?? siblingZone) :
+        parent?.location && sameVenue(node.location, parent.location) ? parentZone : undefined;
+      const timeZone = resolveTailTimeZone({ explicit: typeof node.timeZone === "string" ? node.timeZone : undefined }) ??
+        (parentCompatible && explicitParentZone ? explicitParentZone : undefined) ??
+        resolveTailNodeTimeZone(node) ?? inheritedZone;
+      const effective = { ...node, name: parent?.name ?? node.name, location: node.location ?? inheritedLocation, timeZone };
+      return { node: effective, timeZone, date: localCalendarDate(node.startDate, timeZone) };
     });
     const dates = [...new Set(performances.map(p => p.date).filter((d): d is string => !!d))];
     const opts = { sourceName: "On The Stage", canonicalUrl: link.canonicalUrl, defaultType: "show" } as const;
     if (link.selectedDate && (multi || dates.length >= 2)) {
       const picked = performances.find(p => p.date === link.selectedDate);
-      const event = picked && mapTailSchemaEvent(picked.node, opts);
+      const event = picked && mapTailSchemaEvent(picked.node, { ...opts, timeZoneOverride: picked.timeZone ?? null });
       if (event) return { kind: "ok", event };
     }
     if (dates.length >= 2) {

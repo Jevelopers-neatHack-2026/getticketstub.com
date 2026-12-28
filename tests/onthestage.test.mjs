@@ -304,3 +304,66 @@ for (const nested of [true, false]) {
     assert.equal(event.venue, "Civic Theatre");
   });
 }
+
+test("inherits an explicit show zone for compatible partial child venues", async () => {
+  const url = "https://www.onthestage.com/show/civic-theatre/summer-show";
+  const location = { name: "Civic Theatre", address: { addressLocality: "Chicago", addressRegion: "IL", addressCountry: "US" } };
+  const partial = { name: "Civic Theatre", address: { addressLocality: "Chicago" } };
+  const schedule = { "@type": "TheaterEvent", name: "Summer Show", url, timeZone: "America/Chicago", location,
+    subEvent: ["13", "14"].map(day => ({ "@type": "TheaterEvent", startDate: `2026-11-${day}T01:30:00Z`, location: partial })) };
+  setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(schedule)}</script>`));
+  const prompt = await POST(request(url));
+  assert.equal(prompt.status, 422);
+  const message = (await prompt.json()).error.message;
+  assert.match(message, /2026-11-12, 2026-11-13/);
+  const selected = await POST(request(`${url}?date=2026-11-12`));
+  assert.equal(selected.status, 200);
+  assert.equal((await selected.json()).dateISO, "2026-11-12");
+  assert.equal((await POST(request(`${url}?date=2026-11-14`))).status, 422);
+});
+
+test("does not inherit conflicting sibling venues or zones for a missing venue", async () => {
+  const url = "https://www.onthestage.com/show/civic-theatre/summer-show";
+  const venue = (name, city, region) => ({ name, address: { addressLocality: city, addressRegion: region, addressCountry: "US" } });
+  const schedule = { "@type": "TheaterEvent", name: "Summer Show", url, subEvent: [
+    { "@type": "TheaterEvent", startDate: "2026-07-02T05:00:00Z", location: venue("Oakland Theatre", "Oakland", "CA") },
+    { "@type": "TheaterEvent", startDate: "2026-07-03T05:00:00Z", location: venue("Boston Theatre", "Boston", "MA") },
+    { "@type": "TheaterEvent", startDate: "2026-07-04T05:00:00Z" },
+  ] };
+  setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(schedule)}</script>`));
+  const prompt = await POST(request(url));
+  assert.equal(prompt.status, 422);
+  assert.match((await prompt.json()).error.message, /2026-07-04/);
+  const selected = await POST(request(`${url}?date=2026-07-04`));
+  assert.equal(selected.status, 200);
+  const event = await selected.json();
+  assert.equal(event.venue, undefined);
+  assert.equal(event.city, undefined);
+  assert.equal(event.dateISO, "2026-07-04");
+  const date = event.facts.find(f => f.id === "date");
+  assert.equal(date.confidence, 0.5);
+  assert.notEqual(date.kept, true);
+});
+
+test("checks sibling venue and zone agreement independently", async () => {
+  const url = "https://www.onthestage.com/show/civic-theatre/summer-show";
+  const place = (name, city, region) => ({ name, address: { addressLocality: city, addressRegion: region, addressCountry: "US" } });
+  const cases = [
+    { label: "different venues in one zone", locations: [place("First", "Oakland", "CA"), place("Second", "Los Angeles", "CA")], zones: [], date: "2026-07-03", venue: undefined, confidence: 0.9 },
+    { label: "same venue with conflicting explicit zones", locations: [place("First", "Oakland", "CA"), place("First", "Oakland", "CA")], zones: ["America/Los_Angeles", "America/New_York"], date: "2026-07-04", venue: "First", confidence: 0.5 },
+  ];
+  for (const item of cases) {
+    const children = item.locations.map((location, index) => ({ "@type": "TheaterEvent", name: "Summer Show", startDate: `2026-07-0${index + 1}T05:00:00Z`, location, ...(item.zones[index] ? { timeZone: item.zones[index] } : {}) }));
+    children.push({ "@type": "TheaterEvent", name: "Summer Show", startDate: "2026-07-04T05:00:00Z" });
+    for (const nested of [true, false]) {
+      const schedule = nested ? { "@type": "TheaterEvent", name: "Summer Show", url, subEvent: children } : children;
+      setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(schedule)}</script>`));
+      const response = await POST(request(`${url}?date=${item.date}`));
+      assert.equal(response.status, 200, item.label);
+      const event = await response.json();
+      assert.equal(event.dateISO, item.date, item.label);
+      assert.equal(event.venue, item.venue, item.label);
+      assert.equal(event.facts.find(f => f.id === "date").confidence, item.confidence, item.label);
+    }
+  }
+});
