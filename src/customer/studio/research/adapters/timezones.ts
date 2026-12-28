@@ -79,8 +79,6 @@ const CITY_OR_COUNTRY_TZ: Record<string, string> = {
   SYDNEY: "Australia/Sydney",
   MELBOURNE: "Australia/Melbourne",
   BRISBANE: "Australia/Brisbane",
-  AU: "Australia/Sydney",
-  AUSTRALIA: "Australia/Sydney",
   LONDON: "Europe/London",
   MANCHESTER: "Europe/London",
   INVERNESS: "Europe/London",
@@ -125,6 +123,29 @@ const CITY_OR_COUNTRY_TZ: Record<string, string> = {
   "UNITED ARAB EMIRATES": "Asia/Dubai",
 };
 
+// City and region names are not globally unique. Only use these fallbacks
+// with a supplied country when the table's zone is known to belong there.
+const ZONE_COUNTRIES: Record<string, string[]> = {
+  "America/Los_Angeles": ["US", "USA", "UNITED STATES", "UNITED STATES OF AMERICA"],
+  "America/New_York": ["US", "USA", "UNITED STATES", "UNITED STATES OF AMERICA"],
+  "America/Chicago": ["US", "USA", "UNITED STATES", "UNITED STATES OF AMERICA"],
+  "America/Denver": ["US", "USA", "UNITED STATES", "UNITED STATES OF AMERICA"],
+  "America/Toronto": ["CA", "CAN", "CANADA"],
+  "America/Vancouver": ["CA", "CAN", "CANADA"],
+  "Pacific/Auckland": ["NZ", "NZL", "NEW ZEALAND"],
+  "Australia/Sydney": ["AU", "AUS", "AUSTRALIA"],
+  "Australia/Melbourne": ["AU", "AUS", "AUSTRALIA"],
+  "Australia/Brisbane": ["AU", "AUS", "AUSTRALIA"],
+  "Europe/London": ["GB", "GBR", "UK", "UNITED KINGDOM"],
+  "Europe/Berlin": ["DE", "DEU", "GERMANY"],
+  "Europe/Paris": ["FR", "FRA", "FRANCE"],
+  "America/Sao_Paulo": ["BR", "BRA", "BRAZIL"],
+  "Asia/Seoul": ["KR", "KOR", "SOUTH KOREA", "REPUBLIC OF KOREA"],
+  "Asia/Tokyo": ["JP", "JPN", "JAPAN"],
+  "Asia/Kolkata": ["IN", "IND", "INDIA"],
+  "Asia/Dubai": ["AE", "ARE", "UAE", "UNITED ARAB EMIRATES"],
+};
+
 /** Resolve an IANA timezone from explicit tz, PostalAddress country/region/city, or undefined if ambiguous. */
 export function resolveEventTimeZone(opts: {
   explicit?: string;
@@ -143,8 +164,11 @@ export function resolveEventTimeZone(opts: {
   if (region && (country === "AU" || country === "AUSTRALIA")) {
     if (AU_REGION_TZ[region]) return AU_REGION_TZ[region];
   }
-  if (city && CITY_OR_COUNTRY_TZ[city]) return CITY_OR_COUNTRY_TZ[city];
-  if (region && CITY_OR_COUNTRY_TZ[region]) return CITY_OR_COUNTRY_TZ[region];
+  for (const place of [city, region]) {
+    const zone = place && CITY_OR_COUNTRY_TZ[place];
+    if (zone && (!country || ZONE_COUNTRIES[zone]?.includes(country))) return zone;
+  }
+  // Australia spans several time zones and has no country-only entry.
   if (country && CITY_OR_COUNTRY_TZ[country]) return CITY_OR_COUNTRY_TZ[country];
   return undefined;
 }

@@ -88,3 +88,31 @@ test("date-only and nonzero offset dates remain their written calendar day", () 
     assert.equal(fact(event, "date").alternatives, undefined);
   }
 });
+
+test("conflicting city or region and country do not supply a venue zone", () => {
+  for (const address of [
+    { addressLocality: "Birmingham", addressRegion: "AL", addressCountry: "US" },
+    { addressRegion: "London", addressCountry: "USA" },
+    { addressLocality: "Paris", addressCountry: "ZZ" },
+    { addressLocality: "Birmingham", addressCountry: "Australia" },
+  ]) {
+    const event = eventFor({ startDate: "2026-07-18T23:30:00Z", location: venue(address) });
+    dateIs(event, "2026-07-18");
+    assert.equal(fact(event, "date").confidence, 0.5);
+    assert.deepEqual(fact(event, "date").alternatives, ["2026-07-17", "2026-07-18", "2026-07-19"]);
+    assert.notEqual(fact(event, "date").kept, true);
+  }
+});
+
+test("compatible country aliases, reliable country fallback and explicit zones still resolve", () => {
+  for (const [address, timeZone, expected] of [
+    [{ addressLocality: "Birmingham", addressCountry: "United Kingdom" }, undefined, "2026-07-19"],
+    [{ addressLocality: "London", addressCountry: "France" }, undefined, "2026-07-19"],
+    [{ addressLocality: "Birmingham", addressRegion: "AL", addressCountry: "US" }, "America/Chicago", "2026-07-18"],
+  ]) {
+    const event = eventFor({ startDate: "2026-07-18T23:30:00Z", location: venue(address), timeZone });
+    dateIs(event, expected);
+    assert.equal(fact(event, "date").confidence, 0.9);
+    assert.equal(fact(event, "date").alternatives, undefined);
+  }
+});
