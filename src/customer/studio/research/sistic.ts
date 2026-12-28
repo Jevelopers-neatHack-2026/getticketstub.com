@@ -81,6 +81,29 @@ function inferType(types: string[], text: string): EventType {
   return "generic";
 }
 
+// Only declarations on the selected event identify it; unrelated external URLs
+// and fragment identifiers do not contradict the requested SISTIC event.
+function hasContradictoryIdentity(node: Json, link: SisticEventLink): boolean {
+  const references = (value: unknown): string[] => {
+    if (typeof value === "string") return [value];
+    if (Array.isArray(value)) return value.flatMap(references);
+    if (value && typeof value === "object") {
+      const page = value as Json;
+      return [...references(page["@id"]), ...references(page.url)];
+    }
+    return [];
+  };
+  return [node.url, node["@id"], node.mainEntityOfPage].flatMap(references).some((raw) => {
+    if (!raw.trim()) return false;
+    try {
+      const declared = parseSisticUrl(new URL(raw.trim(), link.url));
+      return declared !== undefined && (declared.kind !== "event" || declared.canonicalId !== link.canonicalId);
+    } catch {
+      return false;
+    }
+  });
+}
+
 export type SisticExtractResult =
   | { kind: "ok"; event: EventData; dateConfidence?: number }
   | { kind: "not_event"; message: string }
@@ -96,6 +119,9 @@ export function sisticEvent(html: string, link: SisticEventLink): SisticExtractR
   }
   if (analysis.kind === "event") {
     const node = analysis.node;
+    if (hasContradictoryIdentity(node, link)) {
+      return { kind: "not_event", message: SISTIC_NOT_EVENT_MESSAGE };
+    }
     const rawName = str(node.name);
     const title = rawName ? cleanEventName(rawName) : undefined;
     const dateISO = localCalendarDate(node.startDate, TIME_ZONE);
