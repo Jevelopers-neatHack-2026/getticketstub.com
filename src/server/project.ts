@@ -1,5 +1,6 @@
 import "server-only";
 import { validateTypographySettings } from "@/customer/studio/stub/fonts";
+import { isValidStubSizeSpec, presetSizeSpec, validateCustomSize } from "@/customer/studio/stub/sizes";
 import type { DesignVersion, EventData, Fact, OwnAssetRecord, Stub } from "@/customer/studio/types";
 
 // Public projections. A share link or a public wall is readable by anyone holding the URL, so what they
@@ -120,17 +121,30 @@ function publicOwnAsset(a: OwnAssetRecord): OwnAssetRecord | null {
   };
 }
 
+function publicSize(size: unknown) {
+  if (!isValidStubSizeSpec(size)) return undefined;
+  const { widthIn, heightIn, orientation, perforation } = size;
+  if (size.kind === "preset" && size.presetId) {
+    const preset = presetSizeSpec(size.presetId, orientation, perforation);
+    if (preset.widthIn === widthIn && preset.heightIn === heightIn) return preset;
+  }
+  const custom = validateCustomSize({ width: widthIn, height: heightIn, unit: "in", orientation, perforation });
+  return custom.ok ? custom.spec : undefined;
+}
+
 /** The part of a stub a link holder may see. No friends, note, photos or claim set. */
 export function publicStub(s: Stub): Stub {
   const p = s.personal;
-  const baseVersions = Array.isArray(s.versions)
-    ? s.versions
-        .slice(0, 50)
-        .filter((v): v is DesignVersion => !!v && typeof v === "object" && !!v.art && typeof v.art === "object")
-        .map(version)
-    : [];
-  const currentVersionId = String(s.currentVersionId ?? "");
-  const stubStub = { versions: baseVersions, currentVersionId, personal: { stubSize: p?.stubSize } } as Pick<Stub, "versions" | "currentVersionId" | "personal">;
+  const currentVersionId = String(s.currentVersionId ?? "").slice(0, 128);
+  const versions = Array.isArray(s.versions) ? s.versions : [];
+  const selected = versions.find((v) => v?.id === s.currentVersionId);
+  const limited = versions.slice(0, 50);
+  if (selected && !limited.includes(selected)) limited[limited.length - 1] = selected;
+  const baseVersions = limited
+    .filter((v): v is DesignVersion => !!v && typeof v === "object" && !!v.art && typeof v.art === "object")
+    .map(version);
+  const stubSize = publicSize(p?.stubSize);
+  const stubStub = { versions: baseVersions, currentVersionId, personal: { stubSize } } as Pick<Stub, "versions" | "currentVersionId" | "personal">;
   const validTypo = p?.typography !== undefined ? validateTypographySettings(p.typography, stubStub) : null;
   const ownAssets = Array.isArray(s.ownAssets)
     ? s.ownAssets.slice(0, 20).map(publicOwnAsset).filter((x): x is OwnAssetRecord => x !== null)
@@ -149,6 +163,7 @@ export function publicStub(s: Stub): Stub {
       hiddenFields: strs(p?.hiddenFields, 50),
       friends: [],
       ...(str(p?.guestName, 120) ? { guestName: str(p?.guestName, 120) } : {}),
+      ...(stubSize ? { stubSize } : {}),
       ...(validTypo && validTypo.ok ? { typography: validTypo.typography } : {}),
       ...(overlay ? { assetOverlay: overlay } : {}),
     },

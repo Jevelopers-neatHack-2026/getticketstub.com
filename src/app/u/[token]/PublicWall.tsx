@@ -45,7 +45,8 @@ export default function PublicWall({ token }: { token: string }) {
     landed.current = navigationId;
     flow("share_landing", {
       surface: "public_wall",
-      result: outcome.status === "success" ? (asked || stubs.length ? "valid" : "invalid") : outcome.status === "missing" ? "not_found" : "error",
+      result: !asked ? (stubs.length ? "valid" : "invalid")
+        : outcome.status === "success" ? "valid" : outcome.status === "missing" ? "not_found" : "error",
       viewer: "visitor",
       link_kind: asked ? "server" : "encoded",
     });
@@ -53,14 +54,14 @@ export default function PublicWall({ token }: { token: string }) {
 
   if (!mounted || !outcome) return <DeskPage><div className={s.lost} role="status">Loading wall…</div></DeskPage>;
   if (outcome.status !== "success" || stubs.length === 0) {
-    const error = outcome.status === "error";
+    const retryable = asked && outcome.status === "error";
     const empty = outcome.status === "success" && asked;
     return (
       <DeskPage>
         <div className={s.lost} role="status">
           <h1 className={c.title}>{empty ? "This wall is empty." : "We couldn't open this wall."}</h1>
-          <p className={s.lede}>{empty ? "There are no stubs on this wall yet." : error ? "We couldn't load this wall. Please try again." : "The link may be cut short. Ask for the link again, or make a wall of your own."}</p>
-          {error && asked ? <PaperButton type="button" onClick={() => setAttempt((n) => n + 1)}>Try again</PaperButton> : null}
+          <p className={s.lede}>{empty ? "There are no stubs on this wall yet." : retryable ? "We couldn't load this wall. Please try again." : "The link may be cut short. Ask for the link again, or make a wall of your own."}</p>
+          {retryable ? <PaperButton type="button" onClick={() => setAttempt((n) => n + 1)}>Try again</PaperButton> : null}
           <StampLink href="/" onClick={() => flow("cta_select", { cta: "make_own", context: "public_wall" })}>
             Make your own wall
           </StampLink>

@@ -32,9 +32,50 @@ registerHooks({
 });
 const { readableWall } = await import('../src/customer/studio/store.ts');
 const { validateTypographySettings } = await import('../src/customer/studio/stub/fonts.ts');
+const sizes = await import('../src/customer/studio/stub/sizes.ts');
+const { publicStub } = compile('../src/server/project.ts', { 'server-only': {}, '@/customer/studio/stub/fonts': { validateTypographySettings }, '@/customer/studio/stub/sizes': sizes });
 const share = await import('../src/customer/pages/share.ts');
 const result = () => compile('../src/app/u/[token]/wall-result.ts', { '@/customer/studio/store': { readableWall }, '@/customer/studio/stub/fonts': { validateTypographySettings } });
 const stub = () => ({ id: 's', event: { title: 'Concert', facts: [], city: 'Paris' }, personal: { hiddenFields: [], friends: [] }, versions: [{ id: 'v', edition: 'classic', createdAt: '', art: { seed: 1, kind: 'procedural', provenance: 'simulated' } }], currentVersionId: 'v', finish: 'matte' });
+
+test('projected researched stubs keep wide title bounds without exposing extra size fields', () => {
+  const row = stub();
+  row.versions[0].edition = 'researched';
+  row.personal.stubSize = { ...sizes.presetSizeSpec('classic_5_5x2'), extra: 'omit' };
+  row.personal.typography = { catalogVersion: '2026-10-12.1', fields: { title: { sizePt: 30 } }, lockedFields: [] };
+  const projected = publicStub(row);
+  assert.equal(projected.personal.typography.fields.title.sizePt, 30);
+  assert.equal(result().wallResult({ stubs: [projected] }).status, 'success');
+  assert.deepEqual(projected.personal.stubSize, sizes.presetSizeSpec('classic_5_5x2'));
+});
+
+test('public projection rebuilds custom sizes and omits invalid dimensions', () => {
+  const row = stub();
+  const { spec } = sizes.validateCustomSize({ width: 6, height: 3, unit: 'in', orientation: 'landscape' });
+  row.personal.stubSize = { ...spec, templateId: 'untrusted' };
+  assert.deepEqual(publicStub(row).personal.stubSize, spec);
+  row.personal.stubSize.widthIn = -1;
+  assert.equal(publicStub(row).personal.stubSize, undefined);
+});
+
+test('public projection bounds the selected ID like the version ID', () => {
+  const row = stub();
+  row.currentVersionId = row.versions[0].id = 'x'.repeat(129);
+  const projected = publicStub(row);
+  assert.equal(projected.currentVersionId, projected.versions[0].id);
+  assert.equal(result().wallResult({ stubs: [projected] }).status, 'success');
+});
+
+test('public history keeps the selected version beyond the 50-version limit', () => {
+  const row = stub();
+  row.versions = Array.from({ length: 51 }, (_, i) => ({ ...stub().versions[0], id: String(i + 1) }));
+  row.currentVersionId = '51';
+  const projected = publicStub(row);
+  assert.equal(projected.versions.length, 50);
+  assert.equal(result().wallResult({ stubs: [stub(), projected] }).status, 'success');
+  assert.equal(projected.currentVersionId, '51');
+  assert.equal(projected.versions.at(-1).id, '51');
+});
 
 test('reply validation keeps valid public rows and rejects unusable arrays and rows', () => {
   const { wallResult } = result();
@@ -146,7 +187,11 @@ test('malformed typography is rejected in encoded walls and server replies can b
     const encoded = harness(share);
     encoded.render(share.encodeWall([row]));
     assert.match(encoded.text(), /couldn.t open/i);
-    assert.equal(encoded.nodes().some(n => n.type === 'stub'), false);
+    assert.match(encoded.text(), /ask for the link again/i);
+    assert.doesNotMatch(encoded.text(), /try again/i);
+    assert.equal(encoded.events.at(-1).data.result, 'invalid');
+    assert.equal(encoded.events.at(-1).data.link_kind, 'encoded');
+    assert.equal(encoded.nodes().some(n => n.type === 'stub' || n.type === 'button'), false);
     const h = harness(); h.render('server');
     h.requests[0].resolve({ stubs: [row] }); await tick(); h.render();
     const retry = h.nodes().find(n => n.type === 'button'); assert.ok(retry);
