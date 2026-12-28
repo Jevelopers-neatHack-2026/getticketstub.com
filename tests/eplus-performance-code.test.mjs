@@ -57,6 +57,23 @@ test("grouped P021 children resolve relative URLs against the requested page", (
   assert.deepEqual(result.event.facts.find((f) => f.id === "date").alternatives, ["2028-02-01", "2028-02-02"]);
 });
 
+test("the first active document base resolves query references for URLs and IDs", () => {
+  const children = [node(path("P0030001P021001"), "2028-02-01"), node(path("P0030001P021002"), "2028-02-02")];
+  for (const field of ["url", "@id"]) {
+    const other = { ...node(undefined, "2028-02-03", "Wrong"), [field]: "?ref=detail" };
+    const document = `<!-- <base href="${path("P0030001")}"> --><template><base href="${path("P0030001")}"></template><base href="${path("P0030002")}"><base href="${path("P0030001")}">${html(other, ...children)}`;
+    const result = eplusEvent(document, link(), link().url);
+    assert.deepEqual(result?.event.facts.find((f) => f.id === "date").alternatives, ["2028-02-01", "2028-02-02"], field);
+  }
+});
+
+test("slash-prefixed host-like IDs remain paths and cannot outrank children", () => {
+  const recommendation = { ...node(undefined, "2028-02-03", "Wrong"), "@id": `/eplus.jp${path("P0030001")}` };
+  const result = eplusEvent(html(recommendation, node(path("P0030001P021001"), "2028-02-01")), link());
+  assert.equal(result?.event.title, "Selected show");
+  assert.equal(result.event.dateISO, "2028-02-01");
+});
+
 test("a child with a parent reference remains grouped with its siblings", () => {
   const parent = path("P0030001");
   const child = path("P0030001P021001");

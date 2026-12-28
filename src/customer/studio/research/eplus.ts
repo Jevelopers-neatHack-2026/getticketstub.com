@@ -1,3 +1,4 @@
+import { parse, type DefaultTreeAdapterMap } from "parse5";
 import type { EventData, EventType, Fact } from "../types";
 import { localCalendarDate } from "./dates";
 import { decodeHtmlEntities, findJsonLdEvents } from "./jsonLd";
@@ -106,17 +107,38 @@ export type EplusExtractResult =
   | { kind: "not_event"; message: string }
   | undefined;
 
+function documentBase(html: string, documentUrl: string): string {
+  const nodes: DefaultTreeAdapterMap["node"][] = [parse(html)];
+  while (nodes.length) {
+    const node = nodes.pop()!;
+    // Template content is a separate, inactive fragment.
+    if ("childNodes" in node) {
+      for (let i = node.childNodes.length - 1; i >= 0; i--) nodes.push(node.childNodes[i]);
+    }
+    if (!("tagName" in node) || node.namespaceURI !== "http://www.w3.org/1999/xhtml" || node.tagName !== "base") continue;
+    const href = node.attrs.find((attr) => attr.name === "href");
+    if (!href) continue;
+    try {
+      const base = new URL(href.value, documentUrl);
+      return base.protocol === "data:" || base.protocol === "javascript:" ? documentUrl : base.href;
+    } catch {
+      return documentUrl;
+    }
+  }
+  return documentUrl;
+}
+
 /** Extract eplus event performances with explicit multi-performance choice and Tokyo local dates. */
 export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.url): EplusExtractResult {
   const allNodes = findJsonLdEvents(html);
   if (allNodes.length === 0) return undefined;
 
+  const baseUrl = documentBase(html, pageUrl);
   const parseReference = (raw: string): EplusUrlMatch | undefined => {
     if (!raw || raw.startsWith("#")) return undefined;
-    const direct = parseEplusUrl(raw);
-    if (direct) return direct;
+    if (/^(?:www\.)?eplus\.jp\.?(?=[:/?#]|$)/i.test(raw)) return parseEplusUrl(raw);
     try {
-      return parseEplusUrl(new URL(raw, pageUrl));
+      return parseEplusUrl(new URL(raw, baseUrl));
     } catch {
       return undefined;
     }
