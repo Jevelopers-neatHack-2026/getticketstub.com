@@ -82,10 +82,20 @@ function displaysResearchWeather(stub: Stub, f: Fact): boolean {
   const original = researchOrigin(history)?.original;
   if (original) return f.value === original.value;
 
+  // Legacy confirmations can disagree on label and confidence without ever
+  // replacing the observation. Undoing a confirmation preserves it too.
+  const replacements = history.filter(c => c.kind === "correct");
+  if (!replacements.length) {
+    const confirmations = new Set(history.filter(c => c.kind === "confirm").map(c => c.id));
+    return history.some(c => c.kind === "confirm" && c.researchStart === undefined) &&
+      history.every(c => (c.kind === "confirm" || (c.undoes && confirmations.has(c.undoes))) &&
+        c.original.value === f.value && c.corrected.value === f.value &&
+        c.original.source === f.source && c.original.provenance === "live");
+  }
+
   // Legacy edits also snapshot intermediate answers. A correction always
   // sets confidence to 1 and supplies its own label, even when the person
   // types the original value again. Only exclude those full snapshots.
-  const replacements = history.filter(c => c.kind === "correct");
   const roots = history.filter(c => {
     if (c.kind === "undo") return false;
     if (c.researchStart !== undefined) return c.researchStart;

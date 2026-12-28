@@ -263,6 +263,24 @@ test("early peer undo credits only the displayed research weather", async () => 
   assert.equal(count(show(mergePeerStub({ ...confirmed, updatedAt: 2 }, { ...confirmationUndone, updatedAt: 1 }))), 1);
 });
 
+test("both faces credit live weather through repeated legacy confirmations", async () => {
+  const { applyCorrection, undoCorrection } = await import("../src/customer/studio/facts/corrections.ts");
+  let stub = newStub(event([weather()], { type: "generic", setlist: undefined }), "legacy-confirmations");
+  for (let i = 0; i < 2; i++) {
+    stub = applyCorrection(stub, { factId: "weather", value: weather().value });
+    delete stub.corrections.at(-1).researchStart;
+    delete stub.corrections.at(-1).previousEditId;
+  }
+  const credits = stub => renderToStaticMarkup(createElement(StubView, { stub })).split('class="face back"').map(count);
+  assert.deepEqual(credits(stub), [1, 1]);
+  assert.deepEqual(credits(undoCorrection(stub, "weather")), [1, 1]);
+
+  // A different observation from a peer cannot establish the displayed weather's origin.
+  const conflicting = structuredClone(stub);
+  conflicting.corrections[0].original.value = conflicting.corrections[0].corrected.value = "Sunny";
+  assert.deepEqual(credits(conflicting), [0, 0]);
+});
+
 test("both faces credit restored live weather after successive legacy undos", async () => {
   const { applyCorrection, undoCorrection } = await import("../src/customer/studio/facts/corrections.ts");
   let stub = newStub(event([weather()], { type: "generic", setlist: undefined }), "legacy-weather");
