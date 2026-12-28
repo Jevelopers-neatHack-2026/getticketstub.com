@@ -111,6 +111,35 @@ test('a cancelled pinch still suppresses the remaining contact until release', (
   h.tick(); assert.equal(h.click(1).prevented, false);
 });
 
+test('blur retains delayed releases without letting missed releases block fresh taps', () => {
+  for (const reduced of [false, true]) {
+    const h = harness(reduced); h.pinch(); h.window.dispatch('blur'); restored(h);
+    h.tick();
+    assert.equal(h.click(0).prevented, false);
+    h.pointer('pointerup', 1, 0, 0, h.window);
+    assert.equal(h.click(1).prevented, true);
+    assert.equal(h.click(0).prevented, false);
+    h.tick();
+    // The other release was missed; a new contact must still be usable.
+    h.pointer('pointerdown', 3); h.pointer('pointerup', 3);
+    assert.equal(h.click(1).prevented, false);
+    // A late release of the other original contact is still recognized.
+    h.pointer('pointerup', 2);
+    assert.equal(h.click(1).prevented, true);
+    h.tick();
+    h.pointer('pointerdown', 2); h.pointer('pointerup', 2);
+    assert.equal(h.click(1).prevented, false);
+  }
+});
+
+test('a reused pointer ID after blur is a fresh contact', () => {
+  const h = harness(); h.pinch(); h.window.dispatch('blur'); h.tick();
+  h.pointer('pointerdown', 1); h.pointer('pointerup', 1);
+  assert.equal(h.click(1).prevented, false);
+  h.pointer('pointerup', 2);
+  assert.equal(h.click(1).prevented, true);
+});
+
 test('reduced motion returns immediately without a timer', () => {
   const h = harness(true); h.pinch(); h.pointer('pointerup', 1); restored(h);
   assert.equal(h.click(1).prevented, true); assert.equal(h.click(0).prevented, false);

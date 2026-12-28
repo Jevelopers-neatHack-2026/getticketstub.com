@@ -28,6 +28,8 @@ export function usePinchLook({ enabled, areaRef, onStart }: Opts): { active: Ref
     if (!area) return;
     const touches = new Map<number, { x: number; y: number }>();
     const pinchContacts = new Set<number>();
+    // Blur can hide releases; retain their IDs without blocking unrelated future taps.
+    const blurredContacts = new Set<number>();
     let pinch: { d: number; cx: number; cy: number; el: HTMLElement; ids: [number, number] } | null = null;
     let returning: HTMLElement | null = null;
     let settling = 0;
@@ -100,6 +102,8 @@ export function usePinchLook({ enabled, areaRef, onStart }: Opts): { active: Ref
 
     const onDown = (e: PointerEvent) => {
       if (e.pointerType !== "touch") return;
+      // A new down with the same ID means the old release was missed.
+      blurredContacts.delete(e.pointerId);
       touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
       begin();
     };
@@ -114,7 +118,9 @@ export function usePinchLook({ enabled, areaRef, onStart }: Opts): { active: Ref
     const onUp = (e: PointerEvent) => {
       if (e.pointerType !== "touch") return;
       touches.delete(e.pointerId);
-      if (pinchContacts.delete(e.pointerId)) lastEnd = performance.now();
+      const wasPinchContact = pinchContacts.delete(e.pointerId);
+      const wasBlurredContact = blurredContacts.delete(e.pointerId);
+      if (wasPinchContact || wasBlurredContact) lastEnd = performance.now();
       if (pinch?.ids.includes(e.pointerId)) end();
     };
     const interruptTouch = (id: number) => {
@@ -124,11 +130,14 @@ export function usePinchLook({ enabled, areaRef, onStart }: Opts): { active: Ref
     };
     const onCancel = (e: PointerEvent) => {
       if (e.pointerType !== "touch") return;
-      if (pinchContacts.delete(e.pointerId)) lastEnd = performance.now();
+      const wasPinchContact = pinchContacts.delete(e.pointerId);
+      const wasBlurredContact = blurredContacts.delete(e.pointerId);
+      if (wasPinchContact || wasBlurredContact) lastEnd = performance.now();
       interruptTouch(e.pointerId);
     };
     const onBlur = () => {
       interrupt();
+      pinchContacts.forEach(id => blurredContacts.add(id));
       pinchContacts.clear();
     };
     const onLostCapture = (e: PointerEvent) => {
