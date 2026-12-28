@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { loadServerModule } from "./lib/load-server.mjs";
-
-const { validatePointSize, stepPointSize } = await loadServerModule("src/customer/studio/editor/point-size-draft.ts");
+import { registerHooks } from "node:module";
+import { JSDOM } from "jsdom";
+import "./analytics-hooks.mjs";
+const { validatePointSize, stepPointSize } = await import("../src/customer/studio/editor/point-size-draft.ts");
 const bounds = { minPt: 8, maxPt: 36, stepPt: 1 };
 
 test("a cleared title draft accepts two digits without committing a partial value", () => {
@@ -26,59 +27,140 @@ test("step buttons remain at bounds and move inward by one step", () => {
   assert.equal(stepPointSize(36, -1, bounds), 35);
 });
 
-test("the size control commits, reports errors, cancels and steps through its handlers", async () => {
-  const { readFile } = await import("node:fs/promises");
-  const vm = await import("node:vm");
-  const ts = await import("typescript");
-  const source = await readFile(new URL("../src/customer/studio/editor/TypographyPanel.tsx", import.meta.url), "utf8");
-  // Run the real component handlers with a small hook/element harness; no browser is simulated.
-  const component = source.slice(source.indexOf("function PointSizeInput("));
-  const js = ts.transpileModule(component + "\nglobalThis.PointSizeInput = PointSizeInput;", {
-    compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 },
-  }).outputText;
-  let state = null;
-  const changes = [];
-  const ctx = { useState: () => [state, (next) => { state = next; }], validatePointSize, stepPointSize,
-    styles: {}, React: { createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }) } };
-  vm.runInNewContext(js, ctx);
-  const props = { id: "size", label: "Title", value: 18, bounds, dims: { widthIn: 5.5, heightIn: 2 }, readOnly: false, onCommit: (v) => changes.push(v) };
-  const tree = () => ctx.PointSizeInput(props);
-  const find = (node, type) => node.type === type ? node : node.children.flat(Infinity).filter(Boolean).map((child) => typeof child === "object" ? find(child, type) : null).find(Boolean);
-  const input = () => find(tree(), "input");
-  const enter = () => input().props.onKeyDown({ key: "Enter", preventDefault() {} });
-  input().props.onChange({ target: { value: "" } });
-  assert.equal(input().props.value, "");
-  input().props.onChange({ target: { value: "1" } });
-  assert.equal(input().props.value, "1");
-  input().props.onChange({ target: { value: "12" } });
-  assert.deepEqual(changes, []);
-  enter();
-  assert.deepEqual(changes, [12]);
-  input().props.onChange({ target: { value: "12.5" } });
-  input().props.onBlur();
-  assert.equal(input().props["aria-invalid"], true);
-  assert.deepEqual(changes, [12]);
-  input().props.onKeyDown({ key: "Escape", preventDefault() {} });
-  input().props.onBlur();
-  assert.equal(input().props.value, "18");
-  assert.deepEqual(changes, [12]);
-  input().props.onChange({ target: { value: "20" } });
-  input().props.onBlur();
-  assert.deepEqual(changes, [12, 20]);
-  const buttons = tree().children.flat(Infinity).find((n) => n?.type === "div").children.filter((n) => n?.type === "button");
-  buttons[0].props.onClick();
-  buttons[1].props.onClick();
-  assert.deepEqual(changes, [12, 20, 17, 19]);
-  props.value = 8;
-  let stepButtons = tree().children.flat(Infinity).find((n) => n?.type === "div").children.filter((n) => n?.type === "button");
-  assert.equal(stepButtons[0].props.disabled, true);
-  assert.equal(stepButtons[1].props.disabled, false);
-  props.value = 36;
-  stepButtons = tree().children.flat(Infinity).find((n) => n?.type === "div").children.filter((n) => n?.type === "button");
-  assert.equal(stepButtons[0].props.disabled, false);
-  assert.equal(stepButtons[1].props.disabled, true);
-  props.readOnly = true;
-  assert.equal(input().props.disabled, true);
-  // The keyed child is remounted whenever project, field, availability or bounds change.
-  assert.match(source, /key=\{`\$\{stub\.id\}:\$\{activeField\}:\$\{locked\}:\$\{readOnly\}:\$\{bounds\.minPt\}:\$\{bounds\.maxPt\}:\$\{bounds\.stepPt\}`\}/);
+const dom = new JSDOM("<!doctype html><div id='root'></div>");
+globalThis.window = dom.window;
+globalThis.document = dom.window.document;
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+const { act, createElement } = await import("react");
+const { createRoot } = await import("react-dom/client");
+
+// Keep the panel, font resolution and edit operations real.
+const mocks = new Map([
+  ["@/customer/desk/Desk", 'export const PaperButton = "button", TearLink = "button", PunchTabs = () => null;'],
+  ["@/customer/studio/feedback", "export const play = () => {};"],
+  ["../facts/fitProof", 'export const useTypographyProof = () => ({ status: "pending" });'],
+  ["./TypographyPanel.module.css", "export default {};"],
+]);
+registerHooks({
+  resolve(specifier, context, next) {
+    if (mocks.has(specifier)) return { url: "data:text/javascript," + encodeURIComponent(mocks.get(specifier)), shortCircuit: true };
+    return next(specifier, context);
+  },
 });
+const { TypographyPanel } = await import("../src/customer/studio/editor/TypographyPanel.tsx");
+
+async function renderPanel(t) {
+  const root = createRoot(document.getElementById("root"));
+  t.after(async () => { await act(() => root.unmount()); });
+  let stub = { id: "project", personal: { stubSize: { widthIn: 5.5, heightIn: 2 } } };
+  const changes = [];
+  const render = (field = "title") => root.render(createElement(TypographyPanel, {
+    stub, field, onChange(next) {
+      stub = next;
+      changes.push(next.personal.typography?.fields.title?.sizePt);
+      render(field);
+    },
+  }));
+  await act(() => render());
+  const input = () => document.querySelector("input");
+  const edit = (value) => act(() => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(input(), value);
+    input().dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+  const key = (key) => act(() => {
+    const event = new window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+    input().dispatchEvent(event);
+    assert.ok(event.defaultPrevented);
+  });
+  const update = (patch) => act(() => {
+    stub = { ...stub, ...patch };
+    render();
+  });
+  return { input, edit, key, changes, render, update };
+}
+
+test("drafts commit on Enter or blur, cancel on Escape and clear on field change", async (t) => {
+  const { input, edit, key, changes, render } = await renderPanel(t);
+  for (const value of ["", "1", "12"]) {
+    await edit(value);
+    assert.equal(input().value, value);
+  }
+  assert.deepEqual(changes, []);
+  await key("Enter");
+  assert.deepEqual(changes, [12]);
+  input().focus();
+  await edit("12.5");
+  await act(() => input().blur());
+  assert.equal(input().getAttribute("aria-invalid"), "true");
+  await key("Escape");
+  assert.equal(input().value, "12");
+  input().focus();
+  await edit("20");
+  await act(() => input().blur());
+  assert.deepEqual(changes, [12, 20]);
+  await edit("99");
+  await act(() => render("subtitle"));
+  assert.equal(input().value, "9");
+});
+
+test("project, bounds and lock changes discard drafts even at the same saved size", async (t) => {
+  const { input, edit, update } = await renderPanel(t);
+  const typography = { fields: { title: { sizePt: 18 } } };
+  await edit("12");
+  await update({ id: "another" });
+  assert.equal(input().value, "18");
+  await edit("12");
+  await update({ personal: { typography, stubSize: { widthIn: 3, heightIn: 2 } } });
+  assert.equal(input().value, "18");
+  assert.equal(input().getAttribute("aria-valuemax"), "24");
+  await edit("12");
+  await update({ personal: { typography: { ...typography, lockedFields: ["title"] }, stubSize: { widthIn: 3, heightIn: 2 } } });
+  assert.equal(input().value, "18");
+  assert.ok(input().disabled);
+});
+
+test("title spinbutton steps with arrows and buttons within its announced bounds", async (t) => {
+  const { input, edit, key, changes } = await renderPanel(t);
+  const decrease = document.querySelector('[aria-label^="Decrease"]');
+  const increase = document.querySelector('[aria-label^="Increase"]');
+  await key("ArrowUp");
+  assert.equal(input().value, "19");
+  assert.equal(input().getAttribute("role"), "spinbutton");
+  assert.equal(input().getAttribute("aria-valuemin"), "8");
+  assert.equal(input().getAttribute("aria-valuemax"), "36");
+  assert.equal(input().getAttribute("aria-valuenow"), "19");
+  await key("ArrowDown");
+  await edit("8");
+  await key("Enter");
+  assert.ok(decrease.disabled && !increase.disabled);
+  await key("ArrowDown");
+  await key("ArrowUp");
+  await edit("36");
+  await key("Enter");
+  assert.ok(!decrease.disabled && increase.disabled);
+  await key("ArrowUp");
+  await key("ArrowDown");
+  await edit("12");
+  assert.equal(input().getAttribute("aria-valuenow"), "12");
+  await key("ArrowDown");
+  await edit("20");
+  await act(() => decrease.click());
+  await act(() => increase.click());
+  assert.deepEqual(changes, [19, 18, 8, 9, 36, 35, 11, 10, 11]);
+});
+
+for (const label of ["Reset title", "Reset unlocked overrides"]) {
+  test(`${label} clears an invalid draft even when only the font changes`, async (t) => {
+    const { input, edit, key } = await renderPanel(t);
+    await act(() => document.querySelector('[role="radio"][aria-checked="false"]').click());
+    assert.equal(input().value, "18");
+    await edit("99");
+    await key("Enter");
+    assert.ok(document.querySelector('[role="alert"]'));
+    const reset = [...document.querySelectorAll("button")].find((button) => button.textContent === label);
+    await act(() => reset.click());
+    assert.equal(input().value, "18");
+    assert.equal(input().hasAttribute("aria-invalid"), false);
+    assert.equal(document.querySelector('[role="alert"]'), null);
+  });
+}

@@ -53,6 +53,7 @@ export function TypographyPanel({ stub, onChange, field: controlledField, onFiel
     else setLocalField(f);
   };
 
+  const [resetCount, setResetCount] = useState(0);
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<FontCategory | "all">("all");
   const id = useId();
@@ -69,6 +70,12 @@ export function TypographyPanel({ stub, onChange, field: controlledField, onFiel
   const effectiveSizePt = resolved.sizePt ?? bounds.defaultPt;
   const defaultFallbackId = resolved.font?.fallbackId ?? CURATED_FONTS[0].id;
   const defaultFallback = curatedFontById(defaultFallbackId);
+
+  const applyReset = (next: Stub) => {
+    // A family-only reset leaves the size unchanged but still cancels the draft.
+    setResetCount((count) => count + 1);
+    onChange(next);
+  };
 
   const commitSize = (nextPt: number) => {
     if (readOnly || !Number.isFinite(nextPt)) return;
@@ -107,7 +114,7 @@ export function TypographyPanel({ stub, onChange, field: controlledField, onFiel
       ) : null}
 
       <PointSizeInput
-        key={`${stub.id}:${activeField}:${locked}:${readOnly}:${bounds.minPt}:${bounds.maxPt}:${bounds.stepPt}`}
+        key={`${stub.id}:${activeField}:${locked}:${readOnly}:${bounds.minPt}:${bounds.maxPt}:${bounds.stepPt}:${resetCount}`}
         id={`${id}-size`}
         label={FIELD_LABELS[activeField]}
         value={effectiveSizePt}
@@ -178,14 +185,14 @@ export function TypographyPanel({ stub, onChange, field: controlledField, onFiel
         <TearLink
           type="button"
           disabled={readOnly || resolved.source !== "override"}
-          onClick={() => onChange(resetFieldTypography(stub, activeField))}
+          onClick={() => applyReset(resetFieldTypography(stub, activeField))}
         >
           Reset {FIELD_LABELS[activeField].toLowerCase()}
         </TearLink>
         <TearLink
           type="button"
           disabled={!!stub.personal.typography?.lockedFields?.length && stub.personal.typography.lockedFields.length === TYPOGRAPHY_FIELDS.length}
-          onClick={() => onChange(resetAllTypography(stub))}
+          onClick={() => applyReset(resetAllTypography(stub))}
         >
           Reset unlocked overrides
         </TearLink>
@@ -235,19 +242,21 @@ function PointSizeInput({ id, label, value, bounds, dims, readOnly, onCommit }: 
   // An external reset or size change supersedes any unfinished edit.
   if (draft && draft.base !== value) setDraft(null);
   const currentDraft = draft?.base === value ? draft : null;
+  const draftSize = currentDraft ? validatePointSize(currentDraft.text, bounds) : null;
   const commit = () => {
     if (!currentDraft || readOnly) return;
-    const next = validatePointSize(currentDraft.text, bounds);
-    if (next === null) {
+    if (draftSize === null) {
       setDraft({ ...currentDraft, invalid: true });
       return;
     }
     setDraft(null);
-    onCommit(next);
+    onCommit(draftSize);
   };
-  const step = (direction: -1 | 1) => {
+  const step = (direction: -1 | 1, from = value) => {
+    if (readOnly) return;
     setDraft(null);
-    if (!readOnly) onCommit(stepPointSize(value, direction, bounds));
+    const next = stepPointSize(from, direction, bounds);
+    if (next !== value) onCommit(next);
   };
   return (
     <div className={styles.sizeBox}>
@@ -257,11 +266,17 @@ function PointSizeInput({ id, label, value, bounds, dims, readOnly, onCommit }: 
           disabled={readOnly || value <= bounds.minPt} onMouseDown={(e) => e.preventDefault()} onClick={() => step(-1)}>−</button>
         <input id={id} type="text" inputMode="decimal" className={styles.sizeInput}
           value={currentDraft?.text ?? String(value)} disabled={readOnly}
+          role="spinbutton" aria-valuemin={bounds.minPt} aria-valuemax={bounds.maxPt}
+          aria-valuenow={draftSize ?? value}
           aria-invalid={currentDraft?.invalid || undefined}
           aria-describedby={`${id}-help${currentDraft?.invalid ? ` ${id}-error` : ""}`}
           onChange={(e) => setDraft({ text: e.target.value, base: value, invalid: false })}
           onBlur={commit}
           onKeyDown={(e) => {
+            if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+              e.preventDefault();
+              step(e.key === "ArrowUp" ? 1 : -1, draftSize ?? value);
+            }
             if (e.key === "Enter") { e.preventDefault(); commit(); }
             if (e.key === "Escape") { e.preventDefault(); setDraft(null); }
           }} />
