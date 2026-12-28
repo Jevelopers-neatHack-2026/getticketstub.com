@@ -496,13 +496,19 @@ export function useBoardCamera({ areaRef, grabStubs, stubDragRef, onCancelGestur
         }
       }
     };
-    const tracked = (id: number) => drag.id === id || touchPts.has(id) || stubDragRef?.current?.pid === id;
     const onCancel = (e: PointerEvent) => {
-      if (tracked(e.pointerId)) interrupt();
+      const id = e.pointerId;
+      // Only the first two touches drive zoom, in the same order as onMove.
+      const [a, b] = pinch ? touchPts.keys() : [];
+      if (drag.id === id || stubDragRef?.current?.pid === id || id === a || id === b) {
+        interrupt();
+      } else if (touchPts.delete(id)) {
+        release(id);
+      }
     };
     const onLostCapture = (e: PointerEvent) => {
       // A stub's loss bubbles here while the board takes capture for a pinch.
-      if (tracked(e.pointerId) && !area.hasPointerCapture(e.pointerId)) interrupt();
+      if (!area.hasPointerCapture(e.pointerId)) onCancel(e);
     };
     const onDocumentLoss = (e: PointerEvent) => {
       // When a captured stub is removed during sync, the loss targets document.

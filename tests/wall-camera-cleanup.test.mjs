@@ -131,6 +131,60 @@ for (const grab of [false, true]) {
 }
 
 for (const reason of ["pointercancel", "lostpointercapture"]) {
+  for (const action of ["personal pan", "public pan", "stub drag"]) {
+    test(`${reason} for a rejected touch preserves the mouse ${action}`, () => {
+      const gesture = action === "public pan" ? undefined : personalGestures();
+      const b = board(!gesture, gesture);
+      const first = makeStub(b);
+      const second = makeStub(b);
+      const dragging = action === "stub drag";
+      const owner = dragging ? first.el : b.area;
+      b.pointer("pointerdown", 1, 0, 0, "mouse", owner);
+      if (dragging) {
+        gesture.stubDown(event(first, 1, 0), { id: "first" });
+        gesture.stubMove(event(first, 1, 10));
+      }
+      second.el.setPointerCapture(2);
+      b.pointer("pointerdown", 2, 30, 0, "touch", second.el);
+      gesture?.stubDown(event(second, 2, 30), { id: "second" });
+      if (reason === "lostpointercapture") second.el.releasePointerCapture(2);
+      else {
+        b.pointer(reason, 2, 30, 0, "touch", second.el);
+        gesture?.stubCancel(event(second, 2, 30));
+      }
+      assert.equal(second.el.hasPointerCapture(2), false);
+      assert.equal(owner.hasPointerCapture(1), true);
+      if (dragging) {
+        assert.equal(first.values["--x"], "10px");
+        gesture.stubMove(event(first, 1, 20));
+        assert.equal(first.values["--x"], "20px");
+      } else {
+        assert.equal(b.camera.panning.current, true);
+        const before = b.paint();
+        b.pointer("pointermove", 1, 20, 0, "mouse");
+        assert.notEqual(b.paint(), before);
+      }
+      // A fresh touch must not pair with the discarded one.
+      b.pointer("pointerdown", 3, 50, 0, "touch", second.el);
+      assert.equal(b.cancels(), 0);
+      b.cleanup();
+    });
+  }
+
+  test(`${reason} for a third finger preserves the two fingers controlling zoom`, () => {
+    const b = board(true);
+    b.pointer("pointerdown", 1, 0, 0);
+    b.pointer("pointerdown", 2, 30, 0);
+    b.pointer("pointerdown", 3, 60, 0);
+    if (reason === "lostpointercapture") b.area.releasePointerCapture(3);
+    else b.pointer(reason, 3, 60, 0);
+    assert.equal(b.area.hasPointerCapture(3), false);
+    const scale = b.camera.scale();
+    b.pointer("pointermove", 2, 60, 0);
+    assert.equal(b.camera.scale(), scale * 2);
+    b.cleanup();
+  });
+
   test(`${reason} for an ignored pen on a personal stub leaves the pinch zooming`, () => {
     const gesture = personalGestures();
     const b = board(false, gesture);
