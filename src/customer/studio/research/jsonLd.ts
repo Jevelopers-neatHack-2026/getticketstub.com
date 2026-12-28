@@ -148,6 +148,13 @@ function nodeMatchesTargets(node: Json, pageUrl: string, targets: Set<string>): 
   return false;
 }
 
+// Entity identity keeps fragments and queries, and can be a non-HTTP IRI such as a URN.
+function resolvedId(node: Json, pageUrl: string): string | undefined {
+  const id = node["@id"];
+  if (typeof id !== "string" || !id.trim()) return undefined;
+  return URL.parse(id.trim(), pageUrl)?.href;
+}
+
 export type JsonLdAnalysis =
   | { kind: "event"; node: Json; declarations: Json[] }
   | { kind: "multi_event" }
@@ -176,15 +183,26 @@ export function analyzeJsonLdEvents(html: string, pageUrl: string, requestedUrl 
   if (events.length === 0) {
     return itemListEvents.length > 0 ? { kind: "multi_event" } : { kind: "none" };
   }
-  if (events.length === 1) {
-    return { kind: "event", node: events[0][0], declarations: events[0] };
+  let selected = events[0];
+  if (events.length > 1) {
+    const targets = extractPageIdentityUrls(html, pageUrl);
+    const requestedTarget = normalizePathUrl(requestedUrl, pageUrl);
+    if (requestedTarget) targets.add(requestedTarget);
+    // Only the representative we would map can select a group.
+    const matches = events.filter(([node]) => nodeMatchesTargets(node, pageUrl, targets));
+    if (matches.length !== 1) return { kind: "multi_event" };
+    selected = matches[0];
   }
-  const targets = extractPageIdentityUrls(html, pageUrl);
-  const requestedTarget = normalizePathUrl(requestedUrl, pageUrl);
-  if (requestedTarget) targets.add(requestedTarget);
-  const matches = events.filter((group) => group.some((node) => nodeMatchesTargets(node, pageUrl, targets)));
-  if (matches.length === 1) {
-    return { kind: "event", node: matches[0][0], declarations: matches[0] };
+
+  // URL-based deduplication can split declarations of the same JSON-LD entity.
+  // Include those declarations for validation without changing which node supplies facts.
+  const declarations = new Set(selected);
+  const ids = new Set(selected.map((node) => resolvedId(node, pageUrl)));
+  ids.delete(undefined);
+  if (ids.size) {
+    for (const node of [...standalone, ...itemListEvents]) {
+      if (ids.has(resolvedId(node, pageUrl))) declarations.add(node);
+    }
   }
-  return { kind: "multi_event" };
+  return { kind: "event", node: selected[0], declarations: [...declarations] };
 }

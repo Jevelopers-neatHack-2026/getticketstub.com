@@ -134,3 +134,52 @@ for (const provider of providers) {
     }
   });
 }
+
+for (const provider of providers) {
+  test(`${provider.name}: checks shared event IDs across different URL groups before mapping or preview`, () => {
+    const link = provider.parse(provider.requested);
+    for (const name of ["Structured Event", ""]) {
+      const copies = [
+        { url: provider.requested, "@id": "urn:example:festival", name },
+        { url: provider.otherTenant, "@id": "urn:example:festival", name },
+      ];
+      for (const ordered of [copies, [...copies].reverse()]) {
+        assert.equal(provider.extract(listing(ordered), link).kind, "not_event");
+      }
+    }
+  });
+}
+
+test("shared IDs resolve against the final document and preserve distinct fragments", () => {
+  const link = parseTicketSpiceUrl("https://alpha.ticketspice.com/summer");
+  const documentUrl = link.url + "/register/";
+  const selected = { url: link.url, "@id": "../entity#summer" };
+  const other = { url: "/winter", "@id": "https://alpha.ticketspice.com/summer/entity#summer" };
+  assert.equal(ticketSpiceEvent(listing([selected, other]), link, documentUrl).kind, "not_event");
+  other["@id"] = "https://alpha.ticketspice.com/summer/entity#winter";
+  assert.equal(ticketSpiceEvent(listing([selected, other]), link, documentUrl).kind, "ok");
+});
+
+test("generic pages cannot select Winter through a later duplicate's Summer ID", async () => {
+  const { analyzeJsonLdEvents } = await import("../src/customer/studio/research/jsonLd.ts");
+  const html = listing([
+    { name: "Winter", url: "/winter" },
+    { name: "Winter", url: "/winter", "@id": "/summer" },
+    { name: "Spring", url: "/spring" },
+  ]);
+  assert.equal(analyzeJsonLdEvents(html, "https://example.org/summer").kind, "multi_event");
+});
+
+test("a matching ID links supplemental and listed declarations without selecting listing entries", () => {
+  const link = parseTicketSpiceUrl("https://alpha.ticketspice.com/summer");
+  const id = "urn:example:festival";
+  const conflict = { "@id": id, url: "/winter" };
+  const selected = page({ url: link.url, "@id": id });
+  for (const extra of [
+    conflict,
+    { "@type": "ItemList", itemListElement: [{ item: { "@type": "Event", ...conflict } }] },
+  ]) {
+    const html = selected + `<script type="application/ld+json">${JSON.stringify(extra)}</script>`;
+    assert.equal(ticketSpiceEvent(html, link).kind, "not_event");
+  }
+});
