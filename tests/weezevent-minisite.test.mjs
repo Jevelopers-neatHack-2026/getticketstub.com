@@ -119,3 +119,9 @@ for (const href of ["data:text/plain,example", "JavaScript:void(0)"]) {
     assert.equal(check(`${bases}<link rel="canonical" href="/REIMS2026">`), "ok");
   });
 }
+
+test("ignores SVG declarations while traversing active HTML descendants", () => {
+  assert.equal(check('<link rel="canonical" href="/other"><svg><metadata><base href="https://example.org/"/></metadata></svg>'), "not_event");
+  assert.equal(check('<svg><metadata><link rel="canonical" href="/other"/></metadata></svg>'), "ok");
+  assert.equal(check('<svg><foreignObject><link rel="canonical" href="/other"></foreignObject></svg>'), "not_event");
+});

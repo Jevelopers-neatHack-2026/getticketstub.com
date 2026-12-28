@@ -88,7 +88,7 @@ function hasContradictoryPageIdentity(html: string, link: WeezeventLink, documen
     if ("childNodes" in node) {
       for (let i = node.childNodes.length - 1; i >= 0; i--) nodes.push(node.childNodes[i]);
     }
-    if (!("tagName" in node)) continue;
+    if (!("tagName" in node) || node.namespaceURI !== "http://www.w3.org/1999/xhtml") continue;
     const tag = node.tagName;
     if (tag !== "base" && tag !== "link" && tag !== "meta") continue;
     const attrs = new Map(node.attrs.map(({ name, value }) => [name, value]));

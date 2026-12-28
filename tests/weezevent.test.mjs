@@ -268,3 +268,21 @@ test("resolves canonical identity against the final redirect URL", async () => {
   assert.equal((await res.json()).error.code, "unsupported_url");
   assert.deepEqual(pageCalls, ["https://my.weezevent.com/REIMS2026", "https://my.weezevent.com/REIMS2026/"]);
 });
+
+test("rejects oversized Weezevent pages with a manual fallback", async () => {
+  setTransport(async (url) => {
+    pageCalls.push(url.href);
+    return new Response(`${fixture("reims2026.capture.html")}${" ".repeat(2_000_000)}<link rel="canonical" href="/other">`, {
+      status: 200, headers: { "content-type": "text/html" },
+    });
+  });
+  const url = "https://my.weezevent.com/REIMS2026";
+  const res = await POST(request(url));
+  assert.equal(res.status, 422);
+  const body = await res.json();
+  assert.equal(body.error.code, "too_large");
+  assert.equal(body.fallback?.kind, "manual_event");
+  assert.equal(body.fallback?.provider, "weezevent");
+  assert.equal(body.fallback?.url, url);
+  assert.equal(pageCalls.length, 1);
+});

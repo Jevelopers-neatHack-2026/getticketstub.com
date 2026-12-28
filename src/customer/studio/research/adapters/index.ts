@@ -573,6 +573,7 @@ const weezeventAdapter: ResearchAdapter = {
         id: "weezevent",
         url: parsed.url,
         sourceName: "Weezevent",
+        failOnOversize: true,
         destinationAllowed: (destination) => {
           const next = parseWeezeventUrl(destination);
           return next?.kind === "event" && next.canonicalId === parsed.canonicalId;
