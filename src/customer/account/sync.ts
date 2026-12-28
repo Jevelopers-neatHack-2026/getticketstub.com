@@ -135,6 +135,7 @@ function validReply(reply: SyncReply): boolean {
 export interface SyncResult {
   ok: boolean;
   count: number;
+  cancelled?: true;
   remoteAcknowledged?: true;
   localReadFailed?: true;
   localPersistenceFailed?: true;
@@ -166,7 +167,7 @@ export function syncNow(): Promise<SyncResult> {
   const requestController = new AbortController();
   controller = requestController;
   const owned = () => owner === generation;
-  const retired = (): SyncResult => ({ ok: false, count: 0 });
+  const retired = (): SyncResult => ({ ok: false, count: 0, cancelled: true });
   running = withCrossTabWallLock(async (): Promise<SyncResult> => {
     if (!owned()) return retired();
     const sentAt = Date.now();
@@ -285,8 +286,9 @@ export function syncNow(): Promise<SyncResult> {
       return { ok: false, count: sendStubs.length, ...(remoteAcknowledged ? { remoteAcknowledged: true } : {}) };
     }
   }).then(result => {
-    if (owned()) window.dispatchEvent(new CustomEvent(WALL_SYNC_RESULT, { detail: result }));
-    return result;
+    if (!owned()) return retired();
+    window.dispatchEvent(new CustomEvent(WALL_SYNC_RESULT, { detail: result }));
+    return owned() ? result : retired();
   }).finally(() => {
     if (!owned()) return;
     running = null;

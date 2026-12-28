@@ -35,7 +35,7 @@ for (const outcome of ["success", "conflict", "failure"]) test(`retired ${outcom
   assert.equal(h.requests.length, 2, "new session does not join retired work");
   const before = new Map(h.bytes);
   h.requests[0].resolve(outcome === "success" ? success([stub(`remote-${outcome}`)]) : outcome === "conflict" ? Response.json({ stubs: [], deleted: [], now: 1, revision: 2 }, { status: 409 }) : Response.json({}, { status: 500 }));
-  assert.equal((await old).ok, false);
+  assert.deepEqual(await old, { ok: false, count: 0, cancelled: true });
   await tick();
   assert.deepEqual(h.bytes, before);
   assert.deepEqual(h.writes, []);
@@ -63,7 +63,7 @@ test("a retired waiter never starts when the browser lock is granted", async () 
     stop();
     const before = new Map(h.bytes);
     gate.resolve();
-    assert.equal((await old).ok, false);
+    assert.deepEqual(await old, { ok: false, count: 0, cancelled: true });
     assert.deepEqual(h.bytes, before);
     assert.deepEqual(h.writes, []);
     assert.deepEqual(h.events, []);
@@ -76,6 +76,15 @@ test("a retired waiter never starts when the browser lock is granted", async () 
     assert.equal((await current).ok, true);
     stopNew();
   } finally { delete globalThis.navigator; }
+});
+
+test("stopping from a result listener cancels the result returned to callers", async () => {
+  const h = setup("stop-in-result");
+  const stop = sync.startSync();
+  window.addEventListener(sync.WALL_SYNC_RESULT, stop, { once: true });
+  const current = sync.syncNow();
+  h.requests[0].resolve(success());
+  assert.deepEqual(await current, { ok: false, count: 0, cancelled: true });
 });
 
 test("ordinary overlapping calls schedule one follow-up", async () => {
@@ -119,7 +128,7 @@ test("a late storage unavailable reply cannot disable a restarted session", asyn
   const stopNew = sync.startSync();
   const current = sync.syncNow();
   h.requests[0].resolve(Response.json({ error: { code: "storage_unavailable" } }, { status: 503 }));
-  assert.equal((await old).ok, false);
+  assert.deepEqual(await old, { ok: false, count: 0, cancelled: true });
   h.requests[1].resolve(success());
   assert.equal((await current).ok, true);
   const next = sync.syncNow();
@@ -162,7 +171,7 @@ for (const phase of ["fetch", "body"]) test(`stop aborts ${phase} and releases t
   const current = sync.syncNow();
   await tick();
   assert.equal(oldSignal?.aborted, true);
-  assert.equal((await old).ok, false);
+  assert.deepEqual(await old, { ok: false, count: 0, cancelled: true });
   assert.equal(h.requests.length, 1, "new request starts without waiting for the retired response");
   h.requests[0].resolve(success());
   assert.equal((await current).ok, true);
