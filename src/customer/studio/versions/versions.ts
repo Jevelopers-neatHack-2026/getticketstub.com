@@ -484,7 +484,7 @@ function mergeImmutableHistory(primary: Stub, secondary: Stub): Stub {
   const withVersions = extraVersions.length > 0 ? { ...primary, versions: [...primary.versions, ...extraVersions] } : primary;
   const withRetainedArt = retainArt(withVersions, secondary);
 
-  const corrections = mergeCorrections(withRetainedArt.corrections, secondary.corrections, withRetainedArt.event.facts);
+  const corrections = mergeCorrections(withRetainedArt, secondary);
   return corrections === withRetainedArt.corrections ? withRetainedArt : { ...withRetainedArt, corrections };
 }
 

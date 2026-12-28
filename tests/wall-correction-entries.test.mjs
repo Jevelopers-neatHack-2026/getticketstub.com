@@ -196,35 +196,41 @@ test("legacy and keyed references can undo one another only for an unambiguous f
   assert.equal(ambiguous.status, 400);
 });
 
-test("client and SQLite preserve concurrent undos and the merged wall syncs again", async () => {
+async function mergeAndResubmit(first, second) {
   const { foldWall } = await import("../src/customer/account/sync.ts");
   const cookie = await session();
-  const base = stub("shared");
-  base.event.facts = [{ id: "venue", label: "Venue", value: "Old", source: "ticket", provenance: "live" }];
-  const fixed = applyCorrection(base, { factId: "venue", value: "New", now: new Date(1000) });
-  const first = undoCorrection(fixed, "venue", new Date(2000));
-  const second = undoCorrection(fixed, "venue", new Date(3000));
   const seed = await request({ stubs: [first, stub("edited"), stub("removed")], deleted: [] }, cookie);
   assert.equal(seed.status, 200);
   const before = await seed.json();
-  const client = foldWall([second], before.stubs, [], Date.now()).find((s) => s.id === "shared");
+  const client = foldWall([second], before.stubs, [], Date.now()).find((s) => s.id === first.id);
   const response = await request({ stubs: [second], deleted: [], expectedRevision: before.revision }, cookie);
   assert.equal(response.status, 200);
   const merged = await response.json();
-  const shared = merged.stubs.find((s) => s.id === "shared");
+  const shared = merged.stubs.find((s) => s.id === first.id);
   const edited = merged.stubs.find((s) => s.id === "edited");
   const retry = await request({
-    stubs: [shared, { ...edited, updatedAt: (edited.updatedAt ?? 0) + 1, wallAngle: 3 }],
+    stubs: [shared, { ...edited, updatedAt: (edited.updatedAt ?? 0) + 1, wallAngle: 5 }],
     deleted: ["removed"], expectedRevision: merged.revision,
   }, cookie);
   assert.equal(retry.status, 200);
   const saved = await retry.json();
   assert.equal(saved.revision, merged.revision + 1);
   assert.ok(saved.deleted.includes("removed"));
-  assert.equal(saved.stubs.find((s) => s.id === "edited").wallAngle, 3);
+  assert.equal(saved.stubs.find((s) => s.id === "edited").wallAngle, 5);
+  assert.equal(saved.stubs.some((s) => s.id === "removed"), false);
+  return [client, shared, saved.stubs.find((s) => s.id === first.id)];
+}
+
+test("client and SQLite preserve concurrent undos and the merged wall syncs again", async () => {
+  const base = stub("shared");
+  base.event.facts = [{ id: "venue", label: "Venue", value: "Old", source: "ticket", provenance: "live" }];
+  const fixed = applyCorrection(base, { factId: "venue", value: "New", now: new Date(1000) });
+  const first = undoCorrection(fixed, "venue", new Date(2000));
+  const second = undoCorrection(fixed, "venue", new Date(3000));
+  const copies = await mergeAndResubmit(first, second);
   assert.equal(second.corrections.at(-1).unresolvedIdentity, undefined);
   const expected = JSON.parse(JSON.stringify([...first.corrections, { ...second.corrections.at(-1), unresolvedIdentity: true, deferredUndo: true }]));
-  for (const copy of [client, shared, saved.stubs.find((s) => s.id === "shared")]) {
+  for (const copy of copies) {
     assert.deepEqual(JSON.parse(JSON.stringify(copy.corrections)), expected);
     assert.equal(entries(copy, "venue").length, 2);
     assert.equal(activeCorrection(copy, "venue"), undefined);
@@ -233,6 +239,55 @@ test("client and SQLite preserve concurrent undos and the merged wall syncs agai
     assert.equal(unresolvedHistory(editedAgain), false);
     assert.equal(activeCorrection(editedAgain, "venue").corrected.value, "Another venue");
   }
+});
+
+function venuePeers() {
+  const base = stub("venues");
+  const venue = { id: "venue", clientEntityKey: "ce_A", label: "Venue", value: "Old", source: "ticket", provenance: "live" };
+  const target = correction();
+  delete target.clientEntityKey;
+  const undo = { ...target, id: "u1", kind: "undo", undoes: target.id, clientEntityKey: venue.clientEntityKey };
+  const older = { ...base, updatedAt: 100, event: { ...base.event, facts: [venue] }, corrections: [target, undo] };
+  const newer = { ...base, updatedAt: 200, event: { ...base.event, facts: [venue, { ...venue, clientEntityKey: "ce_B" }] } };
+  return { older, newer, target, undo };
+}
+
+test("client and SQLite keep an undo as audit when a peer adds a second venue", async () => {
+  const { older, newer, target, undo } = venuePeers();
+  for (const copy of await mergeAndResubmit(older, newer)) {
+    assert.deepEqual(copy.corrections, [target, { ...undo, unresolvedIdentity: true }]);
+    assert.deepEqual(entries(copy, "ce_A"), []);
+    assert.deepEqual(entries(copy, "ce_B"), []);
+  }
+});
+
+test("both cross-tab choices retire legacy and deferred undos made ambiguous by local facts", async () => {
+  const { detectCrossTabSelectionConflict, keepCrossTabSelection, adoptCrossTabSelection } = await import("../src/customer/studio/versions/versions.ts");
+  const { older, newer, target, undo } = venuePeers();
+  const keyed = { ...target, clientEntityKey: "ce_A", kind: "confirm" };
+  const legacy = { ...undo };
+  delete legacy.clientEntityKey;
+  const redundant = { ...legacy, id: "u2", unresolvedIdentity: true, deferredUndo: true };
+  older.corrections = [keyed, legacy, redundant];
+  older.currentVersionId = "other";
+  older.versions = [...older.versions, { ...older.versions[0], id: "other" }];
+  const conflict = detectCrossTabSelectionConflict(newer, JSON.stringify([older]));
+  assert.ok(conflict);
+  for (const select of [keepCrossTabSelection, adoptCrossTabSelection]) {
+    const merged = select(newer, conflict);
+    const audit = { ...legacy, unresolvedIdentity: true };
+    assert.deepEqual(merged.corrections, [keyed, audit, { ...audit, id: "u2" }]);
+    assert.deepEqual(entries(merged, "ce_A"), [keyed]);
+  }
+});
+
+test("a peer undo that was already ambiguous still fails validation after a merge", async () => {
+  const { mergePeerStub } = await import("../src/customer/studio/wall-merge.ts");
+  const { older, newer } = venuePeers();
+  const invalid = { ...older, event: newer.event };
+  const merged = mergePeerStub(newer, invalid);
+  assert.deepEqual(merged.corrections, invalid.corrections);
+  assert.equal((await request({ stubs: [merged], deleted: [] }, await session())).status, 400);
 });
 
 test("merging a peer cannot hide a missing deferred target from validation", async () => {

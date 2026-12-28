@@ -1,4 +1,4 @@
-import type { Correction, Fact } from "../types";
+import type { Correction, Fact, Stub } from "../types";
 
 /** Undo restores the snapshot score to the fact, including unknown scores. */
 export function readableConfidence(value: unknown): boolean {
@@ -74,12 +74,24 @@ function replayCandidate(c: Correction): Correction {
 }
 
 /** Combine immutable histories, retaining entries that cannot apply as audit records. */
-export function mergeCorrections(primary: Correction[] | undefined, secondary: Correction[] | undefined, facts: Fact[]): Correction[] | undefined {
-  if (!primary?.length && !secondary?.length) return primary;
-  primary = repairStoredUndos(primary, facts);
-  secondary = repairStoredUndos(secondary, facts);
+export function mergeCorrections(winner: Stub, loser: Stub): Correction[] | undefined {
+  const facts = winner.event?.facts ?? [];
+  const primary = repairStoredUndos(winner.corrections, facts);
+  if (!loser.corrections?.length) return primary;
+
+  // Check the peer's references in their original context, including targets that
+  // will be discarded because the winner already has an entry with the same ID.
+  const peerFacts = loser.event?.facts ?? [];
+  const peer = new CorrectionHistory(peerFacts);
+  const validPeerUndos = new Set<Correction>();
   const seen = new Set((primary ?? []).map((c) => c.id));
-  const extra = (secondary ?? []).filter((c) => !seen.has(c.id));
+  const extra: Correction[] = [];
+  for (const c of orderStoredUndos(loser.corrections, peerFacts)) {
+    const valid = peer.accept(c);
+    if (seen.has(c.id)) continue;
+    if (valid && c.kind === "undo") validPeerUndos.add(c);
+    extra.push(c);
+  }
   if (!extra.length) return primary;
   const history = [...(primary ?? []), ...extra];
   if (primary?.length) {
@@ -94,23 +106,20 @@ export function mergeCorrections(primary: Correction[] | undefined, secondary: C
     });
   }
   const replay = new CorrectionHistory(facts);
-  const discarded = (secondary ?? []).filter((c) => seen.has(c.id) && !c.unresolvedIdentity && c.kind !== "undo");
   return history.map((c) => {
     const entry = replay.reconcile(c);
     if (entry) return entry;
-    // Only a peer undo that lost its target in this merge becomes an inert audit entry.
-    // Keep unrelated invalid references intact for server validation.
-    if (extra.includes(c) && discarded.some((target) => undoMatch(target, c, facts) !== "invalid")) {
+    // A collision or newly ambiguous legacy ID can break a valid peer link.
+    // Leave references that were already invalid for server validation.
+    if (validPeerUndos.has(c)) {
       return { ...replayCandidate(c), unresolvedIdentity: true };
     }
     return c;
   });
 }
 
-/** Older peer merges sorted by device time and copied losing histories across local fact keys. */
-export function repairStoredUndos(history: Correction[] | undefined, facts: Fact[]): Correction[] | undefined {
-  if (!Array.isArray(history) || !history.length || history.some((c) => !c || typeof c !== "object")) return history;
-
+/** Older peer merges sorted by device time, sometimes placing undos before their targets. */
+function orderStoredUndos(history: Correction[], facts: Fact[]): Correction[] {
   const targets = new Map<string, Correction | null>();
   for (const c of history) {
     if (!c.unresolvedIdentity && (c.kind === "correct" || c.kind === "confirm")) {
@@ -130,7 +139,12 @@ export function repairStoredUndos(history: Correction[] | undefined, facts: Fact
     }
     ordered.push(c, ...(deferred.get(c) ?? []));
   }
+  return ordered;
+}
 
+export function repairStoredUndos(history: Correction[] | undefined, facts: Fact[]): Correction[] | undefined {
+  if (!Array.isArray(history) || !history.length || history.some((c) => !c || typeof c !== "object")) return history;
+  const ordered = orderStoredUndos(history, facts);
   const replay = new CorrectionHistory(facts);
   // Preserve invalid stored references for server validation.
   const result = ordered.map((c) => replay.reconcile(c) ?? c);

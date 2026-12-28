@@ -52,7 +52,7 @@ export function mergePeerStub(mine: Stub, peer: Stub, opts?: MergePeerStubOption
   const withVersions = versions === winner.versions ? winner : { ...winner, versions };
   let merged = retainArt(withVersions, loser);
 
-  const corrections = mergeCorrections(merged.corrections, loser.corrections, merged.event?.facts ?? []);
+  const corrections = mergeCorrections(merged, loser);
   if (corrections !== merged.corrections) {
     merged = { ...merged, corrections };
   }
