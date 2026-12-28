@@ -1,9 +1,9 @@
 // The deterministic planner: rules over the message and the stub's state summary. It answers in demo/fixture mode
 // (no provider needed, same input -> same plan) and when a live server has no model. Pure, so tests run it directly.
 // It proposes; the owner applies. Every plan it returns passes parsePlan.
-import { EDITIONS } from "../types";
+import { EDITIONS, MATERIALS } from "../types";
 import type { Edition, Material } from "../types";
-import { LIMITS, describeAction, describeDone, editionLabel, isRealDate, parsePlan } from "./protocol";
+import { FINISHES, LIMITS, describeAction, describeDone, editionLabel, isRealDate, parsePlan } from "./protocol";
 import type { Action, ActionResult, AgentPlan, AgentRequest, AskField, PendingQuestion, StateSummary } from "./protocol";
 
 const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
@@ -112,9 +112,39 @@ const FIELD = String.raw`(?:title|subtitle|venue|date|note)`;
 const description = String.raw`(?:(?!\b(?:${FIELD}\b|${VERB})|${SEPARATOR})[^"])*?`;
 const connector = String.raw`(?::\s*|\b(?:from\s+"\s+to|to\s+be(?=\s+")|should\s+be|to|is|was|be|as)\b\s+)`;
 const fieldIntro = (field: string) => String.raw`\b${field}\b${description}${connector}`;
-const COMMAND = String.raw`${LEAD}(?:${VERB}|(?:the\s+)?${fieldIntro(FIELD)})`;
+const CHOICE = String.raw`(?:finish|style|edition|look|material)`;
+const assignment = fieldIntro(`(?:${FIELD}|${CHOICE})`);
+const COMMAND = String.raw`${LEAD}(?:${VERB}|(?:the\s+)?${assignment})`;
+const commandStart = new RegExp(String.raw`(?:^|${SEPARATOR})${COMMAND}`, "i");
 const nextCommand = new RegExp(String.raw`${SEPARATOR}(?=${COMMAND})`, "i");
 const quotedSuffix = new RegExp(String.raw`^\s*${nextCommand.source}`, "i");
+
+const answerSeparator = String.raw`(?:[,:;.!?]\s*(?:(?:and|then|also)\s+)?|\b(?:and|then|also)\s+)(?:the\s+)?`;
+const beforeAnswer = new RegExp(`${answerSeparator}$`, "i");
+const afterValue = new RegExp(String.raw`^\s*${answerSeparator}`, "i");
+
+const namedChoice = String.raw`(?:(?:set|change|update|switch|make)\s+)?(?:the\s+)?${fieldIntro(`(${CHOICE})`)}`;
+const directChoice = String.raw`(?:switch\s+to|change\s+to|go\s+(?:with|for)|try|use|make\s+it)\s+(?:(?:a|the)\s+)?`;
+const choiceIntro = new RegExp(String.raw`(?:^|${SEPARATOR})${LEAD}(?:${namedChoice}|${directChoice})$`, "i");
+const choiceLabel = new RegExp(String.raw`^\s+(${CHOICE})\b`, "i");
+type Choices = Partial<Pick<StateSummary, "edition" | "finish" | "material">>;
+
+// Bind the entire literal to a supported choice. Its words stay masked for all other rules.
+function quotedChoice(value: string, label?: string): Choices | undefined {
+  const word = value.trim().toLowerCase();
+  if (!label || /^(style|edition|look)$/i.test(label)) {
+    const edition = EDITION_WORDS[word];
+    if (EDITIONS.includes(edition)) return { edition };
+  }
+  if (!label || label.toLowerCase() === "finish") {
+    const finish = FINISHES.find((f) => f === word || (f === "holo" && word === "holographic"));
+    if (finish) return { finish };
+  }
+  if (!label || label.toLowerCase() === "material") {
+    const material = MATERIALS.find((m) => m.id === word);
+    if (material) return { material: material.id };
+  }
+}
 
 type QuotedField = "title" | "subtitle" | "venue" | "note";
 
@@ -149,7 +179,7 @@ function quotedValues(raw: string, state: StateSummary, pendingDate = false, inc
   const { masked, spans } = maskQuotes(raw);
   let hasQuotedAssignment = false;
   let standaloneQuotedDate = false;
-  let trailingAnswer = -1;
+  const choices: Choices = {};
   const boundaries = new Map<string, { field: QuotedField; index: number }>();
   const fields = includeNote || pendingDate ? "(title|subtitle|venue|note)" : "(title|subtitle|venue)";
   // Match assignments or any leftover quote. A replacement consumes the old marker too.
@@ -160,6 +190,14 @@ function quotedValues(raw: string, state: StateSummary, pendingDate = false, inc
     if (!span || span.end === raw.length) return;
     const date = locateDate(span.value, stateYear(state), stubMonth(state));
     if (date && !span.value.slice(0, date.span.start).trim() && !span.value.slice(date.span.end).trim()) return span.value;
+  };
+  const clearSuffix = (suffix: string) => {
+    if (/^\s*[.!?]*\s*$/.test(suffix) || quotedSuffix.test(suffix)) return true;
+    // A pending date can also be a separate bare answer after the quoted edit.
+    const separator = pendingDate && afterValue.exec(suffix);
+    if (!separator) return false;
+    const rest = suffix.slice(separator[0].length);
+    return rest.startsWith('"') || locateFirst(rest, stateYear(state), stubMonth(state))?.span.start === 0;
   };
   const unclear = (index: number, ambiguous: QuotedField | "unknown") => {
     const prefix = commands.slice(0, index);
@@ -186,20 +224,30 @@ function quotedValues(raw: string, state: StateSummary, pendingDate = false, inc
         seenDate = true;
       }
     }
-    return { commands: prefix, competingDates, values, hasQuotedAssignment, standaloneQuotedDate, ambiguous };
+    return { commands: prefix, competingDates, values, choices, hasQuotedAssignment, standaloneQuotedDate, ambiguous };
   };
   let match: RegExpExecArray | null;
   while ((match = start.exec(masked))) {
     if (!match[1]) {
       const span = spans.get(match.index)!;
-      // Only restore a date literal when the date parser accounts for the entire span.
       const prefix = masked.slice(0, match.index);
       const unfinished = new RegExp(String.raw`\b${fields}\b${description}$`, "i").exec(prefix);
       if (unfinished) return unclear(match.index, unfinished[1].toLowerCase() as QuotedField);
+      const intro = choiceIntro.exec(prefix);
+      if (intro) {
+        hasQuotedAssignment = true;
+        const suffix = masked.slice(span.end + 1);
+        const label = intro[1] ? null : choiceLabel.exec(suffix);
+        const choice = quotedChoice(span.value, intro[1] || label?.[1]);
+        if (span.end === raw.length || !choice || !clearSuffix(suffix.slice(label?.[0].length))) return unclear(match.index, "unknown");
+        Object.assign(choices, choice);
+        continue;
+      }
+      // Only restore a date literal when the date parser accounts for the entire span.
       if (pendingDate || /\bdate(?:\s*:\s*|\s+(?:to|is|was|should\s+be)\s+)$/i.test(prefix)) {
         const value = completeDate(match.index);
         if (value) {
-          if (!prefix.trim() || match.index === trailingAnswer) standaloneQuotedDate = true;
+          if (!prefix.trim() || (beforeAnswer.test(prefix) && (hasQuotedAssignment || commandStart.test(prefix)))) standaloneQuotedDate = true;
           commands = commands.slice(0, match.index + 1) + value + commands.slice(span.end);
           continue;
         }
@@ -224,20 +272,11 @@ function quotedValues(raw: string, state: StateSummary, pendingDate = false, inc
     const { value, closing, end } = spans.get(start.lastIndex - 1)!;
     if (end === raw.length) return unclear(match.index, field);
     boundaries.set(closing, { field, index: match.index });
-    const suffix = masked.slice(end + 1);
-    // A pending date can also be a separate bare answer after the quoted edit.
-    if (!/^\s*[.!?]*\s*$/.test(suffix) && !quotedSuffix.test(suffix)) {
-      const separator = /^\s*(?:[,:;]\s*(?:(?:and|then|also)\s+)?|(?:and|then|also)\s+)(?:the\s+)?/i.exec(suffix);
-      const rest = separator && suffix.slice(separator[0].length);
-      if (rest?.startsWith('"')) trailingAnswer = masked.length - rest.length;
-      if (!pendingDate || !rest || (!rest.startsWith('"') && locateFirst(rest, stateYear(state), stubMonth(state))?.span.start !== 0)) {
-        return unclear(match.index, field);
-      }
-    }
+    if (!clearSuffix(masked.slice(end + 1))) return unclear(match.index, field);
     values[field] = value;
     start.lastIndex = end + 1;
   }
-  return { commands, values, hasQuotedAssignment, standaloneQuotedDate, competingDates: false, ambiguous: undefined };
+  return { commands, values, choices, hasQuotedAssignment, standaloneQuotedDate, competingDates: false, ambiguous: undefined };
 }
 
 const EDITION_WORDS: Record<string, Edition> = { letterpress: "letterpress", risograph: "risograph", riso: "risograph", minimal: "minimal", classic: "classic", researched: "researched" };
@@ -245,10 +284,22 @@ const VIBES = ["neon", "70s", "moodier", "minimal", "risograph"] as const;
 
 const ask = (question: string, options?: string[], field?: AskField): Action => ({ type: "ask_user", question, ...(options?.length ? { options } : {}), ...(field ? { field } : {}) });
 
-function sentence(actions: Action[], state: StateSummary): string {
-  const list = actions.map((a) => describeAction(a, state).replace(/^./, (c) => c.toLowerCase()));
+// Budget the complete reply, including any clarification or recovery instructions.
+// The action cards still show each full value if the summary has to be shorter.
+function summarize(count: number, details: string, render: (summary: string) => string): string {
+  const reply = render(details);
+  return reply.length <= LIMITS.reply ? reply : render(`${count} ${count === 1 ? "change" : "changes"}`);
+}
+
+function proposal(actions: Action[], state: StateSummary, clarification = ""): AgentPlan {
+  const questions = actions.filter((a) => a.type === "ask_user");
+  const kept = actions.filter((a) => a.type !== "ask_user").slice(0, LIMITS.actions - questions.length);
+  const list = kept.map((a) => describeAction(a, state).replace(/^./, (c) => c.toLowerCase()));
   const joined = list.length > 1 ? `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}` : list[0];
-  return `Here is what I would change: ${joined}. Nothing changes until you apply it.`;
+  const reply = kept.length ? summarize(kept.length, joined, (summary) =>
+    `Here is what I would change: ${summary}. Nothing changes until you apply it.${clarification ? " " + clarification : ""}`
+  ) : clarification;
+  return { reply, actions: [...kept, ...questions] };
 }
 
 function fromMessage(message: string, state: StateSummary): AgentPlan {
@@ -258,9 +309,9 @@ function fromMessage(message: string, state: StateSummary): AgentPlan {
 function planCommands(quoted: ReturnType<typeof quotedValues>, state: StateSummary, includeNote = false): AgentPlan {
   if (quoted.ambiguous === "unknown") return { reply: "I could not place the quoted text.", actions: [ask("Which field should I change?")] };
   if (quoted.ambiguous) return { reply: `I could not tell where the ${quoted.ambiguous} ends.`, actions: [ask(`What should the ${quoted.ambiguous} be?`, undefined, quoted.ambiguous)] };
-  for (const field of (includeNote ? ["title", "subtitle", "venue", "note"] as const : ["title", "subtitle", "venue"] as const)) {
+  for (const field of (includeNote ? ["title", "subtitle", "note"] as const : ["title", "subtitle"] as const)) {
     const value = quoted.values[field];
-    const max = field === "venue" ? LIMITS.value : field === "title" ? LIMITS.title : field === "note" ? LIMITS.note : LIMITS.subtitle;
+    const max = field === "title" ? LIMITS.title : field === "note" ? LIMITS.note : LIMITS.subtitle;
     if (value !== undefined && (!value.trim() || value.length > max || /[<>]/.test(value))) return { reply: `I need a usable ${field} to propose it.`, actions: [ask(`What should the ${field} be?`, undefined, field)] };
   }
   const raw = quoted.commands;
@@ -281,15 +332,15 @@ function planCommands(quoted: ReturnType<typeof quotedValues>, state: StateSumma
     if (found?.real) actions.push({ type: "set_fact", field: "date", value: found.iso });
     else
       dateAsk = {
-        reply: found ? `${found.iso} is not a real calendar date, so I will not change anything.` : "I could not find a date in that.",
+        reply: found ? `${found.iso} is not a real calendar date.` : "I could not find a date in that.",
         actions: [ask("Which date was it? Give a day, month and year, like 12 Oct 2024.", undefined, "date")],
       };
   }
-  // venue
-  if (quoted.values.venue) actions.push({ type: "set_fact", field: "venue", value: quoted.values.venue });
-  else if (/\bvenue\b/.test(t) && !actions.length && !Object.keys(quoted.values).length) {
-    return { reply: "I need the venue's name to change it.", actions: [ask("Where was it?", undefined, "venue")] };
-  }
+  // A mention such as "keep the venue" needs no follow-up.
+  const venue = quoted.values.venue;
+  const venueEdit = /\b(fix|change|correct|set|update|switch)\s+(?:the\s+)?venue\b/.test(t) || /^(?:the\s+)?venue[.?!]?$/.test(t);
+  const usableVenue = venue && venue.trim() && venue.length <= LIMITS.value && !/[<>]/.test(venue) ? venue : undefined;
+  if (usableVenue) actions.push({ type: "set_fact", field: "venue", value: usableVenue });
   // title and subtitle
   for (const field of (includeNote ? ["title", "subtitle", "note"] as const : ["title", "subtitle"] as const)) {
     const v = quoted.values[field];
@@ -311,14 +362,12 @@ function planCommands(quoted: ReturnType<typeof quotedValues>, state: StateSumma
   // style, material, finish
   const styleCue = /\b(style|edition|look|switch|use|change|make it|go|try)\b/.test(t);
   const edWord = Object.keys(EDITION_WORDS).find((w) => new RegExp(`\\b${w}\\b`).test(t));
-  if (edWord && styleCue) {
-    const edition = EDITION_WORDS[edWord];
-    if ((EDITIONS as readonly string[]).includes(edition) && edition !== state.edition) actions.push({ type: "set_style", edition });
-  }
+  const edition = quoted.choices.edition ?? (edWord && styleCue ? EDITION_WORDS[edWord] : undefined);
+  if (edition && edition !== state.edition) actions.push({ type: "set_style", edition });
   const materialWord = /\b(?:as a|material\b[^.?!]*?)\s*\b(card|print)\b|\b(card|print)\s+(?:stock|material)\b/.exec(t);
-  const material: Material | undefined = /\bframed\b|\bframe\s+it\b/.test(t) ? "framed" : /\bdigital\b/.test(t) ? "digital" : ((materialWord?.[1] ?? materialWord?.[2]) as Material | undefined);
+  const material = quoted.choices.material ?? (/\bframed\b|\bframe\s+it\b/.test(t) ? "framed" : /\bdigital\b/.test(t) ? "digital" : ((materialWord?.[1] ?? materialWord?.[2]) as Material | undefined));
   if (material && material !== state.material) actions.push({ type: "set_material", material });
-  const finish = /\bmatte\b/.test(t) ? "matte" : /\bfoil\b/.test(t) ? "foil" : /\bholo(graphic)?\b/.test(t) ? "holo" : undefined;
+  const finish = quoted.choices.finish ?? (/\bmatte\b/.test(t) ? "matte" : /\bfoil\b/.test(t) ? "foil" : /\bholo(graphic)?\b/.test(t) ? "holo" : undefined);
   if (finish && finish !== state.finish) actions.push({ type: "set_finish", finish });
 
   // art
@@ -333,14 +382,17 @@ function planCommands(quoted: ReturnType<typeof quotedValues>, state: StateSumma
   }
   if (/\b(show|flip|see|view|turn)\b.*\b(back|reverse)\b|\bback of\b/.test(t)) actions.push({ type: "show_back" });
 
-  // the date could not be read: keep what else was asked for, and ask for the date after it
+  // Leave room for questions after the concrete proposals.
+  const clarification = [];
   if (dateAsk) {
-    if (!actions.length) return dateAsk;
-    const kept = actions.slice(0, LIMITS.actions - 1);
-    return { reply: `${sentence(kept, state)} ${dateAsk.reply} The date stays as it is until you give it.`, actions: [...kept, ...dateAsk.actions] };
+    clarification.push(dateAsk.reply + (actions.length ? " The date stays as it is until you give it." : ""));
+    actions.push(...dateAsk.actions);
   }
-  const picked = actions.slice(0, LIMITS.actions);
-  if (!picked.length) {
+  if (!usableVenue && (venue !== undefined || venueEdit)) {
+    clarification.push("I need the venue's name to change it.");
+    actions.push(ask("Where was it?", undefined, "venue"));
+  }
+  if (!actions.length) {
     const question = raw.endsWith("?");
     return {
       reply: question
@@ -349,7 +401,7 @@ function planCommands(quoted: ReturnType<typeof quotedValues>, state: StateSumma
       actions: [],
     };
   }
-  return { reply: sentence(picked, state), actions: picked };
+  return proposal(actions, state, clarification.join(" "));
 }
 
 const REASON_WORDS: Record<string, string> = {
@@ -367,27 +419,28 @@ function fromResults(results: ActionResult[], state: StateSummary): AgentPlan {
   const done = results.filter((r) => r.status === "applied");
   const failed = results.filter((r) => r.status !== "applied");
   const where = `Your stub is ${editionLabel(state.edition)}, ${state.material}, ${state.finish}, with ${state.versions} ${state.versions === 1 ? "version" : "versions"}.`;
+  const summary = done.map((r) => describeDone(r.action, state)).join("; ");
+  const report = (render: (details: string) => string) => summarize(done.length, summary, render);
   if (!failed.length) {
     const recovered = done.some((r) => r.action.type === "remix_art" && r.action.procedural);
-    const summary = done.map((r) => describeDone(r.action, state)).join("; ");
-    if (recovered) return { reply: `Recovered: ${summary}. It is procedural art, labelled simulated. ${where} Say “remix the art” to try generated art again.`, actions: [] };
-    return { reply: `Done: ${summary}. ${where}`, actions: [] };
+    if (recovered) return { reply: report((details) => `Recovered: ${details}. It is procedural art, labelled simulated. ${where} Say “remix the art” to try generated art again.`), actions: [] };
+    return { reply: report((details) => `Done: ${details}. ${where}`), actions: [] };
   }
   const first = failed[0];
   const reason = REASON_WORDS[first.code ?? ""] ?? "something went wrong";
-  const applied = done.length ? ` ${done.map((r) => describeDone(r.action, state)).join("; ")} went through.` : "";
+  const failure = (message: string, retry = "") => report((details) => `${message} ${done.length ? `${details} went through.` : "Your stub is unchanged."}${retry}`);
   const a = first.action;
   if (a.type === "remix_art" && !a.procedural) {
     const retry: Action = { type: "remix_art", ...(a.vibe ? { vibe: a.vibe } : {}) };
     return {
-      reply: `The art was not remixed: ${reason}. Your stub is unchanged.${applied} I can use procedural art instead, which needs no art service, or try the remix again.`,
+      reply: failure(`The art was not remixed: ${reason}.`, " I can use procedural art instead, which needs no art service, or try the remix again."),
       actions: [{ type: "remix_art", procedural: true, ...(a.vibe ? { vibe: a.vibe } : {}) }, retry],
     };
   }
   if (a.type === "set_fact" || a.type === "set_text") {
-    return { reply: `I could not apply that: ${reason}. Your stub is unchanged.${applied}`, actions: [a.type === "set_fact" ? (a.field === "date" || a.field === "venue" ? ask(a.field === "date" ? "Which date was it? Give a day, month and year." : "Where was it?", undefined, a.field) : ask("What should it say instead?")) : ask("What should it say instead?", undefined, a.field)] };
+    return { reply: failure(`I could not apply that: ${reason}.`), actions: [a.type === "set_fact" ? (a.field === "date" || a.field === "venue" ? ask(a.field === "date" ? "Which date was it? Give a day, month and year." : "Where was it?", undefined, a.field) : ask("What should it say instead?")) : ask("What should it say instead?", undefined, a.field)] };
   }
-  return { reply: `I could not apply ${describeAction(a, state).replace(/^./, (c) => c.toLowerCase())}: ${reason}. Your stub is unchanged.${applied}`, actions: [] };
+  return { reply: failure(`I could not apply ${describeAction(a, state).replace(/^./, (c) => c.toLowerCase())}: ${reason}.`), actions: [] };
 }
 
 const FIELD_LABEL: Record<AskField, string> = { date: "date", venue: "venue", title: "title", subtitle: "subtitle", note: "note" };
@@ -439,20 +492,19 @@ export function resolvePending(message: string, pending: PendingQuestion, state:
       return planCommands({ ...dateInput, commands }, state).actions.filter((a) => !(a.type === "ask_user" && a.field === "date") && !(a.type === "set_fact" && a.field === "date"));
     };
     const reask = (why: string): AgentPlan => {
-      const kept = others().filter((a) => a.type !== "ask_user").slice(0, LIMITS.actions - 1);
-      return kept.length ? { reply: `${sentence(kept, state)} ${why} The date stays as it is until you give it.`, actions: [...kept, ask(pending.question, pending.options, pending.field)] } : again(why);
+      const kept = others().filter((a) => a.type !== "ask_user");
+      return kept.length ? proposal([...kept, ask(pending.question, pending.options, pending.field)], state, `${why} The date stays as it is until you give it.`) : again(why);
     };
-    if (!found) return reask("I could not find a date in that, so nothing is proposed.");
-    if (!found.real) return reask(`${found.iso} is not a real calendar date, so nothing is proposed.`);
+    if (!found) return reask("I could not find a date in that.");
+    if (!found.real) return reask(`${found.iso} is not a real calendar date.`);
     const dateAction: Action = { type: "set_fact", field: "date", value: found.iso };
-    const picked = [dateAction, ...others()].slice(0, LIMITS.actions);
-    return { reply: sentence(picked, state), actions: picked };
+    return proposal([dateAction, ...others()], state);
   }
   const label = FIELD_LABEL[pending.field];
   if (!answer) return again(`I need a ${label} to propose it.`);
   if (answer.length > FIELD_MAX[pending.field] || /[<>]/.test(answer)) return again(`That ${label} is too long or has characters I cannot use, so nothing is proposed.`);
   const action: Action = pending.field === "venue" ? { type: "set_fact", field: "venue", value: answer } : { type: "set_text", field: pending.field, value: answer };
-  return { reply: sentence([action], state), actions: [action] };
+  return proposal([action], state);
 }
 
 /** One turn: a plan for a new message, or the follow-up to results. Always valid. */

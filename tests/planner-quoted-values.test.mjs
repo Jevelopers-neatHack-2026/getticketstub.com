@@ -19,6 +19,7 @@ registerHooks({
   },
 });
 const { planDemo } = await import("../src/customer/studio/agent/planner.ts");
+const { AGENT_SCHEMA, LIMITS, parseRequest } = await import("../src/customer/studio/agent/protocol.ts");
 const state = { title: "Old", dateISO: "2024-10-11", facts: [], edition: "classic", material: "card", finish: "matte", art: "procedural", versions: 1 };
 const plan = (message) => planDemo({ schema: "ticketstub.agent-action/1", state, message });
 
@@ -383,4 +384,105 @@ test("a standalone quoted date and assignment survive a question mark in either 
   for (const message of ['Was it "October 12"?', 'set title to "Encore" and was it "October 12"?']) {
     assert.deepEqual(dateReply(message), plan(message).actions, message);
   }
+});
+
+const venueQuestion = { type: "ask_user", field: "venue", question: "Where was it?" };
+
+test("a separate venue edit asks for a name after a title proposal or answer", () => {
+  const pending = { field: "title", question: "What title?" };
+  for (const tail of ["and change the venue", ", then please correct venue", "and set venue to \"\""]) {
+    const message = '"Encore" ' + tail;
+    assert.deepEqual(plan("set title to " + message).actions, [encore, venueQuestion], message);
+    assert.deepEqual(planDemo({ state, pending, message }).actions, [encore, venueQuestion], message);
+  }
+  assert.deepEqual(plan('update the venue and title: "Encore"').actions, [encore, venueQuestion]);
+  assert.deepEqual(plan('title: "Encore" and keep the venue').actions, [encore]);
+  assert.deepEqual(plan("keep the venue and show the back").actions, [{ type: "show_back" }]);
+  assert.deepEqual(dateReply('"October 12" and change venue'), [october12, venueQuestion]);
+});
+
+test("a venue question has room even when there are four proposals", () => {
+  const message = 'title: "Encore", subtitle: "Live", use foil, show the back and change the venue';
+  assert.deepEqual(plan(message).actions, [
+    encore, { type: "set_text", field: "subtitle", value: "Live" }, { type: "set_finish", finish: "foil" }, venueQuestion,
+  ]);
+});
+
+test("explicit quoted choices work alone and alongside quoted fields", () => {
+  const foil = { type: "set_finish", finish: "foil" };
+  const letterpress = { type: "set_style", edition: "letterpress" };
+  for (const message of ['set the finish to "foil"', 'finish: “FOIL”', "use a 'foil' finish"]) {
+    assert.deepEqual(plan(message).actions, [foil], message);
+  }
+  assert.deepEqual(plan('set title to "Encore" and switch to "letterpress"').actions, [encore, letterpress]);
+  assert.deepEqual(plan('title: "Encore", style: "riso", finish: "holographic"').actions, [
+    encore, { type: "set_style", edition: "risograph" }, { type: "set_finish", finish: "holo" },
+  ]);
+  assert.deepEqual(plan('set the material to "print" and set edition to "minimal"').actions, [
+    { type: "set_style", edition: "minimal" }, { type: "set_material", material: "print" },
+  ]);
+  assert.deepEqual(plan('switch to "classic" and set finish to "matte"').actions, []);
+  assert.deepEqual(planDemo({ state, pending: { field: "title", question: "What title?" }, message: '"Encore" and try “letterpress”' }).actions, [encore, letterpress]);
+});
+
+test("quoted choices must be complete, supported and in the right field", () => {
+  for (const tail of ['set finish to "foil and remix"', 'switch to "letterpress', 'set style to "foil"', 'use "neon"', 'set finish to "foil" confetti']) {
+    const actions = plan('title: "Encore" and ' + tail).actions;
+    assert.deepEqual(actions.map(({ type, field }) => [type, field]), [["ask_user", undefined]], tail);
+  }
+  assert.deepEqual(plan('“foil”').actions.map((a) => a.type), ["ask_user"]);
+  assert.deepEqual(plan('set title to "letterpress" and set finish to "foil"').actions, [
+    { type: "set_text", field: "title", value: "letterpress" }, { type: "set_finish", finish: "foil" },
+  ]);
+  assert.deepEqual(dateReply('set finish to "October 12"').map((a) => a.type), ["ask_user"]);
+});
+
+test("a quoted pending date with a question mark can precede or follow a separate command", () => {
+  for (const message of ['show the back and "October 12"?', '“October 12” and show the back?', 'please flip to the back, then “October 12”?']) {
+    assert.deepEqual(dateReply(message), [october12, { type: "show_back" }], message);
+  }
+  assert.deepEqual(dateReply('switch to "letterpress" and "October 12"?'), [october12, { type: "set_style", edition: "letterpress" }]);
+  assert.deepEqual(dateReply('finish: foil and "October 12"?'), [october12, { type: "set_finish", finish: "foil" }]);
+  for (const message of ['Was it "October 12"?', 'show the back and was it "October 12"?', 'Was it, "October 12"?', 'show the back and "October 12 and remix"?']) {
+    assert.deepEqual(dateReply(message), plan(message).actions, message);
+  }
+});
+
+const fullFields = [
+  { type: "set_fact", field: "venue", value: "C".repeat(LIMITS.value) },
+  { type: "set_text", field: "title", value: "A".repeat(LIMITS.title) },
+  { type: "set_text", field: "subtitle", value: "B".repeat(LIMITS.subtitle) },
+];
+const fullMessage = fullFields.map(({ field, value }) => `${field}: "${value}"`).join(", ");
+
+test("long proposals keep their full values and date question within the reply limit", () => {
+  for (const [pending, message] of [[undefined, fullMessage + ", fix date"], [pendingDate, "2024-02-31 and " + fullMessage]]) {
+    const request = parseRequest({ schema: AGENT_SCHEMA, state, message, pending });
+    assert.equal(request.ok, true);
+    const result = planDemo(request.value);
+    assert.deepEqual(result.actions.slice(0, 3), fullFields);
+    assert.equal(result.actions[3].type, "ask_user");
+    assert.equal(result.actions[3].field, "date");
+    assert.ok(result.reply.length <= LIMITS.reply);
+    assert.match(result.reply, /date/i);
+  }
+});
+
+test("long proposals keep the recovery actions when the remix fails", () => {
+  const results = fullFields.map((action) => ({ action, status: "applied" }));
+  const remix = { type: "remix_art" };
+  results.push({ action: remix, status: "failed", code: "provider_unavailable" });
+  const result = planDemo({ state, results });
+  assert.deepEqual(result.actions, [{ ...remix, procedural: true }, remix]);
+  assert.match(result.reply, /art service did not respond/);
+  assert.doesNotMatch(result.reply, /unchanged/);
+  assert.ok(result.reply.length <= LIMITS.reply);
+});
+
+test("long successful follow-ups still report what happened", () => {
+  const applied = fullFields.map((action) => ({ action, status: "applied" }));
+  const recovered = { type: "remix_art", procedural: true };
+  const result = planDemo({ state, results: [...applied, { action: recovered, status: "applied" }] });
+  assert.match(result.reply, /labelled simulated/);
+  assert.ok(result.reply.length <= LIMITS.reply);
 });
