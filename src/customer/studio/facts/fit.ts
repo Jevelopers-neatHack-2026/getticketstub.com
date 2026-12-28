@@ -1,4 +1,4 @@
-import { activeCorrection, entries, originalOf } from "./corrections";
+import { activeCorrection, entries, matchesResearch, originalOf } from "./corrections";
 import { factKey } from "./identity";
 import { includedExtraFacts } from "./inclusion";
 import { EDITION_META } from "../stub/editions";
@@ -65,18 +65,22 @@ function displaysResearchWeather(stub: Stub, f: Fact): boolean {
   const original = originalOf(stub, f);
   if (original) return f.value === original.value;
 
-  // Legacy edits snapshot intermediate answers too. For credit alone, trace
-  // the undo back to a live value that no correction supplied, regardless of
-  // peer clock order. A stale intermediate answer can also appear in an undo.
+  // Legacy edits also snapshot intermediate answers. A correction always
+  // sets confidence to 1 and supplies its own label, even when the person
+  // types the original value again. Only exclude those full snapshots.
   const history = entries(stub, factKey(f));
-  const replacements = new Set(history.filter(c => c.kind === "correct").map(c => c.corrected.value));
-  if (replacements.has(f.value)) return false;
-  const roots = history.filter(c => c.kind !== "undo" && c.researchStart !== false &&
-    (c.researchStart || !replacements.has(c.original.value)));
+  const replacements = history.filter(c => c.kind === "correct");
+  const roots = history.filter(c => {
+    if (c.kind === "undo") return false;
+    if (c.researchStart !== undefined) return c.researchStart;
+    return c.original.confidence !== 1 || !replacements.some(({ corrected }) =>
+      corrected.value === c.original.value && corrected.label === c.original.label);
+  });
+  const restored = new Set(history.filter(c => c.kind === "undo" &&
+    c.corrected.value === f.value && c.corrected.label === f.label).map(c => c.undoes));
   return roots.every(c => c.original.value === f.value && c.original.source === f.source &&
     c.original.provenance === "live") &&
-    roots.some(c => c.researchStart === undefined && history.some(undo =>
-      undo.kind === "undo" && undo.undoes === c.id && undo.corrected.value === f.value));
+    roots.some(c => c.researchStart === undefined && restored.has(c.id) && matchesResearch(f, c.original));
 }
 
 // Open-Meteo weather is CC BY 4.0: wherever it shows, on screen or in print, its credit sits next to it (#48).

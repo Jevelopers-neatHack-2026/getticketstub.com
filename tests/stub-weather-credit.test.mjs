@@ -277,4 +277,35 @@ test("both faces credit restored live weather after successive legacy undos", as
   assert.equal(credits(restored), 2);
   // A stale peer can display the intermediate snapshot with the same completed history.
   assert.equal(credits({ ...restored, event: partial.event }), 0);
+  // The undo must also have restored the printed label.
+  const mismatched = structuredClone(restored);
+  mismatched.corrections.at(-1).corrected.label = weather().value;
+  assert.equal(credits(mismatched), 0);
+});
+
+test("retyping the original weather in a legacy draft restores credit only after both undos", async () => {
+  const { applyCorrection, undoCorrection } = await import("../src/customer/studio/facts/corrections.ts");
+  const show = stub => renderToStaticMarkup(createElement(StubView, { stub }));
+  // A retyped value may differ from the observation only in label or confidence.
+  for (const observation of [weather(), weather({ confidence: 1 }), weather({ label: weather().value })]) {
+    const initial = newStub(event([observation], { type: "generic", setlist: undefined }), "legacy-round-trip");
+    let edited = initial;
+    for (const value of ["Sunny", observation.value]) {
+      edited = applyCorrection(edited, { factId: "weather", value });
+      delete edited.corrections.at(-1).researchStart;
+      delete edited.corrections.at(-1).previousEditId;
+    }
+    assert.equal(count(show(edited)), 0);
+    const partial = undoCorrection(edited, "weather");
+    assert.equal(count(show(partial)), 0);
+    const restored = undoCorrection(partial, "weather");
+    assert.deepEqual(restored.event.facts[0], initial.event.facts[0]);
+    const [front, back] = show(restored).split('class="face back"');
+    assert.equal(count(front), 1);
+    assert.equal(count(back), 1);
+    assert.equal(count(show({ ...restored, corrections: restored.corrections.toReversed() })), 2);
+    // A peer can retain either answer even when both undo records are present.
+    assert.equal(count(show({ ...restored, event: partial.event })), 0);
+    assert.equal(count(show({ ...restored, event: edited.event })), 0);
+  }
 });
