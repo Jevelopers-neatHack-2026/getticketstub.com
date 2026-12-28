@@ -195,6 +195,24 @@
   outline-offset: 3px;
 }
 
+/* In short fullscreen the notice wraps beside Back, clear of its outline. */
+.area[data-lost="true"] ~ .back[data-compact] {
+  left: auto;
+  right: max(12px, env(safe-area-inset-right));
+  bottom: max(12px, env(safe-area-inset-bottom));
+  width: min(25%, 9rem);
+  padding: 4px;
+  font: var(--type-label);
+  transform: none;
+  transition: none;
+}
+.back[data-compact] ~ .notice {
+  bottom: max(12px, env(safe-area-inset-bottom));
+  padding: 4px 8px;
+  font: var(--type-label);
+  overflow-wrap: anywhere;
+}
+
 /* ---------- fullscreen ---------- */
 .stage[data-fs="css"] {
   position: fixed;

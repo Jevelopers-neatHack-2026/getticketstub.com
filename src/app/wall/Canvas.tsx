@@ -67,6 +67,7 @@ const Expand = ({ out }: { out: boolean }) => (
 export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCancelGesture, onFullscreen, apiRef, overlay, notice, noticeRevision, children }: Props) {
   const stageRef = useRef<HTMLDivElement>(null);
   const areaRef = useRef<HTMLDivElement>(null);
+  const backRef = useRef<HTMLButtonElement>(null);
   const noticeRef = useRef<HTMLDivElement>(null);
   const revealRef = useRef<(() => void) | null>(null);
   const [fs, setFs] = useState<Fs>("off");
@@ -83,6 +84,7 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
   useLayoutEffect(() => {
     const area = areaRef.current;
     const message = noticeRef.current;
+    const back = backRef.current;
     const stage = stageRef.current;
     const toolbar = stage?.querySelector<HTMLElement>('[role="toolbar"]');
     if (!area || !message || !stage || !toolbar) return;
@@ -112,6 +114,8 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
 
     const positionNotice = (revealFocus: boolean, useViewport = false): void => {
       if (message.hidden) return;
+      if (back) delete back.dataset.compact;
+      const lost = fs !== "off" && back && area.dataset.lost === "true";
       let board = area.getBoundingClientRect();
       const focused = area.querySelector<HTMLElement>("[data-stub-id]:focus");
       const ring = 6 * cam.scale(); // The 2px outline and 4px offset scale with the world.
@@ -161,7 +165,12 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
       // Fixed popovers measure their bottom inset from the layout viewport.
       const baseX = floating ? inset : board.left + inset;
       const baseY = floating ? message.offsetTop : board.top + message.offsetTop;
-      const boardLimit = floating ? board.bottom - (window.innerHeight - baseY) : baseY;
+      // Back can grow taller than its minimum when its label wraps. Ignore its
+      // entrance transform and reserve the settled button plus its focus ring.
+      const boardLimit = Math.min(
+        floating ? board.bottom - (window.innerHeight - baseY) : baseY,
+        lost ? board.top + back.offsetTop - 10 - message.offsetHeight : Infinity,
+      );
       const width = message.offsetWidth;
       const height = message.offsetHeight;
       const right = edge - width;
@@ -194,6 +203,18 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
           message.style.translate = `${x - baseX}px ${y - baseY}px`;
           return;
         }
+      }
+
+      // Panning away can leave the offscreen stub focused. Before either
+      // focus fallback, let Back share the bottom row with the wrapped notice.
+      if (lost) {
+        back.dataset.compact = "true";
+        const end = Math.min(edge, back.getBoundingClientRect().left - 10);
+        message.style.setProperty("--viewport-width", `${Math.max(0, Math.floor(end - left))}px`);
+        const origin = (floating ? 0 : board.top) + message.offsetTop;
+        const y = Math.min(vy + vh - message.offsetHeight, Math.max(origin, vy, controls.bottom + 10));
+        message.style.translate = `${left - baseX}px ${y - origin}px`;
+        return;
       }
 
       // A short viewport may have room beside the ring even when neither row
@@ -330,6 +351,7 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
     sizes.observe(area);
     sizes.observe(message);
     sizes.observe(toolbar);
+    if (back) sizes.observe(back);
     // Siblings above the stage can shift it without changing its own size.
     for (let node: HTMLElement | null = stage; node?.parentElement; node = node.parentElement) {
       for (const sibling of Array.from(node.parentElement.children)) {
@@ -349,6 +371,7 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
       viewport?.removeEventListener("resize", placeNotice);
       moves.disconnect();
       sizes.disconnect();
+      if (back) delete back.dataset.compact;
       returnToStage();
       reserveSpace(0, 0);
     };
@@ -485,7 +508,7 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
         </div>
       </div>
       <div className={s.frame} aria-hidden="true" />
-      <button type="button" className={s.back} data-cam-ui onClick={cam.fit}>
+      <button ref={backRef} type="button" className={s.back} data-cam-ui onClick={cam.fit}>
         Back to your stubs
       </button>
       <div className={s.controls} data-cam-ui data-lamp={overlay ? "" : undefined} role="toolbar" aria-label="Board view">

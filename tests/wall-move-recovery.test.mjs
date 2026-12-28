@@ -116,6 +116,7 @@ function canvasHarness(native, board) {
         if (messageRef) messageRef.current = null;
         for (const { props } of nodes(tree)) {
           if (props?.['data-lost'] !== undefined) props.ref.current = board.area;
+          if (props?.children === 'Back to your stubs' && props.ref) props.ref.current = board.back;
           if (notice && props?.children === notice && props.ref) {
             messageRef = props.ref;
             messageRef.current = board.message;
@@ -273,6 +274,80 @@ for (const native of [true, false]) {
     assert.ok(top - 1.2 >= toolbar.bottom && top + 19 + 1.2 <= y);
   });
 
+  for (const focus of ['stub', 'cork']) {
+    test(`lost board in short ${native ? 'native' : 'CSS'} fullscreen clears both controls with ${focus} focus`, async () => {
+      const wall = harness();
+      wall.refuse();
+      wall.key('ArrowRight');
+      let left = 137, top = 110, focused = true, cap = 284;
+      const stub = { getBoundingClientRect: () => ({ left, right: left + 46, top, bottom: top + 19 }) };
+      const area = Object.assign(new EventTarget(), {
+        dataset: { lost: 'false' },
+        getBoundingClientRect: () => ({ left: 0, right: 320, top: 0, bottom: h.window.innerHeight }),
+        querySelector: () => focused ? stub : null,
+      });
+      const toolbar = { left: 50, right: 302, top: 22, bottom: 72 };
+      const back = {
+        dataset: {},
+        height: 44,
+        get offsetTop() { return h.window.innerHeight - (this.dataset.compact ? 12 : 26) - this.height; },
+        getBoundingClientRect() {
+          const x = this.dataset.compact ? 228 : 80;
+          return { top: this.offsetTop, bottom: this.offsetTop + this.height, left: x, right: x + (this.dataset.compact ? 80 : 160) };
+        },
+      };
+      const message = {
+        style: { setProperty(_, value) { cap = parseFloat(value); } },
+        offsetLeft: 18,
+        get offsetWidth() { return Math.min(284, cap); },
+        get offsetHeight() { return back.dataset.compact ? 70 : cap < 200 ? 170 : 63; },
+        get offsetTop() {
+          const inset = back.dataset.compact ? 12 : area.dataset.lost === 'true' ? 80 : 18;
+          return h.window.innerHeight - inset - this.offsetHeight;
+        },
+      };
+      const h = canvasHarness(native, { area, message, back });
+      h.stage.querySelector = () => ({ getBoundingClientRect: () => toolbar });
+      Object.assign(h.window, { innerWidth: 320, innerHeight: 180 });
+      h.cam.scale = () => 0.2;
+      h.cam.panBy = (dx, dy) => { left += dx; top += dy; };
+      await h.enter();
+      h.render(wall.message());
+      focused = focus === 'stub';
+      if (!focused) area.dispatchEvent(new Event('focusin'));
+      left = 360;
+      area.dataset.lost = 'true';
+      area.changed();
+
+      function checkBounds() {
+        const [dx, dy] = message.style.translate.split(' ').map(parseFloat);
+        const x = message.offsetLeft + dx, y = message.offsetTop + dy;
+        const right = x + message.offsetWidth, bottom = y + message.offsetHeight;
+        const button = back.getBoundingClientRect();
+        assert.ok(x >= 0 && right <= 320 && bottom <= h.window.innerHeight);
+        assert.ok(y >= toolbar.bottom, 'notice clears toolbar');
+        assert.ok(bottom <= button.top - 5 || right <= button.left - 5, 'notice clears Back and its ring');
+        assert.ok(button.top - 5 >= toolbar.bottom && button.bottom + 5 <= h.window.innerHeight);
+        assert.equal(left, 360, 'placement leaves the camera where the user panned');
+      }
+      checkBounds();
+      h.window.innerHeight = 320;
+      h.window.dispatchEvent(new Event('resize'));
+      checkBounds();
+      assert.equal(back.dataset.compact, undefined, 'stack again when there is room');
+      back.height = 65;
+      back.changed();
+      checkBounds();
+      back.height = 44;
+      h.window.innerHeight = 180;
+      h.window.dispatchEvent(new Event('resize'));
+      checkBounds();
+      h.render(null);
+      assert.equal(back.dataset.compact, undefined, 'retry restores the ordinary Back button');
+      assert.equal(back.changed, undefined);
+    });
+  }
+
   test(`fullscreen ${native ? 'native' : 'fallback'} keeps the notice and live region in the stage through retry`, async () => {
     const h = canvasHarness(native);
     await h.enter();
@@ -321,7 +396,7 @@ test('the single live region follows the fullscreen target and returns after exi
 });
 
 
-test('lost board keeps the notice above the back button and its focus ring', () => {
+test('lost board styles reserve space above or beside Back and its focus ring', () => {
   const h = canvasHarness(false);
   const stage = h.render('Could not save. Try again.');
   const siblings = stage.props.children;
@@ -342,6 +417,14 @@ test('lost board keeps the notice above the back button and its focus ring', () 
   assert.equal(declarations('.back:focus-visible')['outline-offset'], '3px');
   assert.equal(declarations('.area[data-lost="true"] ~ .notice').bottom,
     'calc(max(26px, env(safe-area-inset-bottom)) + 54px)');
+
+  const compact = declarations('.area[data-lost="true"] ~ .back[data-compact]');
+  assert.equal(compact.left, 'auto');
+  assert.equal(compact.right, 'max(12px, env(safe-area-inset-right))');
+  assert.equal(compact.width, 'min(25%, 9rem)');
+  assert.equal(compact.transform, 'none');
+  assert.equal(compact.bottom, 'max(12px, env(safe-area-inset-bottom))');
+  assert.equal(declarations('.back[data-compact] ~ .notice').bottom, compact.bottom);
 });
 
 test('a failed move and subsequent Tab keep the focused stub clear of the notice at 20% zoom', () => {
