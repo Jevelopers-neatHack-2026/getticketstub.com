@@ -63,7 +63,7 @@ export function AccountRoot() {
       if (!returnReported) flow("sign_in_return", { result: getAccountState().status === "in" ? "signed_in" : "not_signed_in" });
       returnReported = true;
       const r = await syncNow();
-      if (!live) return;
+      if (!live || r.cancelled) return;
       haptic([14]);
       setSlip(localFailure(r) ? { id: Date.now(), kind: "local", text: localMessage(r) } : r.ok ? { id: Date.now(), kind: "saved", text: r.count > 0 ? `Saved. ${stubs(r.count)} on your wall.` : "Saved. Your wall is ready." } : { id: Date.now(), kind: "offline" });
     })();

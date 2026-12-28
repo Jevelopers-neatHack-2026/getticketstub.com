@@ -16,3 +16,15 @@ export function readableGenerationHistory(value: unknown): boolean {
       && optionalString(art.src) && optionalString(art.vibe) && (art.unavailable === undefined || typeof art.unavailable === "boolean");
   });
 }
+
+/** Local resume requires an unambiguous selection; legacy sync accepts older histories. */
+export function resumableGenerationHistory(value: unknown): boolean {
+  if (!readableGenerationHistory(value) || !record(value) || typeof value.currentVersionId !== "string"
+    || !value.currentVersionId.trim() || !Array.isArray(value.versions)) return false;
+  const ids = new Set<string>();
+  for (const version of value.versions) {
+    if (!record(version) || typeof version.id !== "string" || !version.id.trim() || ids.has(version.id)) return false;
+    ids.add(version.id);
+  }
+  return ids.has(value.currentVersionId);
+}

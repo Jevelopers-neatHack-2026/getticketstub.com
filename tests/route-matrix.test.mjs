@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import ts from "typescript";
 import {
   checkNavigationAlignment,
+  checkPaymentReturnBoundary,
   checkRouteBoundaries,
   checkRouteInventory,
   checkRouteMatrix,
@@ -96,6 +97,22 @@ test("route-state matrix covers every documented page and static boundary contra
   const { matrixRows } = checkRouteMatrix(root);
   assert.ok(matrixRows >= 20, `expected >= 20 route-state matrix rows, got ${matrixRows}`);
   checkRouteBoundaries(root);
+});
+
+test("payment return boundary requires unconfirmed guidance and each recovery link", () => {
+  const source = readFileSync(join(root, "src/app/payment/return/page.tsx"), "utf8");
+  checkPaymentReturnBoundary(source);
+  for (const text of [
+    "index: false",
+    "Your payment status is not confirmed here.",
+    "Before paying again, check your email for a receipt or contact your payment provider.",
+    'href="/cart"',
+    'href="/account"',
+    'href="/wall"',
+  ]) {
+    assert.ok(source.includes(text), `fixture must contain ${text}`);
+    assert.throws(() => checkPaymentReturnBoundary(source.replace(text, "")), `missing ${text} must fail`);
+  }
 });
 
 // Offline server handler checks for route-state matrix failure/unauthorized/health boundaries.

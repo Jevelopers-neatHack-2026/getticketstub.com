@@ -82,3 +82,22 @@ test("an open delete sheet is discarded on account switch", () => {
   assert.match(h.text(), /This removes your wall/);
   h.switchTo("b"); assert.doesNotMatch(h.text(), /This removes your wall/);
 });
+
+test("project history distinguishes failed downloads from successful deliveries", async () => {
+  const h = harness();
+  h.render();
+  h.requests[0].resolve([order("Alpha title", "alpha")]);
+  h.syncs[0].resolve({ stubs: [] });
+  await h.settle();
+
+  const history = reply("alpha-ref");
+  history.events = ["failed", "download", "share", "tab"].map((method) => ({
+    ...history.events[0], type: "artifact_downloaded", requestId: method, fields: { method },
+  }));
+  h.events[0].resolve(history);
+  await h.settle();
+
+  assert.deepEqual(h.text().match(/Stub download failed|Stub downloaded/g), [
+    "Stub download failed", "Stub downloaded", "Stub downloaded", "Stub downloaded",
+  ]);
+});
