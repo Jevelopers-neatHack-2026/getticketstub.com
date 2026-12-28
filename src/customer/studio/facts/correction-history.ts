@@ -117,61 +117,66 @@ export function mergeCorrections(winner: Stub, loser: Stub): Correction[] | unde
   const primary = repairStoredUndos(winner.corrections, facts);
   if (!loser.corrections?.length) return primary;
 
-  // Check the peer's references in their original context, including targets that
-  // will be discarded because the winner already has an entry with the same ID.
   const peerFacts = loser.event?.facts ?? [];
-  const peer = new CorrectionHistory(peerFacts);
-  const peerTargets = new Map<Correction, Correction>();
-  const seen = new Set((primary ?? []).map((c) => c.id));
-  const extra: Correction[] = [];
-  const repairedPeer = repairStoredUndos(loser.corrections, peerFacts) ?? [];
-  for (const c of repairedPeer) {
-    const target = peer.targetFor(c);
-    const valid = peer.accept(c);
-    if (seen.has(c.id)) continue;
-    if (valid && target) peerTargets.set(c, target);
-    extra.push(c);
+  const peer = repairStoredUndos(loser.corrections, peerFacts) ?? [];
+  const retained = new Map<string, Correction[]>();
+  for (const c of primary ?? []) {
+    const occurrences = retained.get(c.id) ?? [];
+    occurrences.push(c);
+    retained.set(c.id, occurrences);
   }
+  const extra = peer.filter(c => !retained.has(c.id));
   if (!extra.length) return primary;
-  const history = [...(primary ?? []), ...extra];
-  if (primary?.length) {
-    // Give each source a nondecreasing effective clock, preserving its replay
-    // order even when a device clock runs behind a correction it undoes.
-    const times = new Map<Correction, string>();
-    const recordTimes = (entries: Correction[], sourceFacts: Fact[], included: Set<Correction>) => {
-      const source = new CorrectionHistory(sourceFacts);
-      let previous = "";
-      for (const c of entries) {
-        const target = source.targetFor(c);
-        let time = c.at;
-        if (target && target.at > time) time = target.at;
-        if (previous > time) time = previous;
-        if (included.has(c)) times.set(c, time);
-        previous = time;
-        source.accept(c);
-      }
-    };
-    recordTimes(primary, facts, new Set(primary));
-    recordTimes(repairedPeer, peerFacts, new Set(extra));
-    const sortTime = (c: Correction) => times.get(c) ?? c.at;
-    history.sort((a, b) => {
-      const left = sortTime(a), right = sortTime(b);
-      return left < right ? -1 : left > right ? 1 : 0;
-    });
+
+  // Pair equal occurrences in source order. A discarded ID collision has no
+  // retained counterpart, so its undo must never consume a different target.
+  const shared = new Map<Correction, Correction>();
+  for (const c of peer) {
+    const occurrences = retained.get(c.id);
+    if (!occurrences) continue;
+    const index = occurrences.findIndex(candidate => sameCorrection(candidate, c));
+    if (index >= 0) shared.set(c, occurrences.splice(index, 1)[0]);
   }
+
+  // Resolve each undo before interleaving. Both histories can contain the
+  // second undo of an occurrence that has already been consumed on replay.
+  const targets = new Map<Correction, Correction>();
+  const times = new Map<Correction, string>();
+  const recordSource = (entries: Correction[], sourceFacts: Fact[], links?: Map<Correction, Correction>) => {
+    const source = new CorrectionHistory(sourceFacts);
+    let previous = "";
+    for (const c of entries) {
+      const target = source.targetFor(c);
+      const valid = source.accept(c);
+      const counterpart = links?.get(c);
+      // A shared entry also carries the winner's clock into the peer's suffix.
+      const time = counterpart ? times.get(counterpart) ?? c.at : c.at;
+      if (time > previous) previous = time;
+      if (counterpart) continue;
+      if (valid && target) targets.set(c, links?.get(target) ?? target);
+      times.set(c, previous);
+    }
+  };
+  recordSource(primary ?? [], facts);
+  recordSource(peer, peerFacts, shared);
+  const history = [...(primary ?? []), ...extra];
+  history.sort((a, b) => {
+    const left = times.get(a) ?? a.at, right = times.get(b) ?? b.at;
+    return left < right ? -1 : left > right ? 1 : 0;
+  });
   const replay = new CorrectionHistory(facts);
   return history.map((c) => {
-    const peerTarget = peerTargets.get(c);
-    const winningTarget = peerTarget && replay.targetFor(c);
+    const sourceTarget = targets.get(c);
+    const winningTarget = sourceTarget && replay.targetFor(c);
     // A discarded peer target must never consume a different retained correction.
-    if (peerTarget && winningTarget && !sameCorrection(peerTarget, winningTarget)) {
+    if (sourceTarget && winningTarget && sourceTarget !== winningTarget) {
       return { ...replayCandidate(c), unresolvedIdentity: true };
     }
     const entry = replay.reconcile(c, "merged");
     if (entry) return entry;
     // Retry a valid peer link after temporary ambiguity; collisions stay audit-only.
     // Leave references that were already invalid for server validation.
-    if (peerTarget) {
+    if (sourceTarget) {
       if (winningTarget && undoMatch(winningTarget, c, facts) === "ambiguous") {
         return deferUndo(c);
       }

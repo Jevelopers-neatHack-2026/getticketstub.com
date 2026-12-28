@@ -536,3 +536,50 @@ test("stored skewed undos find their target when another row shares its ID", asy
   const undo = { ...target, id: "undo", kind: "undo", undoes: target.id, at: "2026-10-11" };
   assert.deepEqual(repairStoredUndos([undo, other, target], facts), [other, target, undo]);
 });
+
+test("a peer undo follows the shared target when a later weather edit raised its sort time", async () => {
+  const base = stub("shared-clock");
+  base.event.facts = [{ id: "venue", clientEntityKey: "key", label: "Venue", value: "Old", source: "ticket", provenance: "live" }];
+  const target = correction();
+  const weather = { ...target, id: "weather", factId: "weather", clientEntityKey: "sky", at: "2026-10-12T00:02:00.000Z" };
+  const undo = { ...target, id: "undo", kind: "undo", undoes: target.id, at: "2026-10-12T00:01:00.000Z" };
+  const winner = { ...base, updatedAt: 200, corrections: [weather, target] };
+  const peer = { ...base, updatedAt: 100, corrections: [target, undo] };
+  for (const copy of await mergeAndResubmit(winner, peer)) {
+    assert.deepEqual(copy.corrections, [weather, target, undo]);
+    assert.equal(activeCorrection(copy, "key"), undefined);
+  }
+});
+
+test("concurrent undos of a reused ID keep the redundant undo audit-only with either winner", async () => {
+  const base = stub("shared-reuse");
+  base.event.facts = [{ id: "venue", clientEntityKey: "key", label: "Venue", value: "Old", source: "ticket", provenance: "live" }];
+  const target = correction();
+  const first = { ...target, id: "first", kind: "undo", undoes: target.id, at: "2026-10-12T00:01:00.000Z" };
+  const reused = { ...target, corrected: { value: "Again", label: "Again" }, at: "2026-10-12T00:02:00.000Z" };
+  const shared = [target, first, reused];
+  const early = { ...first, id: "early", at: "2026-10-12T00:03:00.000Z" };
+  const late = { ...first, id: "late", at: "2026-10-12T00:04:00.000Z" };
+  for (const [a, b] of [[early, late], [late, early]]) {
+    const winner = { ...base, updatedAt: 200, corrections: [...shared, a] };
+    const peer = { ...base, updatedAt: 100, corrections: [...shared, b] };
+    for (const copy of await mergeAndResubmit(winner, peer)) {
+      assert.deepEqual(copy.corrections, [...shared, early, { ...late, unresolvedIdentity: true }]);
+      assert.equal(activeCorrection(copy, "key"), undefined);
+    }
+  }
+});
+
+test("an undo of the first occurrence cannot consume an identical later correction", async () => {
+  const base = stub("identical-reuse");
+  base.event.facts = [{ id: "venue", clientEntityKey: "key", label: "Venue", value: "New", source: "ticket", provenance: "live" }];
+  const target = correction();
+  const first = { ...target, id: "first", kind: "undo", undoes: target.id };
+  const late = { ...first, id: "late", at: "2026-10-12T00:01:00.000Z" };
+  const winner = { ...base, updatedAt: 200, corrections: [target, first, { ...target }] };
+  const peer = { ...base, updatedAt: 100, corrections: [target, late] };
+  for (const copy of await mergeAndResubmit(winner, peer)) {
+    assert.deepEqual(copy.corrections, [...winner.corrections, { ...late, unresolvedIdentity: true }]);
+    assert.equal(activeCorrection(copy, "key").id, target.id);
+  }
+});
