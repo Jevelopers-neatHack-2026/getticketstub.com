@@ -558,24 +558,22 @@ export class SqliteStorage implements Storage {
       if (this.get("SELECT 1 AS x FROM organizer_events WHERE account_id = ? AND stub LIKE ? LIMIT 1", actorTenantId, like)) return true;
       if (this.get("SELECT 1 AS x FROM claims c JOIN organizer_events e ON e.id = c.event_id WHERE c.claimed_by = ? AND e.stub LIKE ? LIMIT 1", actorTenantId, like)) return true;
     }
-    for (const r of this.all("SELECT data FROM shares WHERE data LIKE ? LIMIT 20", like)) {
+    for (const r of this.db.prepare("SELECT data FROM shares WHERE data LIKE ? ORDER BY rowid").iterate(like)) {
       try {
         if (JSON.stringify(publicStub(JSON.parse(r.data as string) as Stub)).includes(ref)) return true;
       } catch { /* ignore malformed row */ }
     }
-    for (const r of this.all(
-      "SELECT w.data FROM wall_stubs w JOIN accounts a ON a.id = w.account_id WHERE a.wall_public = 1 AND w.deleted = 0 AND w.data LIKE ? LIMIT 20",
-      like,
-    )) {
+    for (const r of this.db.prepare(
+      "SELECT w.data FROM wall_stubs w JOIN accounts a ON a.id = w.account_id WHERE a.wall_public = 1 AND w.deleted = 0 AND w.data LIKE ? ORDER BY w.rowid",
+    ).iterate(like)) {
       try {
         const s = JSON.parse(r.data as string) as Stub;
         if (s.torn === true && JSON.stringify(publicStub(s)).includes(ref)) return true;
       } catch { /* ignore malformed row */ }
     }
-    for (const r of this.all(
-      "SELECT e.stub FROM organizer_events e WHERE e.stub LIKE ? AND EXISTS (SELECT 1 FROM claims c WHERE c.event_id = e.id) LIMIT 20",
-      like,
-    )) {
+    for (const r of this.db.prepare(
+      "SELECT e.stub FROM organizer_events e WHERE e.stub LIKE ? AND EXISTS (SELECT 1 FROM claims c WHERE c.event_id = e.id) ORDER BY e.rowid",
+    ).iterate(like)) {
       try {
         if (JSON.stringify(publicStub(JSON.parse(r.stub as string) as Stub)).includes(ref)) return true;
       } catch { /* ignore malformed row */ }
