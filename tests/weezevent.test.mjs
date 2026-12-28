@@ -267,3 +267,15 @@ test("unknown location requires confirmation for UTC but preserves an explicit o
     assert.equal(dateFact?.sourceUrl, link.url);
   }
 });
+
+test("Weezevent accepts both country representations and respects overseas regions", () => {
+  const link = parseWeezeventUrl("https://my.weezevent.com/nuit-electronique-paris");
+  const html = fixture("late-night-paris.synthetic.html");
+  for (const addressCountry of [{ "@type": "Country", name: "FR" }, "FR"]) {
+    const page = html.replace('"FR"', JSON.stringify(addressCountry));
+    assert.equal(weezeventEvent(page, link).event.dateISO, "2026-07-12");
+    const overseas = page.replace('"addressLocality":"Paris"', '"addressRegion":"French Polynesia"');
+    const event = weezeventEvent(overseas, link).event;
+    assert.equal(event.facts.find((f) => f.id === "date").confidence, 0.5);
+  }
+});

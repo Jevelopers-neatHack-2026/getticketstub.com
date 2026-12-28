@@ -1,6 +1,6 @@
 import type { EventData } from "../types";
 import { analyzeJsonLdEvents } from "./jsonLd";
-import { cleanStr, coerceHttpUrl, firstItem, mapSchemaOrgEvent, type Json } from "./adapters/schemaOrg";
+import { cleanStr, coerceHttpUrl, countryName, firstItem, mapSchemaOrgEvent, type Json } from "./adapters/schemaOrg";
 import { resolveEventTimeZone } from "./adapters/timezones";
 
 const FATSOMA_HOSTS = new Set(["fatsoma.com", "www.fatsoma.com"]);
@@ -70,7 +70,7 @@ function cleanFatsomaTitle(raw: string): string {
 function inferFatsomaTimeZone(node: Json): string | undefined {
   const loc = firstItem(node.location) as Json | undefined;
   const addr = loc?.address as Json | undefined;
-  const country = cleanStr(addr?.addressCountry);
+  const country = countryName(addr?.addressCountry);
   const region = cleanStr(addr?.addressRegion);
   const city = cleanStr(addr?.addressLocality);
   const resolved = resolveEventTimeZone({ country, region, city });
@@ -78,11 +78,13 @@ function inferFatsomaTimeZone(node: Json): string | undefined {
 
   const title = cleanStr(node.name) ?? "";
   const stateMatch = /,\s*(NJ|NY|MA|PA|CT|CA|TX|FL|IL|WA)\b/i.exec(title);
-  if (stateMatch) {
-    const usTz = resolveEventTimeZone({ country: "US", region: stateMatch[1] });
+  if (stateMatch && (!region || region.toUpperCase() === stateMatch[1].toUpperCase())) {
+    const usTz = resolveEventTimeZone({ country: country ?? "US", region: stateMatch[1] });
     if (usTz) return usTz;
   }
 
+  // A GBP price cannot establish UK time for a venue in another country.
+  if (country && !["GB", "GBR", "UK", "UNITED KINGDOM"].includes(country.trim().toUpperCase())) return undefined;
   const offers = Array.isArray(node.offers) ? node.offers : node.offers ? [node.offers] : [];
   const gbpOffer = offers.some((o) => o && typeof o === "object" && (o as Json).priceCurrency === "GBP");
   if (gbpOffer) return "Europe/London";

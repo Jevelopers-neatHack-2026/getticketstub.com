@@ -1,6 +1,6 @@
 import type { EventData } from "../types";
 import { analyzeJsonLdEvents } from "./jsonLd";
-import { cleanStr, coerceHttpUrl, firstItem, mapSchemaOrgEvent, type Json } from "./adapters/schemaOrg";
+import { cleanStr, coerceHttpUrl, countryName, firstItem, mapSchemaOrgEvent, type Json } from "./adapters/schemaOrg";
 import { resolveEventTimeZone } from "./adapters/timezones";
 
 const MINISITE_HOST = "my.weezevent.com";
@@ -89,7 +89,7 @@ export function weezeventEvent(html: string, link: WeezeventLink): WeezeventExtr
   const locality = cleanStr(addr?.addressLocality);
   const postalCity = locality ? undefined : extractPostalCity(analysis.node);
   const city = locality ?? postalCity;
-  const country = cleanStr(addr?.addressCountry);
+  const country = countryName(addr?.addressCountry);
   const timeZone = resolveEventTimeZone({
     country,
     region: cleanStr(addr?.addressRegion),
@@ -102,7 +102,7 @@ export function weezeventEvent(html: string, link: WeezeventLink): WeezeventExtr
     canonicalUrl: link.url,
     extractDoors: true,
     includeStatusFact: true,
-    timeZone: timeZone ?? (country?.toUpperCase() === "FR" ? "Europe/Paris" : undefined),
+    timeZone,
     uncertainUtcDateAlternatives: true,
   });
   if (!event) return undefined;

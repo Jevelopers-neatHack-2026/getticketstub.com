@@ -283,3 +283,32 @@ test("Miami in Florida resolves a UTC festival end independently of its written 
     assert.equal(fact(event, "date_range")?.value, "2026-07-17 – 2026-07-19");
   }
 });
+
+test("French overseas regions take precedence over mainland time", () => {
+  const parse = (addressRegion, addressLocality) => eventFor({
+    startDate: "2026-07-18T22:30:00Z",
+    location: venue({ addressLocality, addressRegion, addressCountry: "France" }),
+  });
+  const event = parse("Guadeloupe", "Pointe-à-Pitre");
+  dateIs(event, "2026-07-18");
+  assert.equal(fact(event, "date").confidence, 0.9);
+  for (const region of ["Polynésie française", "FR-PF", "Outre-mer"]) {
+    const uncertain = parse(region);
+    dateIs(uncertain, "2026-07-18");
+    assert.equal(fact(uncertain, "date").confidence, 0.5);
+    assert.notEqual(fact(uncertain, "date").kept, true);
+  }
+});
+
+test("French department codes and names resolve their own zones", () => {
+  for (const [region, expected] of [
+    ["FR-971", "America/Guadeloupe"],
+    ["Martinique", "America/Martinique"],
+    ["Guyane française", "America/Cayenne"],
+    ["La Réunion", "Indian/Reunion"],
+    ["Mayotte", "Indian/Mayotte"],
+    ["Île-de-France", "Europe/Paris"],
+  ]) {
+    assert.equal(resolveEventTimeZone({ country: "FR", region }), expected);
+  }
+});

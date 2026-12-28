@@ -3,6 +3,7 @@ import { analyzeJsonLdEvents } from "./jsonLd";
 import {
   coerceHttpUrl,
   cleanStr,
+  countryName,
   extractSupportedTicketerHandoff,
   mapSchemaOrgEvent,
   schemaTypesOf,
@@ -109,10 +110,9 @@ export function songkickEvent(html: string, link: SongkickEventLink): SongkickEx
   const location = locations.find((loc) => typeof loc === "string" || (loc && typeof loc === "object" && !schemaTypesOf(loc as Json).includes("VirtualLocation")));
   const address = location && typeof location === "object" ? (location as Json).address : undefined;
   const addressObj = address && typeof address === "object" ? address as Json : undefined;
-  const country = addressObj?.addressCountry;
   const timeZone = resolveEventTimeZone({
     explicit: cleanStr(analysis.node.timeZone),
-    country: cleanStr(country && typeof country === "object" ? (country as Json).name : country),
+    country: countryName(addressObj?.addressCountry),
     region: cleanStr(addressObj?.addressRegion),
     city: cleanStr(addressObj?.addressLocality),
   });

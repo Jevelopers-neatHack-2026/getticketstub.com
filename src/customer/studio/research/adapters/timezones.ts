@@ -108,6 +108,25 @@ const CITY_TZ: Record<string, string> = {
   "ABU DHABI": "Asia/Dubai",
 };
 
+// French overseas departments may use France as their address country.
+function frenchTimeZone(region = ""): string | undefined {
+  const key = region.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/^FR-/, "").replace(/-/g, " ");
+  if (/^(GP|GUA|971|GUADELOUPE)$/.test(key)) return "America/Guadeloupe";
+  if (/^(MQ|MAR|972|MARTINIQUE)$/.test(key)) return "America/Martinique";
+  if (/^(GF|GUY|973|GUYANE( FRANCAISE)?|FRENCH GUIANA)$/.test(key)) return "America/Cayenne";
+  if (/^(RE|LRE|974|(LA )?REUNION)$/.test(key)) return "Indian/Reunion";
+  if (/^(YT|MAY|976|MAYOTTE)$/.test(key)) return "Indian/Mayotte";
+  // Other overseas territories include multi-zone regions such as French Polynesia.
+  if (
+    /^(BL|MF|NC|PF|PM|TF|WF|CP|9[78]\d|TAAF)$/.test(key) ||
+    /OUTRE MER|OVERSEAS|\b(DOM|DROM|COM|TOM)\b|POLYNES|CALEDON|WALLIS|FUTUNA/.test(key) ||
+    /SAINT (PIERRE|MARTIN|BARTHELEMY)|MIQUELON|CLIPPERTON|TERRES AUSTRALES|FRENCH SOUTHERN/.test(key)
+  ) {
+    return undefined;
+  }
+  return "Europe/Paris";
+}
+
 // Country-only fallbacks must not share keys with city or region names.
 // Countries with multiple time zones are deliberately omitted.
 const COUNTRY_TZ: Record<string, string> = {
@@ -115,8 +134,6 @@ const COUNTRY_TZ: Record<string, string> = {
   UK: "Europe/London",
   "UNITED KINGDOM": "Europe/London",
   DE: "Europe/Berlin",
-  FR: "Europe/Paris",
-  FRANCE: "Europe/Paris",
   KR: "Asia/Seoul",
   JP: "Asia/Tokyo",
   IN: "Asia/Kolkata",
@@ -174,10 +191,10 @@ export function resolveEventTimeZone(opts: {
     if (region === "WA" || region === "WESTERN AUSTRALIA") return city ? WESTERN_AUSTRALIA_CITY_TZ[city] : undefined;
     return AU_REGION_TZ[region];
   }
+  if (country === "FR" || country === "FRANCE" || (country === "FRA" && region)) return frenchTimeZone(region);
   for (const place of [city, region]) {
     const zone = place && CITY_TZ[place];
     if (zone && ZONE_COUNTRIES[zone]?.includes(country)) return zone;
   }
-  // Only countries with a reliable country-wide zone have a fallback.
   return COUNTRY_TZ[country];
 }

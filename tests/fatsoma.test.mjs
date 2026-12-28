@@ -47,7 +47,7 @@ delete process.env.ANTHROPIC_API_KEY;
 delete process.env.OPENAI_API_KEY;
 delete process.env.TICKETMASTER_API_KEY;
 
-const { parseFatsomaUrl } = await import("../src/customer/studio/research/fatsoma.ts");
+const { parseFatsomaUrl, fatsomaEvent } = await import("../src/customer/studio/research/fatsoma.ts");
 const { parseBatchPaste } = await import("../src/customer/start/make.ts");
 const { POST } = await import("../src/app/api/research/route.ts");
 const { setTransport } = await import("../src/server/intake-url.ts");
@@ -145,4 +145,26 @@ test("refuses Fatsoma home and /discover pre-fetch and rejects home HTML without
   assert.equal(cfBody.error.code, "access_restricted");
   assert.equal(cfBody.fallback.provider, "fatsoma");
   assert.equal(pageCalls.length, 1);
+});
+
+test("Fatsoma uses the venue country before a GBP offer", () => {
+  const link = parseFatsomaUrl("https://www.fatsoma.com/e/b2he728o");
+  const parse = (address) => {
+    const node = {
+      "@context": "https://schema.org", "@type": "Event", name: "Summer Show",
+      startDate: "2026-07-18T02:00:00Z",
+      location: { "@type": "Place", name: "Example Hall", address },
+      offers: { "@type": "Offer", priceCurrency: "GBP" },
+    };
+    const result = fatsomaEvent(`<script type="application/ld+json">${JSON.stringify(node)}</script>`, link);
+    assert.equal(result?.kind, "ok");
+    return result.event;
+  };
+  for (const addressCountry of [{ "@type": "Country", name: "US" }, "US"]) {
+    const event = parse({ addressLocality: "Summit", addressRegion: "NJ", addressCountry });
+    assert.equal(event.dateISO, "2026-07-17");
+    const unknown = parse({ addressCountry, addressRegion: "TX" });
+    assert.equal(unknown.facts.find((f) => f.id === "date").confidence, 0.5);
+  }
+  assert.equal(parse({}).facts.find((f) => f.id === "date").confidence, 0.9);
 });
