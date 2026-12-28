@@ -281,6 +281,40 @@ test("both faces credit live weather through repeated legacy confirmations", asy
   assert.deepEqual(credits(conflicting), [0, 0]);
 });
 
+test("both faces credit a legacy weather confirmation restored by undoing a replacement", async () => {
+  const { applyCorrection, undoCorrection } = await import("../src/customer/studio/facts/corrections.ts");
+  const initial = newStub(event([weather()], { type: "generic", setlist: undefined }), "legacy-confirm-replace");
+  const legacy = (stub, value) => {
+    const edited = applyCorrection(stub, { factId: "weather", value });
+    delete edited.corrections.at(-1).researchStart;
+    delete edited.corrections.at(-1).previousEditId;
+    return edited;
+  };
+  const credits = stub => renderToStaticMarkup(createElement(StubView, { stub })).split('class="face back"').map(count);
+  const confirmed = legacy(initial, weather().value);
+  const replaced = legacy(confirmed, "Sunny");
+  assert.deepEqual(credits(replaced), [0, 0]);
+  const restored = undoCorrection(replaced, "weather");
+  assert.deepEqual(restored.event.facts[0], confirmed.event.facts[0]);
+  assert.deepEqual(credits(restored), [1, 1]);
+  assert.deepEqual(credits({ ...restored, corrections: restored.corrections.toReversed() }), [1, 1]);
+  assert.deepEqual(credits({ ...restored, event: replaced.event }), [0, 0]);
+  assert.deepEqual(credits(undoCorrection(restored, "weather")), [1, 1]);
+
+  const twice = legacy(confirmed, weather().value);
+  const modernEdit = applyCorrection(twice, { factId: "weather", value: "Sunny" });
+  assert.deepEqual(credits(undoCorrection(modernEdit, "weather")), [1, 1]);
+  const retyped = legacy(legacy(twice, "Sunny"), weather().value);
+  assert.deepEqual(credits(retyped), [0, 0]);
+  const partial = undoCorrection(retyped, "weather");
+  assert.deepEqual(credits(partial), [0, 0]);
+  assert.deepEqual(credits(undoCorrection(partial, "weather")), [1, 1]);
+
+  const mismatched = structuredClone(restored);
+  mismatched.corrections.at(-1).corrected.label = weather().label;
+  assert.deepEqual(credits(mismatched), [0, 0]);
+});
+
 test("both faces credit restored live weather after successive legacy undos", async () => {
   const { applyCorrection, undoCorrection } = await import("../src/customer/studio/facts/corrections.ts");
   let stub = newStub(event([weather()], { type: "generic", setlist: undefined }), "legacy-weather");

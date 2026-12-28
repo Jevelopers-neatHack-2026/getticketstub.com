@@ -1,5 +1,5 @@
 import { factKey, requireSourceIdentity, sourceReference, sourceHiddenFields } from "../facts/identity";
-import { activeCorrection, entries, factGroup, researchOrigin } from "../facts/corrections";
+import { activeCorrection, entries, factGroup, researchOrigin, unresolvedHistory } from "../facts/corrections";
 // Pure mapping between the studio's types/edits and creative-engine v1.0 contracts. No I/O, no runtime calls.
 // Swapping /api/art to creative-engine later means /api/art/route.ts calls toArtEditRequest() and fromDesignVersion().
 // Anything the engine needs that we cannot supply yet is a PENDING_ placeholder (see contracts.ts), never a fake value.
@@ -121,7 +121,7 @@ export function toCreativeBrief(stub: Stub, scope: CreativeScope): CreativeBrief
     const history = entries(stub, factKey(f));
     const corrected = !!activeCorrection(stub, factKey(f));
     const origin = researchOrigin(history);
-    if (history.length && !origin) {
+    if (unresolvedHistory(stub, f.id) || (history.length && !origin)) {
       return { supported: false, status: "unknown" as const, candidates: [], refs: [] };
     }
     const original = origin?.original ?? f;
@@ -150,7 +150,11 @@ export function toCreativeBrief(stub: Stub, scope: CreativeScope): CreativeBrief
     const matches = stub.event.facts.flatMap((f, index) => f.id === factId && !absent(f) ? [{ f, state: research(f, index) }] : []);
     // Venue and city share IDs with their fact rows, which carry the full source value.
     if (key === factId && matches.length) continue;
-    if (matches.length ? matches.every(({ f, state }) => state.supported && f.value === value) : !!stub.event.sourceUrl && !manual) {
+    // A peer merge keeps both correction logs but only the winning event's rows.
+    const supported = matches.length
+      ? matches.every(({ f, state }) => state.supported && f.value === value)
+      : !!stub.event.sourceUrl && !manual && !unresolvedHistory(stub, factId);
+    if (supported) {
       verified.push({ fact_id: key, key, value, provenance_refs: [EVENT_SOURCE] });
     } else {
       const states = matches.map(({ state }) => state);

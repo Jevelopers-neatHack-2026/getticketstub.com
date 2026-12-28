@@ -365,8 +365,9 @@ export function assetExplanation(a: ReviewAsset): string {
 }
 
 /** Derived only: immutable legacy history is never rewritten to invent its target. */
-export function unresolvedHistory(stub: Stub): boolean {
+export function unresolvedHistory(stub: Stub, factId?: string): boolean {
   return !!stub.corrections?.some(c => {
+    if (factId !== undefined && c.factId !== factId) return false;
     const target = resolveFact(stub.event.facts, c.clientEntityKey ?? c.factId);
     return c.unresolvedIdentity || !target || target.id !== c.factId;
   });

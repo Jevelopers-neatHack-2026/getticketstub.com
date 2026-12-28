@@ -64,19 +64,20 @@ export interface FactFitSummary {
 function displaysResearchWeather(stub: Stub, f: Fact): boolean {
   const history = entries(stub, factKey(f));
   if (!history.length) return true;
-  let active = activeCorrection(stub, factKey(f));
+  const active = activeCorrection(stub, factKey(f));
   let observation: Correction["original"] = f;
   // Confirmation rewrites the label and confidence. Trace consecutive confirmations
   // back to the displayed observation, stopping at any customer replacement.
   if (active) {
     const byId = new Map(history.map(c => [c.id, c]));
-    while (active) {
-      if (active.kind !== "confirm" || active.original.value !== f.value) return false;
-      observation = active.original;
-      if (!active.previousEditId) break;
-      byId.delete(active.id);
-      active = byId.get(active.previousEditId);
-      if (!active) return false;
+    let edit: Correction | undefined = active;
+    while (edit) {
+      if (edit.kind !== "confirm" || edit.original.value !== f.value) return false;
+      observation = edit.original;
+      if (!edit.previousEditId) break;
+      byId.delete(edit.id);
+      edit = byId.get(edit.previousEditId);
+      if (!edit) return false;
     }
   }
   const original = researchOrigin(history)?.original;
@@ -102,11 +103,24 @@ function displaysResearchWeather(stub: Stub, f: Fact): boolean {
     return c.original.confidence !== 1 || !replacements.some(({ corrected }) =>
       corrected.value === c.original.value && corrected.label === c.original.label);
   });
-  const restored = new Set(history.filter(c => c.kind === "undo" &&
-    c.corrected.value === f.value && c.corrected.label === observation.label).map(c => c.undoes));
-  return roots.every(c => c.original.value === f.value && c.original.source === f.source &&
-    c.original.provenance === "live") &&
-    roots.some(c => c.researchStart === undefined && restored.has(c.id) && matchesResearch(observation, c.original));
+  if (!roots.every(c => c.original.value === f.value && c.original.source === f.source &&
+    c.original.provenance === "live")) return false;
+
+  // Undo can restore the observation itself or an earlier confirmation of it.
+  // Match the undo to the snapshot it restored before tracing the confirmation.
+  const undos = history.filter(c => c.kind === "undo");
+  const restored = (edit: Correction) => undos.some(u => u.undoes === edit.id &&
+    u.corrected.value === edit.original.value && u.corrected.label === edit.original.label);
+  if (roots.some(c => c.researchStart === undefined && restored(c) && matchesResearch(observation, c.original))) return true;
+
+  // A retyped value can look like the confirmed snapshot. Require a live
+  // confirmation at the origin and no outstanding replacement.
+  const confirmsDisplay = (c: Correction) => c.kind === "confirm" &&
+    c.corrected.value === f.value && c.corrected.label === f.label;
+  return !!active && confirmsDisplay(active) &&
+    roots.some(c => c.researchStart === undefined && confirmsDisplay(c)) &&
+    replacements.every(c => undos.some(u => u.undoes === c.id)) &&
+    replacements.some(c => restored(c) && matchesResearch(f, c.original));
 }
 
 // Open-Meteo weather is CC BY 4.0: wherever it shows, on screen or in print, its credit sits next to it (#48).

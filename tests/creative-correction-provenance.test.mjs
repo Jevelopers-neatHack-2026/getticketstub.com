@@ -119,6 +119,39 @@ test("synthetic core corrections do not invent event-page evidence for unsourced
   }
 });
 
+test("a peer correction survives when the winning event lacks its synthetic core row", () => {
+  const event = { ...structuredClone(PALE_HOURS), sourceUrl: "https://example.org/event" };
+  event.facts = event.facts.filter(f => f.id !== "date");
+  const initial = newStub(event, "missing-peer-row");
+  const winner = answer(initial, "run", "Other night", "winner");
+  for (const [field, id, value] of [["title", "event_name", "My title"], ["date", "event_date", "2024-10-14"], ["venue", "venue", "My venue"]]) {
+    const edited = answer(initial, field, value, "peer");
+    const merged = mergePeerStub({ ...winner, updatedAt: 2 }, { ...edited, updatedAt: 1 });
+    assert.ok(merged.corrections.some(c => c.id === "peer"));
+    assert.ok(!merged.event.facts.some(f => f.id === field));
+    const result = brief(merged);
+    assert.equal(has(result, id), undefined);
+    assert.equal(unresolved(result, id).status, "unknown");
+    assert.deepEqual(unresolved(result, id).provenance_refs, []);
+    assert.ok(!JSON.stringify(result.facts).includes(value));
+    assert.deepEqual(has(result, "city"), has(brief(initial), "city"));
+  }
+});
+
+test("a different row with the same source ID cannot resolve a peer correction", () => {
+  const event = { ...structuredClone(PALE_HOURS), sourceUrl: "https://example.org/event" };
+  const initial = newStub(event, "different-peer-row");
+  const peer = answer(initial, "title", "My title", "peer");
+  const winner = newStub({ ...event, facts: [...event.facts, {
+    id: "title", label: event.title, value: event.title, source: "event", confidence: 1, provenance: "live",
+  }] }, initial.id);
+  const result = brief(mergePeerStub({ ...initial, event: winner.event, updatedAt: 2 }, { ...peer, updatedAt: 1 }));
+  for (const id of ["title", "event_name"]) {
+    assert.equal(has(result, id), undefined);
+    assert.ok(unresolved(result, id));
+  }
+});
+
 test("peer undo does not verify a stale replacement retained by the winning copy", () => {
   for (const [field, id] of [["run", "run"], ["title", "event_name"], ["venue", "venue"]]) {
     const initial = newStub({ ...structuredClone(PALE_HOURS), sourceUrl: "https://example.org/event" }, `merge-${field}`);
