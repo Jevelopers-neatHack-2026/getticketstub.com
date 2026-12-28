@@ -5,6 +5,7 @@ import "./analytics-hooks.mjs";
 const { newStub, PALE_HOURS } = await import("../src/customer/studio/fixtures.ts");
 const { eventFromManual } = await import("../src/customer/studio/research/manual.ts");
 const { applyCorrection, undoCorrection } = await import("../src/customer/studio/facts/corrections.ts");
+const { mergePeerStub } = await import("../src/customer/studio/wall-merge.ts");
 const { toCreativeBrief, toBriefCreatePayload } = await import("../src/customer/studio/creative/adapter.ts");
 const scope = { tenantId: "tenant", projectId: "project", correlationId: "correlation", actor: { actorId: "actor" }, now: () => "2026-01-01T00:00:00.000Z", newId: (kind) => kind };
 const brief = (s) => toCreativeBrief(s, scope);
@@ -86,6 +87,8 @@ test("fully undone synthetic core rows restore the source fallback without hidin
   const original = brief(s);
   for (const [field, id] of [["title", "event_name"], ["venue", "venue"]]) {
     s = answer(s, field, "First replacement", `${field}-one`);
+    assert.deepEqual(unresolved(brief(s), id).candidate_values, [has(original, id).value]);
+    assert.deepEqual(unresolved(brief(s), id).provenance_refs, ["event-page"]);
     s = answer(s, field, "Second replacement", `${field}-two`);
     s = undoCorrection(s, field);
     assert.equal(has(brief(s), id), undefined);
@@ -97,9 +100,36 @@ test("fully undone synthetic core rows restore the source fallback without hidin
   event.facts.push({ id: "venue", label: "Pending", value: "Not known yet", source: "not found", confidence: 0, provenance: "pending" });
   let pendingStub = newStub(event, "pending");
   pendingStub = answer(pendingStub, "venue", "Answer", "pending-edit");
+  assert.equal(unresolved(brief(pendingStub), "venue").candidate_values, undefined);
+  assert.deepEqual(unresolved(brief(pendingStub), "venue").provenance_refs, []);
   pendingStub = undoCorrection(pendingStub, "venue");
   assert.equal(has(brief(pendingStub), "venue"), undefined);
   assert.ok(unresolved(brief(pendingStub), "venue"));
+});
+
+test("synthetic core corrections do not invent event-page evidence for unsourced or manual events", () => {
+  const unsourced = newStub({ ...structuredClone(PALE_HOURS), sourceUrl: undefined }, "unsourced");
+  const manual = newStub(eventFromManual({ title: "My event", venue: "My hall" }, "https://example.org/event"), "manual-synthetic");
+  for (const s of [unsourced, manual]) {
+    const edited = answer(s, "title", "Replacement", "title-no-evidence");
+    const state = unresolved(brief(edited), "event_name");
+    assert.equal(state.candidate_values, undefined);
+    assert.deepEqual(state.provenance_refs, []);
+  }
+});
+
+test("peer undo does not verify a stale replacement retained by the winning copy", () => {
+  for (const [field, id] of [["run", "run"], ["title", "event_name"], ["venue", "venue"]]) {
+    const initial = newStub({ ...structuredClone(PALE_HOURS), sourceUrl: "https://example.org/event" }, `merge-${field}`);
+    const original = has(brief(initial), id).value;
+    const corrected = answer(initial, field, `Customer ${field}`, `edit-${field}`);
+    const undone = undoCorrection(corrected, field, new Date("2030-01-01T00:00:00Z"));
+    const merged = mergePeerStub({ ...corrected, updatedAt: 2 }, { ...undone, updatedAt: 1 });
+    const result = brief(merged);
+    assert.equal(has(result, id), undefined);
+    assert.ok(!JSON.stringify(result.facts).includes(`Customer ${field}`));
+    assert.ok(unresolved(result, id).candidate_values.includes(original));
+  }
 });
 
 test("Ticketmaster venue has one classification through correction and undo", async () => {

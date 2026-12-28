@@ -107,22 +107,31 @@ export function toCreativeBrief(stub: Stub, scope: CreativeScope): CreativeBrief
   const verified: CreativeBrief["facts"]["verified"] = [];
   const unresolved: CreativeBrief["facts"]["unresolved"] = [];
   const sources = sourcesOf(stub);
-  const absent = (f: Stub["event"]["facts"][number]) =>
-    entries(stub, factKey(f))[0]?.createdFact === true && !activeCorrection(stub, factKey(f));
+  const manual = stub.event.facts.some((f) => f.provenance === "customer");
+  const coreValue = (id: string) => id === "title" ? stub.event.title : id === "date" ? stub.event.dateISO : id === "venue" ? stub.event.venue : undefined;
+  const absent = (f: Stub["event"]["facts"][number]) => {
+    const first = entries(stub, factKey(f))[0];
+    return first?.createdFact === true && !activeCorrection(stub, factKey(f)) &&
+      f.value === first.original.value && coreValue(f.id) === first.original.value;
+  };
 
   // A correction changes the displayed fact, not the research behind it. Use the
   // original research for unresolved candidates, never the customer's replacement.
   const research = (f: Stub["event"]["facts"][number], index: number) => {
+    const history = entries(stub, factKey(f));
     const corrected = !!activeCorrection(stub, factKey(f));
-    const original = corrected ? originalOf(stub, f) : f;
+    const original = originalOf(stub, f);
+    const inconsistent = history.length > 0 && f.value !== original.value;
+    const synthetic = history[0]?.createdFact === true;
+    const fallback = synthetic && !!original.value && !!stub.event.sourceUrl && !manual;
     const customer = original.provenance === "customer" || original.provenance === "pending";
-    const supported = !customer && !corrected && factGroup(stub, f) === "source";
-    const candidates = customer ? [] : [...new Set([...(corrected && original.value ? [original.value] : []), ...(f.alternatives ?? [])])];
+    const supported = !synthetic && !customer && !corrected && !inconsistent && factGroup(stub, { ...f, ...original }) === "source";
+    const candidates = customer && !fallback ? [] : [...new Set([...((corrected || inconsistent || synthetic) && original.value ? [original.value] : []), ...(synthetic ? [] : f.alternatives ?? [])])];
     return {
       supported,
       status: (candidates.length > 1 ? "conflicting" : "unknown") as "conflicting" | "unknown",
       candidates,
-      refs: customer ? [] : [sources.factIds[index]],
+      refs: fallback ? [EVENT_SOURCE] : customer ? [] : [sources.factIds[index]],
     };
   };
 
@@ -132,7 +141,6 @@ export function toCreativeBrief(stub: Stub, scope: CreativeScope): CreativeBrief
     ["venue", "venue", stub.event.venue],
     ["city", "city", stub.event.city],
   ];
-  const manual = stub.event.facts.some((f) => f.provenance === "customer");
   for (const [key, factId, value] of core) {
     if (!value) continue;
     const matches = stub.event.facts.flatMap((f, index) => f.id === factId && !absent(f) ? [{ f, state: research(f, index) }] : []);
