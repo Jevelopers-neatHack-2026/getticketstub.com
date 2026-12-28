@@ -279,11 +279,13 @@ interface PendingDescription {
   reverse?: boolean;
   mapId?: string;
   mapType?: string;
+  mapIndex?: IdentityProperty;
 }
 
 // Map labels are data, even if a label happens to be a defined term.
-// Only ID and type maps give the label a role in describing the child.
-function queueValues(task: PendingDescription, container: unknown, pending: PendingDescription[]): unknown {
+// ID, type and custom index maps can describe the child with their labels.
+function queueValues(task: PendingDescription, definition: Json | undefined, pending: PendingDescription[]): unknown {
+  const container = definition?.["@container"];
   const { value, context } = task;
   const containers = Array.isArray(container) ? container : [container];
   const graph = containers.includes("@graph");
@@ -305,9 +307,13 @@ function queueValues(task: PendingDescription, container: unknown, pending: Pend
       }
     } else values.push(item);
     if (!item || typeof item !== "object") continue;
+    const index = map === "@index" && !graph && label !== undefined ? definition?.["@index"] : undefined;
+    const indexName = typeof index === "string" ? property(index, context) : null;
+    const indexType = typeof index === "string" ? context.definitions.get(index)?.["@type"] : undefined;
     pending.push({
       ...task,
       value: item,
+      mapIndex: indexName ? { name: indexName, value: label, context, coercion: indexType === "@id" || indexType === "@vocab" ? indexType : undefined } : undefined,
       mapId: map === "@id" && !graph ? label : undefined,
       mapType: map === "@type" ? label : undefined,
     });
@@ -341,6 +347,13 @@ function indexDescriptions(blocks: unknown[], documentBase: string): Map<Json, I
     const inherited = nodeContext && !nest && !isValueOrReference(entry, context) ? nodeContext : context;
     const local = localContext(entry["@context"], inherited, documentBase);
     const active = typeContext(entry, local, documentBase, task.mapType);
+    const setKey = (task.mapId !== undefined || task.mapType !== undefined || task.mapIndex) &&
+      Object.keys(entry).find((key) => property(key, active) === "@set");
+    if (setKey) {
+      descriptions.set(entry, [{ name: "@set", value: entry[setKey], context: active }]);
+      pending.push({ ...task, value: entry[setKey], context: active });
+      continue;
+    }
     const descendants = nest && nodeContext ? nodeContext : active.previous ?? active;
     const properties = nest ?? [];
     if (!nest) descriptions.set(entry, properties);
@@ -362,13 +375,14 @@ function indexDescriptions(blocks: unknown[], documentBase: string): Map<Json, I
       const type = definition?.["@type"];
       properties.push({
         name,
-        value: name === "@value" ? raw : queueValues(child, definition?.["@container"], pending),
+        value: name === "@value" ? raw : queueValues(child, definition, pending),
         context: childContext,
         coercion: type === "@id" || type === "@vocab" ? type : undefined,
         // A reverse term inside an @reverse map restores the forward direction.
         reverse: reverse !== (typeof definition?.["@reverse"] === "string"),
       });
     }
+    if (task.mapIndex) properties.push(task.mapIndex);
     if (task.mapId !== undefined) defaultIds.set(properties, { name: "@id", value: task.mapId, context });
   }
   // An explicit ID can be in a later @nest object and takes precedence over a map key.

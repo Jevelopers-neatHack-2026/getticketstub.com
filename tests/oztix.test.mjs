@@ -491,6 +491,34 @@ for (const [label, description, status] of [
     "@context": { items: { "@id": "s:mainEntity", "@container": "@index" }, primary: null },
     items: { primary: { "@id": "#event", url: other } },
   }, 422],
+  ["conflicting custom index URL", {
+    "@context": { page: { "@id": "s:url", "@type": "@id" }, items: { "@id": "s:mainEntity", "@container": "@index", "@index": "page" } },
+    items: { [other]: { "@id": "#event" } },
+  }, 422],
+  ["matching custom index URL", {
+    "@context": { page: { "@id": "s:url", "@type": "@id" }, items: { "@id": "s:mainEntity", "@container": "@index", "@index": "page" } },
+    items: { [desired]: { "@id": "#event" } },
+  }, 200],
+  ["ordinary index label", {
+    "@context": { items: { "@id": "s:mainEntity", "@container": "@index" } },
+    items: { [other]: { "@id": "#event" } },
+  }, 200],
+  ["custom index with vocab coercion in a set", {
+    "@context": { bad: other, page: { "@id": "s:url", "@type": "@vocab" }, items: { "@id": "s:mainEntity", "@container": "@index", "@index": "page" } },
+    items: { bad: { "@set": [{ "@id": "#event" }] } },
+  }, 422],
+  ["conflicting set member keyed by ID", {
+    "@context": { items: { "@id": "s:mainEntity", "@container": "@id" }, page: "s:url" },
+    items: { "#event": { "@set": [{ page: other }] } },
+  }, 422],
+  ["matching set member keyed by ID", {
+    "@context": { items: { "@id": "s:mainEntity", "@container": "@id" }, page: "s:url" },
+    items: { "#event": { "@set": [{ page: desired }] } },
+  }, 200],
+  ["explicit ID on set member overrides map key", {
+    "@context": { items: { "@id": "s:mainEntity", "@container": "@id" }, page: "s:url" },
+    items: { "#event": { "@set": [{ "@id": "#venue", page: other }] } },
+  }, 200],
   ["a subject keyed by ID", {
     "@context": { items: { "@id": "s:mainEntity", "@container": "@id" } },
     items: { "#event": { url: other } },
