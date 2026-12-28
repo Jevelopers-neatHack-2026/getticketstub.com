@@ -73,22 +73,38 @@ function extractPostalCity(node: Json): string | undefined {
 }
 
 function hasContradictoryPageIdentity(html: string, link: WeezeventLink): boolean {
+  // Consume every start tag so tag-like text inside attributes is never scanned separately.
   // Ignore comments and raw text: markup inside scripts is not a page declaration.
-  const tags = /<!--[\s\S]*?(?:-->|$)|<(script|style|textarea|template)\b[^>]*>[\s\S]*?<\/\1\s*>|<(link|meta)\b((?:[^>"']|"[^"]*"|'[^']*')*)>/gi;
+  const tags = /<!--[\s\S]*?(?:-->|$)|<(script|style|textarea|template)\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/\1\s*>|<([a-z][a-z0-9:-]*)(?=[\s/>])((?:[^>"']|"[^"]*"|'[^']*')*)>/gi;
+  let baseUrl = link.url;
+  let foundBase = false;
+  const declarations: string[] = [];
   for (const match of html.matchAll(tags)) {
     if (!match[2]) continue;
+    const tag = match[2].toLowerCase();
+    if (tag !== "base" && tag !== "link" && tag !== "meta") continue;
     const attrs = new Map<string, string>();
     for (const attr of match[3].matchAll(/([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
       const name = attr[1].toLowerCase();
       if (!attrs.has(name)) attrs.set(name, decodeHtmlEntities(attr[2] ?? attr[3] ?? attr[4] ?? ""));
     }
-    const isCanonical = match[2].toLowerCase() === "link" &&
+    if (tag === "base" && !foundBase && attrs.has("href")) {
+      foundBase = true;
+      try {
+        baseUrl = new URL(attrs.get("href")!, link.url).href;
+      } catch {
+        // An invalid first base falls back to the document URL.
+      }
+    }
+    const isCanonical = tag === "link" &&
       (attrs.get("rel") ?? "").toLowerCase().split(/\s+/).includes("canonical");
-    const isOgUrl = match[2].toLowerCase() === "meta" && attrs.get("property")?.toLowerCase() === "og:url";
+    const isOgUrl = tag === "meta" && attrs.get("property")?.toLowerCase() === "og:url";
     const value = attrs.get(isCanonical ? "href" : isOgUrl ? "content" : "");
-    if (!value) continue;
+    if (value) declarations.push(value);
+  }
+  for (const value of declarations) {
     try {
-      const declared = parseWeezeventUrl(new URL(value, link.url));
+      const declared = parseWeezeventUrl(new URL(value, baseUrl));
       if (declared && (declared.kind !== "event" || declared.canonicalId !== link.canonicalId)) return true;
     } catch {
       // An invalid URL does not declare a recognizable Weezevent destination.

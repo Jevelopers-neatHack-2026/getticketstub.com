@@ -58,3 +58,28 @@ test("accepts matching, absent, commented and unrelated hints and organizer link
     '<script>const sample = \'<link rel="canonical" href="/other-event">\';</script>',
   ]) assert.equal(check(hints), "ok", hints);
 });
+
+
+test("ignores declarations embedded in quoted attributes", () => {
+  for (const hints of [
+    `<div data-preview='<link rel="canonical" href="/other-event">'></div>`,
+    `<div title='> <meta property="og:url" content="/other-event">'></div>`,
+    `<div data-preview='<base href="https://weezevent.com/fr/"></div>'></div><link rel="canonical" href="/REIMS2026">`,
+    `<script data-example=">">const sample = '<link rel="canonical" href="/other-event">';</script>`,
+  ]) assert.equal(check(hints), "ok", hints);
+});
+
+test("resolves relative page declarations using the first active base href", () => {
+  for (const hints of [
+    '<base href="https://weezevent.com/fr/"><link rel="canonical" href="REIMS2026">',
+    '<link rel="canonical" href="REIMS2026"><base href="https://weezevent.com/fr/">',
+    '<base href="https://weezevent.com/fr/"><meta property="og:url" content="REIMS2026">',
+    '<base href="https://weezevent.com/fr/"><base href="https://my.weezevent.com/"><link rel="canonical" href="REIMS2026">',
+  ]) assert.equal(check(hints), "not_event", hints);
+  for (const hints of [
+    '<base href="https://my.weezevent.com/"><base href="https://weezevent.com/fr/"><link rel="canonical" href="REIMS2026">',
+    '<!-- <base href="https://weezevent.com/fr/"> --><link rel="canonical" href="REIMS2026">',
+    '<base href="http://[invalid"><base href="https://weezevent.com/fr/"><link rel="canonical" href="REIMS2026">',
+    '<base href="/"><link rel="canonical" href="REIMS2026">',
+  ]) assert.equal(check(hints), "ok", hints);
+});
