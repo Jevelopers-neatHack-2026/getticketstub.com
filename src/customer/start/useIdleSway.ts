@@ -12,7 +12,8 @@ export function useIdleSway(host: RefObject<HTMLElement | null>) {
   const reduced = useReducedMotion();
   useEffect(() => {
     const el = host.current;
-    if (!el || reduced) return;
+    if (!el || reduced || typeof IntersectionObserver !== "function" || typeof PointerEvent !== "function" ||
+        typeof requestAnimationFrame !== "function" || typeof cancelAnimationFrame !== "function") return;
     let stopped = false;
     let lastReal = -Infinity;
     let visible = true;
@@ -21,15 +22,34 @@ export function useIdleSway(host: RefObject<HTMLElement | null>) {
     const real = (e: Event) => {
       if (e.isTrusted) lastReal = performance.now();
     };
+    let io: IntersectionObserver | undefined;
+    try {
+      io = new IntersectionObserver(([entry]) => {
+        visible = entry.isIntersecting;
+      });
+      io.observe(el);
+    } catch {
+      io?.disconnect();
+      return;
+    }
     el.addEventListener("pointermove", real);
     el.addEventListener("pointerenter", real);
-    const io = new IntersectionObserver(([entry]) => {
-      visible = entry.isIntersecting;
-    });
-    io.observe(el);
+
+    const cleanup = () => {
+      if (stopped) return;
+      stopped = true;
+      cancelAnimationFrame(raf);
+      io.disconnect();
+      el.removeEventListener("pointermove", real);
+      el.removeEventListener("pointerenter", real);
+    };
 
     const step = (now: number) => {
       if (stopped) return;
+      if (typeof PointerEvent !== "function") {
+        cleanup();
+        return;
+      }
       raf = requestAnimationFrame(step);
       if (!visible || document.hidden || now - last < FRAME_MS || now - lastReal < RESUME_AFTER_MS) return;
       last = now;
@@ -43,12 +63,6 @@ export function useIdleSway(host: RefObject<HTMLElement | null>) {
       fig.dispatchEvent(new PointerEvent("pointermove", { clientX: r.left + nx * r.width, clientY: r.top + ny * r.height, pointerType: "touch" }));
     };
     raf = requestAnimationFrame(step);
-    return () => {
-      stopped = true;
-      cancelAnimationFrame(raf);
-      io.disconnect();
-      el.removeEventListener("pointermove", real);
-      el.removeEventListener("pointerenter", real);
-    };
+    return cleanup;
   }, [host, reduced]);
 }
