@@ -96,6 +96,28 @@ try {
       assert.equal(await page.eval('document.activeElement.textContent'), expected);
     }
   });
+  await test('continuation requires a positive intersection through clipping ancestors', async () => {
+    await page.eval(`
+      document.head.innerHTML = '<style>body { margin: 0 }</style>';
+      document.body.innerHTML = '<aside aria-label="Inspector"><button>Facts</button><section inert></section><div style="height:0;overflow:clip"><button>Versions</button></div></aside>';
+      window.__factsRegion = document.querySelector('section');
+      document.querySelector('button').focus();
+    `);
+    assert.equal(await continueAfterFacts(page), false);
+    await page.eval(`
+      document.querySelector('div').style.height = '5px';
+      document.querySelector('button').focus();
+    `);
+    assert.equal(await continueAfterFacts(page), true);
+    assert.equal(await page.eval('document.activeElement.textContent'), 'Versions');
+    await page.eval(`
+      document.querySelector('div').style.height = '0';
+      document.querySelector('aside').insertAdjacentHTML('beforeend', '<button>Print</button>');
+      document.querySelector('button').focus();
+    `);
+    assert.equal(await continueAfterFacts(page), true);
+    assert.equal(await page.eval('document.activeElement.textContent'), 'Print');
+  });
   await test('Facts panel dismissal requires its controlled region to be inert or hidden', async () => {
     const result = await page.eval(`(() => {
       document.body.innerHTML = '<button aria-controls="facts" aria-expanded="false">Facts</button><div id="facts"><button>Fix</button></div><button aria-expanded="false">Versions</button>';

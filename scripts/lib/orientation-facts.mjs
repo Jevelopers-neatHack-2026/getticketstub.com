@@ -51,16 +51,22 @@ export function factsFocusReturned(doc, trigger) {
 export async function continueAfterFacts(page) {
   for (let i = 0; i < 90; i++) {
     await page.key('Tab');
-    const result = await page.eval(`(() => {
+    const result = await page.eval(`(async () => {
       const e = document.activeElement;
       // A later valid stop must never mask focus entering the dismissed panel or sheet.
       if (window.__factsRegion?.contains(e)) return false;
       if (!e || e.tagName !== 'BUTTON' || /^Facts/.test(e.textContent.trim())) return null;
       if (!e.closest('figure[data-edition], [aria-label="Inspector"], [aria-label="Print your stub"]')) return null;
-      const r = e.getBoundingClientRect();
-      if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight &&
-          r.right > 0 && r.left < innerWidth && e.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return true;
-      return null;
+      if (!e.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return null;
+      // IntersectionObserver accounts for the viewport and every clipping ancestor.
+      const visible = await new Promise((resolve) => {
+        const observer = new IntersectionObserver(([entry]) => {
+          observer.disconnect();
+          resolve(entry.intersectionRect.width > 0 && entry.intersectionRect.height > 0);
+        });
+        observer.observe(e);
+      });
+      return visible && document.activeElement === e ? true : null;
     })()`);
     if (result !== null) return result;
   }
