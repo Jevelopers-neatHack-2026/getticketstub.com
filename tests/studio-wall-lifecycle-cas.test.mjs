@@ -580,3 +580,69 @@ test("server DB reopen preserves wall_revision, incarnations, and tombstones; de
   const deletedRes = await POST_WALL_SYNC(syncReq({ stubs: [], deleted: [] }, cookie));
   assert.equal(deletedRes.status, 401);
 });
+
+test("first sync upgrades saved concurrent undos along with unrelated edits and deletions", async () => {
+  const { cookie } = await makeAccountSession();
+  const target = makeCorrection("target", "New", "2026-10-12T00:00:01Z");
+  const undo = { ...target, id: "undo-1", kind: "undo", undoes: target.id, at: "2026-10-12T00:00:02Z" };
+  const legacy = makeStub("legacy", 200, { corrections: [target, undo, { ...undo, id: "undo-2" }] });
+  const seed = await POST_WALL_SYNC(syncReq({ stubs: [makeStub("removed")], deleted: [] }, cookie));
+  assert.equal(seed.status, 200);
+  tabBytes.set(WALL, JSON.stringify([legacy, makeStub("edited", 200, { wallAngle: 3 })]));
+  tabBytes.set(DELETED, JSON.stringify(["removed"]));
+  let calls = 0;
+  globalThis.fetch = async (_url, init) => { calls++; return POST_WALL_SYNC(syncReq(JSON.parse(init.body), cookie)); };
+  assert.equal((await sync.syncNow()).ok, true);
+  assert.equal(calls, 1);
+  const saved = await (await POST_WALL_SYNC(syncReq({ stubs: [], deleted: [] }, cookie))).json();
+  assert.equal(saved.stubs.find((s) => s.id === "edited").wallAngle, 3);
+  assert.ok(saved.deleted.includes("removed"));
+  assert.deepEqual(saved.stubs.find((s) => s.id === "legacy").corrections.map((c) => [c.id, c.unresolvedIdentity]), [["target", undefined], ["undo-1", undefined], ["undo-2", true]]);
+});
+
+test("merging independently keyed legacy facts and both version conflict choices produces syncable histories", async () => {
+  const { cookie } = await makeAccountSession();
+  const { normalizeStubFacts } = await import("../src/customer/studio/facts/identity.ts");
+  const { detectCrossTabSelectionConflict, keepCrossTabSelection, adoptCrossTabSelection } = await import("../src/customer/studio/versions/versions.ts");
+  const base = makeStub("merge-regression", 100);
+  base.event.facts = [{ id: "venue", label: "Venue", value: "Old", source: "ticket", provenance: "live" }];
+  const older = normalizeStubFacts(structuredClone(base));
+  const newer = normalizeStubFacts(structuredClone(base));
+  assert.notEqual(older.event.facts[0].clientEntityKey, newer.event.facts[0].clientEntityKey);
+  const target = makeCorrection("target", "New", "2026-10-12T00:00:01Z");
+  const undo = { ...target, id: "undo-1", kind: "undo", undoes: target.id, clientEntityKey: older.event.facts[0].clientEntityKey, at: "2026-10-12T00:00:02Z" };
+  older.corrections = [target, undo];
+  newer.updatedAt = 200;
+  const merged = mergePeerStub(newer, older);
+  assert.equal(merged.corrections[1].unresolvedIdentity, true);
+  assert.equal((await POST_WALL_SYNC(syncReq({ stubs: [merged], deleted: [] }, cookie))).status, 200);
+
+  const common = { ...base, versions: [...base.versions, makeVersion("v1", 1)] };
+  const first = { ...common, corrections: [target, { ...undo, clientEntityKey: undefined }] };
+  const second = { ...common, currentVersionId: "v1", corrections: [target, { ...undo, id: "undo-2", clientEntityKey: undefined }] };
+  const conflict = detectCrossTabSelectionConflict(first, JSON.stringify([second]));
+  assert.ok(conflict);
+  for (const select of [keepCrossTabSelection, adoptCrossTabSelection]) {
+    const result = select(first, conflict);
+    assert.equal(result.currentVersionId, select === keepCrossTabSelection ? "v0" : "v1");
+    assert.deepEqual(result.corrections.map((c) => [c.id, c.unresolvedIdentity]), [["target", undefined], ["undo-1", undefined], ["undo-2", true]]);
+    assert.equal((await POST_WALL_SYNC(syncReq({ stubs: [result], deleted: [] }, cookie))).status, 200);
+  }
+});
+
+
+test("wall upgrade leaves unrelated invalid undo references for server validation", async () => {
+  const { cookie } = await makeAccountSession();
+  const target = makeCorrection("target", "New", "2026-10-12T00:00:01Z");
+  const undo = { ...target, id: "undo", kind: "undo", undoes: "missing", at: "2026-10-12T00:00:02Z" };
+  tabBytes.set(WALL, JSON.stringify([makeStub("invalid", 100, { corrections: [target, undo] })]));
+  let responseStatus;
+  globalThis.fetch = async (_url, init) => {
+    const response = await POST_WALL_SYNC(syncReq(JSON.parse(init.body), cookie));
+    responseStatus = response.status;
+    return response;
+  };
+  assert.equal((await sync.syncNow()).ok, false);
+  assert.equal(responseStatus, 400);
+  assert.equal(store.readWall().stubs[0].corrections[1].unresolvedIdentity, undefined);
+});

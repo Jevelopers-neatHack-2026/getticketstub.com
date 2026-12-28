@@ -1,4 +1,5 @@
 "use client";
+import { repairConcurrentUndos } from "./facts/correction-history";
 // Local persistence: the cache and the signed-out mode. Signed in, account/sync.ts merges it with the account's wall.
 // Old share links carry the stub itself (see encodeStub),
 // so memory pages work without a backend. Storage can throw (private mode): every access is guarded.
@@ -279,6 +280,17 @@ function writeWallAndDeletedDetailed(
 // Stable session identities for readable legacy rows even if persistence is refused.
 let cachedRaw: string | null | undefined;
 let cachedWall: Stub[] = [];
+function normalizedStoredWall(raw: string | null, stubs: Stub[]): Stub[] {
+  if (raw !== cachedRaw) {
+    cachedWall = stubs.map((stored) => {
+      const stub = normalizeStubFacts(stored);
+      const corrections = repairConcurrentUndos(stub.corrections, stub.event.facts);
+      return corrections === stub.corrections ? stub : { ...stub, corrections };
+    });
+    cachedRaw = raw;
+  }
+  return cachedWall;
+}
 /** Null alone means first use. An exception, empty string or malformed row/history is unknown. */
 export function readWall(): WallRead {
   try {
@@ -286,11 +298,8 @@ export function readWall(): WallRead {
     metaFromValue(localStorage.getItem(WALL_META_KEY));
     const raw = localStorage.getItem(KEY);
     const read = wallFromValue(raw); // Validate exact stored bytes before allocating local identities.
-    if (raw !== cachedRaw) {
-      cachedWall = read.stubs.map(normalizeStubFacts);
-      cachedRaw = raw;
-    }
-    return { status: "known", stubs: structuredClone(cachedWall) };
+    const stubs = normalizedStoredWall(raw, read.stubs);
+    return { status: "known", stubs: structuredClone(stubs) };
   }
   catch (e) { storageFailure("wall", "read", e); return { status: "unknown" }; }
 }
@@ -409,7 +418,7 @@ export function readWallSyncSnapshot(): WallSyncSnapshot {
     const meta = metaFromValue(rawMeta);
     return {
       status: "known",
-      stubs: structuredClone(wall.stubs.map(normalizeStubFacts)),
+      stubs: structuredClone(normalizedStoredWall(rawWall, wall.stubs)),
       deleted: ids,
       meta,
       raw: { wall: rawWall, deleted: rawDeleted, meta: rawMeta },
