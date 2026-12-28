@@ -1,10 +1,11 @@
-import { parseSummary } from "../studio/approval/printed";
+import { parseSummary, sameComposition, type Composition } from "../studio/approval/printed";
 import type { ApprovalInfo } from "./api";
 
 const object = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 const string = (value: unknown): value is string => typeof value === "string" && value.length > 0;
 const timestamp = (value: unknown): value is string => string(value) && Number.isFinite(Date.parse(value));
+const MAX_CLOCK_SKEW_MS = 60_000;
 const statuses = ["active", "revoked", "expired", "stale"];
 const purposes = ["print.compose", "artifact.download"];
 const compositionFields = ["edition", "material", "finish", "size"];
@@ -20,14 +21,16 @@ function readRow(value: unknown, stubId: string): ApprovalInfo | null {
   if (typeof a.id !== "string" || !/^apr_[A-Za-z0-9_-]{1,60}(?![\s\S])/.test(a.id) || !string(a.purpose) || !purposes.includes(a.purpose) ||
       !timestamp(a.issuedAt) || !timestamp(a.expiresAt) || !object(a.project) ||
       a.project.kind !== "stub" || a.project.id !== stubId ||
-      !string(binding.versionId) || !compositionFields.every((key) => typeof composition[key] === "string") ||
+      !string(binding.versionId) || !compositionFields.every((key) => string(composition[key])) ||
       typeof value.status !== "string" || !statuses.includes(value.status) ||
       !(value.revokedAt === null || timestamp(value.revokedAt)) ||
       !(value.drift === null || (object(value.drift) && driftFields.every((key) => typeof (value.drift as Record<string, unknown>)[key] === "boolean"))) ||
       !("summary" in value)) return null;
   const drift = value.drift;
+  const issuedAt = Date.parse(a.issuedAt);
+  const now = Date.now();
   if (value.status === "active" && (value.revokedAt !== null ||
-      Date.parse(a.expiresAt) <= Math.max(Date.now(), Date.parse(a.issuedAt)) ||
+      issuedAt > now + MAX_CLOCK_SKEW_MS || Date.parse(a.expiresAt) <= Math.max(now, issuedAt) ||
       (object(drift) && driftFields.some((key) => drift[key] === true)))) return null;
   const summary = value.summary === null ? null : parseSummary(JSON.stringify(value.summary));
   return { ...value, summary } as unknown as ApprovalInfo;
@@ -39,9 +42,11 @@ export function readApprovalHistory(value: unknown, stubId: string): ApprovalInf
   return rows.every((item) => item !== null) ? rows as ApprovalInfo[] : null;
 }
 
-export function readApprovalResult(value: unknown, stubId: string, versionId: string): (ApprovalInfo & { created: boolean }) | null {
+export function readApprovalResult(value: unknown, stubId: string, versionId: string, expectedComposition: Composition): (ApprovalInfo & { created: boolean }) | null {
   if (!object(value) || typeof value.created !== "boolean") return null;
   const row = readRow(value, stubId);
-  if (!row || row.status !== "active" || row.approval.purpose !== "print.compose" || row.approval.binding.versionId !== versionId) return null;
+  if (!row || row.status !== "active" || row.approval.purpose !== "print.compose" ||
+      row.approval.binding.versionId !== versionId ||
+      !sameComposition(row.approval.binding.composition, expectedComposition)) return null;
   return { ...row, created: value.created };
 }

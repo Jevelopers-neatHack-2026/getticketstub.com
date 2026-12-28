@@ -20,7 +20,7 @@ test("history and new or reused approvals require bounded base64url approval IDs
     await safeFailure(() => api.approvals("s1"));
     for (const created of [true, false]) {
       respond({ ...record, created });
-      await safeFailure(() => api.approve("s1", "v1"));
+      await safeFailure(() => api.approve("s1", "v1", composition));
     }
   }
   for (const id of ["apr_a", `apr_${"a".repeat(58)}-_`]) {
@@ -30,7 +30,7 @@ test("history and new or reused approvals require bounded base64url approval IDs
     assert.equal((await api.approvals("s1"))[0].approval.id, id);
     for (const created of [true, false]) {
       respond({ ...record, created });
-      assert.equal((await api.approve("s1", "v1")).approval.id, id);
+      assert.equal((await api.approve("s1", "v1", composition)).approval.id, id);
     }
   }
 });
@@ -51,22 +51,61 @@ test("history validates every readable row and accepts nullable historical data"
 test("approval requires the selected active print record for this project, whether new or reused", async () => {
   for (const created of [true, false]) {
     respond({ ...row(), created });
-    assert.equal((await api.approve("s1", "v1")).created, created);
+    assert.equal((await api.approve("s1", "v1", composition)).created, created);
   }
   for (const bad of [{}, { ...row(), created: "yes" }, { ...row(), created: true, status: "stale" }, { ...row(), created: true, approval: { ...row().approval, purpose: "artifact.download" } }, { ...row(), created: true, approval: { ...row().approval, project: { kind: "stub", id: "other" } } }, { ...row(), created: true, approval: { ...row().approval, binding: { versionId: "other", composition } } }]) {
     respond({ ...bad, token: "secret-token" });
-    await safeFailure(() => api.approve("s1", "v1"));
+    await safeFailure(() => api.approve("s1", "v1", composition));
+  }
+});
+
+test("history rejects empty composition values", async () => {
+  for (const field of Object.keys(composition)) {
+    const record = row();
+    record.approval.binding.composition = { ...composition, [field]: "" };
+    respond({ approvals: [record] });
+    await safeFailure(() => api.approvals("s1"));
+  }
+});
+
+test("new and reused approvals must match the composition shown at review", async () => {
+  for (const created of [true, false]) {
+    for (const change of [{ size: "" }, { size: "file" }, { size: "stamp" }, { edition: "minimal" }, { material: "digital" }, { finish: "foil" }]) {
+      const record = row();
+      record.approval.binding.composition = { ...composition, ...change };
+      respond({ ...record, created });
+      await safeFailure(() => api.approve("s1", "v1", composition));
+    }
+  }
+});
+
+test("active approvals allow only a minute of clock skew in history and issue replies", async t => {
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const day = 86_400_000;
+  for (const issued of [60_000, 60_001, 30 * day]) {
+    const record = row();
+    record.approval.issuedAt = at(issued);
+    record.approval.expiresAt = at(issued + 7 * day);
+    respond({ approvals: [record] });
+    if (issued === 60_000) assert.deepEqual(await api.approvals("s1"), [record]);
+    else await safeFailure(() => api.approvals("s1"));
+    for (const created of [true, false]) {
+      respond({ ...record, created });
+      if (issued === 60_000) assert.equal((await api.approve("s1", "v1", composition)).created, created);
+      else await safeFailure(() => api.approve("s1", "v1", composition));
+    }
   }
 });
 
 test("conflicts and saving-off remain recoverable without reflecting response data", async () => {
   respond({ error: { code: "approval_conflict", message: "secret-token" } }, 409);
-  await safeFailure(() => api.approve("s1", "v1"), "approval_conflict");
+  await safeFailure(() => api.approve("s1", "v1", composition), "approval_conflict");
   respond({ error: { code: "storage_unavailable", message: "secret-token" } }, 503);
   await safeFailure(() => api.approvals("s1"), "storage_unavailable");
   assert.equal(isSavingOff(), true);
   respond({ error: { code: "secret-token", message: "secret-token" } }, 500);
-  await safeFailure(() => api.approve("s1", "v1"));
+  await safeFailure(() => api.approve("s1", "v1", composition));
 });
 
 
@@ -80,12 +119,12 @@ test("history and issue reject active approvals that are revoked or drifting", a
     respond({ approvals: [bad] });
     await safeFailure(() => api.approvals("s1"));
     respond({ ...bad, created: true });
-    await safeFailure(() => api.approve("s1", "v1"));
+    await safeFailure(() => api.approve("s1", "v1", composition));
   }
   respond({ approvals: [{ ...row(), drift: noDrift }, { ...row(), status: "revoked", revokedAt: at(-1_000) }] });
   assert.equal((await api.approvals("s1")).length, 2);
   respond({ ...row(), drift: noDrift, created: true });
-  assert.equal((await api.approve("s1", "v1")).created, true);
+  assert.equal((await api.approve("s1", "v1", composition)).created, true);
 });
 
 for (const endpoint of ["history", "issue"]) {
@@ -102,7 +141,7 @@ for (const endpoint of ["history", "issue"]) {
       } else {
         for (const created of [true, false]) {
           respond({ ...record, created });
-          await safeFailure(() => api.approve("s1", "v1"));
+          await safeFailure(() => api.approve("s1", "v1", composition));
         }
       }
     }
@@ -127,7 +166,7 @@ test("history and issue reject unreadable approval timestamps", async () => {
       respond({ approvals: [bad] });
       await safeFailure(() => api.approvals("s1"));
       respond({ ...bad, created: true });
-      await safeFailure(() => api.approve("s1", "v1"));
+      await safeFailure(() => api.approve("s1", "v1", composition));
     }
   }
   respond({ approvals: [{ ...row(), status: "revoked", revokedAt: "not-a-date" }] });

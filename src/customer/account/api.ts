@@ -262,8 +262,9 @@ export const api = {
     return result;
   },
   /** Approves the selected version for printing. `expectedVersionId` is the one on screen; the server refuses (409) if it has moved on. */
-  approve: async (stubId: string, expectedVersionId: string) => {
-    const result = readApprovalResult(await call<unknown>("POST", "/api/approvals", { stubId, purpose: "print.compose", expectedVersionId }, true), stubId, expectedVersionId);
+  approve: async (stubId: string, expectedVersionId: string, expectedComposition: Composition) => {
+    const reply = await call<unknown>("POST", "/api/approvals", { stubId, purpose: "print.compose", expectedVersionId }, true);
+    const result = readApprovalResult(reply, stubId, expectedVersionId, expectedComposition);
     if (!result) throw new ApiError("unavailable", "The server sent something we didn't expect.");
     return result;
   },

@@ -86,7 +86,7 @@ function Review({ stub, onClose, onApproved }: Omit<Props, "open">) {
     if (approvalBlocked) return;
     setBusy(true);
     try {
-      await api.approve(stubId, stub.currentVersionId);
+      await api.approve(stubId, stub.currentVersionId, comp);
       setBusy(false);
       onApproved("Approved for print.");
       onClose();
