@@ -146,10 +146,29 @@ export function jsonLdKeywordValues(node: Json, keyword: string): unknown[] {
   return values;
 }
 
-export function jsonLdEventIdentities(node: Json): [raw: unknown, isId: boolean][] {
+// Preserve property and array order for the distinct key. Each nested reference
+// uses its own context, while list and set entries inherit the property's coercion.
+export function* jsonLdEventIdentities(node: Json, pageUrl: string) {
   const identities = schemaProperties(node, "url");
   for (const id of jsonLdKeywordValues(node, "@id")) identities.push([id, true]);
-  return identities;
+  const pending = identities.map(([value, isId]) => ({ value, owner: node, isId })).reverse();
+  while (pending.length) {
+    const { value, owner, isId } = pending.pop()!;
+    if (typeof value === "string") {
+      const raw = value.trim();
+      if (raw || isId) yield { raw, owner, isId, resolved: resolveJsonLdUrl(raw, owner, pageUrl, isId) };
+    } else if (Array.isArray(value)) {
+      for (let i = value.length - 1; i >= 0; i--) pending.push({ value: value[i], owner, isId });
+    } else if (value && typeof value === "object") {
+      const object = value as Json;
+      for (const key of ["@list", "@set", "@value", "@id"]) {
+        const iri = key === "@id" || (key !== "@value" && isId);
+        for (const child of jsonLdKeywordValues(object, key).reverse()) {
+          pending.push({ value: child, owner: object, isId: iri });
+        }
+      }
+    }
+  }
 }
 
 // Plain URL values use the HTML base. Only IRI references honor JSON-LD @base.
@@ -167,7 +186,16 @@ const ITEM_LIST_TYPE = /(^|:)ItemList$/;
 function hasSchemaType(node: Json, pattern: RegExp): boolean {
   return jsonLdKeywordValues(node, "@type").some((value) => {
     const types = Array.isArray(value) ? value : [value];
-    return types.some((t) => typeof t === "string" && pattern.test(t.replace(/^https?:\/\/schema\.org\//, "")));
+    const context = nodeContexts.get(node);
+    return types.some((type) => {
+      if (typeof type !== "string") return false;
+      const term = lookupTerm(context, type);
+      if (term === null) return false;
+      const iri = term?.iri ?? (type.includes(":")
+        ? context ? expandCompactIri(type, context) : type
+        : (context?.vocab ?? "") + type);
+      return pattern.test(iri.replace(/^https?:\/\/schema\.org\//, ""));
+    });
   });
 }
 
@@ -297,15 +325,9 @@ function extractPageIdentityUrls(html: string, pageUrl: string, documentBase: st
 }
 
 function eventDistinctKey(node: Json, pageUrl: string): string {
-  for (const [raw, isId] of jsonLdEventIdentities(node)) {
-    if (typeof raw === "string" && (isId || raw.trim())) {
-      try {
-        const u = new URL(resolveJsonLdUrl(raw.trim(), node, pageUrl, isId) ?? raw.trim());
-        return `${u.origin.toLowerCase()}${u.pathname.replace(/\/+$/, "") || "/"}${u.hash}`;
-      } catch {
-        return raw.trim();
-      }
-    }
+  for (const { raw, resolved } of jsonLdEventIdentities(node, pageUrl)) {
+    const u = URL.parse(resolved ?? raw);
+    return u ? `${u.origin.toLowerCase()}${u.pathname.replace(/\/+$/, "") || "/"}${u.hash}` : raw;
   }
   return eventFactsKey(node);
 }
@@ -339,9 +361,7 @@ function splitDistinctEvents(group: Json[], pageUrl: string): Json[][] {
 }
 
 function nodeMatchesTargets(node: Json, pageUrl: string, targets: Set<string>): boolean {
-  for (const [raw, isId] of jsonLdEventIdentities(node)) {
-    if (typeof raw !== "string" || (!isId && !raw.trim())) continue;
-    const resolved = resolveJsonLdUrl(raw.trim(), node, pageUrl, isId);
+  for (const { resolved } of jsonLdEventIdentities(node, pageUrl)) {
     const norm = resolved ? normalizePathUrl(resolved, pageUrl) : undefined;
     if (norm && targets.has(norm)) return true;
   }

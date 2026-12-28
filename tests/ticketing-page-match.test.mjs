@@ -707,3 +707,43 @@ test("child contexts share a vocabulary and isolate their overrides", async (t) 
   assert.equal(result.node.shared6, "/show-5");
   assert.ok(writes <= Object.keys(vocab).length + graph.length, `wrote ${writes} terms`);
 });
+
+for (const provider of providers) {
+  test(`${provider.name}: local type aliases cannot hide conflicts behind a dated preview`, () => {
+    const link = provider.parse(provider.requested);
+    const context = {
+      "@vocab": "https://schema.org/", Show: "https://schema.org/Event",
+      s: "http://schema.org/", Page: { "@id": "s:WebPage" }, Listing: "ItemList",
+    };
+    const conflict = { "@type": ["Thing", "Show"], url: provider.otherEvent };
+    for (const node of [
+      conflict,
+      { "@type": "Page", mainEntity: conflict },
+      { "@type": "Listing", itemListElement: [{ item: conflict }] },
+    ]) {
+      assert.equal(provider.extract(page({ "@context": context, ...node }), link).kind, "not_event");
+    }
+    const matched = provider.extract(page({ "@context": context, "@type": "Show", url: provider.requested }), link);
+    assert.equal(matched.event.title, "Structured Event");
+  });
+}
+
+test("nested URL values select and deduplicate the requested event with their own bases", () => {
+  const link = parseTicketSpiceUrl("https://alpha.ticketspice.com/summer");
+  const destination = "https://alpha.ticketspice.com/winter";
+  for (const properties of [
+    { url: [{ "@id": "/summer" }] },
+    { url: { "@context": { "@base": link.url, ref: "@id" }, ref: "" } },
+    { "@context": { tickets: iriTerm, "@base": link.url }, tickets: { "@list": [""] } },
+    { "@context": { tickets: iriTerm, "@base": "https://beta.ticketspice.com/" },
+      tickets: { "@set": [{ "@value": "/summer" }] } },
+  ]) {
+    for (const copies of [[], [{ url: link.url, name: "Summer" }]]) {
+      const result = ticketSpiceEvent(listing([
+        { ...properties, name: "Summer" }, ...copies, { url: "/winter", name: "Winter" },
+      ]), link, destination);
+      assert.equal(result.kind, "ok");
+      assert.equal(result.event.title, "Summer");
+    }
+  }
+});
