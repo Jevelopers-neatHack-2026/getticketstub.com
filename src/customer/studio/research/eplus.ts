@@ -162,21 +162,19 @@ export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.ur
       return parsed?.kind === "event" && addReference(parsed);
     });
     if (!valid || !refs.length) continue;
-    if (!link.perf || refs.some((ref) => ref.perf === link.perf)) {
-      matches.push(node);
-    } else if (/^P003\d{4}$/.test(link.perf) && refs.some((ref) => ref.perf)) {
-      // The only compatible non-exact performance under a P003 group is a P021 child.
+    if (link.perf && /^P003\d{4}$/.test(link.perf) && refs.some((ref) => ref.perf && ref.perf !== link.perf)) {
+      // A child reference is more specific than a group reference on the same node.
       grouped.push(node);
+    } else if (!link.perf || refs.some((ref) => ref.perf === link.perf)) {
+      matches.push(node);
     }
   }
-  const nodes = !hasReferences ? allNodes : matches.length ? matches : grouped;
-
-  const datedPerformances: { node: Json; dateISO: string; label: string }[] = [];
-  for (const node of nodes) {
+  const dated = (nodes: Json[]) => nodes.flatMap((node) => {
     const dateTime = performanceDateTime(node.startDate);
-    if (!dateTime) continue;
-    datedPerformances.push({ node, ...dateTime });
-  }
+    return dateTime ? [{ node, ...dateTime }] : [];
+  });
+  const exactDated = dated(matches);
+  const datedPerformances = !hasReferences ? dated(allNodes) : exactDated.length ? exactDated : dated(grouped);
   if (datedPerformances.length === 0) return undefined;
 
   const primary = datedPerformances[0];

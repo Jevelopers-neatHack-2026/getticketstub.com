@@ -57,6 +57,32 @@ test("grouped P021 children resolve relative URLs against the requested page", (
   assert.deepEqual(result.event.facts.find((f) => f.id === "date").alternatives, ["2028-02-01", "2028-02-02"]);
 });
 
+test("a child with a parent reference remains grouped with its siblings", () => {
+  const parent = path("P0030001");
+  const child = path("P0030001P021001");
+  for (const first of [
+    { ...node(child, "2028-02-01"), "@id": `${parent}#first` },
+    { ...node(parent, "2028-02-01"), "@id": child },
+    node([parent, child], "2028-02-01"),
+  ]) {
+    const result = eplusEvent(html(first, node(path("P0030001P021002"), "2028-02-02")), link());
+    const date = result?.event.facts.find((f) => f.id === "date");
+    assert.deepEqual(date?.alternatives, ["2028-02-01", "2028-02-02"]);
+    assert.equal(date.kept, undefined);
+  }
+});
+
+test("undated or invalid exact events do not hide dated group children", () => {
+  for (const startDate of [undefined, "invalid", "2028-02-30"]) {
+    const parent = { ...node(path("P0030001"), "2028-02-03", "Parent"), startDate };
+    const result = eplusEvent(html(parent,
+      node(path("P0030001P021001"), "2028-02-01"),
+      node(path("P0030001P021002"), "2028-02-02"),
+    ), link());
+    assert.deepEqual(result?.event.facts.find((f) => f.id === "date")?.alternatives, ["2028-02-01", "2028-02-02"]);
+  }
+});
+
 test("bare eplus hostnames identify the advertised performance", () => {
   for (const host of ["eplus.jp", "www.eplus.jp"]) {
     const result = eplusEvent(html(node(`${host}${path("P0030001")}`, "2028-02-04")), link());
