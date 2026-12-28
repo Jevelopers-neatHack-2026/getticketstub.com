@@ -122,14 +122,17 @@ function resolvePerformances(candidates: Json[], parent?: Json) {
   });
   return candidates.map(node => {
     const parentCompatible = !!parent && (!node.location || !parent.location || sameVenue(node.location, parent.location));
+    const childZone = resolveTailNodeTimeZone(node);
+    const conflictingUnlocatedParent = !!(parent && !parent.location && node.location && explicitParentZone && childZone && explicitParentZone !== childZone);
     const inheritedLocation = parent?.location ?? siblingLocation;
     // A show zone is stronger than a provider default, but only follows compatible venues.
     const inheritedZone = parentCompatible && explicitParentZone ? explicitParentZone :
       !node.location ? (parentZone ?? siblingZone) :
       parent?.location && sameVenue(node.location, parent.location) ? parentZone : undefined;
     const timeZone = resolveTailTimeZone({ explicit: typeof node.timeZone === "string" ? node.timeZone : undefined }) ??
+      (conflictingUnlocatedParent ? undefined : (
       (parentCompatible && explicitParentZone ? explicitParentZone : undefined) ??
-      resolveTailNodeTimeZone(node) ?? inheritedZone;
+      childZone ?? inheritedZone));
     const effective = { ...node, name: parent?.name ?? node.name, location: node.location ?? inheritedLocation, timeZone };
     return { node: effective, timeZone, date: localCalendarDate(node.startDate, timeZone) };
   });

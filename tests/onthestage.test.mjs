@@ -322,6 +322,29 @@ test("inherits an explicit show zone for compatible partial child venues", async
   assert.equal((await POST(request(`${url}?date=2026-11-14`))).status, 422);
 });
 
+test("an unlocated show zone conflicting with a child venue stays reviewable", async () => {
+  const url = "https://www.onthestage.com/show/civic-theatre/summer-show";
+  const location = { name: "West Theatre", address: { addressRegion: "CA", addressCountry: "US" } };
+  const schedule = { "@type": "TheaterEvent", name: "Summer Show", timeZone: "America/New_York", subEvent:
+    ["02", "04"].map(day => ({ "@type": "TheaterEvent", startDate: `2026-07-${day}T05:00:00Z`, location })) };
+  setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(schedule)}</script>`));
+  const prompt = await POST(request(url));
+  assert.equal(prompt.status, 422);
+  assert.deepEqual((await prompt.json()).error.message.match(/\d{4}-\d{2}-\d{2}/g), ["2026-07-02", "2026-07-04"]);
+  const selected = await POST(request(`${url}?date=2026-07-02`));
+  const event = await selected.json();
+  assert.equal(selected.status, 200);
+  assert.equal(event.dateISO, "2026-07-02");
+  assert.equal(event.facts.find(f => f.id === "date").confidence, 0.5);
+  assert.notEqual(event.facts.find(f => f.id === "date").kept, true);
+  schedule.subEvent[0].timeZone = "America/Los_Angeles";
+  const explicit = await POST(request(`${url}?date=2026-07-01`));
+  assert.equal(explicit.status, 200);
+  const resolved = await explicit.json();
+  assert.equal(resolved.dateISO, "2026-07-01");
+  assert.equal(resolved.facts.find(f => f.id === "date").confidence, 0.9);
+});
+
 test("does not inherit conflicting sibling venues or zones for a missing venue", async () => {
   const url = "https://www.onthestage.com/show/civic-theatre/summer-show";
   const venue = (name, city, region) => ({ name, address: { addressLocality: city, addressRegion: region, addressCountry: "US" } });

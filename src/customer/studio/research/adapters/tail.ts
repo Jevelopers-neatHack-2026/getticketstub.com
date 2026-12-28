@@ -78,9 +78,13 @@ const CITY_ZONES: Record<string, { countries: string[]; regions: string[]; zone:
   AUSTIN: { countries: US, regions: ["TX", "TEXAS"], zone: "America/Chicago" },
   DENVER: { countries: US, regions: ["CO", "COLORADO"], zone: "America/Denver" },
 };
-const DISTINCTIVE_CITIES: Record<string, string> = {
-  TOKYO: "Asia/Tokyo", OSAKA: "Asia/Tokyo", SINGAPORE: "Asia/Singapore",
-  JOHANNESBURG: "Africa/Johannesburg", "CAPE TOWN": "Africa/Johannesburg", DURBAN: "Africa/Johannesburg",
+const DISTINCTIVE_CITIES: Record<string, { zone: string; countries: string[] }> = {
+  TOKYO: { zone: "Asia/Tokyo", countries: ["JP", "JAPAN"] },
+  OSAKA: { zone: "Asia/Tokyo", countries: ["JP", "JAPAN"] },
+  SINGAPORE: { zone: "Asia/Singapore", countries: ["SG", "SINGAPORE"] },
+  JOHANNESBURG: { zone: "Africa/Johannesburg", countries: ["ZA", "SOUTH AFRICA"] },
+  "CAPE TOWN": { zone: "Africa/Johannesburg", countries: ["ZA", "SOUTH AFRICA"] },
+  DURBAN: { zone: "Africa/Johannesburg", countries: ["ZA", "SOUTH AFRICA"] },
 };
 const SINGLE_ZONE_COUNTRIES: Record<string, string> = {
   GB: "Europe/London", UK: "Europe/London", "UNITED KINGDOM": "Europe/London",
@@ -101,9 +105,11 @@ export function resolveTailTimeZone(opts: {
   const region = opts.region?.trim().toUpperCase();
   const city = opts.city?.trim().toUpperCase();
   const match = city && CITY_ZONES[city];
-  if (match && region && match.regions.includes(region) && country && !match.countries.includes(country)) {
+  const distinctive = city ? DISTINCTIVE_CITIES[city] : undefined;
+  if (match && country && !match.countries.includes(country)) {
     return undefined;
   }
+  if (distinctive && country && !distinctive.countries.includes(country)) return undefined;
   if (match && (!country || match.countries.includes(country))) {
     if (region && !match.regions.includes(region)) return undefined;
     if (country || region || match.standalone) return match.zone;
@@ -119,7 +125,7 @@ export function resolveTailTimeZone(opts: {
     return "America/Edmonton";
   }
   if (country && SINGLE_ZONE_COUNTRIES[country]) return SINGLE_ZONE_COUNTRIES[country];
-  if (city && !country && !region) return DISTINCTIVE_CITIES[city];
+  if (city && !country && !region) return distinctive?.zone;
   // Currency and site defaults cannot disambiguate an incomplete address.
   if (country || region) return undefined;
   return opts.fallback && isValidTimeZone(opts.fallback) ? opts.fallback : undefined;

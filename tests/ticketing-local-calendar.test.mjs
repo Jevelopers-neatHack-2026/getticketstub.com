@@ -86,6 +86,22 @@ test("unknown UTC location stays reviewable", () => {
   }
 });
 
+test("recognized cities cannot be overridden by conflicting countries or regions", () => {
+  for (const address of [
+    { addressLocality: "Vancouver", addressCountry: "JP" },
+    { addressLocality: "Vancouver", addressRegion: "MA", addressCountry: "US" },
+    { addressLocality: "Sydney", addressRegion: "ON", addressCountry: "CA" },
+    { addressLocality: "Tokyo", addressCountry: "GB" },
+  ]) {
+    const eventNode = node(address);
+    assert.equal(resolveTailNodeTimeZone(eventNode, "Europe/London"), undefined);
+    const event = mapTailSchemaEvent(eventNode, { sourceName: "Synthetic", canonicalUrl: "https://example.com/" });
+    assert.equal(event.facts.find(f => f.id === "date").confidence, 0.5);
+    assert.equal(event.facts.find(f => f.id === "date_range").confidence, 0.5);
+    assert.equal(resolveTailNodeTimeZone(node(address, { timeZone: "America/Vancouver" })), "America/Vancouver");
+  }
+});
+
 test("explicit zones, offsets, local dates and fallback", () => {
   const address = { addressRegion: "CA", addressCountry: "US" };
   const explicit = node(address, { timeZone: "America/New_York" });
