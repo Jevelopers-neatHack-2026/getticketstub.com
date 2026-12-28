@@ -135,6 +135,22 @@ test("a peer correction survives when the winning event lacks its synthetic core
     assert.deepEqual(unresolved(result, id).provenance_refs, []);
     assert.ok(!JSON.stringify(result.facts).includes(value));
     assert.deepEqual(has(result, "city"), has(brief(initial), "city"));
+
+    const restored = undoCorrection(edited, field);
+    for (const updatedAt of [1, 3]) {
+      const mergedBack = mergePeerStub({ ...winner, updatedAt: 2 }, { ...restored, updatedAt });
+      assert.deepEqual(has(brief(mergedBack), id), has(brief(initial), id));
+    }
+    const missing = mergePeerStub({ ...winner, updatedAt: 2 }, { ...restored, updatedAt: 1 });
+    const wrongUndo = structuredClone(missing);
+    wrongUndo.corrections.find(c => c.undoes === "peer").corrected.value = value;
+    assert.equal(has(brief(wrongUndo), id), undefined);
+    for (const change of [{ createdFact: undefined }, { unresolvedIdentity: true },
+      { original: { ...edited.corrections[0].original, value: "Different" } }]) {
+      const ambiguous = structuredClone(missing);
+      Object.assign(ambiguous.corrections.find(c => c.id === "peer"), change);
+      assert.equal(has(brief(ambiguous), id), undefined);
+    }
   }
 });
 
@@ -332,4 +348,27 @@ test("undo skips cancelled predecessors when restoring print choice", () => {
   assert.equal(run.value, "Night 2 of 3");
   assert.equal(run.kept, false);
   assert.ok(!toBriefCreatePayload(restored).locked_fields.some(f => f.field === "run"));
+});
+
+test("linked undos restore the research group and citation after successive legacy edits", () => {
+  const initial = newStub(structuredClone(PALE_HOURS), "legacy-run");
+  const edited = answer(answer(initial, "run", "First", "first"), "run", "Second", "second");
+  for (const entry of edited.corrections) {
+    delete entry.researchStart;
+    delete entry.previousEditId;
+  }
+  const partial = undoCorrection(edited, "run");
+  assert.equal(has(brief(partial), "run"), undefined);
+  const restored = undoCorrection(partial, "run");
+  const run = restored.event.facts.find(f => f.id === "run");
+  for (const corrections of [restored.corrections, restored.corrections.toReversed()]) {
+    const stub = { ...restored, corrections };
+    assert.deepEqual(groupFacts([run], stub).source, [run]);
+    assert.deepEqual(has(brief(stub), "run"), has(brief(initial), "run"));
+  }
+  for (const change of [{ confidence: 0.9 }, { label: "Other" }, { source: "Other" }]) {
+    const ambiguous = structuredClone(restored);
+    Object.assign(ambiguous.corrections[1].original, change);
+    assert.equal(has(brief(ambiguous), "run"), undefined);
+  }
 });

@@ -69,6 +69,33 @@ function displaysResearchWeather(stub: Stub, f: Fact): boolean {
   // untouched research. Compare the complete snapshot before tracing edits.
   if (matchesResearch(f, original)) return true;
   const active = activeCorrection(stub, factKey(f));
+  if (original) {
+    // Merge order cannot tell us which answer the winning event displays.
+    // A confirmation may even survive on a peer that missed its undo.
+    if (f.confidence !== 1 || f.source !== original.source || f.provenance !== original.provenance) return false;
+    const byId = new Map(history.map(c => [c.id, c]));
+    // When the active answer itself matches, follow its lineage so that
+    // retyping a previously confirmed observation cannot borrow its credit.
+    const candidates = active && active.corrected.value === f.value && active.corrected.label === f.label
+      ? [active] : history;
+    return candidates.some(candidate => {
+      let edit: Correction | undefined = candidate;
+      let snapshot: Correction["original"] = f;
+      const seen = new Set<string>();
+      while (edit) {
+        if (seen.has(edit.id) || edit.kind !== "confirm" || edit.original.value !== f.value ||
+          snapshot.confidence !== 1 || edit.corrected.value !== snapshot.value ||
+          edit.corrected.label !== snapshot.label || edit.original.source !== snapshot.source ||
+          edit.original.provenance !== snapshot.provenance) return false;
+        seen.add(edit.id);
+        if (!edit.previousEditId) return matchesResearch(edit.original, original);
+        snapshot = edit.original;
+        edit = byId.get(edit.previousEditId);
+      }
+      return false;
+    });
+  }
+
   let observation: Correction["original"] = f;
   // Confirmation rewrites the label and confidence. Trace consecutive confirmations
   // back to the displayed observation, stopping at any customer replacement.
@@ -84,26 +111,6 @@ function displaysResearchWeather(stub: Stub, f: Fact): boolean {
       if (!edit) return false;
     }
   }
-  if (original) {
-    if (active) return f.label === active.corrected.label && f.confidence === 1 &&
-      matchesResearch(observation, original);
-    // A peer may still display a confirmation after its undo was merged.
-    // Trace it back to research rather than accepting a retyped value.
-    const byId = new Map(history.map(c => [c.id, c]));
-    return f.confidence === 1 && history.some(candidate => {
-      if (candidate.kind !== "confirm" || candidate.corrected.value !== f.value || candidate.corrected.label !== f.label) return false;
-      let edit: Correction | undefined = candidate;
-      const seen = new Set<string>();
-      while (edit) {
-        if (seen.has(edit.id) || edit.kind !== "confirm" || edit.original.value !== f.value) return false;
-        seen.add(edit.id);
-        if (!edit.previousEditId) return matchesResearch(edit.original, original);
-        edit = byId.get(edit.previousEditId);
-      }
-      return false;
-    });
-  }
-
   // Legacy confirmations can disagree on label and confidence without ever
   // replacing the observation. Undoing a confirmation preserves it too.
   const replacements = history.filter(c => c.kind === "correct");

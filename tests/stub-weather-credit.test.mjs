@@ -389,7 +389,19 @@ test("a losing peer's confirmed replacement does not remove credit from the winn
   const initial = newStub(event([weather()], { type: "generic", setlist: undefined }), "peer-confirmed-replacement");
   const replaced = applyCorrection(initial, { factId: "weather", value: "Sunny", now: new Date("2026-01-01") });
   const confirmed = applyCorrection(replaced, { factId: "weather", value: "Sunny", now: new Date("2026-01-02") });
-  const merged = mergePeerStub({ ...initial, updatedAt: 2 }, { ...confirmed, updatedAt: 1 });
-  const faces = renderToStaticMarkup(createElement(StubView, { stub: merged })).split('class="face back"');
-  assert.deepEqual(faces.map(count), [1, 1]);
+  const live = applyCorrection(initial, { factId: "weather", value: weather().value, now: new Date("2025-12-30") });
+  const twice = applyCorrection(live, { factId: "weather", value: weather().value, now: new Date("2025-12-31") });
+  for (const winner of [initial, live, twice]) {
+    for (const loser of [replaced, confirmed]) {
+      const merged = mergePeerStub({ ...winner, updatedAt: 2 }, { ...loser, updatedAt: 1 });
+      const faces = renderToStaticMarkup(createElement(StubView, { stub: merged })).split('class="face back"');
+      assert.deepEqual(faces.map(count), [1, 1]);
+    }
+  }
+  // The same label and confidence can also come from typing the value again.
+  const sunny = applyCorrection(live, { factId: "weather", value: "Sunny" });
+  const retyped = applyCorrection(sunny, { factId: "weather", value: weather().value });
+  for (const winner of [retyped, applyCorrection(retyped, { factId: "weather", value: weather().value })]) {
+    assert.equal(count(renderToStaticMarkup(createElement(StubView, { stub: winner }))), 0);
+  }
 });

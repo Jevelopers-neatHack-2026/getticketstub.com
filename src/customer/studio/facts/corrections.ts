@@ -65,6 +65,41 @@ function latestActive(history: Correction[]): Correction | undefined {
   return active.findLast(c => !replaced.has(c.id));
 }
 
+function sameAnswer(a: Correction["corrected"], b: Correction["corrected"]): boolean {
+  return a.value === b.value && a.label === b.label;
+}
+
+/** Legacy logs lack predecessor IDs. Only collapse a chain when each undo
+ * restores its own input and every intermediate snapshot has one producer. */
+function restoredLegacyOrigin(history: Correction[], roots: Correction[]): Correction | undefined {
+  const undos = history.filter(c => c.kind === "undo");
+  if (roots.some(edit => edit.researchStart !== undefined ||
+    !undos.some(u => u.undoes === edit.id) ||
+    undos.some(u => u.undoes === edit.id &&
+      (!sameAnswer(u.original, edit.corrected) || !sameAnswer(u.corrected, edit.original))))) return undefined;
+
+  const next = new Map<Correction, Correction>();
+  let first: Correction | undefined;
+  for (const edit of roots) {
+    const parents = roots.filter(parent => parent !== edit && matchesResearch(edit.original,
+      { ...parent.original, ...parent.corrected, confidence: 1 }));
+    if (!parents.length) {
+      if (first) return undefined;
+      first = edit;
+    } else {
+      if (parents.length !== 1 || next.has(parents[0])) return undefined;
+      next.set(parents[0], edit);
+    }
+  }
+  // Reject disconnected cycles even if there is a unique starting snapshot.
+  let current = first;
+  for (let i = 0; i < roots.length; i++) {
+    if (!current) return undefined;
+    current = next.get(current);
+  }
+  return first;
+}
+
 /** Device clocks can reorder edits and undos. Only the first edit on each
  * branch snapshots research. Legacy edits without a marker are possible
  * starting points too, so require agreement before attributing evidence. */
@@ -78,7 +113,7 @@ export function researchOrigin(history: Correction[]): Correction | undefined {
   const original = first.original;
   return roots.every(c => c.createdFact === first.createdFact &&
     matchesResearch(c.original, original))
-    ? first : undefined;
+    ? first : restoredLegacyOrigin(history, roots);
 }
 
 export function originalOf(stub: History, fact: Fact): Correction["original"] | undefined {

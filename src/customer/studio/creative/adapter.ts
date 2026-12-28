@@ -139,6 +139,20 @@ export function toCreativeBrief(stub: Stub, scope: CreativeScope): CreativeBrief
     };
   };
 
+  // A peer can undo a temporary row before merging with an event that
+  // never had it. Require cancellation on the same identity for every edit.
+  function restoredMissingCore(factId: string, value: string): boolean {
+    if (stub.event.facts.some(f => f.id === factId)) return false;
+    const history = entries(stub).filter(c => c.factId === factId);
+    const origin = researchOrigin(history);
+    if (!origin?.createdFact || origin.original.value !== value || !origin.clientEntityKey) return false;
+    const undos = history.filter(c => c.kind === "undo");
+    if (!undos.some(c => c.corrected.value === value && c.corrected.label === origin.original.label)) return false;
+    const cancelled = new Set(undos.map(c => c.undoes));
+    return history.every(c => !c.unresolvedIdentity && c.clientEntityKey === origin.clientEntityKey &&
+      (c.kind === "undo" || cancelled.has(c.id)));
+  }
+
   const core: [string, string, string | undefined][] = [
     ["event_name", "title", stub.event.title],
     ["event_date", "date", stub.event.dateISO],
@@ -153,7 +167,7 @@ export function toCreativeBrief(stub: Stub, scope: CreativeScope): CreativeBrief
     // A peer merge keeps both correction logs but only the winning event's rows.
     const supported = matches.length
       ? matches.every(({ f, state }) => state.supported && f.value === value)
-      : !!stub.event.sourceUrl && !manual && !unresolvedHistory(stub, factId);
+      : !!stub.event.sourceUrl && !manual && (!unresolvedHistory(stub, factId) || restoredMissingCore(factId, value));
     if (supported) {
       verified.push({ fact_id: key, key, value, provenance_refs: [EVENT_SOURCE] });
     } else {
