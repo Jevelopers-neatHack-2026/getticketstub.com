@@ -131,6 +131,30 @@ for (const grab of [false, true]) {
 }
 
 for (const reason of ["pointercancel", "lostpointercapture"]) {
+  for (const pointerType of ["touch", "pen"]) {
+    test(`${reason} on empty cork preserves a mouse stub drag (${pointerType})`, () => {
+      const gesture = personalGestures();
+      const b = board(false, gesture);
+      const stub = makeStub(b);
+      b.pointer("pointerdown", 1, 0, 0, "mouse", stub.el);
+      gesture.stubDown(event(stub, 1, 0), { id: "first" });
+      gesture.stubMove(event(stub, 1, 10));
+      // Touch can have implicit capture on the cork before the listener runs.
+      b.area.setPointerCapture(2);
+      b.pointer("pointerdown", 2, 30, 0, pointerType);
+      b.pointer("pointermove", 2, 40, 0, pointerType);
+      if (reason === "lostpointercapture") b.area.releasePointerCapture(2);
+      else b.pointer(reason, 2, 40, 0, pointerType);
+      assert.equal(b.camera.panning.current, false);
+      assert.equal(stub.el.hasPointerCapture(1), true);
+      assert.equal(stub.values["--x"], "10px");
+      gesture.stubMove(event(stub, 1, 20));
+      assert.equal(stub.values["--x"], "20px");
+      assert.equal(b.cancels(), 0);
+      b.cleanup();
+    });
+  }
+
   for (const action of ["personal pan", "public pan", "stub drag"]) {
     test(`${reason} for a rejected touch preserves the mouse ${action}`, () => {
       const gesture = action === "public pan" ? undefined : personalGestures();
@@ -591,6 +615,8 @@ for (const pointerType of ["mouse", "pen"]) {
     gesture.stubDown(event(stub, 1, 0), { id: "first" });
     gesture.stubMove(event(stub, 1, 12));
     b.pointer("pointerdown", 2, 0, 0);
+    assert.equal(b.camera.panning.current, false);
+    assert.equal(stub.el.hasPointerCapture(1), true);
     b.pointer("pointerdown", 3, 30, 0);
     assert.equal(stub.el.hasPointerCapture(1), false);
     assert.equal(b.area.hasPointerCapture(2), true);

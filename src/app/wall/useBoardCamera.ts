@@ -428,7 +428,8 @@ export function useBoardCamera({ areaRef, grabStubs, stubDragRef, onCancelGestur
       const middle = e.button === 1;
       const grab = middle || (e.button === 0 && (space || grabRef.current || !onStub(e.target)));
       if (middle) e.preventDefault(); // no browser autoscroll
-      if (!grab || drag.id !== -1 || pinch) return;
+      // Keep the accepted stub drag in charge unless two touches take over above.
+      if (!grab || drag.id !== -1 || pinch || stubDragRef?.current) return;
       touched.current = true;
       drag.id = e.pointerId;
       drag.x = e.clientX;
