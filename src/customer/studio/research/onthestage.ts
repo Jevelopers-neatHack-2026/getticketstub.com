@@ -138,7 +138,15 @@ function mergeVenue(show: unknown, child: unknown): Json {
   return { ...base, ...override, address };
 }
 
-function resolvePerformances(candidates: Json[], parent?: Json, unresolvedZone?: string) {
+interface ScheduleContext {
+  node: Json;
+  conflictZone?: string;
+  borrowedZone?: (attendance: unknown) => string | undefined;
+}
+
+function resolvePerformances(candidates: Json[], context?: ScheduleContext) {
+  const parent = context?.node;
+  const unresolvedZone = context?.conflictZone;
   const parentFields = parent?.location ? venueFields(parent.location) : undefined;
   const entries = candidates.map(node => {
     const fields = venueFields(node.location);
@@ -165,7 +173,7 @@ function resolvePerformances(candidates: Json[], parent?: Json, unresolvedZone?:
       }
       return zones.get(online);
     }
-    return { location, agreedZone };
+    return { location, agreedZone: evidence.length ? agreedZone : undefined };
   }
 
   // A parent establishes show identity even when its children have different titles.
@@ -198,9 +206,16 @@ function resolvePerformances(candidates: Json[], parent?: Json, unresolvedZone?:
       !parent?.location && showZone && venueZone && showZone !== venueZone ? showZone : undefined);
     // A borrowed sibling venue cannot bypass disagreement between sibling zones.
     const explicitZone = childZone ?? (conflictZone ? undefined : showZone ?? (newVenueResolves ? unresolvedZone : undefined));
+    // Keep the sibling decision (including disagreement) with a borrowed venue.
+    // A matching name alone still relies on the borrowed address. Recheck agreement
+    // for the recipient's attendance mode until it supplies independent evidence.
+    const inheritsBorrowed = context?.borrowedZone && (!node.location ||
+      (compatible && !resolveTailNodeTimeZone({ location: node.location })));
+    const borrowedZone = inheritsBorrowed ? context.borrowedZone :
+      !node.location && !parent?.location ? group.agreedZone : undefined;
     const timeZone = explicitZone ?? (conflictZone ? undefined :
-      (node.location || parent?.location ? venueZone : undefined) ??
-      (!node.location ? group.agreedZone(eventAttendanceMode) : undefined));
+      borrowedZone ? borrowedZone(eventAttendanceMode) :
+      venueZone ?? (!node.location ? group.agreedZone?.(eventAttendanceMode) : undefined));
     const effective: Json = {
       ...node,
       "@type": showType ?? node["@type"],
@@ -213,7 +228,7 @@ function resolvePerformances(candidates: Json[], parent?: Json, unresolvedZone?:
       // Descendants must reassess venue evidence for their own attendance mode.
       timeZone: explicitZone,
     };
-    return { node: effective, timeZone, conflictZone, date: localCalendarDate(node.startDate, timeZone) };
+    return { node: effective, timeZone, conflictZone, borrowedZone, date: localCalendarDate(node.startDate, timeZone) };
   });
 }
 
@@ -248,7 +263,7 @@ export function onTheStageEvent(html: string, link: OnTheStageShowLink): TailExt
     type Performance = ReturnType<typeof resolvePerformances>[number];
     const walk = (performance: Performance): Performance[] => {
       const { node, date } = performance;
-      const descendants = resolvePerformances(scheduleChildren(node), node, performance.conflictZone).flatMap(walk);
+      const descendants = resolvePerformances(scheduleChildren(node), performance).flatMap(walk);
       return descendants.length ? descendants : date ? [performance] : [];
     };
     const performances = scheduleRoots.flatMap(root => walk(resolvePerformances([root])[0]));

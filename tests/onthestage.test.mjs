@@ -911,3 +911,34 @@ test("nested online performances inherit only an explicit show zone", async () =
     assert.equal(event.facts.find(f => f.id === "date").confidence, timeZone ? 0.9 : 0.5);
   }
 });
+
+for (const [label, firstZone, child, date, confidence] of [
+  ["conflicting zones", "America/Los_Angeles", {}, "2026-07-04", 0.5],
+  ["a partial venue", "America/Los_Angeles", { location: { name: civic.name } }, "2026-07-04", 0.5],
+  ["an agreed explicit zone", "America/New_York", {}, "2026-07-04", 0.9],
+  ["a performance zone", "America/Los_Angeles", { timeZone: "America/Los_Angeles" }, "2026-07-03", 0.9],
+  ["a performance venue", "America/Los_Angeles", { location: civic }, "2026-07-03", 0.9],
+]) {
+  test(`nested sibling evidence with ${label} in prompt and selection`, async () => {
+    serveShow({
+      ...midnightShow, location: undefined, startDate: undefined,
+      subEvent: [
+        { "@type": "Event", startDate: "2026-07-01", location: civic,
+          timeZone: firstZone },
+        { "@type": "Event", startDate: "2026-07-02", location: civic, timeZone: "America/New_York" },
+        { "@type": "Event", subEvent: { "@type": "Event", subEvent: {
+          "@type": "Event", startDate: "2026-07-04T05:00:00Z", ...child,
+        } } },
+      ],
+    });
+    const prompt = await POST(request(civicUrl));
+    assert.equal(prompt.status, 422);
+    assert.deepEqual((await prompt.json()).error.message.match(/\d{4}-\d{2}-\d{2}/g), ["2026-07-01", "2026-07-02", date]);
+    const selected = await POST(request(`${civicUrl}?date=${date}`));
+    assert.equal(selected.status, 200);
+    const event = await selected.json();
+    assert.equal(event.dateISO, date);
+    assert.equal(event.city, "Oakland");
+    assert.equal(event.facts.find(f => f.id === "date").confidence, confidence);
+  });
+}
