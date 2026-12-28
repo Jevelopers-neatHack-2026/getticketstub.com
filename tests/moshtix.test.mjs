@@ -149,3 +149,31 @@ test("Moshtix home page is refused without fetching and saved home HTML never yi
   assert.equal(homeHtmlRes.status, 422);
   assert.equal((await homeHtmlRes.json()).error.code, "unreadable_link");
 });
+
+test("Moshtix uses Australian region names and abbreviations for UTC ranges", async () => {
+  const { moshtixEvent } = await import("../src/customer/studio/research/moshtix.ts");
+  const link = parseMoshtixUrl("https://www.moshtix.com.au/v2/event/synthetic/123");
+  const event = (region, startDate = "2026-01-01T13:30:00Z", endDate = "2026-01-02T13:30:00Z", eventLink = link) => {
+    const node = { "@type": "Event", name: "Synthetic event", startDate, endDate, location: { "@type": "Place", address: { addressRegion: region } } };
+    return moshtixEvent(`<script type="application/ld+json">${JSON.stringify(node)}</script>`, eventLink).event;
+  };
+  for (const region of ["WA", "western australia", "QLD", " Queensland "]) {
+    const result = event(region);
+    assert.equal(result.dateISO, "2026-01-01", region);
+    assert.equal(result.facts.find((f) => f.id === "date_range")?.value, "2026-01-01 – 2026-01-02", region);
+  }
+  for (const region of ["NSW", "New South Wales", "ACT", "Australian Capital Territory", "VIC", "Victoria", "TAS", "Tasmania"]) {
+    assert.equal(event(region).dateISO, "2026-01-02", region);
+  }
+  for (const region of ["SA", "South Australia", "NT", "Northern Territory"]) {
+    assert.equal(event(region, "2026-01-01T13:15:00Z").dateISO, "2026-01-01", region);
+  }
+  assert.equal(event("Victoria", "2026-07-01T14:00:00Z").dateISO, "2026-07-02");
+  assert.equal(event("Victoria", "2026-01-01T13:30:00Z").dateISO, "2026-01-02");
+  assert.equal(event("Victoria", "2026-07-01T13:30:00Z").dateISO, "2026-07-01");
+  assert.equal(event(undefined).dateISO, "2026-01-02");
+  assert.equal(event("unknown").dateISO, "2026-01-02");
+  assert.equal(event("WA", "2026-01-01T23:00:00+08:00", "2026-01-02").dateISO, "2026-01-01");
+  const nz = parseMoshtixUrl("https://www.moshtix.co.nz/v2/event/synthetic/123");
+  assert.equal(event("WA", "2026-01-01T12:00:00Z", "2026-01-02T12:00:00Z", nz).dateISO, "2026-01-02");
+});
