@@ -2,8 +2,9 @@ import type { Stub } from "@/customer/studio/types";
 
 type PhotoHost<F> = {
   id: string;
+  incarnation: number;
   isActive: () => boolean;
-  read: () => Stub | undefined;
+  read: () => { stub: Stub; incarnation: number } | undefined;
   write: (stub: Stub) => boolean;
   display: (stub: Stub) => void;
   say: (text: string, ok?: boolean) => void;
@@ -26,14 +27,19 @@ export function createPhotoActions<F>(host: PhotoHost<F>) {
       try { return await host.decode(file); } catch { return null; }
     }));
     if (!host.isActive() || started !== revision) return;
+    const row = host.read();
+    if (!row) { host.say(failure); return; }
+    if (row.stub.id !== host.id || row.incarnation !== host.incarnation) {
+      host.say("This memory changed. Reopen it and try again.");
+      return;
+    }
+    const current = row.stub;
     const urls = results.filter((url): url is string => !!url);
     if (!urls.length) {
-      host.addedEvent("error", host.read()?.photos?.length ?? 0);
+      host.addedEvent("error", current.photos?.length ?? 0);
       host.say("We couldn't read those photos. Try a JPG or PNG.");
       return;
     }
-    const current = host.read();
-    if (!current || current.id !== host.id) { host.say(failure); return; }
     const photos = current.photos ?? [];
     const next = { ...current, photos: [...photos, ...urls].slice(-12) };
     const saved = host.write(next);
@@ -48,9 +54,10 @@ export function createPhotoActions<F>(host: PhotoHost<F>) {
   function remove(index: number, expected?: string) {
     if (!host.isActive()) return;
     revision++;
-    const current = host.read();
+    const row = host.read();
+    const current = row?.stub;
     const photos = current?.photos ?? [];
-    if (!current || current.id !== host.id || index < 0 || index >= photos.length || (expected !== undefined && photos[index] !== expected)) {
+    if (!current || current.id !== host.id || row.incarnation !== host.incarnation || index < 0 || index >= photos.length || (expected !== undefined && photos[index] !== expected)) {
       host.say("The photos changed. Reopen this memory and try again.");
       return;
     }

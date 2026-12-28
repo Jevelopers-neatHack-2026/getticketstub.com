@@ -3,11 +3,11 @@ import { test } from 'node:test';
 import { createPhotoActions } from '../src/app/s/[token]/memory-photos.ts';
 
 function fixture() {
-  let wall = { id: 'a', photos: ['old'], title: 'original' }, displayed = structuredClone(wall), active = true, reject = false;
+  let incarnation = 1, wall = { id: 'a', photos: ['old'], title: 'original' }, displayed = structuredClone(wall), active = true, reject = false;
   const messages = [], events = [], writes = [];
   const actions = createPhotoActions({
-    id: 'a', isActive: () => active,
-    read: () => wall && structuredClone(wall),
+    id: 'a', incarnation: 1, isActive: () => active,
+    read: () => wall && ({ stub: structuredClone(wall), incarnation }),
     write: next => { writes.push(next); if (reject) return false; wall = structuredClone(next); return true; },
     display: next => { displayed = next; },
     say: (text, ok) => messages.push({ text, ok: !!ok }),
@@ -16,7 +16,7 @@ function fixture() {
     added: () => {},
     decode: file => file(),
   });
-  return { actions, messages, events, writes, get wall() { return wall; }, set wall(v) { wall = v; }, get displayed() { return displayed; }, set active(v) { active = v; }, set reject(v) { reject = v; } };
+  return { actions, messages, events, writes, get wall() { return wall; }, set wall(v) { wall = v; }, get displayed() { return displayed; }, set active(v) { active = v; }, set reject(v) { reject = v; }, set incarnation(v) { incarnation = v; } };
 }
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
 
@@ -94,4 +94,28 @@ test('a saved row without photos during decoding supports additions and error co
   f.actions.remove(0, 'old');
   assert.equal(f.writes.length, writes);
   assert.match(f.messages.at(-1).text, /photos changed/i);
+});
+
+
+test('a replacement with the same id cannot receive a pending addition', async () => {
+  const f = fixture(), d = deferred();
+  const pending = f.actions.add([() => d.promise]);
+  f.wall = { id: 'a', title: 'replacement', photos: ['old'] };
+  f.incarnation = 2;
+  d.resolve('late'); await pending;
+  assert.equal(f.writes.length, 0);
+  assert.deepEqual(f.wall.photos, ['old']);
+  assert.equal(f.displayed.title, 'original');
+  assert.equal(f.messages.some(m => m.ok), false);
+});
+
+test('a replacement with the same id cannot lose a matching photo', () => {
+  const f = fixture();
+  f.wall = { id: 'a', title: 'replacement', photos: ['old'] };
+  f.incarnation = 2;
+  f.actions.remove(0, 'old');
+  assert.equal(f.writes.length, 0);
+  assert.deepEqual(f.wall.photos, ['old']);
+  assert.equal(f.displayed.title, 'original');
+  assert.equal(f.messages.some(m => m.ok), false);
 });

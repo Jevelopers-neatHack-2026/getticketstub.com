@@ -9,7 +9,7 @@ import { MarkLegend, PaperButton, Rule, SourceMark, Stamp, Stamped, Tool, Tools 
 import { FlipIcon } from "@/customer/desk/icons";
 import { StubView } from "@/customer/studio/stub/StubView";
 import { play, haptic } from "@/customer/studio/feedback";
-import { decodeStub, getStub, readStoredStub, upsertStub } from "@/customer/studio/store";
+import { decodeStub, readWallSyncSnapshot, upsertStub } from "@/customer/studio/store";
 import { formatMoney, type Stub } from "@/customer/studio/types";
 import { FINISHES, materialPrice } from "@/customer/pages/commerce";
 import { PageShell, FriendlyError, OnDesk, PaperLink, StampLink, TearAnchor, ui } from "@/customer/pages/ui";
@@ -27,6 +27,13 @@ import s from "./memory.module.css";
 function printMinor(st: Stub): number {
   const physical = st.material !== "digital";
   return materialPrice(st.material) + (physical ? (FINISHES.find((f) => f.id === st.finish)?.upchargeMinor ?? 0) : 0);
+}
+
+function readPhotoRow(id: string): { stub: Stub; incarnation: number } | undefined {
+  const snapshot = readWallSyncSnapshot();
+  if (snapshot.status !== "known") return undefined;
+  const stub = snapshot.stubs.find((item) => item.id === id);
+  return stub ? { stub, incarnation: snapshot.meta.incarnations[id] ?? 1 } : undefined;
 }
 
 export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true }: { token: string; gift: boolean; giftTo?: string; giftToken?: string; wrap?: boolean }) {
@@ -67,8 +74,11 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
     const dec = decodeStub(token);
     return isStub(dec) ? dec : null;
   }, [mounted, token, remote]);
-  const [ownedState, setOwnedState] = useState<{ id: string; stub?: Stub } | null>(null);
-  if (decoded && ownedState?.id !== decoded.id) setOwnedState({ id: decoded.id, stub: getStub(decoded.id) });
+  const [ownedState, setOwnedState] = useState<{ id: string; stub?: Stub; incarnation?: number } | null>(null);
+  if (decoded && ownedState?.id !== decoded.id) {
+    const row = readPhotoRow(decoded.id);
+    setOwnedState({ id: decoded.id, stub: row?.stub, incarnation: row?.incarnation });
+  }
   const owned = ownedState?.stub;
   const [flipped, setFlipped] = useState(false);
   const [torn, setTorn] = useState(false);
@@ -86,15 +96,17 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
 
   const photoScope = useRef<ReturnType<typeof createPhotoActions<File>> | null>(null);
   const photoId = decoded && owned?.id === decoded.id && remote?.token === token && remote.stub ? owned.id : undefined;
+  const photoIncarnation = ownedState?.incarnation;
   useLayoutEffect(() => {
-    if (!photoId) return;
+    if (!photoId || photoIncarnation === undefined) return;
     let active = true;
     photoScope.current = createPhotoActions<File>({
       id: photoId,
+      incarnation: photoIncarnation,
       isActive: () => active,
-      read: () => { const result = readStoredStub(photoId); return result.status === "present" ? result.stub : undefined; },
+      read: () => readPhotoRow(photoId),
       write: upsertStub,
-      display: (next) => setOwnedState({ id: next.id, stub: next }),
+      display: (next) => setOwnedState({ id: next.id, stub: next, incarnation: photoIncarnation }),
       say: (text, ok = false) => { setStatus({ text, ok }); setStampKey((k) => k + 1); },
       addedEvent: (result, photo_count) => flow("photo_add", { via: "memory_page", result, photo_count }),
       removedEvent: (storage, photo_count) => flow("memory_photo_remove", { storage, photo_count }),
@@ -102,7 +114,7 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
       decode: photoToDataUrl,
     });
     return () => { active = false; photoScope.current = null; };
-  }, [token, photoId]);
+  }, [token, photoId, photoIncarnation]);
 
   // The landing, once the link is read (server snapshot, encoded stub, or nothing): once per link, never its contents.
   const landed = useRef<string | null>(null);
