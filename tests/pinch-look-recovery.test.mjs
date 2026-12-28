@@ -117,7 +117,7 @@ test('reduced motion returns immediately without a timer', () => {
 });
 
 
-test('child capture transfer keeps the first touch, but genuine capture loss removes it', () => {
+test('child capture transfer keeps the first touch, but genuine loss resets the deck and suppresses the delayed click', () => {
   const h = harness();
   h.pointer('pointerdown', 1);
   h.captured.add(1);
@@ -128,4 +128,15 @@ test('child capture transfer keeps the first touch, but genuine capture loss rem
   h.captured.delete(1);
   h.pointer('lostpointercapture', 1);
   restored(h);
+  h.pointer('pointerup', 2);
+  h.tick();
+  h.pointer('pointerup', 1);
+  const pointerClick = h.click(1);
+  assert.equal(pointerClick.prevented, true);
+  assert.equal(pointerClick.stopped, true);
+  const keyboardClick = h.click(0);
+  assert.equal(keyboardClick.prevented, false);
+  assert.equal(keyboardClick.stopped, false);
+  h.tick();
+  assert.equal(h.click(1).prevented, false);
 });

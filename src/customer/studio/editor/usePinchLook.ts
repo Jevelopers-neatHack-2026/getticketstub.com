@@ -117,13 +117,15 @@ export function usePinchLook({ enabled, areaRef, onStart }: Opts): { active: Ref
       if (pinchContacts.delete(e.pointerId)) lastEnd = performance.now();
       if (pinch?.ids.includes(e.pointerId)) end();
     };
+    const interruptTouch = (id: number) => {
+      if (!touches.has(id)) return;
+      if (pinch?.ids.includes(id) || returning) interrupt();
+      else touches.delete(id);
+    };
     const onCancel = (e: PointerEvent) => {
       if (e.pointerType !== "touch") return;
-      const tracked = touches.has(e.pointerId);
       if (pinchContacts.delete(e.pointerId)) lastEnd = performance.now();
-      if (!tracked) return;
-      if (pinch?.ids.includes(e.pointerId) || returning) interrupt();
-      else touches.delete(e.pointerId);
+      interruptTouch(e.pointerId);
     };
     const onBlur = () => {
       interrupt();
@@ -131,7 +133,9 @@ export function usePinchLook({ enabled, areaRef, onStart }: Opts): { active: Ref
     };
     const onLostCapture = (e: PointerEvent) => {
       // A child can lose capture when the stage takes it over for a drag.
-      if (!area.hasPointerCapture(e.pointerId)) onCancel(e);
+      if (e.pointerType !== "touch" || area.hasPointerCapture(e.pointerId)) return;
+      // Capture can end before lift. Keep suppressing clicks until pointerup or pointercancel.
+      interruptTouch(e.pointerId);
     };
     // the lifting fingers must not count as a tap on a field
     const onClick = (e: MouseEvent) => {
