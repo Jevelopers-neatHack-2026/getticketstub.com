@@ -62,7 +62,7 @@ export function buildEventIntelligencePackage(lookup: TmLookupOk, opts: { enviro
   const sourceId = `${prefix}-event-${lookup.eventId}`;
   const retrievedAt = lookup.retrievedAt;
   // A keyword match is a guess, so every fact is as unsure as the studio's own facts say.
-  const confidence = lookup.matchedBy === "keyword" ? 0.6 : 0.95;
+  const confidence = lookup.confidence ?? 0.95;
   const ref = (pointer: string) => `source:${sourceId}#${pointer}`;
 
   const facts: PackageFact[] = [];
@@ -78,18 +78,18 @@ export function buildEventIntelligencePackage(lookup: TmLookupOk, opts: { enviro
   add("event_name", f.name, "/name");
   add("event_date", f.dateISO, "/dates/start/localDate");
   add("event_start_time", f.time, "/dates/start/localTime");
-  add("event_timezone", f.timezone, "/dates/timezone");
+  add("event_timezone", f.timezone, f.evidence.timezoneSource === "venue" ? "/_embedded/venues/0/timezone" : "/dates/timezone");
   add("venue", f.venue, "/_embedded/venues/0/name");
   add("venue_city", f.city, "/_embedded/venues/0/city/name");
   add("venue_country", f.country, "/_embedded/venues/0/country/name");
   if (f.latitude != null && f.longitude != null) add("venue_location", { latitude: f.latitude, longitude: f.longitude }, "/_embedded/venues/0/location");
-  add("headliner", f.headliner, "/_embedded/attractions/0/name");
+  add("headliner", f.headliner, `/_embedded/attractions/${f.evidence.headlinerIndex}/name`);
   add("supporting_acts", f.supporting, "/_embedded/attractions");
-  add("event_segment", f.segment, "/classifications/0/segment/name");
-  add("event_genre", f.genre, "/classifications/0/genre/name");
+  add("event_segment", f.segment, `/classifications/${f.evidence.classificationIndex}/segment/name`);
+  add("event_genre", f.genre, `/classifications/${f.evidence.classificationIndex}/genre/name`);
   add("event_status", f.statusCode, "/dates/status/code");
   // Price ranges only when Discovery sent them; absence is not an "unknown" worth printing.
-  if (f.price) add("price_range", f.price, "/priceRanges/0", Math.min(confidence, 0.8));
+  if (f.price) add("price_range", f.price, `/priceRanges/${f.evidence.priceIndex}`, Math.min(confidence, 0.8));
 
   const now = lookup.retrievedAt;
   const packageId = `${lookup.platform && lookup.platform !== "ticketmaster" ? lookup.platform : "tm"}-${lookup.eventId}`;

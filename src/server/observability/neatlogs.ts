@@ -13,6 +13,7 @@
 // Delivery is OTLP/HTTP protobuf to {NEATLOGS_ENDPOINT or https://ingest.neatlogs.com}/v1/traces with the project
 // key in `x-api-key`, as documented by Neatlogs. Export is fire-and-forget: it never delays or changes a response, a
 // failure is only counted, and a 2xx means "accepted by the receiver", not "stored" (see docs/operations/observability.md).
+import { isUtf8 } from "node:buffer";
 import { randomBytes } from "node:crypto";
 import type { OpsEvent, OpsValue } from "./schema";
 
@@ -223,42 +224,168 @@ export const resetNeatlogsNotes = (): void => noted.clear();
 export const neatlogsStats = (): NeatlogsStats => ({ ...stats });
 export function resetNeatlogsStats(): void { stats.traces = stats.accepted = stats.rejectedSpans = stats.failed = stats.dropped = 0; }
 
+function assertNoDuplicateJsonKeys(text: string) {
+  let offset = 0;
+  const whitespace = () => {
+    while (offset < text.length && /\s/.test(text[offset])) offset += 1;
+  };
+  const string = () => {
+    const start = offset;
+    if (text[offset++] !== '"') throw new Error("Malformed JSON");
+    while (offset < text.length) {
+      const character = text[offset++];
+      if (character === '"') return JSON.parse(text.slice(start, offset));
+      if (character === '\\') {
+        if (offset >= text.length) throw new Error("Malformed JSON");
+        offset += 1;
+      }
+    }
+    throw new Error("Malformed JSON");
+  };
+  const value = (depth: number): void => {
+    if (depth > 64) throw new Error("Malformed JSON");
+    whitespace();
+    const character = text[offset];
+    if (character === '"') {
+      string();
+      return;
+    }
+    if (character === '{') {
+      offset += 1;
+      whitespace();
+      const keys = new Set<string>();
+      if (text[offset] === '}') { offset += 1; return; }
+      for (;;) {
+        whitespace();
+        const key = string();
+        if (keys.has(key)) throw new Error("Malformed JSON");
+        keys.add(key);
+        whitespace();
+        if (text[offset++] !== ':') throw new Error("Malformed JSON");
+        value(depth + 1);
+        whitespace();
+        const delimiter = text[offset++];
+        if (delimiter === '}') return;
+        if (delimiter !== ',') throw new Error("Malformed JSON");
+      }
+    }
+    if (character === '[') {
+      offset += 1;
+      whitespace();
+      if (text[offset] === ']') { offset += 1; return; }
+      for (;;) {
+        value(depth + 1);
+        whitespace();
+        const delimiter = text[offset++];
+        if (delimiter === ']') return;
+        if (delimiter !== ',') throw new Error("Malformed JSON");
+      }
+    }
+    const scalar = /^(?:true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)/.exec(text.slice(offset));
+    if (!scalar) throw new Error("Malformed JSON");
+    offset += scalar[0].length;
+  };
+  value(0);
+  whitespace();
+  if (offset !== text.length) throw new Error("Malformed JSON");
+}
+
+
+// Check the decimal token itself: conversion to Number can round a fraction to an integer.
+function exactSafeCount(source: string): boolean {
+  const match = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(source);
+  if (!match) return false;
+  const digits = (match[2] + (match[3] ?? "")).replace(/^0+/, "");
+  if (!digits) return true;
+  if (match[1]) return false;
+  let end = digits.length;
+  while (digits[end - 1] === "0") end--;
+  const significant = digits.slice(0, end);
+  const scale = Number(match[4] ?? 0) - (match[3]?.length ?? 0) + digits.length - significant.length;
+  if (!Number.isSafeInteger(scale) || scale < 0 || significant.length + scale > 16) return false;
+  return BigInt(significant + "0".repeat(scale)) <= BigInt(Number.MAX_SAFE_INTEGER);
+}
+
 /** Reads rejected spans from an OTLP protobuf/JSON response; an empty body is full success per the OTLP spec. */
 export function rejectedSpans(body: Uint8Array, contentType: string): number {
   if (body.length === 0) return 0;
-  if (contentType.includes("json")) {
+  const mediaType = contentType.split(";", 1)[0].trim().toLowerCase();
+  if (mediaType === "application/json") {
     try {
-      const p = JSON.parse(Buffer.from(body).toString("utf8"));
-      const partial = p?.partialSuccess ?? p?.partial_success;
-      return Number(partial?.rejectedSpans ?? partial?.rejected_spans ?? 0) || 0;
+      if (!isUtf8(body)) return -1;
+      const text = Buffer.from(body).toString("utf8");
+      assertNoDuplicateJsonKeys(text);
+      const invalidCount = Symbol("invalid count");
+      // Node exposes the original primitive token to the reviver before its precision is lost.
+      const p: unknown = JSON.parse(text, (key: string, value: unknown, context?: { source?: string }) =>
+        (key === "rejectedSpans" || key === "rejected_spans") && typeof value === "number" &&
+        !exactSafeCount(context?.source ?? "") ? invalidCount : value);
+      const object = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+      if (!object(p)) return -1;
+      if ("partialSuccess" in p && "partial_success" in p) return -1;
+      const partial = "partialSuccess" in p ? p.partialSuccess : p.partial_success;
+      if (partial == null) return 0;
+      if (!object(partial) || ("rejectedSpans" in partial && "rejected_spans" in partial)) return -1;
+      if ("errorMessage" in partial && "error_message" in partial) return -1;
+      const message = "errorMessage" in partial ? partial.errorMessage : partial.error_message;
+      if (message != null && (typeof message !== "string" || !message.isWellFormed())) return -1;
+      const count = "rejectedSpans" in partial ? partial.rejectedSpans : partial.rejected_spans;
+      if (count == null) return 0;
+      if (typeof count !== "number" && (typeof count !== "string" || !exactSafeCount(count))) return -1;
+      const n = Number(count);
+      return Number.isSafeInteger(n) && n >= 0 ? n : -1;
     } catch { return -1; }
   }
-  // ExportTraceServiceResponse { partial_success (1): { rejected_spans (1): int64 } }
-  const fields = (buf: Uint8Array): Map<number, number | Uint8Array> | undefined => {
-    const out = new Map<number, number | Uint8Array>();
+  if (mediaType !== "application/x-protobuf") return -1;
+  // Each partial_success fragment merges into the same response. Check scalar
+  // fields across fragments so a later value cannot hide an earlier one.
+  let rejected: number | undefined;
+  const readFields = (buf: Uint8Array, partial: boolean): boolean => {
     let i = 0;
     const varint = () => {
-      let r = 0;
-      for (let s = 0; i < buf.length && s < 56; s += 7) { const x = buf[i++]; r += (x & 0x7f) * 2 ** s; if (!(x & 0x80)) return r; }
-      return -1;
+      let value = BigInt(0);
+      for (let shift = 0; i < buf.length && shift <= 63; shift += 7) {
+        const byte = buf[i++];
+        if (shift === 63 && byte > 1) return undefined;
+        value |= BigInt(byte & 0x7f) << BigInt(shift);
+        if (!(byte & 0x80)) return value;
+      }
+      return undefined;
     };
     while (i < buf.length) {
       const key = varint();
-      if (key < 0) return undefined;
-      if ((key & 7) === 0) out.set(key >> 3, varint());
-      else if ((key & 7) === 2) { const len = varint(); if (len < 0 || i + len > buf.length) return undefined; out.set(key >> 3, buf.subarray(i, i + len)); i += len; }
-      else return undefined;
+      if (key === undefined || key < 8 || key > 0xffffffff) return false;
+      const field = Math.floor(Number(key) / 8), wire = Number(key) % 8;
+      if (field === 1 && wire !== (partial ? 0 : 2)) return false;
+      if (partial && field === 2 && wire !== 2) return false;
+
+      if (wire === 0) {
+        const value = varint();
+        if (value === undefined) return false;
+        if (partial && field === 1) {
+          if (value > Number.MAX_SAFE_INTEGER) return false;
+          if (rejected !== undefined && rejected !== Number(value)) return false;
+          rejected = Number(value);
+        }
+      } else if (wire === 1 || wire === 5) {
+        const width = wire === 1 ? 8 : 4;
+        if (buf.length - i < width) return false;
+        i += width;
+      } else if (wire === 2) {
+        const length = varint();
+        if (length === undefined || length > buf.length - i) return false;
+        const bytes = buf.subarray(i, i + Number(length));
+        i += Number(length);
+        if (!partial && field === 1) {
+          if (!readFields(bytes, true)) return false;
+        } else if (partial && field === 2) {
+          if (!isUtf8(bytes)) return false;
+        }
+      } else return false;
     }
-    return out;
+    return true;
   };
-  const top = fields(body);
-  if (top === undefined) return -1;
-  const partial = top.get(1);
-  if (partial === undefined) return 0;
-  if (typeof partial === "number") return -1;
-  const inner = fields(partial);
-  const rejected = inner?.get(1);
-  return inner === undefined ? -1 : typeof rejected === "number" ? rejected : 0;
+  return readFields(body, false) ? rejected ?? 0 : -1;
 }
 
 export interface NeatlogsSinkOptions { config: NeatlogsConfig; fetchImpl?: typeof fetch; onSent?: (r: { traceId: string; status: number; rejectedSpans: number }) => void }

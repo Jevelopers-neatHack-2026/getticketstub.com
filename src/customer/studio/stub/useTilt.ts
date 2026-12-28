@@ -47,10 +47,13 @@ export function useTilt(ref: RefObject<HTMLElement | null>, enabled: boolean): {
   const raf = useRef<number | null>(null);
   const last = useRef<number>(0);
   const gyroOn = useRef(false);
+  const gyroPending = useRef(false);
+  const gyroGeneration = useRef(0);
   const gyroBase = useRef<{ beta: number; gamma: number } | null>(null);
   const gyroLP = useRef<{ beta: number; gamma: number } | null>(null);
   const enabledRef = useRef(enabled);
   const wrote = useRef(false);
+  const invalidateGyro = useCallback(() => { gyroGeneration.current++; }, []);
   useEffect(() => {
     enabledRef.current = enabled;
     reducedRef.current = reduced;
@@ -170,7 +173,7 @@ export function useTilt(ref: RefObject<HTMLElement | null>, enabled: boolean): {
   // gyro listener
   const onOrient = useCallback(
     (e: DeviceOrientationEvent) => {
-      if (!active.current || !enabledRef.current || reducedRef.current || e.beta == null || e.gamma == null) return;
+      if (!active.current || !enabledRef.current || reducedRef.current || e.beta == null || e.gamma == null || !Number.isFinite(e.beta) || !Number.isFinite(e.gamma)) return;
       const lp = gyroLP.current;
       const next = lp
         ? { beta: lp.beta + (e.beta - lp.beta) * LOWPASS, gamma: lp.gamma + (e.gamma - lp.gamma) * LOWPASS }
@@ -192,38 +195,44 @@ export function useTilt(ref: RefObject<HTMLElement | null>, enabled: boolean): {
     active.current = true;
     return () => {
       active.current = false;
+      invalidateGyro();
       if (raf.current != null) cancelAnimationFrame(raf.current);
       raf.current = null;
       if (gyroOn.current) window.removeEventListener("deviceorientation", onOrient);
       gyroOn.current = false;
     };
-  }, [onOrient]);
+  }, [onOrient, invalidateGyro]);
 
   useEffect(() => {
-    if ((!enabled || reduced) && gyroOn.current) {
-      window.removeEventListener("deviceorientation", onOrient);
+    if (!enabled || reduced) {
+      invalidateGyro();
+      if (gyroOn.current) window.removeEventListener("deviceorientation", onOrient);
       gyroOn.current = false;
       gyroBase.current = null;
       gyroLP.current = null;
     }
-  }, [enabled, reduced, onOrient]);
+  }, [enabled, reduced, onOrient, invalidateGyro]);
 
   const requestGyro = useCallback(async () => {
-    if (typeof window === "undefined" || !active.current || gyroOn.current || !enabledRef.current || reducedRef.current) return;
+    if (typeof window === "undefined" || !active.current || gyroOn.current || gyroPending.current || !enabledRef.current || reducedRef.current) return;
     if (typeof DeviceOrientationEvent === "undefined") return;
+    gyroPending.current = true;
+    const generation = gyroGeneration.current;
     try {
       const ctor = DeviceOrientationEvent as OrientationCtor;
       if (typeof ctor.requestPermission === "function") {
         const res = await ctor.requestPermission();
         if (res !== "granted") return;
       }
-      if (!active.current || !enabledRef.current || reducedRef.current) return;
+      if (!active.current || !enabledRef.current || reducedRef.current || generation !== gyroGeneration.current) return;
       gyroBase.current = null;
       gyroLP.current = null;
       window.addEventListener("deviceorientation", onOrient);
       gyroOn.current = true;
     } catch {
       /* denied or not from a gesture: pointer tilt still works */
+    } finally {
+      gyroPending.current = false;
     }
   }, [onOrient]);
 

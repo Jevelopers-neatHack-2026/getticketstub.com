@@ -64,6 +64,15 @@ const BILLETTO_HOSTS = [...BILLETTO_DOMAINS.flatMap((d) => [d, `www.${d}`]), "go
 
 export const PROVIDERS: readonly RestrictedProviderSpec[] = [
   {
+    id: "facebook",
+    label: "Facebook",
+    hosts: ["facebook.com", "www.facebook.com", "m.facebook.com"],
+    subdomains: false,
+    eventMatch: (url) => /^\/events\/\d+\/?$/.test(url.pathname),
+    nonEventMessage: "Use a direct Facebook event link (/events/ followed by its numeric ID), not a directory, profile, or other page.",
+    restrictedMessage: "Enter the Facebook event details to make your stub.",
+  },
+  {
     id: "axs",
     label: "AXS",
     hosts: ["axs.com"],

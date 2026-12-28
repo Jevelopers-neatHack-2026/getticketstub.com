@@ -32,10 +32,11 @@ export function TearGesture({ stub, onTorn }: { stub: Stub; onTorn: (method: Tea
   const [phase, setPhase] = useState<"idle" | "drag" | "settle" | "ripped">("idle");
   const trackRef = useRef<HTMLDivElement | null>(null);
   const drag = useRef<{ x: number; p: number; id: number } | null>(null);
+  const owner = useRef<"drag" | "auto" | null>(null);
   const lastHole = useRef(0);
   const lastTickAt = useRef(0);
   const done = useRef(false);
-  // whichever input last moved the tear; the parent reports the completion once, with it
+  // The input that finishes the tear; the parent reports the completion once, with it.
   const via = useRef<TearMethod>("drag");
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const raf = useRef<number | null>(null);
@@ -45,8 +46,8 @@ export function TearGesture({ stub, onTorn }: { stub: Stub; onTorn: (method: Tea
   }, [onTorn]);
   useEffect(
     () => () => {
-      if (timer.current) clearTimeout(timer.current);
-      if (raf.current) cancelAnimationFrame(raf.current);
+      if (timer.current !== null) clearTimeout(timer.current);
+      if (raf.current !== null) cancelAnimationFrame(raf.current);
     },
     [],
   );
@@ -55,7 +56,9 @@ export function TearGesture({ stub, onTorn }: { stub: Stub; onTorn: (method: Tea
     if (done.current) return;
     done.current = true;
     drag.current = null;
-    if (raf.current) cancelAnimationFrame(raf.current);
+    owner.current = null;
+    if (raf.current !== null) cancelAnimationFrame(raf.current);
+    raf.current = null;
     setP(100);
     setPhase("ripped");
     play("tear");
@@ -84,7 +87,8 @@ export function TearGesture({ stub, onTorn }: { stub: Stub; onTorn: (method: Tea
 
   /** The button: tear on its own, slow then fast like a real tear. */
   const tearItOff = () => {
-    if (done.current) return;
+    if (done.current || owner.current) return;
+    owner.current = "auto";
     via.current = "auto";
     if (reduced()) {
       rip();
@@ -94,6 +98,7 @@ export function TearGesture({ stub, onTorn }: { stub: Stub; onTorn: (method: Tea
     const from = p;
     const t0 = performance.now();
     const step = (now: number) => {
+      raf.current = null;
       const k = Math.min(1, (now - t0) / AUTO_MS);
       advance(from + (RIP_AT + 1 - from) * k * k);
       if (!done.current && k < 1) raf.current = requestAnimationFrame(step);
@@ -102,9 +107,10 @@ export function TearGesture({ stub, onTorn }: { stub: Stub; onTorn: (method: Tea
   };
 
   const onDown = (e: PointerEvent<HTMLDivElement>) => {
-    if (done.current) return;
+    if (done.current || owner.current) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
+    owner.current = "drag";
     via.current = "drag";
     drag.current = { x: e.clientX, p, id: e.pointerId };
     setPhase("drag");
@@ -120,6 +126,7 @@ export function TearGesture({ stub, onTorn }: { stub: Stub; onTorn: (method: Tea
     const d = drag.current;
     if (!d || d.id !== e.pointerId) return;
     drag.current = null;
+    owner.current = null;
     if (done.current) return;
     // not far enough: the paper springs back
     lastHole.current = 0;
@@ -127,24 +134,27 @@ export function TearGesture({ stub, onTorn }: { stub: Stub; onTorn: (method: Tea
     setP(0);
   };
   const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (done.current) return;
-    via.current = "keyboard";
+    if (done.current || owner.current) return;
     if (e.key === "ArrowRight" || e.key === "ArrowUp") {
       e.preventDefault();
+      via.current = "keyboard";
       setPhase("drag");
       advance(p + KEY_STEP);
     } else if (e.key === "ArrowLeft" || e.key === "ArrowDown") {
       e.preventDefault();
+      via.current = "keyboard";
       setPhase("drag");
       lastHole.current = 0;
       setP(clamp(p - KEY_STEP));
     } else if (e.key === "Home") {
       e.preventDefault();
+      via.current = "keyboard";
       lastHole.current = 0;
       setPhase("settle");
       setP(0);
     } else if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
+      via.current = "keyboard";
       rip();
     }
   };
@@ -185,6 +195,7 @@ export function TearGesture({ stub, onTorn }: { stub: Stub; onTorn: (method: Tea
           onPointerMove={onMove}
           onPointerUp={onUp}
           onPointerCancel={onUp}
+          onLostPointerCapture={onUp}
           onKeyDown={onKey}
         >
           <span className={t.grip} aria-hidden="true" />
