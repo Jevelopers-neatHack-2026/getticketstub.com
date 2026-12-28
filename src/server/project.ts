@@ -84,7 +84,8 @@ function publicArtSource(a: DesignVersion["art"]) {
     return BRAND_IMAGES.has(path) && !/[\t\r\n]/.test(src) ? src : undefined;
   }
   // Require an explicit host because URL.parse("https:///art.png") treats the filename as a host.
-  if (!/^https:\/\/[^/?#\\\s]+(?:[/?#]|$)/.test(src) || /[\\\t\r\n]/.test(src)) return undefined;
+  const [path] = src.split(/[?#]/, 1);
+  if (!/^https:\/\/[^/?#\\\s]+(?:[/?#]|$)/.test(src) || /\\/.test(path) || /[\t\r\n]/.test(src)) return undefined;
   const url = URL.parse(src);
   return url && !url.username && !url.password ? src : undefined;
 }
@@ -150,9 +151,16 @@ export function publicStub(s: Stub): Stub {
   const p = s.personal;
   const requestedId = versionId(s.currentVersionId);
   const source = Array.isArray(s.versions) ? s.versions : [];
+  const inactiveAssets = Array.isArray(s.ownAssets)
+    ? s.ownAssets.filter((a) => a && (a.status === "removed" || a.status === "revoked"))
+    : [];
   const records = source
     .filter((v) => !!v && typeof v === "object" && !Array.isArray(v)
       && !!v.art && typeof v.art === "object" && !Array.isArray(v.art))
+    .filter((v) => !inactiveAssets.some((a) =>
+      (typeof v.art.assetId === "string" && v.art.assetId === a.id)
+      || (typeof v.art.src === "string" && typeof a.src === "string"
+        && v.art.src.split(/[?#]/, 1)[0] === a.src.split(/[?#]/, 1)[0])))
     // Keep the original ID and seed presence until selection, before defaults and truncation.
     .map((v) => ({ id: v.id, hasSeed: num(v.art.seed) !== undefined, projected: version(v) }));
   const available = records.filter((v) => !v.projected.art.unavailable);

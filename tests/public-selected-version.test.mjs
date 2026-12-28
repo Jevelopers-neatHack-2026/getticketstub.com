@@ -520,3 +520,53 @@ test("a malformed-only or genuinely empty history renders after two projections"
     assert.match(await renderShare(read), /Art unavailable/);
   }
 });
+
+for (const action of ["removeOwnAsset", "revokeOwnAsset"]) {
+  test(`${action} excludes linked artwork from public projections and anonymous file access`, async (t) => {
+    const { applyOwnAsset, removeOwnAsset, revokeOwnAsset } = await import("../src/customer/studio/assets/assets.ts");
+    const { openDatabase, SqliteStorage } = await import("../src/server/sqlite.ts");
+    const db = openDatabase(":memory:");
+    t.after(() => db.close());
+    const storage = new SqliteStorage(db);
+    const name = `${"cd".repeat(32)}.png`;
+    const path = `/api/files/${name}`;
+    const asset = { id: "asset-1", version: 1, assetHash: "hash", name: "upload", mime: "image/png", width: 100, height: 100, bytes: 100, hasTransparency: false, src: path, origin: "user_provided", usagePermission: { granted: true, ownerDeclaredRights: true, scope: "personal_stub", recordedAt: "2026-01-01", generativeRefAllowed: false }, lowPrintRes: false, status: "active", createdAt: "2026-01-01" };
+    const base = makeStub();
+    base.versions.length = 50;
+    const applied = applyOwnAsset(base, asset, "artwork");
+    const stub = (action === "removeOwnAsset" ? removeOwnAsset : revokeOwnAsset)(applied, asset.id);
+    const before = structuredClone(stub);
+    const written = publicStub(stub);
+    const read = publicStub(written);
+    assert.deepEqual(read, written);
+    assert.equal(currentVersion(read).id, "version-0");
+    assert.equal(read.versions.length, 50);
+    assert.doesNotMatch(JSON.stringify(read), new RegExp(name));
+    assert.deepEqual(stub, before);
+    await storage.upsertShare("owner", written, "share-token", 1);
+    assert.equal(await storage.canReadFile(name, null), false);
+    // Old rows are projected again by the anonymous access check.
+    await storage.upsertShare("owner", stub, "share-token", 2);
+    assert.equal(await storage.canReadFile(name, null), false);
+    // No legacy fallback may restore an inactive asset, including an older asset version.
+    stub.versions = [{ ...stub.versions[50], id: "", art: { ...stub.versions[50].art, assetVersion: 0 } }];
+    assert.deepEqual(publicStub(stub).versions, []);
+    // A legacy version without an asset ID still links to the inactive file.
+    delete stub.versions[0].art.assetId;
+    stub.versions[0].art.src += "#preview";
+    assert.deepEqual(publicStub(stub).versions, []);
+  });
+}
+
+for (const suffix of ["#folder\\preview", "?folder\\preview#image"]) {
+  test(`HTTPS artwork with backslash in ${suffix} stays selected`, () => {
+    const stub = makeStub(50);
+    stub.versions[50].art.src = `https://example.com/poster.png${suffix}`;
+    stub.versions[50].art.provenance = "live";
+    const written = publicStub(stub);
+    const read = publicStub(written);
+    assert.equal(currentVersion(written).art.src, stub.versions[50].art.src);
+    assert.equal(currentVersion(read).art.src, stub.versions[50].art.src);
+    assert.deepEqual(read, written);
+  });
+}
