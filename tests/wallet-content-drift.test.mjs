@@ -13,6 +13,7 @@ const stub = {
   event: { type: "concert", title: "Concert", venue: "Old Hall" },
   personal: { titleColor: "#123456", foilTitle: false, hiddenFields: [] },
 };
+const poster = { kind: "image", src: "https://example.com/poster.png" };
 const ctx = { actor: { kind: "account", id: "owner" }, tenant: { id: "owner" }, role: "owner" };
 const row = (shareToken = null, source = stub) => ({
   id: "pass1", tenant: "owner", stubId: stub.id, provider: "apple", passTypeId: "type", serialNumber: "serial",
@@ -105,8 +106,26 @@ test("overview and handoff detect same-version content drift without exposing or
           ["invalid fact key", [{ id: "venue", value: "Old Hall", clientEntityKey: 42 }]],
         ].map(([description, facts]) => [description, { ...stub, event: { ...stub.event, facts } }, {}, true]),
         ["unchanged venue fact", { ...stub, event: { ...stub.event, facts: [{ id: "venue", value: "Old Hall" }] } }, {}, false],
-        ["invalid assets", { ...stub, event: { ...stub.event, assets: 42 } }, {}, true],
-        ["invalid asset entry", { ...stub, event: { ...stub.event, assets: [null] } }, {}, true],
+        ...[
+          ["procedural art", stub.versions[0].art, [], false],
+          ["procedural art with an unused source", { ...stub.versions[0].art, src: 42 }, [], false],
+          ["hidden image", poster, ["art"], false],
+          ["hidden malformed artwork", 42, ["art"], false],
+          ["hidden image with an invalid source", { ...poster, src: 42 }, ["art"], false],
+          ["cleared image", { ...poster, src: null }, [], false],
+          ["private image", { ...poster, src: "/api/files/poster.png" }, [], false],
+          ["HTTP image", { ...poster, src: "http://example.com/poster.png" }, [], false],
+          ["visible HTTPS image", poster, [], true],
+        ].flatMap(([description, art, hiddenFields, needsLookup]) => [42, [null]].map((assets) => [
+          `${description} with assets ${JSON.stringify(assets)}`,
+          {
+            ...stub,
+            versions: [{ ...stub.versions[0], art }],
+            personal: { ...stub.personal, hiddenFields },
+            event: { ...stub.event, assets },
+          },
+          {}, needsLookup,
+        ])),
         ["venue changed", { ...stub, event: { ...stub.event, venue: "New Hall" } }, {}, true],
         ["different version", stub, { revisionId: "v0" }, true],
         ["revoked", { ...stub, event: { ...stub.event, venue: "New Hall" } }, { status: "revoked" }, false],

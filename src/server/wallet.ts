@@ -21,6 +21,7 @@ import {
   buildApplePkpass,
   buildGoogleWalletSaveUrl,
   buildKeepsakePassModel,
+  passArtwork,
   passBindingHash,
   selectPassVersion,
 } from "./wallet-pass";
@@ -65,8 +66,14 @@ function hasComparableWalletFields(stub: Stub): boolean {
   )) return false;
   const selected = selectPassVersion(stub);
   if (!nullableText(selected?.edition)) return false;
-  const art = selected?.art;
-  if (art != null && (typeof art !== "object" || !nullableText(art.src))) return false;
+  const artwork = passArtwork(selected, new Set(hiddenFields));
+  if (!artwork.valid) return false;
+  if (artwork.lookupUrl) {
+    const assets = stub.event.assets;
+    if (assets != null && (!Array.isArray(assets) || !assets.every((asset) =>
+      asset !== null && typeof asset === "object"
+    ))) return false;
+  }
   const facts = stub.event.facts;
   if (facts != null && (!Array.isArray(facts) || !facts.every((fact) =>
     fact !== null && typeof fact === "object" && typeof fact.id === "string"
@@ -75,9 +82,7 @@ function hasComparableWalletFields(stub: Stub): boolean {
 
   const { subtitle, venue, city, dateISO, seat } = stub.event;
   return [subtitle, venue, city, dateISO, seat, stub.personal.guestName].every(nullableText)
-    && nullableText(stub.personal.titleColor)
-    && (stub.event.assets == null || (Array.isArray(stub.event.assets)
-      && stub.event.assets.every((asset) => asset !== null && typeof asset === "object")));
+    && nullableText(stub.personal.titleColor);
 }
 
 async function summarizeStoredPasses(storage: Storage, rows: WalletPassRow[], stub: Stub, req?: Request) {

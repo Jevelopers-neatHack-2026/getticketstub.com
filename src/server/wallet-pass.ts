@@ -99,12 +99,13 @@ export function selectPassVersion(stub: KeepsakePassStub) {
   return stub.versions.find((version) => version.id === stub.currentVersionId) ?? stub.versions[0];
 }
 
-function clearedPublicArtwork(stub: KeepsakePassStub): string | undefined {
-  const v = selectPassVersion(stub);
-  const src = v?.art?.kind === "image" ? v.art.src : undefined;
-  if (!src || !/^https:\/\//i.test(src)) return undefined; // Never publish /api/files/... or data: URLs
-  const allowedAsset = (stub.event.assets ?? []).find((a) => a.status === "allowed" && a.sourceUrl === src);
-  return allowedAsset ? src : undefined;
+export function passArtwork(version: KeepsakePassStub["versions"][number] | undefined, hidden: ReadonlySet<string>) {
+  const art = hidden.has("art") ? undefined : version?.art;
+  const src = art?.kind === "image" ? art.src : undefined;
+  const valid = (art == null || typeof art === "object") && (src == null || typeof src === "string");
+  // Never look up or publish /api/files/... or data: URLs.
+  const lookupUrl = valid && src && /^https:\/\//i.test(src) ? src : undefined;
+  return { valid, lookupUrl };
 }
 
 export function buildKeepsakePassModel(
@@ -130,7 +131,10 @@ export function buildKeepsakePassModel(
   const venueDisplay = venueParts.length ? truncate(venueParts.join(", "), 120) : "Venue not listed";
   const dateDisplay = hiddenFact("date", stub.event.dateISO) ? "Date hidden" : formatHistoricalDate(stub.event.dateISO);
   const seatDisplay = hiddenFact("seat", stub.event.seat) ? undefined : stub.event.seat?.trim() ? truncate(stub.event.seat, 60) : undefined;
-  const publicArtworkUrl = hidden.has("art") ? undefined : clearedPublicArtwork(stub);
+  const { lookupUrl } = passArtwork(v, hidden);
+  const publicArtworkUrl = lookupUrl && stub.event.assets?.some(
+    (asset) => asset.status === "allowed" && asset.sourceUrl === lookupUrl,
+  ) ? lookupUrl : undefined;
   const memoryUrl = opts.memoryUrl && /^https?:\/\//i.test(opts.memoryUrl) ? opts.memoryUrl : undefined;
   const accent = stub.personal.titleColor != null && HEX_COLOR.test(stub.personal.titleColor) ? stub.personal.titleColor : "#17140F";
 

@@ -611,6 +611,16 @@ describe("wallet persistence, approval binding, reissue, revocation & phone hand
               : version),
           });
 
+          // Replacing the poster with procedural art removes the URL and skips asset lookup.
+          await checkContentEdit({
+            ...stubV2,
+            updatedAt: updatedAt + 2000,
+            event: { ...stubV2.event, title: "Updated poster", assets: [null] },
+            versions: stubV2.versions.map((version) => version.id === "v2"
+              ? { ...version, art: stub.versions[0].art }
+              : version),
+          });
+
           // Expired & malformed handoff tokens fail cleanly
           db.prepare("UPDATE wallet_handoffs SET expires_at = ?").run(Date.now() - 1000);
           await assert.rejects(
