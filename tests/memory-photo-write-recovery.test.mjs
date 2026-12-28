@@ -3,23 +3,39 @@ import { test } from 'node:test';
 import { createPhotoActions } from '../src/app/s/[token]/memory-photos.ts';
 
 function fixture() {
-  let incarnation = 1, wall = { id: 'a', photos: ['old'], title: 'original' }, displayed = structuredClone(wall), active = true, reject = false;
+  let incarnation = 1, wall = { id: 'a', photos: ['old'], title: 'original' }, displayed = structuredClone(wall), active = true, reject = false, unreadable = false;
   const messages = [], events = [], writes = [];
   const actions = createPhotoActions({
     id: 'a', incarnation: 1, isActive: () => active,
-    read: () => wall && ({ stub: structuredClone(wall), incarnation }),
+    read: () => unreadable ? null : wall && ({ stub: structuredClone(wall), incarnation }),
     retire: replaced => { active = false; messages.push({ replaced, ok: false }); },
     write: next => { writes.push(next); if (reject) return false; wall = structuredClone(next); return true; },
     display: next => { displayed = next; },
-    say: (text, ok) => messages.push({ text, ok: !!ok }),
+    say: (text, ok, retry, operation) => messages.push({ text, ok: !!ok, retry, operation }),
     addedEvent: (result, count) => events.push({ result, count }),
     removedEvent: (storage, count) => events.push({ storage, count }),
     added: () => {},
     decode: file => file(),
   });
-  return { actions, messages, events, writes, get wall() { return wall; }, set wall(v) { wall = v; }, get displayed() { return displayed; }, set active(v) { active = v; }, set reject(v) { reject = v; }, set incarnation(v) { incarnation = v; } };
+  return { actions, messages, events, writes, get wall() { return wall; }, set wall(v) { wall = v; }, get displayed() { return displayed; }, set active(v) { active = v; }, set reject(v) { reject = v; }, set unreadable(v) { unreadable = v; }, set incarnation(v) { incarnation = v; } };
 }
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
+
+for (const failure of ['write', 'read', 'changed photos']) {
+  test(`a ${failure} failure during removal does not discard a pending addition`, async () => {
+    const f = fixture(), d = deferred();
+    const pending = f.actions.add([() => d.promise]);
+    if (failure === 'write') f.reject = true;
+    if (failure === 'read') f.unreadable = true;
+    f.actions.remove(0, failure === 'changed photos' ? ['stale'] : ['old']);
+    if (failure !== 'changed photos') assert.equal(f.messages.at(-1).retry.kind, 'remove');
+    else assert.match(f.messages.at(-1).text, /photos changed/i);
+    f.reject = false; f.unreadable = false;
+    d.resolve('new'); await pending;
+    assert.deepEqual(f.wall.photos, ['old', 'new']);
+    assert.equal(f.messages.at(-1).ok, true);
+  });
+}
 
 test('refused additions and removals preserve saved display and allow retry', async () => {
   const f = fixture(); f.reject = true;

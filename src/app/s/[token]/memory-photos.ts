@@ -85,7 +85,6 @@ export function createPhotoActions<F>(host: PhotoHost<F>) {
 
   function remove(index: number, expected: readonly string[], operation = nextOperation++) {
     if (!host.isActive()) return;
-    revision++;
     const current = readCurrent();
     if (current === undefined) return;
     if (current === null) {
@@ -106,6 +105,7 @@ export function createPhotoActions<F>(host: PhotoHost<F>) {
       host.say(failure(`remove photo ${index + 1}`), false, { kind: "remove", index, expected: photos }, operation);
       return;
     }
+    revision++;
     host.updateRemovals?.(photos, next.photos, index);
     host.display(next);
     host.say("Photo removed", true, undefined, operation);
