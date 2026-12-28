@@ -507,6 +507,7 @@ function EditorLoaded({ id }: { id: string }) {
   const cancelGesture = (pointerId?: number) => {
     const s = g.current;
     if (pointerId !== undefined && pointerId !== s.id) return;
+    const draggedPointer = s.dragging ? s.id : undefined;
     s.id = -1;
     clearPress();
     if (s.dragging && dragRef.current) {
@@ -514,6 +515,7 @@ function EditorLoaded({ id }: { id: string }) {
       dragRef.current.style.transform = "";
     }
     s.dragging = false;
+    return draggedPointer;
   };
   const onClickCapture = (e: React.MouseEvent) => {
     if (g.current.suppress) {

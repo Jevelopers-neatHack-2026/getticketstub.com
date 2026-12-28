@@ -51,7 +51,7 @@ function setup(onCancel = () => {}) {
   const context = { exports: {}, require: () => react, window: win, document: doc, navigator: { platform: '' }, performance: { now: () => 2000 }, Event: class {}, ResizeObserver: class { constructor(fn) { this.fn = fn; } observe() { this.fn(); } disconnect() {} }, requestAnimationFrame: fn => { frames.set(++nextFrame, fn); return nextFrame; }, cancelAnimationFrame: id => frames.delete(id) };
   vm.runInNewContext(source, context);
   let cancels = 0;
-  const api = context.exports.useCamera({ enabled: true, matRef: { current: mat }, areaRef: { current: area }, layoutKey: '', inchesWide: () => 2, numClass: '', onCancelGesture: id => { cancels++; onCancel(id); } });
+  const api = context.exports.useCamera({ enabled: true, matRef: { current: mat }, areaRef: { current: area }, layoutKey: '', inchesWide: () => 2, numClass: '', onCancelGesture: id => { cancels++; return onCancel(id); } });
   const cleanups = effects.map(fn => fn()).filter(Boolean);
   const flush = () => { const work = [...frames.values()]; frames.clear(); work.forEach(fn => fn(2016)); };
   return { area, mini, win, doc, world, api, flush, cancels: () => cancels, cleanup: () => cleanups.reverse().forEach(fn => fn()) };
@@ -294,6 +294,32 @@ function startSwipe(type) {
   assert.match(stub.style.transform, /^translateX\(20px\)/);
   return h;
 }
+
+for (const interruption of ['blur', 'lostpointercapture']) {
+  test(`interrupted swipe by ${interruption} suppresses only its release click`, () => {
+    const h = startSwipe('touch');
+    if (interruption === 'blur') h.win.emit('blur');
+    else h.area.emit(interruption, pointer(1, 120, 100, 'touch'));
+    assert.equal(h.stub.style.transform, '');
+    assert.equal(h.stub.emit('click', { detail: 0 }).prevented, undefined);
+    assert.equal(h.stub.emit('click', { pointerId: 9 }).prevented, undefined);
+    h.stub.emit('pointerup', pointer(1, 120, 100, 'touch'));
+    assert.equal(h.stub.emit('click', { pointerId: 1 }).prevented, true);
+    h.stub.emit('pointerdown', pointer(1, 100, 100, 'touch'));
+    h.stub.emit('pointerup', pointer(1, 100, 100, 'touch'));
+    assert.equal(h.stub.emit('click', { pointerId: 1 }).prevented, undefined);
+    h.cleanup();
+  });
+}
+
+test('interrupting a touch without a swipe does not guard its click', () => {
+  const h = setupStage();
+  h.stub.emit('pointerdown', pointer(1, 100, 100, 'touch'));
+  h.win.emit('blur');
+  h.stub.emit('pointerup', pointer(1, 100, 100, 'touch'));
+  assert.equal(h.stub.emit('click', { pointerId: 1 }).prevented, undefined);
+  h.cleanup();
+});
 
 test('document capture loss after toolbar removal and an outside lift leaves a fresh one-finger pan', () => {
   const h = setup();

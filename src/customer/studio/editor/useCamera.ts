@@ -90,8 +90,8 @@ interface Opts {
   /** The stub's printed width in inches for an edition. */
   inchesWide: (edition: string) => number;
   numClass: string;
-  /** Cancel only the interrupted pointer, or any swipe on pinch start or global reset. */
-  onCancelGesture: (pointerId?: number) => void;
+  /** Cancel the swipe and return its pointer ID only if it was dragging. */
+  onCancelGesture: (pointerId?: number) => number | undefined;
 }
 
 export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, numClass, onCancelGesture }: Opts): CameraApi {
@@ -555,6 +555,10 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
       if (timer) window.clearTimeout(timer);
       return clickGuards.delete(id);
     };
+    const cancelSwipe = (id?: number, guard = true) => {
+      const draggedPointer = cancelRef.current(id);
+      if (guard && draggedPointer !== undefined) clickGuards.set(draggedPointer, 0);
+    };
     let lastUp = -1;
     const touches = new Map<number, { x: number; y: number }>();
     let pinch: { d: number; s: number; mx: number; my: number; wx: number; wy: number } | null = null;
@@ -577,7 +581,7 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
       const ids = new Set(touches.keys());
       // A single touch not owned by the camera may be an editor swipe that
       // transferred capture to the area. Reset it before releasing capture.
-      if (touches.size === 1 && !pinch && !touches.has(drag.id)) cancelRef.current();
+      if (touches.size === 1 && !pinch && !touches.has(drag.id)) cancelSwipe();
       if (scope === "all" && drag.id !== -1) ids.add(drag.id);
       if (ids.has(drag.id)) drag.id = -1;
       touches.clear();
@@ -592,7 +596,7 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
       if (e.pointerType === "touch") {
         touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
         if (touches.size === 2) {
-          cancelRef.current();
+          cancelSwipe();
           const [a, b] = [...touches.values()];
           const r = rectOf();
           const mx = (a.x + b.x) / 2 - r.left;
@@ -834,7 +838,7 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
         releaseCapture(id);
       } else if (touches.delete(id)) {
         // A transferred swipe can end while another pointer keeps panning.
-        cancelRef.current(id);
+        cancelSwipe(id, e.type !== "pointercancel");
         releaseCapture(id);
       }
     };
