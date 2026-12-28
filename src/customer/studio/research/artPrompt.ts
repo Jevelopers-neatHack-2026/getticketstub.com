@@ -5,7 +5,7 @@ import type { EventData } from "../types";
 
 const ORANGE = "Ticket Orange #E4572E";
 
-const NEGATION = /\b(?:no|not|without|never|neither)\b|\b[a-z]+-free\b/;
+const NEGATION = /\b(?:no|not|without|never|neither)\b/;
 const CLAUSE_BREAK = new RegExp(`,|(?=${NEGATION.source})`);
 const WEATHER_LIST_ITEM = /^\s*(?:(?:and|or|nor)\s+)?(?:(?:light|heavy|scattered|occasional|freezing|blowing|drifting|patchy|moderate|intermittent|persistent|torrential)\s+)*(?:snow\w*|rain\w*|showers?\b|drizzle\b|hail\b|sleet\b|dry\b|clear\b|sun\w*)/;
 
@@ -23,7 +23,11 @@ function weatherClause(event: EventData): { weather: string; negatives: string[]
     const label = typeof fact.label === "string" ? fact.label : "";
     // Open-Meteo appends the place name and optional forecast tag after the measurement.
     const observation = value.replace(/^(-?\d+(?:\.\d+)?°C max, \d+(?:\.\d+)? mm (?:rain|precipitation)) in .+$/i, "$1");
-    const text = `${label}; ${observation}`.toLowerCase();
+    const text = (/^no$/i.test(observation) ? `${label}: ${observation}` : `${label}; ${observation}`).toLowerCase()
+      // Keep a negative answer with its condition before colons split phrases.
+      .replace(/\b(snow\w*|rain\w*|showers?|drizzle|hail|sleet|dry|clear|sun\w*)\s*:\s*no\b/g, "no $1;")
+      // A suffix denies only its own word, not the rest of the phrase.
+      .replace(/\b([a-z]+)-free\b/g, "; no $1;");
     // Contrast starts a new assertion. A denial also leaves earlier observations intact.
     const phrases = text.split(/[;:·]|(?<!\d)\.|\.(?!\d)|\b(?:but|yet|however|although|though)\b/);
     for (const phrase of phrases) {

@@ -30,6 +30,29 @@ test('negation does not assert the negated condition or conflict with positive e
   for (const rows of [[fact('rain'), fact('no rain')], [fact('snow'), fact('no snow')]]) assert.equal(prompt(rows), prompt([]));
 });
 
+test('colon answers deny their condition without losing later observations', () => {
+  for (const condition of ['Rain', 'Snow', 'Sunshine']) {
+    const denial = fact(`${condition}: no`, { label: 'Weather' });
+    const affirmative = fact(condition);
+    assert.equal(prompt([denial]), prompt([]), condition);
+    for (const rows of [[denial, affirmative], [affirmative, denial]]) assert.equal(prompt(rows), prompt([]), condition);
+    const splitPair = fact('no', { label: condition });
+    assert.equal(prompt([splitPair]), prompt([]), condition);
+    for (const rows of [[splitPair, affirmative], [affirmative, splitPair]]) assert.equal(prompt(rows), prompt([]), condition);
+  }
+  assert.equal(prompt([fact('Rain: no; snow', { label: 'Weather' })]), prompt([fact('snow')]));
+});
+
+test('free suffix denies only its own condition', () => {
+  for (const text of ['Snow-free with rain', 'snow-free and rain', 'rain-free with snow']) {
+    const mixed = fact(text, { label: 'Weather' });
+    const positive = fact(text.startsWith('rain') ? 'snow' : 'rain');
+    const clear = fact('clear');
+    assert.equal(prompt([mixed]), prompt([positive]), text);
+    for (const rows of [[mixed, clear], [clear, mixed]]) assert.equal(prompt(rows), prompt([]), text);
+  }
+});
+
 test('comma-separated negated weather lists do not assert later items', () => {
   for (const text of ['No rain, snow, or hail', 'no rain, heavy snow, or hail', 'no rain, snow, showers', 'without snow, rain or sunshine',
     'No snow, sleet, or freezing rain', 'No rain, sleet, or blowing snow']) {
