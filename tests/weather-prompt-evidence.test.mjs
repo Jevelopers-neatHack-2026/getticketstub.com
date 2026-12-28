@@ -475,3 +475,46 @@ test('shower and drizzle forms count as rain in observations and denials', () =>
     }
   }
 });
+
+test('standalone negative replies deny the question in inline and split forms', () => {
+  for (const answer of ['Never', 'Not', 'Not at all', 'Never, 12°C']) {
+    for (const row of [fact(`Rain? ${answer}`, { label: 'Weather' }), fact(answer, { label: 'Rain?' })]) {
+      assertZeroReading(row, 'rain');
+    }
+  }
+});
+
+test('exclamation marks end negation before a separate observation', () => {
+  for (const text of ['No rain! It snowed.', 'Without rain! Snow is expected.']) {
+    const row = fact(text, { label: 'Weather' });
+    assert.equal(prompt([row]), prompt([fact('snow')]), text);
+    for (const rows of [[row, fact('clear')], [fact('clear'), row]]) assert.equal(prompt(rows), prompt([]), text);
+  }
+});
+
+test('a repeated denied subject consumes its question but a different one does not', () => {
+  for (const [label, answer, condition] of [['Rain', 'No rain', 'rain'], ['Snow', 'No snow', 'snow'], ['Sunshine', 'No sunshine', 'clear']]) {
+    for (const row of [fact(answer, { label: `${label}?` }), fact(`${label}? ${answer}`, { label: 'Weather' })]) {
+      const compatible = fact(condition === 'clear' ? 'rain' : 'dry');
+      assert.equal(prompt([row]), prompt([]), answer);
+      for (const rows of [[row, compatible], [compatible, row]]) assert.equal(prompt(rows), prompt([compatible]), answer);
+      for (const rows of [[row, fact(condition)], [fact(condition), row]]) assert.equal(prompt(rows), prompt([]), answer);
+    }
+  }
+  assert.equal(prompt([fact('Rain? No rain. Sunny.', { label: 'Weather' })]), prompt([fact('sunny')]));
+  assert.equal(prompt([fact('Rain: No snow', { label: 'Weather' })]), prompt([fact('rain')]));
+});
+
+test('zero probability denies the named condition before or after it', () => {
+  for (const [label, value, condition] of [
+    ['Rain', '0%', 'rain'], ['Snow', '0.0% chance', 'snow'],
+    ['Weather', '0% chance of rain', 'rain'], ['Weather', '0.00% probability of snow', 'snow'],
+    ['Rain', '0% chance of rainfall', 'rain'],
+  ]) {
+    for (const row of [fact(value, { label }), fact(`${label}: ${value}`, { label: 'Weather' })]) assertZeroReading(row, condition);
+  }
+  const noSun = fact('Sunshine: 0% chance of sunshine', { label: 'Weather' });
+  for (const rows of [[noSun], [noSun, fact('sunny')], [fact('sunny'), noSun]]) assert.equal(prompt(rows), prompt([]));
+  assert.equal(prompt([fact('Rain: 10%')]), prompt([fact('rain')]));
+  assert.equal(prompt([fact('Snow: 0% chance of rain')]), prompt([fact('snow')]));
+});

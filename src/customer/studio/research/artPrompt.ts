@@ -23,7 +23,8 @@ function subjectList(subject: string): string {
 const WEATHER_LIST = subjectList(WEATHER_SUBJECT);
 // "No snow" is its own observation, whether inline or in a separate field.
 const SHORT_DENIAL = String.raw`(?:none|no(?!\s+${WEATHER_SUBJECT}))\b`;
-const NEGATIVE_ANSWER = new RegExp(WEATHER_LIST + /\s*:\s*/.source + SHORT_DENIAL, "g");
+const NEGATIVE_ANSWER = new RegExp(WEATHER_LIST + /\s*:\s*/.source + String.raw`(?:${SHORT_DENIAL}|(?:not|never)(?:\s+at\s+all)?(?=\s*(?:[;,.!]|$)))`, "g");
+const REPEATED_DENIAL = new RegExp(String.raw`\b(${WEATHER_SUBJECT})\s*:\s*no\s+(${WEATHER_SUBJECT})`, "g");
 const AFFIRMATIVE_ANSWER = new RegExp(`\\b(${WEATHER_SUBJECT})` + /\s*:\s*yes\b/.source, "g");
 const NEGATIVE_START = /(?:(?:is|are|was|were|has|have|had|will|would|can|could|do|does|did)\s+)?(?:not|never)\b/;
 const NEGATIVE_PREDICATE = new RegExp(
@@ -48,7 +49,11 @@ const BEFORE_SUBJECT = /\s+(?:of\s+)?/.source;
 const OPEN_PAREN = /(?:\(\s*)?/.source;
 const AFTER_SUBJECT = /\s*(?::\s*)?/.source + OPEN_PAREN;
 // Bind a leading answer even with trailing details.
-const ANSWER = new RegExp(String.raw`^(?:${SHORT_DENIAL}|yes\b|${NEGATIVE_START.source}|${OPEN_PAREN}${AMOUNT})`);
+const ZERO_PERCENT = /(?<![\w.])(?:0+(?:\.0+)?|\.0+)\s*%/.source;
+const PROBABILITY_AMOUNT = /(?<![\w.])(?:\d+(?:\.\d+)?|\.\d+)\s*%/.source;
+const ANSWER = new RegExp(String.raw`^(?:${SHORT_DENIAL}|no\s+${WEATHER_SUBJECT}|yes\b|${NEGATIVE_START.source}|${OPEN_PAREN}(?:${AMOUNT}|${PROBABILITY_AMOUNT}))`);
+const ZERO_PROBABILITY_BEFORE = new RegExp(String.raw`(?:\b(${WEATHER_SUBJECT})${AFTER_SUBJECT})?${ZERO_PERCENT}\s*(?:(?:chance|probability|risk)\s+)?of\s+(${WEATHER_SUBJECT})`, "g");
+const ZERO_PROBABILITY_AFTER = new RegExp(subjectList(WEATHER_SUBJECT) + AFTER_SUBJECT + ZERO_PERCENT + String.raw`(?:\s+(?:chance|probability|risk)\b)?`, "g");
 // A leading amount measures one item. A trailing zero denies the coordinated subject.
 const ZERO_BEFORE = new RegExp(
   String.raw`(?:\b(${MEASURED_SUBJECT})${AFTER_SUBJECT})?${ZERO_AMOUNT}${BEFORE_SUBJECT}(${MEASURED_SUBJECT})`, "g",
@@ -58,10 +63,19 @@ const INDEPENDENT_MEASUREMENT = new RegExp(
   String.raw`(?:,|\band\b)\s*(?=${MEASURED_SUBJECT}${AFTER_SUBJECT}${AMOUNT}|${AMOUNT}${BEFORE_SUBJECT}${MEASURED_SUBJECT})`, "g",
 );
 
+function sameCondition(label: string, subject: string): boolean {
+  const categories = [RAIN_OBSERVATION, SNOW_OBSERVATION, /\b(?:dry|clear|sun(?:ny|shine)?)\b/, /\bhail\b/, /\bsleet\b/];
+  return categories.some(pattern => pattern.test(label) && pattern.test(subject));
+}
+
 function denyMeasuredSubject(_: string, label: string | undefined, subject: string): string {
   // "Rain: 0 mm of rainfall" repeats the subject. "Snow: 0 mm of rain" does not.
-  const repeated = label && [RAIN_OBSERVATION, SNOW_OBSERVATION].some(pattern => pattern.test(label) && pattern.test(subject));
+  const repeated = label && sameCondition(label, subject);
   return `${repeated ? "" : label ?? ""}; no ${subject};`;
+}
+
+function denyRepeatedSubject(match: string, label: string, subject: string): string {
+  return sameCondition(label, subject) ? `no ${subject}` : match;
 }
 
 function normalizeWeather(text: string): string {
@@ -90,18 +104,21 @@ function weatherClause(event: EventData): { weather: string; negatives: string[]
     const text = (ANSWER.test(answer) ? `${label}: ${answer}` : `${label}; ${answer}`)
       // Treat showers as part of their condition before moving denials ahead of it.
       .replace(/\b(snow|rain)\s+showers?\b/g, "$1")
+      .replace(ZERO_PROBABILITY_BEFORE, denyMeasuredSubject)
+      .replace(ZERO_PROBABILITY_AFTER, "; no $1;")
       .replace(ZERO_BEFORE, denyMeasuredSubject)
       .replace(ZERO_AFTER, "; no $1;")
       // Keep a positive reading independent before splitting at the colon.
       .replace(INDEPENDENT_MEASUREMENT, "; ")
       .replace(AFFIRMATIVE_ANSWER, "; $1;")
-      .replace(NEGATIVE_ANSWER, "no $1;")
+      .replace(REPEATED_DENIAL, denyRepeatedSubject)
       .replace(NEGATIVE_PREDICATE, "no $1;")
+      .replace(NEGATIVE_ANSWER, "no $1;")
       .replace(INDEPENDENT_ASSERTION, "; ")
       // A suffix denies only its own word, not the rest of the phrase.
       .replace(/\b([a-z]+)-free\b/g, "; no $1;");
     // Contrast starts a new assertion. A denial also leaves earlier observations intact.
-    const phrases = text.split(/[;:·]|(?<!\d)\.|\.(?!\d)|\b(?:but|yet|however|although|though)\b/);
+    const phrases = text.split(/[;:·!]|(?<!\d)\.|\.(?!\d)|\b(?:but|yet|however|although|though)\b/);
     for (const phrase of phrases) {
       // Carry negation through weather lists, stopping at independent data such as a temperature.
       let negatedList = false;
