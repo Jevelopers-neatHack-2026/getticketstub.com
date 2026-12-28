@@ -301,6 +301,9 @@ const MIGRATIONS: string[] = [
 
 export function migrate(db: DatabaseSync): void {
   const row = db.prepare("PRAGMA user_version").get() as { user_version: number };
+  if (row.user_version < 0 || row.user_version > MIGRATIONS.length) {
+    throw new Error("Unsupported application database version");
+  }
   for (let v = row.user_version; v < MIGRATIONS.length; v++) {
     db.exec("BEGIN");
     try {
