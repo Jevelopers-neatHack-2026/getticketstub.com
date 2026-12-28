@@ -13,7 +13,28 @@ const isEditingHost = (el: FocusTarget) => el instanceof HTMLElement && !el.hasA
 let lastOutside: FocusTarget | null = null;
 let lastFocused: FocusTarget | null = null;
 const modalOpeners = new WeakMap<Element, FocusTarget>();
-const pendingOpenings = new Map<object, HTMLElement>();
+const pendingOpenings = new Map<HTMLElement, () => void>();
+let openingFrame: number | undefined;
+
+// Resolve the whole frame together. React can register children before parents.
+// Portals can identify their parent through their opener or explicit ownership.
+// For unrelated roots, use document order (portals normally append to body).
+function focusTopOpening() {
+  openingFrame = undefined;
+  const dialogs = [...pendingOpenings.keys()].filter((root) => root.isConnected);
+  const leaves = dialogs.filter((parent) => {
+    const owned = parent.getAttribute("aria-owns")?.split(/\s+/);
+    return !dialogs.some((child) => child !== parent && (parent.contains(child)
+      || (child.id && owned?.includes(child.id))
+      || parent.contains(modalOpeners.get(child) ?? null)));
+  });
+  const top = (leaves.length ? leaves : dialogs).sort((a, b) =>
+    a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1).at(-1);
+  const open = top && pendingOpenings.get(top);
+  pendingOpenings.clear();
+  open?.();
+}
+
 if (typeof document !== "undefined") {
   const current = document.activeElement;
   if (isFocusTarget(current) && current !== document.body) lastFocused = current;
@@ -206,14 +227,27 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
     if (opener) modalOpeners.set(root, opener);
     const parentModal = opener?.closest('[aria-modal="true"]') ?? null;
     if (!root.hasAttribute("tabindex")) root.setAttribute("tabindex", "-1");
-    // Newer dialogs opening in the same frame take precedence over older ones.
-    const opening = {};
-    pendingOpenings.set(opening, root);
-    // after paint, so the entering animation never moves focus off the target
-    const raf = requestAnimationFrame(() => {
-      const newest = [...pendingOpenings].filter(([, dialog]) => dialog.isConnected).at(-1)?.[0];
-      pendingOpenings.delete(opening);
-      if (newest !== opening || !root.isConnected) return;
+    const refused = new WeakSet<FocusTarget>();
+    const tryFocus = (target: FocusTarget, preventScroll = false) => {
+      let redirected = false;
+      const onFocus = (event: FocusEvent) => { if (event.target !== target) redirected = true; };
+      document.addEventListener("focus", onFocus, true);
+      try {
+        target.focus({ preventScroll });
+      } finally {
+        document.removeEventListener("focus", onFocus, true);
+      }
+      const focused = document.activeElement;
+      // A blur leaves no focused control; a redirect to another control is intentional,
+      // even when it returns focus to the element active before this attempt.
+      if (focused && focused !== document.body && (focused === target || redirected)) {
+        refused.delete(target);
+        return true;
+      }
+      refused.add(target);
+      return false;
+    };
+    pendingOpenings.set(root, () => {
       const current = document.activeElement;
       if (isFocusTarget(current) && root.contains(current) && current !== root && availableForFocus(current)) return;
       // Respect focus deliberately moved after the effect began, including to a portaled child modal.
@@ -231,22 +265,26 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
         // Earlier focus handlers can move, hide, disable, or remove later candidates.
         if (!root.isConnected || !root.contains(target) || !availableForFocus(target)) continue;
         if (target !== root && target !== requested && target.tabIndex < 0 && !isEditingHost(target)) continue;
-        let redirected = false;
-        const onFocus = (event: FocusEvent) => { if (event.target !== target) redirected = true; };
-        document.addEventListener("focus", onFocus, true);
-        try {
-          target.focus({ preventScroll: true });
-        } finally {
-          document.removeEventListener("focus", onFocus, true);
-        }
-        const focused = document.activeElement;
-        // A blur leaves no focused control; a redirect to another control is intentional,
-        // even when it returns focus to the element active before this attempt.
-        if (focused && focused !== document.body && (focused === target || redirected)) return;
+        if (tryFocus(target, true)) return;
       }
     });
+    openingFrame ??= requestAnimationFrame(focusTopOpening);
+    // Retry failed stops on each visit in case their focus handlers have changed.
+    const focusInOrder = (list: FocusTarget[], reverse: boolean, start?: FocusTarget) => {
+      const step = reverse ? -1 : 1;
+      let index = start ? list.indexOf(start) : reverse ? list.length - 1 : 0;
+      for (let count = 0; count < list.length; count++) {
+        const target = list[index];
+        // A failed attempt can change the remaining stops, including tabindex and radio groups.
+        const eligible = count === 0 ? root.contains(target) && availableForFocus(target)
+          : boundaryStops(root).targets.includes(target);
+        if (eligible && tryFocus(target)) return;
+        index = (index + step + list.length) % list.length;
+      }
+      if (root.isConnected) root.focus();
+    };
     let restoreHidden: (() => void) | null = null;
-    let nativeBoundary: { first: FocusTarget; last: FocusTarget; reverse: boolean } | null = null;
+    let nativeBoundary: { list: FocusTarget[]; reverse: boolean } | null = null;
     let restoreTimer: ReturnType<typeof setTimeout> | undefined;
     const restore = () => {
       clearTimeout(restoreTimer);
@@ -273,7 +311,7 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
       const boundary = nativeTabHeld && !boundaryKey?.defaultPrevented
         && boundaryKey?.eventPhase === Event.NONE ? nativeBoundary : null;
       clearBoundary();
-      if (boundary) (boundary.reverse ? boundary.last : boundary.first).focus();
+      if (boundary) focusInOrder(boundary.list, boundary.reverse);
     };
     const onFocusIn = (e: FocusEvent) => {
       const target = e.target;
@@ -288,11 +326,11 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
       // Yield to a newly opened modal, not to the ancestor/portal parent whose
       // control native media navigation just reached while this dialog is active.
       if (modal && modal !== parentModal && !modal.contains(root)) return;
-      const next = nativeBoundary.reverse ? nativeBoundary.last : nativeBoundary.first;
+      const { list, reverse } = nativeBoundary;
       // Native controls can own internal focus stops that are opaque to the document.
       // Contain their actual exit rather than intercepting their internal Tab movement.
       nativeBoundary = null;
-      next.focus();
+      focusInOrder(list, reverse);
     };
     const ownsTab = () => {
       const at = document.activeElement;
@@ -310,7 +348,7 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
       restoreTimer = setTimeout(restore, 0);
       const { targets: list } = boundaryStops(root);
       boundaryKey = e;
-      nativeBoundary = { first: list[0] ?? root, last: list.at(-1) ?? root, reverse: e.shiftKey };
+      nativeBoundary = { list, reverse: e.shiftKey };
       nativeTabHeld = true;
     };
     const onKey = (e: KeyboardEvent) => {
@@ -323,7 +361,7 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
         return;
       }
       const first = list[0], last = list[list.length - 1];
-      nativeBoundary = { first, last, reverse: e.shiftKey };
+      nativeBoundary = { list, reverse: e.shiftKey };
       nativeTabHeld = true;
       // A media element's active internal control is not exposed through activeElement.
       // Let the browser traverse it; onFocusIn contains the exit from this modal.
@@ -333,6 +371,8 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
       const sequential = list.filter((el) => el === at || !sameRadioGroup(at, el));
       const index = sequential.findIndex((el) => el === at);
       const next = index < 0 ? null : sequential[(index + (e.shiftKey ? -1 : 1) + sequential.length) % sequential.length];
+      const crossesBoundary = e.shiftKey ? at === first || at === root : at === last;
+      const positiveTransition = isFocusTarget(at) && next && (at.tabIndex > 0 || (e.shiftKey && next.tabIndex > 0));
       // The document's positive-tabindex phase can otherwise jump to a zero-indexed control
       // outside this modal. Contain that explicit ordering transition, not ordinary native Tab.
       if (next && implicitScrolls.has(next as HTMLElement)) {
@@ -340,7 +380,7 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
         // would choose the same target, while direct focus keeps outside stops
         // from changing the modal's boundary order.
         e.preventDefault();
-        next.focus();
+        focusInOrder(sequential, e.shiftKey, next);
       } else if (next instanceof HTMLIFrameElement) {
         // focus() on an iframe reaches its child BODY, not its first sequential
         // child. Let this trusted native Tab enter the opaque child document.
@@ -349,18 +389,12 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
         restore();
         restoreHidden = excludeHiddenForTab(root, true);
         restoreTimer = setTimeout(restore, 0);
-      } else if (isFocusTarget(at) && next && (at.tabIndex > 0 || (e.shiftKey && next.tabIndex > 0))) {
+      } else if (next && (refused.has(next) || positiveTransition)) {
         e.preventDefault();
-        next.focus();
-      } else if (!root.contains(at)) {
+        focusInOrder(sequential, e.shiftKey, next);
+      } else if (!root.contains(at) || crossesBoundary || (at === root && refused.has(first))) {
         e.preventDefault();
-        (e.shiftKey ? last : first).focus();
-      } else if (e.shiftKey && (at === first || at === root)) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && at === last) {
-        e.preventDefault();
-        first.focus();
+        focusInOrder(list, e.shiftKey);
       }
     };
     // Window bubble runs after target and document-delegated widgets, regardless of registration order.
@@ -373,8 +407,11 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
     window.addEventListener("keydown", onKey);
     window.addEventListener("focusin", onFocusIn);
     return () => {
-      cancelAnimationFrame(raf);
-      pendingOpenings.delete(opening);
+      pendingOpenings.delete(root);
+      if (!pendingOpenings.size && openingFrame !== undefined) {
+        cancelAnimationFrame(openingFrame);
+        openingFrame = undefined;
+      }
       modalOpeners.delete(root);
       window.removeEventListener("keydown", onCaptureKey, true);
       window.removeEventListener("pointerdown", clearBoundary, true);

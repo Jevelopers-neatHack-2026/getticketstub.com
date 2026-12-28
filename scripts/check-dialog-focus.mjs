@@ -56,6 +56,7 @@ const initialCases = [
   ["plain-heading", '<h2 id="heading">Title</h2><button id="valid">valid</button>', "#heading", "valid"],
   ["refuses-focus", '<button id="requested">requested</button><button id="refused">refused</button><button id="valid">valid</button>', "#requested", "valid"],
   ["blurs-on-focus", '<button id="requested">requested</button><button id="valid">valid</button>', "#requested", "valid"],
+  ["blurs-on-focus-last", '<button id="valid">valid</button><button id="requested">requested</button>', "#requested", "valid"],
   ["blurs-on-focus-empty", '<button id="requested">requested</button>', "#requested", "dialog"],
   ["plain-heading-empty", '<h2 id="heading">Title</h2>', "#heading", "dialog"],
   ["self-initial", '<button id="valid">valid</button>', "self", "dialog"],
@@ -173,8 +174,7 @@ try {
         if (name.startsWith("blurs-on-focus")) await page.eval('document.getElementById("requested").addEventListener("focus", function () { this.blur(); }); true');
         await start(page, initial);
         check(`${width}:${name}`, await active(page), expected);
-        if (["plain-heading", "refuses-focus", "plain-heading-empty"].includes(name)) {
-          if (name === "refuses-focus") await page.eval('document.getElementById("requested").tabIndex = -1; document.getElementById("refused").tabIndex = -1; true');
+        if (name.startsWith("blurs-on-focus") || ["plain-heading", "refuses-focus", "plain-heading-empty"].includes(name)) {
           for (const shift of [false, true]) {
             await page.key("Tab", { shift });
             check(`${width}:${name}:${shift ? "reverse" : "forward"}`, await active(page), expected);
@@ -200,23 +200,55 @@ try {
         check(`${width}:fallback-${change}`, await active(page), "valid");
       });
     }
-    for (const placement of ["portal", "nested"]) {
-      await withPage(width, '<button id="parent-first">parent</button>', async (page) => {
-        await page.eval(`(() => {
-          const child = '<div id="child" role="dialog" aria-modal="true"><button id="child-first">first</button><button id="child-last">last</button></div>';
-          (${JSON.stringify(placement)} === "nested" ? document.getElementById("dialog") : document.body).insertAdjacentHTML("beforeend", child);
-          window.__focus.useDialogFocus({ current: document.getElementById("dialog") }, true);
-          const parentCleanup = window.__cleanup;
-          window.__focus.useDialogFocus({ current: document.getElementById("child") }, true);
-          const childCleanup = window.__cleanup;
-          window.__cleanup = () => { childCleanup(); parentCleanup(); };
-          return true;
-        })()`);
-        await page.eval("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))");
-        check(`${width}:${placement}-simultaneous-open`, await active(page), "child-first");
-        await page.key("Tab");
-        check(`${width}:${placement}-simultaneous-tab`, await active(page), "child-last");
+    for (const shift of [false, true]) {
+      const stops = ["blur", "stale", "fallback", "start"];
+      const html = (shift ? stops.reverse() : stops).map(id => `<button id="${id}">${id}</button>`).join("");
+      await withPage(width, html, async (page) => {
+        await start(page, "#start");
+        await page.eval(`document.getElementById("blur").onfocus = function () {
+          document.getElementById("stale").tabIndex = -1;
+          this.blur();
+        }; true`);
+        await page.key("Tab", { shift });
+        check(`${width}:wrap-skip-changed-stop-${shift}`, await active(page), "fallback");
       });
+      const redirect = '<button id="redirect">redirect</button>';
+      const valid = '<button id="valid">valid</button>';
+      await withPage(width, shift ? valid + redirect : redirect + valid, async (page) => {
+        await start(page, "#valid");
+        await page.eval('document.getElementById("redirect").onfocus = () => document.getElementById("outside").focus(); true');
+        await page.key("Tab", { shift });
+        check(`${width}:wrap-redirect-${shift}`, await active(page), "outside");
+      });
+    }
+    for (const placement of ["portal", "nested", "owned-portal"]) {
+      for (const order of [["dialog", "child"], ["child", "dialog"]]) {
+        const name = `${width}:${placement}-simultaneous-${order[0]}-first`;
+        await withPage(width, '<button id="parent-first">parent</button>', async (page) => {
+          await page.eval(`(() => {
+            const parent = document.getElementById("dialog");
+            const child = '<div id="child" role="dialog" aria-modal="true"><button id="child-first">first</button><button id="child-last">last</button></div>';
+            const placement = ${JSON.stringify(placement)};
+            if (placement === "owned-portal") {
+              parent.setAttribute("aria-owns", "child");
+              parent.insertAdjacentHTML("beforebegin", child);
+            } else {
+              (placement === "nested" ? parent : document.body).insertAdjacentHTML("beforeend", child);
+            }
+            const cleanups = {};
+            for (const id of ${JSON.stringify(order)}) {
+              window.__focus.useDialogFocus({ current: document.getElementById(id) }, true);
+              cleanups[id] = window.__cleanup;
+            }
+            window.__cleanup = () => { cleanups.child(); cleanups.dialog(); };
+            return true;
+          })()`);
+          await page.eval("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))");
+          check(`${name}-open`, await active(page), "child-first");
+          await page.key("Tab");
+          check(`${name}-tab`, await active(page), "child-last");
+        });
+      }
     }
     for (const intent of ["outside-before-frame", "portal-before-frame", "redirect-on-focus", "redirect-to-opener"]) {
       await withPage(width, '<button id="requested">requested</button><button id="valid">valid</button>', async (page) => {
@@ -474,7 +506,7 @@ try {
       });
     }
   }
-  check("complete unique native matrix", [report.checks.length, new Set(report.checks.map((item) => item.name)).size], [332, 332]);
+  check("complete unique native matrix", [report.checks.length, new Set(report.checks.map((item) => item.name)).size], [376, 376]);
   check("no page HTTP requests", requests, 0);
   check("no page exceptions", exceptions, 0);
   check("source and runtime metadata present", /^[a-f0-9]{40}$/.test(report.revision ?? "") && /^[a-f0-9]{40}$/.test(report.tree ?? "") && report.worktreeStatus === "" && /^\d+\.\d+\.\d+$/.test(report.npm ?? ""), true);
