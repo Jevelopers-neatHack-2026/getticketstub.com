@@ -276,7 +276,6 @@ function OwnAssetLayer({ c, layer }: { c: Ctx; layer: "background" | "overlay" }
 }
 
 function ArtLayers({ art, edition, overlay }: { art: ArtLayer; edition: Edition; overlay?: Stub["personal"]["assetOverlay"] }) {
-  if (art.unavailable === true) return <span>Art unavailable</span>;
   if (art.kind === "image" && art.src) {
     const match = overlay && overlay.role === "artwork" && (!art.assetId || art.assetId === overlay.assetId);
     const imgStyle: CSSProperties | undefined = match
@@ -309,12 +308,14 @@ function ArtLayers({ art, edition, overlay }: { art: ArtLayer; edition: Edition;
 
 function ArtBox({ c }: { c: Ctx }) {
   const art = currentVersion(c.stub)?.art;
+  const unavailable = !art || art.unavailable === true;
   const selected = c.selected === "art";
   return (
     <div className={s.artBox}>
       <div className={s.artInner}>
-        {art ? <ArtLayers art={art} edition={c.edition} overlay={c.stub.personal.assetOverlay} /> : <span>Art unavailable</span>}
+        {!unavailable && <ArtLayers art={art} edition={c.edition} overlay={c.stub.personal.assetOverlay} />}
       </div>
+      {unavailable && <div className={s.artStatus}>Art unavailable</div>}
       {c.onSelect && (
         <button
           type="button"

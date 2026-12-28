@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { globSync } from "node:fs";
+import { globSync, readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { sep } from "node:path";
 import { test } from "node:test";
@@ -8,7 +8,7 @@ import "./analytics-hooks.mjs";
 registerHooks({
   resolve(spec, ctx, next) {
     if (spec === "server-only") return { url: "data:text/javascript,export{}", shortCircuit: true };
-    if (spec.endsWith(".module.css")) return { url: "data:text/javascript,export default {}", shortCircuit: true };
+    if (spec.endsWith(".module.css")) return { url: "data:text/javascript,export default new Proxy({}, {get: (_, key) => key})", shortCircuit: true };
     return next(spec, ctx);
   },
 });
@@ -290,6 +290,40 @@ async function renderShare(stub) {
   const { StubView } = await import("../src/customer/studio/stub/StubView.tsx");
   return renderToStaticMarkup(createElement(StubView, { stub, still: true }));
 }
+
+for (const src of ["https://example.com/Show Poster.png", "https://example.com/art.png?show=My Show#front cover", "/brand/wordmark.svg?v=My Show#front cover"]) {
+  test(`preserves selected live art with spaces in ${src} through both projections`, () => {
+    const stub = makeStub(50);
+    Object.assign(stub.versions[50].art, { src, provenance: "live" });
+    const written = publicStub(stub);
+    const read = publicStub(written);
+    for (const projected of [written, read]) {
+      assert.equal(currentVersion(projected).art.src, src);
+      assert.equal(currentVersion(projected).id, stub.currentVersionId);
+    }
+    assert.deepEqual(read, written);
+  });
+}
+
+test("missing and released art use the same padded centered status outside the moving layer", async () => {
+  for (const missing of [true, false]) {
+    const stub = makeStub();
+    stub.versions = missing ? [] : [releaseArt(stub.versions[0])];
+    const html = await renderShare(publicStub(publicStub(stub)));
+    assert.match(html, /<div class="artBox"><div class="artInner"><\/div><div class="artStatus">Art unavailable<\/div>/);
+    assert.equal((html.match(/Art unavailable/g) ?? []).length, 1);
+  }
+  const css = readFileSync(new URL("../src/customer/studio/stub/StubView.module.css", import.meta.url), "utf8");
+  const status = css.match(/\.artStatus\s*\{([^}]*)\}/)?.[1] ?? "";
+  for (const declaration of [/position:\s*absolute/, /inset:\s*0/, /display:\s*flex/, /align-items:\s*center/, /justify-content:\s*center/, /padding:\s*2cqw/, /font-size:\s*3cqw/, /box-sizing:\s*border-box/, /text-align:\s*center/]) assert.match(status, declaration);
+  // At 100px and 600px stub widths the narrowest standard art box (27cqw)
+  // retains 23cqw for text after padding; the two words can wrap within it.
+  for (const width of [100, 600]) {
+    const contentWidth = width * (0.27 - 0.04);
+    const fontSize = width * 0.03;
+    assert.ok(contentWidth / fontSize >= "unavailable".length * 0.6);
+  }
+});
 
 test("empty legacy art renders with seed zero after share write and read", async () => {
   const stub = makeStub();

@@ -81,10 +81,10 @@ function publicArtSource(a: DesignVersion["art"]) {
     // Match the raw pathname so URL normalization cannot turn traversal into a valid reference.
     const [path] = src.split(/[?#]/, 1);
     if (SERVER_FILE_REF_RE.test(path)) return path;
-    return BRAND_IMAGES.has(path) && !/\s/.test(src) ? src : undefined;
+    return BRAND_IMAGES.has(path) && !/[^\S ]/.test(src) ? src : undefined;
   }
   // Require an explicit host because URL.parse("https:///art.png") treats the filename as a host.
-  if (!/^https:\/\/[^/\\\s][^\\\s]*$/.test(src)) return undefined;
+  if (!/^https:\/\/[^/?#\\\s]+(?:[/?#]|$)/.test(src) || /[\\\t\r\n]/.test(src)) return undefined;
   const url = URL.parse(src);
   return url && !url.username && !url.password ? src : undefined;
 }
