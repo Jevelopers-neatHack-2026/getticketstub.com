@@ -81,7 +81,7 @@ export default function WallClient({ emailSent, pinnedId, liftId }: { emailSent:
   const [filter, setFilter] = useState<Filter>("all");
   const [lift, setLift] = useState<Lift | null>(null);
   const [banner, setBanner] = useState(emailSent);
-  const [moveError, setMoveError] = useState(false);
+  const [moveFailures, setMoveFailures] = useState(0);
   const [isPublic, setIsPublic] = useState(false);
   // the account's public page token, once the server has issued one; until then the encoded link stands in
   const [publicToken, setPublicToken] = useState<string | null>(null);
@@ -319,6 +319,11 @@ export default function WallClient({ emailSent, pinnedId, liftId }: { emailSent:
     li.style.setProperty("--y", `${d.y}px`);
   }
 
+  function reportMoveFailure() {
+    setMoveFailures((count) => count + 1);
+    announce(MOVE_ERROR);
+  }
+
   function stubUp(e: React.PointerEvent<HTMLButtonElement>, st: PlacedStub) {
     const d = drag.current;
     if (!d || d.pid !== e.pointerId) return;
@@ -343,13 +348,12 @@ export default function WallClient({ emailSent, pinnedId, liftId }: { emailSent:
     li?.style.setProperty("--y", `${position.wallY ?? 0}px`);
     li?.style.setProperty("--angle", `${position.wallAngle ?? 0}deg`);
     if (!stored) {
-      setMoveError(true);
-      announce(MOVE_ERROR);
+      reportMoveFailure();
       d.el.focus();
       return;
     }
     setStubs((prev) => prev.map((x) => (x.id === next.id ? { ...next, updatedAt: Date.now() } : x)));
-    setMoveError(false);
+    setMoveFailures(0);
     play("pin");
     haptic([20]);
   }
@@ -366,10 +370,9 @@ export default function WallClient({ emailSent, pinnedId, liftId }: { emailSent:
     const stored = upsertStub(next);
     if (stored) {
       setStubs((prev) => prev.map((x) => (x.id === next.id ? { ...next, updatedAt: Date.now() } : x)));
-      setMoveError(false);
+      setMoveFailures(0);
     } else {
-      setMoveError(true);
-      announce(MOVE_ERROR);
+      reportMoveFailure();
     }
     // each arrow press moves and saves; the move is reported once the keys settle, not per press
     const ok = stored && (keyMove.current?.stored ?? true);
@@ -507,7 +510,8 @@ export default function WallClient({ emailSent, pinnedId, liftId }: { emailSent:
             fitKey={activeFilter}
             apiRef={canvasApi}
             onCancelGesture={cancelDrag}
-            notice={moveError && !lamp ? MOVE_ERROR : null}
+            notice={moveFailures > 0 && !lamp ? MOVE_ERROR : null}
+            noticeRevision={moveFailures}
             overlay={lamp}
           >
             {onCanvas.map((st, i) => (

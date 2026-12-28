@@ -96,18 +96,21 @@ function canvasHarness(native, board) {
   const source = ts.transpileModule(readFileSync(new URL('../src/app/wall/Canvas.tsx', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   class Observer {
     constructor(callback) { this.callback = callback; }
-    observe(el) { el.changed = this.callback; }
-    disconnect() {}
+    targets = [];
+    observe(el) { el.changed = this.callback; this.targets.push(el); }
+    disconnect() {
+      for (const el of this.targets) if (el.changed === this.callback) delete el.changed;
+    }
   }
   const window = Object.assign(new EventTarget(), { innerWidth: 800, innerHeight: 600, setTimeout: () => 1 });
   vm.runInNewContext(source, { ResizeObserver: Observer, MutationObserver: Observer, exports: exported, require: name => name.endsWith('.css') ? { default: {} } : modules[name], document, window, requestAnimationFrame: () => 1, cancelAnimationFrame() {}, clearTimeout() {} });
   let messageRef;
-  function render(notice, overlay) {
+  function render(notice, overlay, noticeRevision) {
     do {
       index = 0;
       dirty = false;
       effects = [];
-      tree = exported.Canvas({ label: 'wall', layoutKey: '', notice, overlay, children: 'stub' });
+      tree = exported.Canvas({ label: 'wall', layoutKey: '', notice, overlay, noticeRevision, children: 'stub' });
       tree.props.ref.current = stage;
       if (board) {
         if (messageRef) messageRef.current = null;
@@ -129,7 +132,7 @@ function canvasHarness(native, board) {
   return { render, stage, window, cam, target: () => target, async enter() { const t = render(); t.props.onKeyDown({ key: 'F', target: { closest: () => null }, preventDefault() {} }); await Promise.resolve(); render(); }, exit() { const t = render(); nodes(t).find(n => n.props?.['aria-label'] === 'Exit fullscreen').props.onClick(); render(); }, unmount() { cells.forEach(c => c?.cleanup?.()); }, nodes };
 }
 
-function shortWall(narrowHeight, stubY, toolbarBottom = 68) {
+function shortWall(narrowHeight, stubY, toolbarBottom = 68, wall) {
   let scroll = 0, cap = 340;
   const header = {};
   const parent = { children: [header] };
@@ -148,9 +151,13 @@ function shortWall(narrowHeight, stubY, toolbarBottom = 68) {
   h.window.innerWidth = 340; h.window.innerHeight = 160;
   h.window.visualViewport = Object.assign(new EventTarget(), { width: 340, height: 160, offsetLeft: 0, offsetTop: 0 });
   h.window.scrollBy = ({ top }) => { scroll = Math.max(0, scroll + top); };
-  h.render('Could not save. Try again.');
+  function show() {
+    const { notice, overlay, noticeRevision } = wall?.canvas() ?? { notice: 'Could not save. Try again.' };
+    h.render(notice, overlay, noticeRevision);
+  }
+  show();
   const bounds = () => { const [dx, dy] = message.style.translate.split(' ').map(parseFloat); return { left: 18 + dx, right: 18 + dx + message.offsetWidth, top: areaTop() + message.offsetTop + dy, bottom: areaTop() + message.offsetTop + dy + message.offsetHeight }; };
-  return { h, header, area, stub, bounds, areaTop };
+  return { h, header, area, stub, bounds, areaTop, show };
 }
 
 test('short viewport wraps beside the focused stub at the actual camera scale', () => {
@@ -168,6 +175,27 @@ test('short viewport reserves space and scrolls notice and focus together when c
   assert.ok(box.bottom <= focus.top - 1.2);
   assert.ok(parseFloat(wall.h.stage.style.marginTop) > 0);
 });
+
+for (const method of ['arrow', 'drag']) {
+  test(`a second refused ${method} move reveals the scrolled-away notice without a focus change`, () => {
+    const wall = harness();
+    const move = () => method === 'arrow' ? wall.key('ArrowDown') : wall.drag(30, 0);
+    wall.refuse();
+    move();
+    const { h, stub, bounds, show } = shortWall(180, 65, 125, wall);
+    assert.ok(bounds().top >= 0);
+    h.window.scrollBy({ top: 75 });
+    h.window.dispatchEvent(new Event('scroll'));
+    show();
+    assert.ok(bounds().bottom < 0, 'ordinary scrolling and rendering leave the notice offscreen');
+    assert.ok(stub.getBoundingClientRect().top > 0);
+    move();
+    show();
+    const focus = stub.getBoundingClientRect();
+    assert.ok(bounds().top >= 0 && bounds().bottom <= focus.top - 1.2, 'the refusal reveals the error above focus');
+    assert.ok(focus.bottom <= 158.8);
+  });
+}
 
 for (const [side, stubY, step] of [['above', 65, 1], ['below', 355, -1]]) {
   test(`small scrolls keep moving the page with the save error ${side} the focused stub`, () => {
@@ -396,7 +424,12 @@ function clippedWall(x, y, width, viewportWidth, navigation) {
   const viewport = h.window.visualViewport = Object.assign(new EventTarget(), {
     offsetTop: 0, offsetLeft: 0, width: viewportWidth, height: 320,
   });
-  h.render(wall.message());
+  function show() {
+    const { notice, overlay, noticeRevision } = wall.canvas();
+    h.render(notice, overlay, noticeRevision);
+    return overlay;
+  }
+  show();
   function bounds() {
     const [dx, dy] = message.style.translate.split(' ').map(parseFloat);
     const left = (message.open ? 0 : x) + message.offsetLeft + dx;
@@ -405,12 +438,7 @@ function clippedWall(x, y, width, viewportWidth, navigation) {
   }
   return {
     bounds, viewport, stub, boardTop, message, stage: h.stage,
-    wall,
-    show() {
-      const { notice, overlay } = wall.canvas();
-      h.render(notice, overlay);
-      return overlay;
-    },
+    wall, show,
     shift: amount => { y += amount; },
     scrollTo(top) { y = top; h.window.dispatchEvent(new Event('scroll')); },
     controlsBottom: () => y - scroll - 20,
@@ -454,6 +482,25 @@ test('the save error clears the fixed Demo pill on preview as the page scrolls',
   wall.demo.right = 85;
   wall.pill.changed();
   assert.equal(wall.bounds().bottom, 320, 'no inset when the pill is beside the notice');
+});
+
+test('a wrapped error uses the viewport to clear focus even without fixed controls', () => {
+  const { wall, stub, boardTop, viewport, bounds, show } = clippedWall(0, 0, 275, 275);
+  stub.getBoundingClientRect = () => ({
+    left: 110, right: 170, top: boardTop() + 60, bottom: boardTop() + 80,
+  });
+  viewport.height = 160;
+  wall.key('ArrowDown');
+  show();
+  const box = bounds(), focus = stub.getBoundingClientRect();
+  assert.ok(box.top >= focus.bottom + 6 && box.bottom <= viewport.height);
+  assert.equal(box.right - box.left, viewport.width);
+
+  // The browser's default fit-content width subtracts the left inset before translation.
+  const css = postcss.parse(readFileSync(new URL('../src/app/wall/canvas.module.css', import.meta.url), 'utf8'));
+  let width;
+  css.walkRules('.notice[popover]', rule => rule.walkDecls('width', d => { width = d.value; }));
+  assert.equal(width, 'max-content');
 });
 
 test('the notice can wrap to fewer lines when the focus ring and Demo leave too little height', () => {
@@ -554,6 +601,38 @@ test('a 20px strip of either board edge puts the save error above the sidebar un
     assert.equal(message.popover, null);
     assert.equal(bounds().left, 400);
   }
+});
+
+test('a floating error stays hidden through mini cart closing and returns at the current viewport', () => {
+  let sheet = null;
+  const frame = { querySelector: selector => selector === '[aria-modal="true"]' ? sheet : null };
+  const content = { parentElement: frame };
+  const { viewport, message, bounds, retry } = clippedWall(72, 0, 192, 280, { '#content': content });
+  assert.ok(message.open);
+  sheet = { phase: 'open' };
+  frame.changed?.();
+  assert.equal(message.open, false);
+  assert.ok(message.hidden);
+
+  sheet.phase = 'closing';
+  viewport.height = 250;
+  viewport.dispatchEvent(new Event('resize'));
+  assert.equal(message.open, false);
+  sheet = null;
+  frame.changed();
+  assert.ok(message.open && !message.hidden);
+  assert.equal(bounds().bottom, viewport.height);
+  retry();
+  assert.equal(frame.changed, undefined);
+});
+
+test('an inert wall waits for the navigation drawer to close before floating an error', () => {
+  const content = { parentElement: { querySelector: () => null }, inert: true };
+  const { message } = clippedWall(72, 0, 192, 280, { '#content': content });
+  assert.equal(message.open, false);
+  content.inert = false;
+  content.changed();
+  assert.ok(message.open);
 });
 
 test('lifting a stub hides the floating error until the lamp finishes closing', () => {

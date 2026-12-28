@@ -81,6 +81,8 @@
   right: auto;
   margin: 0;
   border: 0;
+  /* Translate back over the left inset without losing that width to fit-content. */
+  width: max-content;
   max-width: min(30rem, var(--viewport-width));
   overflow-wrap: anywhere;
 }

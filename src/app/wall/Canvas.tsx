@@ -36,6 +36,8 @@ interface Props {
   overlay?: ReactNode;
   /** A message above the board, independent of the lamp overlay. */
   notice?: ReactNode;
+  /** Reveal the same message again when another move fails without a focus change. */
+  noticeRevision?: number;
   children: ReactNode;
 }
 
@@ -62,10 +64,11 @@ const Expand = ({ out }: { out: boolean }) => (
   </svg>
 );
 
-export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCancelGesture, onFullscreen, apiRef, overlay, notice, children }: Props) {
+export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCancelGesture, onFullscreen, apiRef, overlay, notice, noticeRevision, children }: Props) {
   const stageRef = useRef<HTMLDivElement>(null);
   const areaRef = useRef<HTMLDivElement>(null);
   const noticeRef = useRef<HTMLDivElement>(null);
+  const revealRef = useRef<(() => void) | null>(null);
   const [fs, setFs] = useState<Fs>("off");
   const [muted, setMuted] = useMuted();
   const fsRef = useRef<Fs>("off");
@@ -108,6 +111,7 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
     };
 
     const positionNotice = (revealFocus: boolean, useViewport = false): void => {
+      if (message.hidden) return;
       const board = area.getBoundingClientRect();
       const controls = toolbar.getBoundingClientRect();
       const stub = area.querySelector<HTMLElement>("[data-stub-id]:focus")?.getBoundingClientRect();
@@ -215,7 +219,8 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
       // If the fixed corners leave too few lines beside the focus ring, try
       // wrapping across the viewport before accepting an overlap.
       const constrained = columns.some(({ min, max }) => min > vy || max < lastRow);
-      if (!outside && constrained && !expand && width < vw && typeof message.showPopover === "function") {
+      const canExpand = !expand && width < vw && typeof message.showPopover === "function";
+      if (!outside && constrained && canExpand) {
         return positionNotice(revealFocus, true);
       }
       // Reserve space for the pair, but only bring it into view on failure or
@@ -252,6 +257,8 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
           message.style.translate = `${x - baseX}px ${noticeY - newBaseY}px`;
           return;
         }
+        // Even without fixed controls, one extra line can put the pair over the height limit.
+        if (canExpand) return positionNotice(revealFocus, true);
       }
       const { x, min, max, start, bottom } = outside ?? columns[0];
       const preferTop = stub && stub.top - start > bottom + height - stub.bottom;
@@ -267,7 +274,22 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
 
     const placeNotice = () => positionNotice(false);
     const revealNotice = () => positionNotice(true);
-    revealNotice();
+    revealRef.current = revealNotice;
+
+    // NavFrame mounts the cart and account sheets alongside the page. The cart
+    // stays mounted through its closing animation, after aria-expanded resets.
+    const content = fs === "off" ? document.querySelector<HTMLElement>("#content") : null;
+    const frame = content?.parentElement;
+    const covered = () => Boolean(content?.inert || frame?.querySelector('[aria-modal="true"]'));
+    message.hidden = covered();
+    const overlays = new MutationObserver(() => {
+      message.hidden = covered();
+      if (message.hidden) returnToStage();
+      else placeNotice();
+    });
+    if (frame) overlays.observe(frame, { childList: true });
+    if (content) overlays.observe(content, { attributeFilter: ["inert"] });
+
     area.addEventListener("focusin", revealNotice);
     window.addEventListener("scroll", placeNotice);
     window.addEventListener("resize", placeNotice);
@@ -290,6 +312,8 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
     if (cart) sizes.observe(cart);
     if (demo) sizes.observe(demo);
     return () => {
+      revealRef.current = null;
+      overlays.disconnect();
       area.removeEventListener("focusin", revealNotice);
       window.removeEventListener("scroll", placeNotice);
       window.removeEventListener("resize", placeNotice);
@@ -301,6 +325,11 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
       reserveSpace(0, 0);
     };
   }, [cam, notice, fs]);
+
+  // Reuse the placement listeners and reserved space across repeated failures.
+  useLayoutEffect(() => {
+    revealRef.current?.();
+  }, [cam, notice, fs, noticeRevision]);
 
   useEffect(() => {
     if (!apiRef) return;
