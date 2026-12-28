@@ -230,6 +230,19 @@ test("postal description supplies a cited city when locality is absent", () => {
   assert.equal(cityFacts[0].provenance, "live");
 });
 
+test("a postal city cannot override structured region evidence without a country", () => {
+  const link = parseWeezeventUrl("https://my.weezevent.com/synthetic-region");
+  const html = `<script type="application/ld+json">${JSON.stringify({
+    "@type": "Event", name: "Synthetic event", startDate: "2026-07-18T23:30:00Z",
+    description: "35203 Birmingham",
+    location: { "@type": "Place", address: { "@type": "PostalAddress", addressRegion: "AL" } },
+  })}</script>`;
+  const result = weezeventEvent(html, link);
+  assert.equal(result?.kind, "ok");
+  assert.equal(result.event.dateISO, "2026-07-18");
+  assert.equal(result.event.facts.find((fact) => fact.id === "date")?.confidence, 0.5);
+});
+
 test("unknown location requires confirmation for UTC but preserves an explicit offset date", () => {
   const link = parseWeezeventUrl("https://my.weezevent.com/synthetic-unknown");
   assert.equal(link?.kind, "event");

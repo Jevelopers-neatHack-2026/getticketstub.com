@@ -86,12 +86,15 @@ export function weezeventEvent(html: string, link: WeezeventLink): WeezeventExtr
 
   const loc = firstItem(analysis.node.location) as Json | undefined;
   const addr = loc?.address as Json | undefined;
-  const city = cleanStr(addr?.addressLocality) ?? extractPostalCity(analysis.node);
+  const locality = cleanStr(addr?.addressLocality);
+  const postalCity = locality ? undefined : extractPostalCity(analysis.node);
+  const city = locality ?? postalCity;
   const country = cleanStr(addr?.addressCountry);
   const timeZone = resolveEventTimeZone({
     country,
     region: cleanStr(addr?.addressRegion),
-    city,
+    city: locality,
+    postalCity,
   });
 
   const event = mapSchemaOrgEvent(analysis.node, {

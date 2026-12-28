@@ -85,6 +85,9 @@ test("missing country does not interpret a region as a country or an ambiguous U
   for (const address of [
     { addressLocality: "Indianapolis", addressRegion: "IN" },
     { addressRegion: "WA" },
+    { addressLocality: "Birmingham", addressRegion: "AL" },
+    { addressLocality: "Birmingham" },
+    { addressRegion: "London" },
   ]) {
     const event = eventFor({ startDate: "2026-07-18T23:30:00Z", location: venue(address) });
     dateIs(event, "2026-07-18");
@@ -106,6 +109,30 @@ test("Tennessee dates use city evidence and otherwise require confirmation", () 
   assert.equal(fact(event, "date").confidence, 0.5);
   assert.deepEqual(fact(event, "date").alternatives, ["2026-07-17", "2026-07-18", "2026-07-19"]);
   assert.notEqual(fact(event, "date").kept, true);
+});
+
+test("US city names cannot override missing or conflicting state evidence", () => {
+  for (const [city, region] of [
+    ["Nashville", "IN"], ["Nashville", "Indiana"], ["Nashville", undefined],
+    ["Memphis", "MI"], ["Knoxville", "IA"], ["Chattanooga", "OK"],
+    ["Brooklyn", "MI"], ["Austin", "IN"],
+  ]) {
+    const event = eventFor({
+      startDate: "2026-07-18T04:30:00Z",
+      location: venue({ addressLocality: city, addressRegion: region, addressCountry: "US" }),
+    });
+    dateIs(event, "2026-07-18");
+    assert.equal(fact(event, "date").confidence, 0.5);
+    assert.deepEqual(fact(event, "date").alternatives, ["2026-07-17", "2026-07-18", "2026-07-19"]);
+    assert.notEqual(fact(event, "date").kept, true);
+  }
+  for (const [city, region, zone] of [
+    ["Memphis", "Tennessee", "America/Chicago"],
+    ["Chattanooga", "TN", "America/New_York"],
+    ["Austin", "TX", "America/Chicago"],
+  ]) {
+    assert.equal(resolveEventTimeZone({ city, region, country: "USA" }), zone);
+  }
 });
 
 test("multi-zone US states do not provide a region-only zone", () => {

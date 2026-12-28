@@ -45,6 +45,13 @@ const AU_REGION_TZ: Record<string, string> = {
   TAS: "Australia/Hobart",
 };
 
+const TENNESSEE_CITY_TZ: Record<string, string> = {
+  NASHVILLE: "America/Chicago",
+  MEMPHIS: "America/Chicago",
+  KNOXVILLE: "America/New_York",
+  CHATTANOOGA: "America/New_York",
+};
+
 const CITY_TZ: Record<string, string> = {
   "LOS ANGELES": "America/Los_Angeles",
   "SAN FRANCISCO": "America/Los_Angeles",
@@ -52,10 +59,6 @@ const CITY_TZ: Record<string, string> = {
   "NEW YORK": "America/New_York",
   BROOKLYN: "America/New_York",
   CHICAGO: "America/Chicago",
-  NASHVILLE: "America/Chicago",
-  MEMPHIS: "America/Chicago",
-  KNOXVILLE: "America/New_York",
-  CHATTANOOGA: "America/New_York",
   AUSTIN: "America/Chicago",
   MINNEAPOLIS: "America/Chicago",
   DENVER: "America/Denver",
@@ -145,23 +148,31 @@ export function resolveEventTimeZone(opts: {
   country?: string;
   region?: string;
   city?: string;
+  /** City extracted alongside a postal code when structured locality is absent. */
+  postalCity?: string;
 }): string | undefined {
   if (opts.explicit && isValidTimeZone(opts.explicit)) return opts.explicit;
   const country = opts.country?.trim().toUpperCase();
   const region = opts.region?.trim().toUpperCase();
-  const city = opts.city?.trim().toUpperCase();
+  const city = (opts.city ?? opts.postalCity)?.trim().toUpperCase();
+
+  if (!country) {
+    return !region && !opts.city && city ? CITY_TZ[city] : undefined;
+  }
 
   if (region && (country === "US" || country === "USA" || country === "UNITED STATES" || country === "UNITED STATES OF AMERICA")) {
-    if (US_REGION_TZ[region]) return US_REGION_TZ[region];
+    // A city in a split or unknown state needs a match within that state.
+    if (region === "TN" || region === "TENNESSEE") return city ? TENNESSEE_CITY_TZ[city] : undefined;
+    if ((region === "TX" || region === "TEXAS") && city === "AUSTIN") return CITY_TZ[city];
+    return US_REGION_TZ[region];
   }
   if (region && (country === "AU" || country === "AUSTRALIA")) {
     if (AU_REGION_TZ[region]) return AU_REGION_TZ[region];
   }
   for (const place of [city, region]) {
     const zone = place && CITY_TZ[place];
-    if (zone && (!country || ZONE_COUNTRIES[zone]?.includes(country))) return zone;
+    if (zone && ZONE_COUNTRIES[zone]?.includes(country)) return zone;
   }
   // Only countries with a reliable country-wide zone have a fallback.
-  if (country && COUNTRY_TZ[country]) return COUNTRY_TZ[country];
-  return undefined;
+  return COUNTRY_TZ[country];
 }
