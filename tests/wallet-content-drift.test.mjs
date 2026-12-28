@@ -71,6 +71,15 @@ test("overview and handoff detect same-version content drift without exposing or
           ["invalid version artwork", [{ ...stub.versions[0], art: { kind: "image", src: 42 } }]],
           ["non-array versions", {}],
         ].map(([description, versions]) => [description, { ...stub, versions }, {}, true]),
+        ["invalid historical edition", {
+          ...stub, versions: [{ id: "old", edition: 42 }, ...stub.versions],
+        }, {}, false],
+        ["fallback ignores later malformed artwork", {
+          ...stub, currentVersionId: "missing", versions: [...stub.versions, { id: "other", art: 42 }],
+        }, { revisionId: "missing" }, false],
+        ["fallback validates first artwork", {
+          ...stub, currentVersionId: "missing", versions: [{ ...stub.versions[0], art: 42 }],
+        }, { revisionId: "missing" }, true],
         ["cleared artwork URL", {
           ...stub, versions: [{ ...stub.versions[0], art: { ...stub.versions[0].art, kind: "image", src: null } }],
         }, {}, false],

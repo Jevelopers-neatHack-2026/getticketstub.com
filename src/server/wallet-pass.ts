@@ -95,8 +95,12 @@ function formatHistoricalDate(dateISO?: string | null): string {
   return d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 }
 
+export function selectPassVersion(stub: KeepsakePassStub) {
+  return stub.versions.find((version) => version.id === stub.currentVersionId) ?? stub.versions[0];
+}
+
 function clearedPublicArtwork(stub: KeepsakePassStub): string | undefined {
-  const v = stub.versions.find((x) => x.id === stub.currentVersionId) ?? stub.versions[0];
+  const v = selectPassVersion(stub);
   const src = v?.art?.kind === "image" ? v.art.src : undefined;
   if (!src || !/^https:\/\//i.test(src)) return undefined; // Never publish /api/files/... or data: URLs
   const allowedAsset = (stub.event.assets ?? []).find((a) => a.status === "allowed" && a.sourceUrl === src);
@@ -107,7 +111,7 @@ export function buildKeepsakePassModel(
   stub: KeepsakePassStub,
   opts: { memoryUrl?: string } = {},
 ): KeepsakePassModel {
-  const v = stub.versions.find((x) => x.id === stub.currentVersionId) ?? stub.versions[0];
+  const v = selectPassVersion(stub);
   const hidden = new Set(stub.personal.hiddenFields ?? []);
   const hiddenFact = (id: string, value?: string | null) => {
     if (hidden.has(id)) return true;

@@ -22,6 +22,7 @@ import {
   buildGoogleWalletSaveUrl,
   buildKeepsakePassModel,
   passBindingHash,
+  selectPassVersion,
 } from "./wallet-pass";
 
 export const HANDOFF_TTL_MS = 15 * 60_000;
@@ -61,9 +62,11 @@ function hasComparableWalletFields(stub: Stub): boolean {
   if (hiddenFields !== undefined && (!Array.isArray(hiddenFields) || !hiddenFields.every((field) => typeof field === "string"))) return false;
   if (!Array.isArray(stub.versions) || !stub.versions.every((version) =>
     version !== null && typeof version === "object" && typeof version.id === "string"
-    && nullableText(version.edition)
-    && (version.art == null || (typeof version.art === "object" && nullableText(version.art.src)))
   )) return false;
+  const selected = selectPassVersion(stub);
+  if (!nullableText(selected?.edition)) return false;
+  const art = selected?.art;
+  if (art != null && (typeof art !== "object" || !nullableText(art.src))) return false;
   const facts = stub.event.facts;
   if (facts != null && (!Array.isArray(facts) || !facts.every((fact) =>
     fact !== null && typeof fact === "object" && typeof fact.id === "string"

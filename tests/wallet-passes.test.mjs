@@ -601,6 +601,16 @@ describe("wallet persistence, approval binding, reissue, revocation & phone hand
             });
           }
 
+          // Only the selected design contributes artwork to the issued pass.
+          await checkContentEdit({
+            ...stubV2,
+            updatedAt: updatedAt + 1000,
+            event: { ...stubV2.event, title: "Updated poster" },
+            versions: stubV2.versions.map((version) => version.id === "v1"
+              ? { ...version, art: { ...version.art, src: 42 } }
+              : version),
+          });
+
           // Expired & malformed handoff tokens fail cleanly
           db.prepare("UPDATE wallet_handoffs SET expires_at = ?").run(Date.now() - 1000);
           await assert.rejects(
