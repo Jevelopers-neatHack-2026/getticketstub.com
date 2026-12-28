@@ -82,6 +82,7 @@ export function NavFrame({ children, notice }: { children: ReactNode; notice?: R
   }
   const flyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const flyGroup = useRef<HTMLElement | null>(null);
+  const hoveredFly = useRef<{ key: string; el: HTMLElement } | null>(null);
   const restoringFocus = useRef(false);
 
   const cancelFlyTimer = () => {
@@ -94,6 +95,7 @@ export function NavFrame({ children, notice }: { children: ReactNode; notice?: R
     if (full || !show) {
       cancelFlyTimer();
       flyGroup.current = null;
+      hoveredFly.current = null;
     }
   }, [full, show]);
 
@@ -160,6 +162,7 @@ export function NavFrame({ children, notice }: { children: ReactNode; notice?: R
           restoringFocus.current = false;
         }
         flyGroup.current = null;
+        hoveredFly.current = null;
         setFly(null);
       }
       return;
@@ -194,6 +197,11 @@ export function NavFrame({ children, notice }: { children: ReactNode; notice?: R
     flyTimer.current = setTimeout(() => {
       flyTimer.current = null;
       if (el.contains(document.activeElement)) return;
+      const hovered = hoveredFly.current;
+      if (hovered) {
+        openFly(hovered.key, hovered.el);
+        return;
+      }
       if (flyGroup.current === el) flyGroup.current = null;
       setFly((current) => current?.key === key ? null : current);
     }, 120);
@@ -226,6 +234,7 @@ export function NavFrame({ children, notice }: { children: ReactNode; notice?: R
           }
           cancelFlyTimer();
           flyGroup.current = null;
+          hoveredFly.current = null;
           setFly(null);
         }}
       >
@@ -363,9 +372,16 @@ export function NavFrame({ children, notice }: { children: ReactNode; notice?: R
                     <li
                       className={f.top}
                       onPointerEnter={(e) => {
-                        if (e.pointerType === "mouse" && hasFly) openFly(n.key, e.currentTarget, true);
+                        if (e.pointerType === "mouse" && hasFly) {
+                          hoveredFly.current = { key: n.key, el: e.currentTarget };
+                          openFly(n.key, e.currentTarget, true);
+                        }
                       }}
-                      onPointerLeave={(e) => e.pointerType === "mouse" && closeFly(n.key, e.currentTarget)}
+                      onPointerLeave={(e) => {
+                        if (e.pointerType !== "mouse") return;
+                        if (hoveredFly.current?.el === e.currentTarget) hoveredFly.current = null;
+                        closeFly(n.key, e.currentTarget);
+                      }}
                       onFocus={(e) => hasFly && openFly(n.key, e.currentTarget)}
                       onBlur={(e) => {
                         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) closeFly(n.key, e.currentTarget);

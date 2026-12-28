@@ -78,6 +78,31 @@ test('moving focus out dismisses the old flyout and focus can open another group
   h.parent('b').focus(); h.render(); h.flush(); assert.ok(h.fly('B'));
 });
 
+test('hovered group opens when focus leaves, unless the pointer has left', () => {
+  const h = setup(); h.parent('a').focus(); h.render();
+  h.doc.activeElement = h.child('a');
+  h.group('b').props.onPointerEnter(h.event('b')); h.render();
+  assert.ok(h.fly('A'));
+  h.doc.activeElement = null;
+  h.group('a').props.onBlur({ currentTarget: h.dom('a'), relatedTarget: null }); h.flush();
+  assert.equal(h.fly('A'), null); assert.ok(h.fly('B'));
+  h.group('b').props.onPointerLeave(h.event('b')); h.flush(); assert.equal(h.fly('B'), null);
+
+  h.parent('a').focus(); h.render(); h.group('b').props.onPointerEnter(h.event('b'));
+  h.group('b').props.onPointerLeave(h.event('b'));
+  h.doc.activeElement = null;
+  h.group('a').props.onBlur({ currentTarget: h.dom('a'), relatedTarget: null }); h.flush();
+  assert.equal(h.fly('A'), null); assert.equal(h.fly('B'), null);
+});
+
+test('focus leaving a still-hovered group keeps its flyout until the pointer leaves', () => {
+  const h = setup(); h.group('a').props.onPointerEnter(h.event('a')); h.parent('a').focus(); h.render();
+  h.doc.activeElement = null;
+  h.group('a').props.onBlur({ currentTarget: h.dom('a'), relatedTarget: null }); h.flush();
+  assert.ok(h.fly('A'));
+  h.group('a').props.onPointerLeave(h.event('a')); h.flush(); assert.equal(h.fly('A'), null);
+});
+
 test('obsolete timers cannot close another group or revive a flyout after expansion', () => {
   const h = setup(); h.group('a').props.onPointerEnter(h.event('a')); h.render();
   h.group('a').props.onPointerLeave(h.event('a'));
