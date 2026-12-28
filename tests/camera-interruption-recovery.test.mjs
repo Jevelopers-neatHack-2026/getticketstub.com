@@ -219,3 +219,43 @@ test('a keyboard click during a live pan does not consume pointer click suppress
   assert.equal(h.area.emit('click').prevented, true);
   h.cleanup();
 });
+
+test('middle-button drag over a minimap child pans the area', () => {
+  const h = setup();
+  h.area.emit('keydown', { key: '+' });
+  const child = new Element(); child.parent = h.mini;
+  const down = child.emit('pointerdown', { ...pointer(1, 20, 20), button: 1 });
+  assert.equal(down.prevented, true);
+  assert.equal(h.area.hasPointerCapture(1), true);
+  assert.equal(h.mini.dataset.dragging, undefined);
+  h.flush(); const before = h.world.style.transform;
+  h.area.emit('pointermove', pointer(1, 60, 20));
+  h.flush();
+  assert.notEqual(h.world.style.transform, before);
+  h.area.emit('pointerup', pointer(1, 60, 20));
+  assert.equal(h.api.panning.current, false);
+  h.cleanup();
+});
+
+for (const interruption of ['pointercancel', 'lostpointercapture']) {
+  test(`touch ${interruption} leaves a simultaneous mouse pan active`, () => {
+    const h = setup();
+    h.area.emit('pointerdown', { ...pointer(1, 100, 100), button: 1 });
+    const touch = pointer(2, 200, 100, 'touch');
+    h.area.emit('pointerdown', touch);
+    h.area.setPointerCapture(2);
+    h.area.emit(interruption, touch);
+    assert.equal(h.area.hasPointerCapture(1), true);
+    assert.equal(h.area.hasPointerCapture(2), false);
+    assert.equal(h.api.panning.current, true);
+    assert.equal(h.cancels(), 1);
+    h.flush(); const before = h.world.style.transform;
+    h.area.emit('pointermove', pointer(1, 140, 100));
+    h.flush();
+    assert.notEqual(h.world.style.transform, before);
+    h.area.emit('pointerup', pointer(1, 140, 100));
+    h.area.emit('pointerdown', pointer(3, 300, 100, 'touch'));
+    assert.equal(h.cancels(), 1);
+    h.cleanup();
+  });
+}

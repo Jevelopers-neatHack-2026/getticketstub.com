@@ -557,6 +557,13 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
       panning.current = false;
       delete area.dataset.panning;
     };
+    const releaseCapture = (id: number) => {
+      try {
+        area.releasePointerCapture(id);
+      } catch {
+        /* capture may already have gone */
+      }
+    };
     const abandonDrag = () => {
       const ids = new Set(touches.keys());
       // A single touch not owned by the camera may be an editor swipe that
@@ -567,16 +574,11 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
       touches.clear();
       pinch = null;
       stop();
-      for (const id of ids) {
-        try {
-          area.releasePointerCapture(id);
-        } catch {
-          /* capture may already have gone */
-        }
-      }
+      for (const id of ids) releaseCapture(id);
     };
     const onDown = (e: PointerEvent) => {
-      if (miniEl && (e.target === miniEl || miniEl.contains(e.target as Node))) return;
+      const middle = e.button === 1;
+      if (!middle && miniEl?.contains(e.target as Node)) return;
       if (drag.id === -1 && !pinch) drag.moved = 0;
       if (e.pointerType === "touch") {
         touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -593,7 +595,6 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
           return;
         }
       }
-      const middle = e.button === 1;
       const grab = middle || (e.button === 0 && (space || (!onStub(e.target) && !(e.target as HTMLElement).closest("[role='toolbar'], a, input, textarea, button"))));
       if (middle) e.preventDefault(); // no browser autoscroll
       if (!grab || drag.id !== -1 || pinch) return;
@@ -657,11 +658,7 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
       if (e.pointerId !== drag.id) return;
       drag.id = -1;
       stop();
-      try {
-        area.releasePointerCapture(e.pointerId);
-      } catch {
-        /* already released */
-      }
+      releaseCapture(e.pointerId);
     };
     // a drag that moved is not a click; a plain click on the empty mat still deselects
     const onClickCap = (e: MouseEvent) => {
@@ -798,13 +795,20 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
     const onMiniLost = (e: PointerEvent) => {
       if (e.pointerId === mdrag.id) abandonMini();
     };
+    const onCancel = (e: PointerEvent) => {
+      const id = e.pointerId;
+      if (id === drag.id || (pinch && touches.has(id))) {
+        abandonDrag();
+      } else if (touches.delete(id)) {
+        // A transferred swipe can end while another pointer keeps panning.
+        cancelRef.current();
+        releaseCapture(id);
+      }
+    };
     const onLost = (e: PointerEvent) => {
       if (e.target !== area && area.hasPointerCapture(e.pointerId)) return;
-      if (miniEl && (e.target === miniEl || miniEl.contains(e.target as Node))) return;
-      if (e.pointerId === drag.id || touches.has(e.pointerId)) abandonDrag();
-    };
-    const onCancel = (e: PointerEvent) => {
-      if (e.pointerId === drag.id || touches.has(e.pointerId)) abandonDrag();
+      if (miniEl?.contains(e.target as Node)) return;
+      onCancel(e);
     };
     if (miniEl) {
       miniEl.addEventListener("pointerdown", onMiniDown);
