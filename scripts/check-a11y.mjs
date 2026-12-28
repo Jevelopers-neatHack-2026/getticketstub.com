@@ -13,7 +13,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { launchBrowser, chromePath } from "./lib/cdp.mjs";
 import { contrastRows } from "./lib/contrast.mjs";
-import { factsSheetOpen, factsActionInSheet, factsPanelDismissed, factsFocusReturned, continueAfterFacts } from "./lib/orientation-facts.mjs";
+import { factsSheetOpen, factsActionInSheet, factsDismissed, factsFocusReturned, continueAfterFacts } from "./lib/orientation-facts.mjs";
 
 const base = (process.argv[2] ?? "http://127.0.0.1:3000").replace(/\/$/, "");
 const evidenceDir = process.argv[3] ? resolve(process.argv[3]) : null;
@@ -195,7 +195,7 @@ try {
           control = await tabTo(`!!window.__factsRegion && window.__factsRegion.contains(e) && e.tagName === "BUTTON"`);
           if (await tabTo(`e === window.__factsTrigger`)) {
             await page.key("Enter");
-            dismissed = await page.waitFor(`(${factsPanelDismissed.toString()})(document, window.__factsTrigger, window.__factsRegion)`, 3000);
+            dismissed = await page.waitFor(`(${factsDismissed.toString()})(document, window.__factsTrigger, window.__factsRegion, true)`, 3000);
             returned = await page.eval(`(${factsFocusReturned.toString()})(document, window.__factsTrigger)`);
           }
         } else {
@@ -204,7 +204,7 @@ try {
           if (opened) await page.eval(`window.__factsRegion = document.activeElement.closest('[role="dialog"]'); 0`);
           control = await tabTo(`(${factsActionInSheet.toString()})(document, e)`);
           await page.key("Escape");
-          dismissed = await page.waitFor(noDialog, 3000);
+          dismissed = await page.waitFor(`(${factsDismissed.toString()})(document, window.__factsTrigger, window.__factsRegion, false)`, 3000);
           returned = await page.eval(`(${factsFocusReturned.toString()})(document, window.__factsTrigger)`);
         }
       }

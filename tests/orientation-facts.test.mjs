@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { launchBrowser } from '../scripts/lib/cdp.mjs';
-import { factsSheetOpen, factsActionInSheet, factsPanelDismissed, factsFocusReturned, continueAfterFacts } from '../scripts/lib/orientation-facts.mjs';
+import { factsSheetOpen, factsActionInSheet, factsDismissed, factsFocusReturned, continueAfterFacts } from '../scripts/lib/orientation-facts.mjs';
 
 const browser = await launchBrowser();
 try {
@@ -46,15 +46,15 @@ try {
     const result = await page.eval(`(() => {
       document.body.innerHTML = '<button aria-controls="facts" aria-expanded="false">Facts</button><div id="facts"><button>Fix</button></div><button aria-expanded="false">Versions</button>';
       const [trigger, , other] = document.querySelectorAll('button'), region = document.querySelector('#facts');
-      const dismissed = ${factsPanelDismissed.toString()}, returned = ${factsFocusReturned.toString()};
-      const interactive = dismissed(document, trigger, region);
+      const dismissed = ${factsDismissed.toString()}, returned = ${factsFocusReturned.toString()};
+      const interactive = dismissed(document, trigger, region, true);
       region.inert = true;
-      const inert = dismissed(document, trigger, region);
-      const wrongTrigger = dismissed(document, other, region);
+      const inert = dismissed(document, trigger, region, true);
+      const wrongTrigger = dismissed(document, other, region, true);
       other.focus(); const wrongFocus = returned(document, trigger);
       trigger.focus(); const rightFocus = returned(document, trigger);
       region.inert = false; region.hidden = true;
-      return {interactive, inert, wrongTrigger, wrongFocus, rightFocus, hidden: dismissed(document, trigger, region)};
+      return {interactive, inert, wrongTrigger, wrongFocus, rightFocus, hidden: dismissed(document, trigger, region, true)};
     })()`);
     assert.deepEqual(result, { interactive: false, inert: true, wrongTrigger: false, wrongFocus: false, rightFocus: true, hidden: true });
   });
@@ -62,7 +62,7 @@ try {
     const states = await page.eval(`(() => {
       document.body.innerHTML = '<button aria-controls="facts" aria-expanded="false">Facts</button><div id="facts" hidden style="display:block"><button>Fix</button></div>';
       const region = document.getElementById('facts');
-      const dismissed = () => (${factsPanelDismissed.toString()})(document, document.querySelector('button'), region);
+      const dismissed = () => (${factsDismissed.toString()})(document, document.querySelector('button'), region, true);
       const overriddenHidden = dismissed();
       region.style.visibility = 'hidden';
       const invisible = dismissed();
@@ -77,7 +77,7 @@ try {
       const trigger = document.querySelector('button');
       trigger.focus();
       window.__factsRegion = document.getElementById('facts');
-      return (${factsPanelDismissed.toString()})(document, trigger, window.__factsRegion);
+      return (${factsDismissed.toString()})(document, trigger, window.__factsRegion, true);
     })()`);
     assert.equal(dismissed, false);
     assert.equal(await continueAfterFacts(page), false);
@@ -94,6 +94,26 @@ try {
     await page.eval('document.querySelector("button").focus(); window.__factsRegion.inert = true');
     assert.equal(await continueAfterFacts(page), true);
     assert.equal(await page.eval('document.activeElement.textContent'), 'Versions');
+  });
+  await test('Versions before a leaked phone sheet cannot prove Facts dismissal', async () => {
+    await page.eval(`
+      document.body.innerHTML = '<aside aria-label="Print your stub"><button>Facts</button><button>Versions</button></aside><section role="dialog" aria-hidden="true"><button aria-label="Fix Date">Fix</button></section>';
+      window.__factsRegion = document.querySelector('section');
+      document.querySelector('button').focus();
+    `);
+    const dismissed = `(${factsDismissed.toString()})(document, document.querySelector('button'), window.__factsRegion, false)`;
+    const leaked = await page.eval(dismissed);
+    assert.equal(await continueAfterFacts(page), true);
+    assert.equal(await page.eval('document.activeElement.textContent'), 'Versions');
+    await page.key('Tab');
+    assert.equal(await page.eval('document.activeElement.textContent'), 'Fix');
+    assert.equal(leaked, false);
+    await page.eval('window.__factsRegion.inert = true');
+    assert.equal(await page.eval(dismissed), true);
+    await page.eval('window.__factsRegion.inert = false; window.__factsRegion.hidden = true');
+    assert.equal(await page.eval(dismissed), true);
+    await page.eval('window.__factsRegion.hidden = false; window.__factsRegion.remove()');
+    assert.equal(await page.eval(dismissed), true);
   });
 } finally {
   await browser.close();

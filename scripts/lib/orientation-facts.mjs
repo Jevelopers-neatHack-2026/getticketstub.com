@@ -16,8 +16,17 @@ export function factsActionInSheet(doc, element) {
   return name === 'Facts' && element.tagName === 'BUTTON' && /^(Fix |Add |Remove from stub:)/.test(element.getAttribute('aria-label') || '');
 }
 
-export function factsPanelDismissed(doc, trigger, region) {
-  if (!trigger || !region || trigger.getAttribute('aria-controls') !== region.id || trigger.getAttribute('aria-expanded') !== 'false') return false;
+export function factsDismissed(doc, trigger, region, desktop) {
+  if (!region) return false;
+  if (desktop) {
+    if (!trigger || trigger.getAttribute('aria-controls') !== region.id || trigger.getAttribute('aria-expanded') !== 'false') return false;
+  } else {
+    // The saved sheet may still be interactive even if aria-hidden removes it from the dialog list.
+    if ([...doc.querySelectorAll('[role="dialog"]')].some(
+      (dialog) => dialog !== region && !dialog.closest('[inert]') && dialog.getAttribute('aria-hidden') !== 'true',
+    )) return false;
+    if (!region.isConnected) return true;
+  }
   if (region.closest('[inert]')) return true;
   for (let node = region; node; node = node.parentElement) {
     if (doc.defaultView.getComputedStyle(node).display === 'none') return true;
