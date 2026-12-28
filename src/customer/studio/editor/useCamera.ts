@@ -797,8 +797,17 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
     };
     const onCancel = (e: PointerEvent) => {
       const id = e.pointerId;
-      if (id === drag.id || (pinch && touches.has(id))) {
+      const pinchPointers = pinch ? [...touches.keys()].slice(0, 2) : [];
+      if (pinchPointers.includes(id) || (id === drag.id && touches.has(id))) {
         abandonDrag();
+      } else if (id === drag.id) {
+        // A mouse pan can coexist with a pinch or a transferred touch swipe.
+        drag.id = -1;
+        if (!pinch) stop();
+        releaseCapture(id);
+      } else if (pinch && touches.delete(id)) {
+        // Only the first two tracked touches drive the current pinch.
+        releaseCapture(id);
       } else if (touches.delete(id)) {
         // A transferred swipe can end while another pointer keeps panning.
         cancelRef.current();

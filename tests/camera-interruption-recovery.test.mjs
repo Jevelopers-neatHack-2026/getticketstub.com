@@ -238,6 +238,57 @@ test('middle-button drag over a minimap child pans the area', () => {
 });
 
 for (const interruption of ['pointercancel', 'lostpointercapture']) {
+  test(`mouse ${interruption} preserves a pinch and its transition to pan`, () => {
+    const h = setup();
+    h.area.emit('pointerdown', { ...pointer(10, 50, 50), button: 1 });
+    h.area.emit('pointerdown', pointer(1, 100, 100, 'touch'));
+    h.area.emit('pointerdown', pointer(2, 200, 100, 'touch'));
+    h.area.emit(interruption, pointer(10, 50, 50));
+    assert.equal(h.area.hasPointerCapture(10), false);
+    assert.equal(h.api.panning.current, true);
+    assert.equal(h.area.dataset.panning, 'true');
+    h.area.emit('pointermove', pointer(2, 250, 100, 'touch'));
+    assert.equal(h.api.read().s, 1.5);
+    h.area.emit('pointerup', pointer(1, 100, 100, 'touch'));
+    h.flush(); const before = h.world.style.transform;
+    h.area.emit('pointermove', pointer(2, 280, 100, 'touch'));
+    h.flush(); assert.notEqual(h.world.style.transform, before);
+    h.area.emit('pointerup', pointer(2, 280, 100, 'touch'));
+    assert.equal(h.api.panning.current, false);
+    h.cleanup();
+  });
+
+  test(`mouse ${interruption} preserves a transferred touch swipe`, () => {
+    const h = setup();
+    h.area.emit('pointerdown', { ...pointer(10, 50, 50), button: 1 });
+    const stub = new Element(); stub.parent = h.area;
+    stub.closest = selector => selector === '[data-stub-area]' ? stub : null;
+    stub.emit('pointerdown', pointer(1, 100, 100, 'touch'));
+    h.area.setPointerCapture(1);
+    h.area.emit(interruption, pointer(10, 50, 50));
+    assert.equal(h.cancels(), 0);
+    assert.equal(h.area.hasPointerCapture(1), true);
+    h.area.emit('pointerdown', pointer(2, 200, 100, 'touch'));
+    assert.equal(h.cancels(), 1);
+    h.area.emit('pointermove', pointer(2, 250, 100, 'touch'));
+    assert.equal(h.api.read().s, 1.5);
+    h.cleanup();
+  });
+
+  test(`extra touch ${interruption} preserves the original pinch`, () => {
+    const h = setup();
+    h.area.emit('pointerdown', pointer(1, 100, 100, 'touch'));
+    h.area.emit('pointerdown', pointer(2, 200, 100, 'touch'));
+    h.area.emit('pointerdown', pointer(3, 300, 100, 'touch'));
+    h.area.setPointerCapture(3);
+    h.area.emit(interruption, pointer(3, 300, 100, 'touch'));
+    assert.equal(h.area.hasPointerCapture(3), false);
+    assert.equal(h.api.panning.current, true);
+    h.area.emit('pointermove', pointer(2, 250, 100, 'touch'));
+    assert.equal(h.api.read().s, 1.5);
+    h.cleanup();
+  });
+
   test(`touch ${interruption} leaves a simultaneous mouse pan active`, () => {
     const h = setup();
     h.area.emit('pointerdown', { ...pointer(1, 100, 100), button: 1 });
