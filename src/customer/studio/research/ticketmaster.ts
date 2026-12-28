@@ -1,7 +1,10 @@
 // Ticketmaster Discovery API v2 lookup: URL parsing, a bounded fetch, and the mapper into EventData + Fact.
-// Server-side only (it holds the API key), but import-free at runtime so scripts/smoke-ticketmaster.mjs can run it directly.
+// Server-side only (it holds the API key); scripts/smoke-ticketmaster.mjs runs it directly.
 // Field names follow https://developer.ticketmaster.com/products-and-docs/apis/discovery-api/v2/ (Get Event Details).
 import type { EventData, EventType, Fact } from "../types";
+// Node's standalone TypeScript smoke test requires the extension; the bundler also resolves it.
+// @ts-expect-error The repository tsconfig does not enable allowImportingTsExtensions.
+import { isValidCalendarDate } from "./dates.ts";
 
 const API = "https://app.ticketmaster.com/discovery/v2";
 const MAX_BYTES = 1_500_000;
@@ -168,8 +171,16 @@ function slugKeyword(slug: string): string | undefined {
   return kw.length >= 3 ? kw : undefined;
 }
 
-/** Recognise a Ticketmaster-family event link (Ticketmaster/Live Nation, Universe, FrontGate). Returns undefined for anything else. */
+/** Distinguishes a recognized event path with a malformed slug from an unrecognized URL. */
+export const MALFORMED_EVENT_SLUG = Symbol("malformed event slug");
+
+/** Recognise a Ticketmaster-family event link. Returns undefined for unsupported or malformed links. */
 export function parseTicketmasterUrl(input: URL | string): TicketmasterUrl | undefined {
+  const result = parseTicketmasterUrlResult(input);
+  return result === MALFORMED_EVENT_SLUG ? undefined : result;
+}
+
+export function parseTicketmasterUrlResult(input: URL | string): TicketmasterUrl | undefined | typeof MALFORMED_EVENT_SLUG {
   let u: URL;
   try {
     u = typeof input === "string" ? new URL(/^https?:\/\//i.test(input) ? input : `https://${input}`) : input;
@@ -184,7 +195,12 @@ export function parseTicketmasterUrl(input: URL | string): TicketmasterUrl | und
     if (!m) return undefined;
     const clean = stripTrackingParams(u);
     if (clean.hostname.toLowerCase() === "universe.com") clean.hostname = "www.universe.com";
-    const rawSlug = decodeURIComponent(m[1] ?? "");
+    let rawSlug: string;
+    try {
+      rawSlug = decodeURIComponent(m[1] ?? "");
+    } catch {
+      return MALFORMED_EVENT_SLUG;
+    }
     const code = m[2];
     const id = code && looksLikeId(code) ? code : undefined;
     const keyword = slugKeyword(rawSlug) ?? (rawSlug.trim().length >= 3 ? rawSlug.trim() : undefined);
@@ -209,7 +225,12 @@ export function parseTicketmasterUrl(input: URL | string): TicketmasterUrl | und
     if (isApex && !/^\/events\/[^/]+\/?$/i.test(u.pathname)) return undefined;
     if (!isApex && /^\/(?:cart|checkout|login|account|support)(?:\/|$)/i.test(u.pathname)) return undefined;
     const pathSlugMatch = u.pathname.match(/^\/events?\/([^/]+?)\/?$/i);
-    const pathSlug = pathSlugMatch?.[1] ? decodeURIComponent(pathSlugMatch[1]) : undefined;
+    let pathSlug: string | undefined;
+    try {
+      pathSlug = pathSlugMatch?.[1] ? decodeURIComponent(pathSlugMatch[1]) : undefined;
+    } catch {
+      return MALFORMED_EVENT_SLUG;
+    }
     const subdomainSlug = !isApex ? host.split(".")[0] : undefined;
     const slugSource = pathSlug ?? subdomainSlug ?? "";
     const keyword = slugKeyword(slugSource) ?? (slugSource.length >= 3 ? slugSource.replace(/[-_]+/g, " ") : undefined);
@@ -348,9 +369,16 @@ export function typeFromSegment(segment: string | undefined): EventType {
 }
 
 function localTime(t: unknown): string | undefined {
-  if (typeof t === "string") return /^\d{2}:\d{2}/.test(t) ? t : undefined;
+  if (typeof t === "string") return /^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(t) ? t : undefined;
   const o = t as { hourOfDay?: number; minuteOfHour?: number } | null | undefined;
-  if (o && typeof o === "object" && typeof o.hourOfDay === "number") return `${String(o.hourOfDay).padStart(2, "0")}:${String(o.minuteOfHour ?? 0).padStart(2, "0")}:00`;
+  if (o && typeof o === "object") {
+    const hour = o.hourOfDay;
+    const minute = o.minuteOfHour === undefined ? 0 : o.minuteOfHour;
+    if (typeof hour === "number" && Number.isInteger(hour) && hour >= 0 && hour <= 23 &&
+        typeof minute === "number" && Number.isInteger(minute) && minute >= 0 && minute <= 59) {
+      return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}:00`;
+    }
+  }
   return undefined;
 }
 
@@ -401,7 +429,8 @@ export function extractFields(ev: DiscoveryEvent): TmFields | undefined {
   const venue = ev._embedded?.venues?.[0];
   const attractions = (ev._embedded?.attractions ?? []).map((a) => nonEmpty(a.name)).filter((x): x is string => !!x);
   const cls = ev.classifications?.find((c) => c.primary) ?? ev.classifications?.[0];
-  const dateOk = !!start?.localDate && /^\d{4}-\d{2}-\d{2}$/.test(start.localDate) && !start.dateTBD && !start.dateTBA;
+  const dateMatch = typeof start?.localDate === "string" ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(start.localDate) : null;
+  const dateOk = !!dateMatch && isValidCalendarDate(Number(dateMatch[1]), Number(dateMatch[2]), Number(dateMatch[3])) && !start?.dateTBD && !start?.dateTBA;
   const time = localTime(start?.localTime);
   const pr = ev.priceRanges?.find((p) => num(p.min) != null || num(p.max) != null);
   return {

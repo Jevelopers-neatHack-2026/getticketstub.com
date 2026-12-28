@@ -13,7 +13,10 @@ const isEditingHost = (el: FocusTarget) => el instanceof HTMLElement && !el.hasA
 let lastOutside: FocusTarget | null = null;
 let lastFocused: FocusTarget | null = null;
 const modalOpeners = new WeakMap<Element, FocusTarget>();
+// When a child closes, retry focus with the remaining sheet's own Tab history.
+const sheetFocus = new WeakMap<HTMLElement, (preferred?: FocusTarget) => boolean>();
 const pendingOpenings = new Map<HTMLElement, {
+  topDialog?: () => HTMLElement | undefined;
   enteredFrom: FocusTarget | undefined;
   resolveOpener: (dialogs: HTMLElement[]) => void;
   open: () => boolean;
@@ -40,7 +43,9 @@ function ownsFocus(root: Element, target: Element, seen = new Set<Element>()): b
 // For unrelated roots, use document order (portals normally append to body).
 function focusTopOpening() {
   openingFrame = undefined;
-  const dialogs = [...pendingOpenings.keys()].filter((root) => root.isConnected);
+  // A sheet stack knows its own layer order, even when portals reverse DOM order.
+  const dialogs = [...pendingOpenings].filter(([root, { topDialog }]) =>
+    root.isConnected && (!topDialog || topDialog() === root)).map(([root]) => root);
   for (const root of dialogs) pendingOpenings.get(root)?.resolveOpener(dialogs);
   const openings = new Map(pendingOpenings);
   pendingOpenings.clear();
@@ -247,15 +252,18 @@ function boundaryStops(root: HTMLElement): { targets: FocusTarget[]; implicitScr
  * Hold focus inside `ref` while `active`. `initial` picks what gets focus first (a selector inside the dialog);
  * by default the first control, or the dialog itself when it has none ("self" always picks the dialog). Restores focus to the opener on close.
  */
-export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boolean, initial?: string): void {
+export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boolean, initial?: string, topDialog?: () => HTMLElement | undefined): void {
   useEffect(() => {
     const root = ref.current;
     if (!active || !root) return;
     const here = isFocusTarget(document.activeElement) ? document.activeElement : null;
     const enteredFrom = modalOpeners.get(root);
     const outside = lastOutside;
-    let opener = [here, enteredFrom, outside].find((target) =>
-      target?.isConnected && !ownsFocus(root, target));
+    // A child portal may already have taken autofocus before the parent effect.
+    const top = topDialog?.();
+    const child = top !== root ? top : undefined;
+    let opener = [here, enteredFrom, child && modalOpeners.get(child), outside].find((target) =>
+      target?.isConnected && !ownsFocus(root, target) && !child?.contains(target));
     if (opener) modalOpeners.set(root, opener);
     const resolveOpener = (dialogs: HTMLElement[]) => {
       // Recorded focus entries establish the opening order even when a portal
@@ -330,13 +338,11 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
       refused.add(target);
       return false;
     };
-    const open = () => {
+    const focusInitial = (preferred?: FocusTarget) => {
       const current = document.activeElement;
       if (isFocusTarget(current) && ownsFocus(root, current) && current !== root && availableForFocus(current)) return true;
-      // Respect focus deliberately moved after the effect began, including to a portaled child modal.
-      if (current && current !== here && current !== document.body) return true;
       // Explicit initial targets may have tabindex=-1 (for example a heading), but must still be available.
-      const requested = initial && initial !== "self" ? root.querySelector<FocusTarget>(initial) : null;
+      const requested = preferred ?? (initial && initial !== "self" ? root.querySelector<FocusTarget>(initial) : null);
       const list = focusables(root);
       const candidates = initial === "self" ? [root] : [
         ...(requested && availableForFocus(requested) ? [requested] : []),
@@ -352,7 +358,14 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
       }
       return false;
     };
-    pendingOpenings.set(root, { enteredFrom, resolveOpener, open });
+    if (topDialog) sheetFocus.set(root, focusInitial);
+    const open = () => {
+      // Respect focus deliberately moved after the effect began, including to a portaled child modal.
+      const current = document.activeElement;
+      if (current && current !== here && current !== document.body) return true;
+      return focusInitial();
+    };
+    pendingOpenings.set(root, { topDialog, enteredFrom, resolveOpener, open });
     openingFrame ??= requestAnimationFrame(focusTopOpening);
     // Retry failed stops on each visit in case their focus handlers have changed.
     const focusInOrder = (list: FocusTarget[], reverse: boolean, start?: FocusTarget) => {
@@ -419,6 +432,7 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
       focusInOrder(list, reverse);
     };
     const ownsTab = () => {
+      if (topDialog && topDialog() !== root) return false;
       const at = document.activeElement;
       const modal = at?.closest('[aria-modal="true"]');
       // A nested or portaled dialog owns its Tab, even when the parent has no usable controls.
@@ -494,6 +508,7 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
     window.addEventListener("focusin", onFocusIn);
     return () => {
       pendingOpenings.delete(root);
+      sheetFocus.delete(root);
       if (!pendingOpenings.size && openingFrame !== undefined) {
         cancelAnimationFrame(openingFrame);
         openingFrame = undefined;
@@ -509,8 +524,13 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
       restore();
       // Back to the opener, unless focus already went somewhere on purpose (a link that navigated, another dialog).
       const now = document.activeElement;
-      if (opener && opener.isConnected && (!now || now === document.body || root.contains(now))) opener.focus({ preventScroll: true });
+      if (!now || now === document.body || root.contains(now)) {
+        // Sheets opened together share an outside opener. Keep it for the final dismissal.
+        const remaining = topDialog?.();
+        if (remaining) sheetFocus.get(remaining)?.(opener && remaining.contains(opener) ? opener : undefined);
+        else if (opener?.isConnected) opener.focus({ preventScroll: true });
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, ref]);
+  }, [active, ref, topDialog]);
 }

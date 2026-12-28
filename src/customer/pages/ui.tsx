@@ -1,6 +1,6 @@
 "use client";
 import Link from "next/link";
-import { useId, useState, type ComponentProps, type JSX, type ReactNode } from "react";
+import { useId, useRef, useState, type ComponentProps, type JSX, type ReactNode } from "react";
 import d from "@/customer/desk/Desk.module.css";
 import { PaperButton, Stamped } from "@/customer/desk/Desk";
 import { Breadcrumbs, useCrumbs } from "@/customer/nav/Breadcrumbs";
@@ -162,10 +162,15 @@ export function CopyField({
   context: ShareContext;
   content: ShareContent;
 }) {
+  const url = absoluteUrl(path);
+  return <CopyFieldForUrl key={url} url={url} label={label} context={context} content={content} />;
+}
+
+function CopyFieldForUrl({ url, label, context, content }: { url: string; label: string; context: ShareContext; content: ShareContent }) {
   const id = useId();
+  const attempt = useRef(0);
   const [status, setStatus] = useState<"" | "copied" | "failed">("");
   const [stampKey, setStampKey] = useState(0);
-  const url = absoluteUrl(path);
   return (
     <div className={s.stack} style={{ gap: 6 }}>
       <div className={s.copy}>
@@ -178,9 +183,13 @@ export function CopyField({
         <PaperButton
           type="button"
           onClick={async () => {
+            const currentAttempt = ++attempt.current;
+            setStatus("");
             const ok = await copyLink(url, context, content);
-            setStatus(ok ? "copied" : "failed");
-            setStampKey((k) => k + 1);
+            if (attempt.current === currentAttempt) {
+              setStatus(ok ? "copied" : "failed");
+              setStampKey(currentAttempt);
+            }
           }}
         >
           Copy link
