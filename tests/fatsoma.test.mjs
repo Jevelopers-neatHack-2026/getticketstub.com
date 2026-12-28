@@ -167,6 +167,22 @@ test("selects the original or final event after a same-code redirect with recomm
   }
 });
 
+test("refuses a conflicting relative event ID resolved against the accepted redirect", async () => {
+  const bare = "https://www.fatsoma.com/e/7724m810";
+  const final = bare + "/festival";
+  setTransport(async (url) => {
+    pageCalls.push(url.href);
+    if (url.href === bare) return Response.redirect(final);
+    return new Response(`<script type="application/ld+json">
+      {"@type":"Event","name":"Other Show","startDate":"2026-10-29","@id":"../b2he728o"}
+    </script>`);
+  });
+  const response = await POST(request(bare));
+  assert.deepEqual(pageCalls, [bare, final]);
+  assert.equal(response.status, 422);
+  assert.equal((await response.json()).error.code, "unsupported_url");
+});
+
 test("keeps timezone-free UTC dates uncertain across year and leap-day boundaries", () => {
   const link = parseFatsomaUrl("https://www.fatsoma.com/e/1234abcd/synthetic");
   assert.equal(link?.kind, "event");
