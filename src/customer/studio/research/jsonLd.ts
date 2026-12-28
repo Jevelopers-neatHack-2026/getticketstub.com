@@ -55,19 +55,36 @@ export function jsonLdBase(context: unknown, inherited: string | undefined, docu
   return base;
 }
 
-type Description = { node: Json; base: string | undefined };
+type Prefixes = Record<string, string>;
+type Description = { node: Json; base: string | undefined; prefixes?: Prefixes };
+
+function jsonLdPrefixes(context: unknown, inherited: Prefixes): Prefixes {
+  let prefixes = { ...inherited };
+  for (const entry of Array.isArray(context) ? context : [context]) {
+    if (entry === null) prefixes = {};
+    else if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+      for (const [key, value] of Object.entries(entry)) {
+        if (key.startsWith("@")) continue;
+        const id = typeof value === "string" ? value : value && typeof value === "object" ? (value as Json)["@id"] : undefined;
+        if (typeof id === "string") prefixes[key] = id;
+        else delete prefixes[key];
+      }
+    }
+  }
+  return prefixes;
+}
 
 // @nest groups properties of the same subject. Keep their contexts local and
 // leave ordinary child nodes (such as offers) for separate indexing.
-function descriptionParts(node: Json, inherited: string | undefined, documentBase: string): Description[] {
-  const parts = [{ node, base: jsonLdBase(node["@context"], inherited, documentBase) }];
+function descriptionParts(node: Json, inherited: string | undefined, documentBase: string, prefixes: Prefixes = {}): Description[] {
+  const parts = [{ node, base: jsonLdBase(node["@context"], inherited, documentBase), prefixes: jsonLdPrefixes(node["@context"], prefixes) }];
   for (const part of parts) {
     const nest = part.node["@nest"];
     if (!nest) continue;
     for (const value of Array.isArray(nest) ? nest : [nest]) {
       if (!value || typeof value !== "object" || Array.isArray(value)) continue;
       const child = value as Json;
-      parts.push({ node: child, base: jsonLdBase(child["@context"], part.base, documentBase) });
+      parts.push({ node: child, base: jsonLdBase(child["@context"], part.base, documentBase), prefixes: jsonLdPrefixes(child["@context"], part.prefixes) });
     }
   }
   return parts;
@@ -77,11 +94,11 @@ function descriptionParts(node: Json, inherited: string | undefined, documentBas
 // can supply URLs for the same subject without being candidates themselves.
 function indexDescriptions(blocks: unknown[], documentBase: string) {
   type Graph = Map<string, Description[]>;
-  type Entry = { value: unknown; base: string | undefined; graph: Graph; root: boolean };
+  type Entry = { value: unknown; base: string | undefined; prefixes: Prefixes; graph: Graph; root: boolean };
   const defaultGraph: Graph = new Map();
   const namedGraphs = new Map<string, Graph>();
   const descriptions = new Map<Json, { parts: Description[]; subject: Description[] }>();
-  const pending: Entry[] = blocks.map((value) => ({ value, base: documentBase, graph: defaultGraph, root: true }));
+  const pending: Entry[] = blocks.map((value) => ({ value, base: documentBase, prefixes: {}, graph: defaultGraph, root: true }));
   while (pending.length) {
     const entry = pending.pop()!;
     const { value, graph } = entry;
@@ -91,7 +108,7 @@ function indexDescriptions(blocks: unknown[], documentBase: string) {
     }
     if (!value || typeof value !== "object") continue;
     const node = value as Json;
-    const parts = descriptionParts(node, entry.base, documentBase);
+    const parts = descriptionParts(node, entry.base, documentBase, entry.prefixes);
     const identified = parts.find(({ node }) => typeof node["@id"] === "string");
     const raw = identified?.node["@id"];
     // Preserve fragments and queries, unlike page matching. Blank node labels
@@ -103,7 +120,7 @@ function indexDescriptions(blocks: unknown[], documentBase: string) {
       graph.set(id, subject);
     }
     descriptions.set(node, { parts, subject });
-    for (const { node: part, base } of parts) {
+    for (const { node: part, base, prefixes } of parts) {
       for (const [key, child] of Object.entries(part)) {
         if (!child || typeof child !== "object" || key === "@context" || key === "@value" || key === "@nest") continue;
         let childGraph = graph;
@@ -115,7 +132,7 @@ function indexDescriptions(blocks: unknown[], documentBase: string) {
             childGraph = new Map();
           }
         }
-        pending.push({ value: child, base, graph: childGraph, root: false });
+        pending.push({ value: child, base, prefixes: prefixes ?? {}, graph: childGraph, root: false });
       }
     }
   }
@@ -235,10 +252,23 @@ type IdentityReference = { raw: string; base: string | undefined; direct: boolea
 // and for checking every reference on the selected subject.
 export function* jsonLdIdentityReferences(parts: Description[], documentBase?: string): Iterable<IdentityReference> {
   const pending: { value: unknown; base: string | undefined }[] = [];
-  for (const key of ["url", "https://schema.org/url", "http://schema.org/url", "@id"]) {
+  for (const key of ["url", "https://schema.org/url", "http://schema.org/url"]) {
     for (const { node, base } of parts) {
       if (key in node) pending.push({ value: node[key], base });
     }
+  }
+  for (const { node, base, prefixes } of parts) {
+    for (const [key, value] of Object.entries(node)) {
+      const colon = key.indexOf(":");
+      if (colon < 1) continue;
+      const prefix = prefixes?.[key.slice(0, colon)];
+      if (prefix && /^https?:\/\/schema\.org\/$/.test(prefix) && key.slice(colon + 1) === "url") {
+        pending.push({ value, base });
+      }
+    }
+  }
+  for (const { node, base } of parts) {
+    if ("@id" in node) pending.push({ value: node["@id"], base });
   }
   const directCount = pending.length;
   for (const [index, { value, base }] of pending.entries()) {
@@ -325,16 +355,44 @@ export function analyzeJsonLdEvents(
     return { kind: "event", node, documentBase, copies: [...subjects].flat() };
   };
 
-  // Deduplicate for selection, retaining every reference for identity checks.
-  const distinct = new Map<string, Json[]>();
-  for (const node of standalone) {
-    if (!hasSchemaType(node, EVENT_TYPES)) continue;
+  // A performance can have several descriptions with different first URLs.
+  // Join both matching identity keys and matching graph subjects transitively.
+  const nodes = standalone.filter((node) => hasSchemaType(node, EVENT_TYPES));
+  const parent = nodes.map((_, i) => i);
+  const root = (i: number): number => {
+    while (parent[i] !== i) i = parent[i];
+    return i;
+  };
+  const join = (a: number, b: number) => { parent[root(b)] = root(a); };
+  const keys = new Map<string, number>();
+  const subjects = new Map<Description[], Map<string, number>>();
+  nodes.forEach((node, i) => {
     const key = eventDistinctKey(node, referencesFor(node));
-    const group = distinct.get(key);
-    if (!group) distinct.set(key, [node]);
+    const previous = keys.get(key);
+    if (previous !== undefined) join(previous, i);
+    else keys.set(key, i);
+    if (descriptions && typeof node.name === "string" && node.name.trim() &&
+        typeof node.startDate === "string" && node.startDate.trim()) {
+      const subject = descriptions.get(node)!.subject;
+      const performances = subjects.get(subject) ?? new Map<string, number>();
+      const details = JSON.stringify([
+        typeof node.name === "string" ? node.name.trim() : "",
+        typeof node.startDate === "string" ? node.startDate.trim() : "",
+      ]);
+      const sameSubject = performances.get(details);
+      if (sameSubject !== undefined) join(sameSubject, i);
+      else performances.set(details, i);
+      subjects.set(subject, performances);
+    }
+  });
+  const groups = new Map<number, Json[]>();
+  nodes.forEach((node, i) => {
+    const key = root(i);
+    const group = groups.get(key);
+    if (!group) groups.set(key, [node]);
     else if (descriptions) group.push(node);
-  }
-  const events = [...distinct.values()];
+  });
+  const events = [...groups.values()];
 
   if (events.length === 0) {
     return itemListEvents.length > 0 ? { kind: "multi_event" } : { kind: "none" };

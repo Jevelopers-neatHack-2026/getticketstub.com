@@ -362,3 +362,32 @@ test("reordered URL collections identify copies but keep different showtimes dis
     assert.equal(fatsomaEvent(early + copy("2026-10-29T21:00"), bare)?.kind, "not_event");
   }
 });
+
+test("coalesces descriptions of one subject and performance in either order", () => {
+  const first = html({ "@id": "urn:example:show", url: link.url });
+  const second = html({ "@id": "urn:example:show" });
+  const conflict = html({ "@id": "urn:example:show", url: "/e/b2he728o" });
+  const later = html({ "@id": "urn:example:show", startDate: "2026-10-30" });
+  for (const copies of [first + second, second + first]) {
+    assert.equal(fatsomaEvent(copies, link)?.kind, "ok");
+    assert.equal(fatsomaEvent(copies + conflict, link)?.kind, "not_event");
+    assert.equal(fatsomaEvent(copies + later, link)?.kind, "not_event");
+  }
+});
+
+test("resolves locally declared Schema.org URL prefixes for selection and validation", () => {
+  const event = (context, url, name = "Example Show") => ({
+    "@context": context, "@type": "schema:Event", name, startDate: "2026-10-29", "schema:url": { "@id": url },
+  });
+  const context = { schema: "https://schema.org/", "@vocab": "https://schema.org/" };
+  const script = (value) => `<script type="application/ld+json">${JSON.stringify(value)}</script>`;
+  assert.equal(fatsomaEvent(script(event(context, "/e/b2he728o")), link)?.kind, "not_event");
+  assert.equal(fatsomaEvent(script(event(context, link.url)), link)?.kind, "ok");
+  const other = event(context, "/e/b2he728o", "Other Show");
+  assert.equal(fatsomaEvent(script([other, event(context, link.url)]), link)?.event?.title, "Example Show");
+  assert.equal(fatsomaEvent(script(event({ schema: "https://example.com/" }, "/e/b2he728o")), link)?.kind, "ok");
+  const inherited = { "@context": context, "@graph": [event(undefined, "/e/b2he728o")] };
+  assert.equal(fatsomaEvent(script(inherited), link)?.kind, "not_event");
+  const reset = { "@context": context, "@graph": [event(null, "/e/b2he728o")] };
+  assert.equal(fatsomaEvent(script(reset), link)?.kind, "ok");
+});
