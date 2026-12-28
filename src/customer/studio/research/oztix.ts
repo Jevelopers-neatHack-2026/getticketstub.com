@@ -200,7 +200,7 @@ function localContext(raw: unknown, inherited: IdentityContext, documentBase: st
       const definition = value && typeof value === "object" ? value as Json : undefined;
       if (definition) definitions.set(key, definition);
       else definitions.delete(key);
-      const id = definition ? definition["@id"] : value;
+      const id = definition ? ("@id" in definition ? definition["@id"] : definition["@reverse"]) : value;
       // A null mapping excludes the key, even when its literal name is "url".
       if (id === null) terms.set(key, null);
       if (typeof id !== "string") continue;
@@ -265,6 +265,7 @@ function typeContext(entry: Json, local: IdentityContext, documentBase: string, 
 
 interface IdentityProperty {
   useVocab?: boolean;
+  reverse?: boolean;
   name: string;
   value: unknown;
   context: IdentityContext;
@@ -292,13 +293,16 @@ function queueValues(task: PendingDescription, container: unknown, pending: Pend
   }
   const values: unknown[] = [];
   for (const [key, item] of Object.entries(value)) {
-    values.push(item);
-    if (!item || typeof item !== "object") continue;
     const label = property(key, context) === "@none" ? undefined : key;
+    // A graph map names the graph itself, not the nodes it contains.
+    if (containers.includes("@graph")) {
+      if (map === "@id" && label !== undefined) values.push(label);
+    } else values.push(item);
+    if (!item || typeof item !== "object") continue;
     pending.push({
       ...task,
       value: item,
-      mapId: map === "@id" ? label : undefined,
+      mapId: map === "@id" && !containers.includes("@graph") ? label : undefined,
       mapType: map === "@type" ? label : undefined,
     });
   }
@@ -347,7 +351,7 @@ function indexDescriptions(blocks: unknown[], documentBase: string): Map<Json, I
         nest: name === "@nest" ? properties : undefined,
       }, definition?.["@container"], pending);
       if (name !== "@nest") {
-        properties.push({ name, value: child, context: childContext, useVocab: definition?.["@type"] === "@vocab" });
+        properties.push({ name, value: child, context: childContext, useVocab: definition?.["@type"] === "@vocab", reverse: typeof definition?.["@reverse"] === "string" });
       }
     }
     if (task.mapId !== undefined) defaultIds.set(properties, { name: "@id", value: task.mapId, context });
@@ -394,10 +398,31 @@ function hasConflictingIdentity(node: Json, link: OztixEventLink, documentBase: 
   const event = descriptions.get(node);
   if (!event) return true;
   const selected = subject(event);
+  const isUrl = (name: string) => name === "url" || /^https?:\/\/schema\.org\/url$/.test(name);
+  function referencesSelected(raw: unknown): boolean {
+    if (!selected) return false;
+    if (Array.isArray(raw)) return raw.some(referencesSelected);
+    if (!raw || typeof raw !== "object") return false;
+    const properties = descriptions.get(raw as Json);
+    return !!properties && (subject(properties) === selected ||
+      properties.some(({ name, value }) => name === "@set" && referencesSelected(value)));
+  }
+  // Reverse URL statements make the referenced node the subject and this
+  // description's ID the URL, regardless of the order of descriptions.
+  for (const properties of descriptions.values()) {
+    const source = subject(properties);
+    if (!source || !conflicts(source, { base: documentBase, definitions: new Map(), terms: new Map(), prefixes: new Map() })) continue;
+    for (const { name, value, reverse } of properties) {
+      if (reverse && isUrl(name) && referencesSelected(value)) return true;
+      if (name !== "@reverse" || !value || typeof value !== "object" || Array.isArray(value)) continue;
+      const reversed = descriptions.get(value as Json);
+      if (reversed?.some((item) => isUrl(item.name) && referencesSelected(item.value))) return true;
+    }
+  }
   for (const properties of descriptions.values()) {
     if (properties !== event && (!selected || subject(properties) !== selected)) continue;
-    for (const { name, value, context, useVocab } of properties) {
-      if ((name === "@id" || name === "url" || /^https?:\/\/schema\.org\/url$/.test(name)) &&
+    for (const { name, value, context, useVocab, reverse } of properties) {
+      if (!reverse && (name === "@id" || isUrl(name)) &&
         conflicts(value, context, name !== "@id" && useVocab)) {
         return true;
       }

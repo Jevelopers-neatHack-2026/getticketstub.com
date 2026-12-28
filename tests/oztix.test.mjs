@@ -287,6 +287,15 @@ for (const [label, requested, identity, status, context, markup = ""] of [
   ["matching URL keyed by ID", desired, { url: { [desired]: { name: other } } }, 200, {
     url: { "@id": "https://schema.org/url", "@container": "@id" },
   }],
+  ["URL naming a conflicting graph", desired, { url: { [other]: { "@id": desired } } }, 422, {
+    url: { "@id": "https://schema.org/url", "@container": ["@graph", "@id"] },
+  }],
+  ["URL naming a matching graph", desired, { url: { [desired]: { "@id": other } } }, 200, {
+    url: { "@id": "https://schema.org/url", "@container": ["@graph", "@id"] },
+  }],
+  ["URL naming an anonymous indexed graph", desired, { url: { primary: { "@id": other } } }, 200, {
+    url: { "@id": "https://schema.org/url", "@container": ["@graph", "@index"] },
+  }],
   ["nested ID overriding a map key", desired, { url: { [other]: { "@nest": { "@id": desired } } } }, 200, {
     url: { "@id": "https://schema.org/url", "@container": "@id" },
   }],
@@ -409,6 +418,25 @@ for (const [label, requested, identity, status, context, markup = ""] of [
 }
 
 for (const [label, description, status] of [
+  ["a conflicting reverse URL", { "@id": "/events/other-show", "@reverse": { "s:url": { "@id": "#event" } } }, 422],
+  ["a matching reverse URL", { "@id": "/events/desired-show", "@reverse": { "s:url": [{ "@id": "#event" }] } }, 200],
+  ["a reverse URL for another subject", { "@id": other, "@reverse": { "s:url": { "@id": "#venue" } } }, 200],
+  ["a conflicting reverse URL term", {
+    "@context": { events: { "@reverse": "s:url" }, ref: "@id" },
+    "@id": other, events: [{ ref: "#event" }],
+  }, 422],
+  ["a matching reverse URL term", {
+    "@context": { events: { "@reverse": "s:url" } },
+    "@id": desired, events: { "@id": "#event" },
+  }, 200],
+  ["an anonymous member of a named graph", {
+    "@context": { graphs: { "@id": "https://example.org/graphs", "@container": ["@graph", "@id"] } },
+    graphs: { "#event": { "s:url": { "@id": other } } },
+  }, 200],
+  ["an identified member of a named graph", {
+    "@context": { graphs: { "@id": "https://example.org/graphs", "@container": ["@graph", "@id"] } },
+    graphs: { "#event": { "@id": "#event", "s:url": { "@id": other } } },
+  }, 422],
   ["conflicting URL", { "@id": "#event", url: other }, 422],
   ["nested subject ID", { "@nest": { "@id": "#event" }, url: other }, 422],
   ["nested properties", { "@id": "#event", details: { page: other }, "@context": { details: "@nest", page: "s:url" } }, 422],
