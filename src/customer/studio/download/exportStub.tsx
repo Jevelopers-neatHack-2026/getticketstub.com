@@ -107,7 +107,8 @@ const isWebKitOnly = () => /AppleWebKit/.test(navigator.userAgent) && !/Chrome|C
 export async function renderStubPng(stub: Stub, side: StubSide = "front"): Promise<Blob> {
   if ((await checkFactFit(stub)).some((f) => f.state !== "visible")) throw coded("fact_layout_overflow");
   if ((await checkTypographyFit(stub)).approvalBlocked) throw coded("fact_layout_overflow");
-  if (!validateOwnAssetsForOutput(stub).ok) throw coded("bad_image");
+  const assets = validateOwnAssetsForOutput(stub);
+  if (!assets.ok) throw coded(assets.blocked.some((issue) => issue.code === "asset_stale") ? "asset_stale" : "bad_image");
   if (typeof document === "undefined") throw coded("unknown");
   const drawn = await inlineArt(stub);
 
