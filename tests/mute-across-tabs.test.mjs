@@ -666,3 +666,90 @@ for (const cue of ["print", "tap"]) {
     }
   });
 }
+
+for (const mode of ["remote", "local", "queued"]) {
+  test(`a ${mode} mute cycle cancels a pending tap but allows a fresh tap`, async () => {
+    event("ticketstub.muted", "0:before");
+    const [, setMuted] = feedback.useMuted();
+    FakeAudioContext.last.state = "suspended";
+    sources = [];
+    feedback.play("tap");
+    assert.equal(resumes.length, 1);
+    try {
+      if (mode === "local") {
+        setMuted(true);
+        setMuted(false);
+      } else if (mode === "remote") {
+        event("ticketstub.muted", "1");
+        event("ticketstub.muted", "0");
+      } else {
+        const mute = queueChange("ticketstub.muted", "1");
+        const unmute = queueChange("ticketstub.muted", "0:after");
+        await resume();
+        mute();
+        unmute();
+      }
+      await resume();
+      assert.equal(sources.some((s) => s.started), false);
+      feedback.play("tap");
+      assert.equal(sources.some((s) => s.started), true);
+    } finally {
+      unsubscribe();
+      event("ticketstub.muted", "0");
+    }
+  });
+}
+
+for (const cue of ["print", "tap"]) {
+  test(`first ${cue} reconciles a saved mute after a failed initial read`, async () => {
+    const original = storage.getItem;
+    const handler = handlers.get("storage");
+    values.set("ticketstub.muted", "1");
+    storage.getItem = () => { throw new Error("blocked"); };
+    notifications = [];
+    sources = [];
+    try {
+      const recovering = await import(`../src/customer/studio/feedback.ts?recover-${cue}`);
+      assert.equal(recovering.useMuted()[0], false);
+      storage.getItem = original;
+      recovering.play(cue);
+      assert.equal(recovering.isMuted(), true);
+      recovering.play("tap");
+      await resume();
+      assert.deepEqual(notifications, [true]);
+      assert.equal(sources.some((s) => s.started), false);
+    } finally {
+      storage.getItem = original;
+      handlers.set("storage", handler);
+      unsubscribe();
+      await resume();
+      event("ticketstub.muted", "0");
+    }
+  });
+}
+
+test("a delayed mute cancels only the older tap if reads fail at resume", async () => {
+  const original = storage.getItem;
+  event("ticketstub.muted", "0:before");
+  FakeAudioContext.last.state = "suspended";
+  sources = [];
+  feedback.play("tap");
+  const mute = queueChange("ticketstub.muted", "1");
+  const unmute = queueChange("ticketstub.muted", "0:after");
+  feedback.play("tap");
+  assert.equal(resumes.length, 2);
+  try {
+    mute();
+    unmute();
+    storage.getItem = () => { throw new Error("blocked"); };
+    resumes.shift()();
+    await Promise.resolve();
+    assert.equal(sources.some((s) => s.started), false);
+    await resume();
+    assert.equal(sources.some((s) => s.started), true);
+  } finally {
+    storage.getItem = original;
+    await resume();
+    event("ticketstub.muted", "0");
+  }
+});

@@ -46,7 +46,10 @@ const MUTE_KEY = "ticketstub.muted";
 // Keep the last successful snapshot even if storage temporarily becomes inaccessible.
 let lastStored: string | null | undefined;
 let knownStorage: Storage | undefined;
-let retryPreference = false;
+// A mute cancels pending one-shots independently of print stops and replacements.
+let muteGen = 0;
+// Remember a delayed mute even if storage becomes unreadable before resume.
+let delayedMute: { revision: string | null } | undefined;
 // A mute event is evidence to silence audio even when its current value cannot
 // yet be read; keep the published snapshot unchanged until reconciliation.
 let unresolvedMute = false;
@@ -71,7 +74,9 @@ function readPreference(storage: Storage | undefined): string | null | undefined
   }
 }
 
-let muted = readPreference(localStorageArea()) === "1";
+const initialPreference = readPreference(localStorageArea());
+let muted = initialPreference === "1";
+let retryPreference = initialPreference === undefined;
 // A failed write leaves a readable but stale value behind. Keep the local
 // choice until a different stored value is observed.
 let failedWrite: { stored: string | null; local: string } | undefined;
@@ -116,8 +121,13 @@ function setMutedState(m: boolean) {
   retryPreference = false;
   unresolvedMute = false;
   muted = m;
-  if (m) stopPrint();
+  if (m) cancelForMute();
   listeners.forEach((l) => l());
+}
+
+function cancelForMute() {
+  muteGen++;
+  stopPrint();
 }
 
 function publishPreference(next: boolean) {
@@ -149,7 +159,7 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
       retryPreference = true;
       if (queuedMute) {
         unresolvedMute = true;
-        stopPrint();
+        cancelForMute();
       }
       return;
     }
@@ -158,18 +168,20 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
     // be reused across a whole mute cycle, so equality cannot establish order.
     const newerThan = (preference: typeof printPreference) =>
       isUnmuteRevision(current) && current === preference;
-    if (next || (queuedMute && !newerThan(printPreference))) stopPrint();
+    if (queuedMute && isUnmuteRevision(current)) delayedMute = { revision: current };
+    if (next || (queuedMute && !isUnmuteRevision(current))) cancelForMute();
+    else if (queuedMute && !newerThan(printPreference)) stopPrint();
     // An older loop can still be running while the latest request awaits resume.
     else if (queuedMute && printNodes && !newerThan(printNodes.preference)) fadePrint();
     publishPreference(next);
   });
 }
 
-function playbackPreference(print: boolean) {
-  if (!retryPreference && (muted || !print)) return undefined;
+function playbackPreference() {
+  if (!retryPreference && muted) return undefined;
   const current = readEffectivePreference(localStorageArea());
   if (retryPreference && current !== undefined) {
-    if (current === "1") stopPrint();
+    if (current === "1") cancelForMute();
     publishPreference(current === "1");
   }
   return current;
@@ -807,28 +819,28 @@ function fadePrint(): void {
 export function play(cue: Cue, opts: PlayOptions = {}): void {
   if (typeof window === "undefined") return;
   const name = ALIAS[cue] ?? cue;
-  const preference = playbackPreference(name === "print");
+  const preference = playbackPreference();
   if (muted || unresolvedMute) return;
   try {
     const c = getCtx();
     if (!c) return;
     // A print stopped (or replaced) while the context was still resuming must not start late.
+    const muteAtRequest = muteGen;
+    const delayedAtRequest = delayedMute;
     const gen = name === "print" ? ++printGen : 0;
-    if (name === "print") {
-      printPreference = preference;
-      if (printPreference === "1") return stopPrint();
-    }
+    if (name === "print") printPreference = preference;
+    if (preference === "1") return cancelForMute();
     const running = c.state === "running";
     const go = () => {
-      const current = running ? preference : playbackPreference(name === "print");
+      const current = running ? preference : playbackPreference();
       if (muted || unresolvedMute || c.state !== "running") return;
-      if (name === "print") {
-        if (gen !== printGen) return;
-        // Storage writes can be visible before their events reach this tab.
-        if (!running) {
-          const cycled = current !== undefined && printPreference !== undefined && current !== printPreference;
-          if (current === "1" || cycled) return stopPrint();
-        }
+      if (muteAtRequest !== muteGen || (name === "print" && gen !== printGen)) return;
+      if (delayedAtRequest !== delayedMute && preference !== delayedMute?.revision) return;
+      // Storage writes can be visible before their events reach this tab.
+      if (current === "1") return cancelForMute();
+      if (current !== undefined && preference !== undefined && current !== preference) {
+        if (name === "print") stopPrint();
+        return;
       }
       render(c, name, opts);
       if (name === "print") startPrint(c, opts.schedule, opts.voice);
