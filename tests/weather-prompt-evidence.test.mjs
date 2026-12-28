@@ -216,3 +216,37 @@ test('remix uses only the corrected pending row until undo', async t => {
   assert.equal(rows[1].value, 'Not known yet');
   assert.equal(prompt(rows), prompt([]));
 });
+
+for (const [text, condition, conflict] of [
+  ['It snowed', 'snow', 'rain'],
+  ['It rained', 'rain', 'sunny'],
+  ['It drizzled', 'rain', 'sunny'],
+  ['No rain, clear skies expected', 'clear', 'snow'],
+  ['No rain, clear sky is forecast', 'clear', 'snow'],
+  ['No snow, sunny skies expected', 'clear', 'rain'],
+]) {
+  test(`${text} supplies evidence and leaves conflicts unresolved`, () => {
+    const observation = fact(text, { label: 'Weather' });
+    const other = fact(conflict);
+    assert.equal(prompt([observation]), prompt([fact(condition)]));
+    for (const rows of [[observation, other], [other, observation]]) assert.equal(prompt(rows), prompt([]));
+  });
+}
+
+for (const [label, value, condition] of [
+  ['Rain', 'No.', 'rain'],
+  ['Snow', 'None.', 'snow'],
+  ['Rain and snow', 'No!', 'snow'],
+  ['Weather', 'Rain has not fallen', 'rain'],
+  ['Weather', 'Snow has not fallen', 'snow'],
+  ['Weather', 'Clear skies are not expected', 'clear'],
+]) {
+  test(`${label}: ${value} denies only the reported condition(s)`, () => {
+    const denial = fact(value, { label });
+    const positive = fact(condition);
+    const compatible = fact(condition === 'clear' ? 'rain' : 'sunny');
+    assert.equal(prompt([denial]), prompt([]));
+    for (const rows of [[denial, positive], [positive, denial]]) assert.equal(prompt(rows), prompt([]));
+    for (const rows of [[denial, compatible], [compatible, denial]]) assert.equal(prompt(rows), prompt([compatible]));
+  });
+}

@@ -7,17 +7,17 @@ const ORANGE = "Ticket Orange #E4572E";
 
 const NEGATION = /\b(?:no|not|without|never|neither)\b/;
 const CLAUSE_BREAK = new RegExp(`,|(?=${NEGATION.source})`);
-const WEATHER_SUBJECT = /(?:(?:light|heavy|scattered|occasional|freezing|blowing|drifting|patchy|moderate|intermittent|persistent|torrential)\s+)*(?:snow\w*|rain\w*|showers?|drizzle|hail|sleet|dry|clear|sun\w*)\b/.source;
+const WEATHER_SUBJECT = /(?:(?:light|heavy|scattered|occasional|freezing|blowing|drifting|patchy|moderate|intermittent|persistent|torrential)\s+)*(?:snow\w*|rain\w*|showers?|drizzle|hail|sleet|dry|(?:clear|sun\w*)(?:\s+sk(?:y|ies))?)\b/.source;
 const WEATHER_LIST = `\\b(${WEATHER_SUBJECT}(?:(?:\\s*,\\s*(?:(?:and|or|nor)\\s+)?|\\s+(?:and|or|nor)\\s+)${WEATHER_SUBJECT})*)`;
 const NEGATIVE_ANSWER = new RegExp(WEATHER_LIST + /\s*:\s*(?:no|none)\b/.source, "g");
 const AFFIRMATIVE_ANSWER = new RegExp(`\\b(${WEATHER_SUBJECT})` + /\s*:\s*yes\b/.source, "g");
 const NEGATIVE_PREDICATE = new RegExp(
   WEATHER_LIST +
   /(?:\s*:\s*|\s+)(?:(?:is|are|was|were|has|have|had|will|would|can|could|do|does|did)\s+)?(?:not|never)\s+/.source +
-  /(?:(?:be|been)\s+)?(?:in\s+(?:the\s+)?forecast|expected|observed|forecast(?:ed)?|predicted|reported|recorded|detected|seen|present|likely|anticipated|possible|occurring|occur(?:red)?|fall(?:ing)?|fell)\b/.source,
+  /(?:(?:be|been)\s+)?(?:in\s+(?:the\s+)?forecast|expected|observed|forecast(?:ed)?|predicted|reported|recorded|detected|seen|present|likely|anticipated|possible|occurring|occur(?:red)?|fall(?:ing|en)?|fell)\b/.source,
   "g",
 );
-const WEATHER_LIST_ITEM = /^\s*(?:(?:and|or|nor)\s+)?(?:(?:light|heavy|scattered|occasional|freezing|blowing|drifting|patchy|moderate|intermittent|persistent|torrential)\s+)*(?:snow\w*|rain\w*|showers?\b|drizzle\b|hail\b|sleet\b|dry\b|clear\b|sun\w*)/;
+const WEATHER_LIST_ITEM = new RegExp(/^\s*(?:(?:and|or|nor)\s+)?/.source + WEATHER_SUBJECT);
 const AFFIRMATIVE_PREDICATE = /^\s+(?:is|are|was|were|has|have|had|will|would|can|could|do|does|did|falls|fell|occurs|occurred|expected|observed|forecast(?:ed)?|predicted|reported|recorded|detected|seen|present|likely|anticipated|possible)\b/;
 
 function weatherClause(event: EventData): { weather: string; negatives: string[] } {
@@ -34,7 +34,8 @@ function weatherClause(event: EventData): { weather: string; negatives: string[]
     const label = typeof fact.label === "string" ? fact.label : "";
     // Open-Meteo appends the place name and optional forecast tag after the measurement.
     const observation = value.replace(/^(-?\d+(?:\.\d+)?°C max, \d+(?:\.\d+)? mm (?:rain|precipitation)) in .+$/i, "$1");
-    const text = (/^(?:(?:no|none|yes)$|not\b|never\b)/i.test(observation) ? `${label}: ${observation}` : `${label}; ${observation}`).toLowerCase()
+    const answer = observation.replace(/^(no|none|yes)\s*[.!?…]+$/i, "$1");
+    const text = (/^(?:(?:no|none|yes)$|not\b|never\b)/i.test(answer) ? `${label}: ${answer}` : `${label}; ${observation}`).toLowerCase()
       // Treat showers as part of their condition before moving denials ahead of it.
       .replace(/\b(snow|rain)\s+showers?\b/g, "$1")
       .replace(/\bwon['’]t\b/g, "will not")
@@ -58,8 +59,8 @@ function weatherClause(event: EventData): { weather: string; negatives: string[]
         const negated: boolean = explicitNegation || (negatedList && !!listItem && !independent);
         negatedList = negated;
         const target = negated ? denied : conditions;
-        if (/\bsnow(?:y|fall|ing|storms?)?\b/.test(clause)) target.add("snow");
-        if (/\b(?:rain(?:y|fall|ing|storms?)?|drizzle|showers?)\b/.test(clause)) target.add("rain");
+        if (/\bsnow(?:y|ed|fall|ing|storms?)?\b/.test(clause)) target.add("snow");
+        if (/\b(?:rain(?:y|ed|fall|ing|storms?)?|drizzled?|showers?)\b/.test(clause)) target.add("rain");
         if (/\b(?:dry|clear|sun(?:ny|shine)?)\b/.test(clause)) target.add("clear");
         if (!negated) {
           for (const match of clause.matchAll(/(-?\d+(?:\.\d+)?)\s*°\s*c\b/g)) {
