@@ -4,7 +4,7 @@ import { flushSync } from "react-dom";
 import { PaperButton, Stamp } from "@/customer/desk/Desk";
 import type { EventData } from "@/customer/studio/types";
 import type { ManualFallback } from "@/customer/studio/research/access";
-import { MANUAL_LIMITS, readManualDetails, validateManualDetails, type ManualErrors, type ManualField } from "@/customer/studio/research/manual";
+import { MANUAL_LIMITS, validateManualDetails, type ManualErrors, type ManualField } from "@/customer/studio/research/manual";
 import { createManualEvent, failureCopy } from "@/customer/studio/research/client";
 import styles from "./ManualEvent.module.css";
 
@@ -21,6 +21,7 @@ export function ManualEvent({ fallback, onDone, onCancel }: { fallback: ManualFa
     heading.current?.focus();
     return () => { active.current = false; };
   }, []);
+  const guidance = Object.keys(fieldErrors).length ? "Check the highlighted details." : "Check the details before continuing.";
   return (
     <section className={styles.paper} aria-labelledby={`${id}-heading`}>
       <p className="desk-label">Make it from your memory</p>
@@ -29,19 +30,31 @@ export function ManualEvent({ fallback, onDone, onCancel }: { fallback: ManualFa
       {fallback.provider === "kkday" && <p>Enter the event or visit date for your experience.</p>}
       <a className={styles.link} href={fallback.url} target="_blank" rel="noopener noreferrer">Open event in your browser <span className="visually-hidden">(new tab)</span></a>
       <p className={styles.note}>Details you enter are marked “Entered by you”.</p>
-      <form noValidate aria-busy={busy} onSubmit={async (e) => {
+      <form noValidate aria-busy={busy} onChange={(e) => {
+        const input = e.target;
+        if (!(input instanceof HTMLInputElement)) return;
+        const key = input.name as ManualField;
+        if (!fieldErrors[key]) return;
+        const message = validateManualDetails({ [key]: input.value }).errors[key];
+        if (message === fieldErrors[key]) return;
+        setFieldErrors((previous) => {
+          const next = { ...previous };
+          if (message) next[key] = message;
+          else delete next[key];
+          return next;
+        });
+      }} onSubmit={async (e) => {
         e.preventDefault();
         if (busy) return;
         const formElement = e.currentTarget;
         const form = new FormData(formElement);
         const fields: ManualField[] = ["title", "dateISO", "venue", "city"];
         const values = Object.fromEntries(fields.map((key) => [key, form.get(key)]));
-        const details = readManualDetails(values);
-        const errors = details ? {} : validateManualDetails(values).errors;
+        const { details, errors } = validateManualDetails(values);
         if (!details) {
           flushSync(() => {
             setFieldErrors(errors);
-            setError("Check the highlighted details.");
+            setError("");
           });
           const first = fields.find((key) => errors[key]);
           if (first) (formElement.elements.namedItem(first) as HTMLInputElement | null)?.focus();
@@ -69,7 +82,7 @@ export function ManualEvent({ fallback, onDone, onCancel }: { fallback: ManualFa
         <label htmlFor={`${id}-city`}>City <span>(optional, for weather)</span></label>
         <input id={`${id}-city`} name="city" aria-invalid={!!fieldErrors.city} aria-describedby={fieldErrors.city ? `${id}-city-error` : undefined} type="text" maxLength={MANUAL_LIMITS.city} disabled={busy} autoComplete="off" />
         {fieldErrors.city && <p id={`${id}-city-error`} className={styles.note}>{fieldErrors.city}</p>}
-        <p role="status" className={styles.note}>{error || (busy ? "Preparing your event…" : "Check the details before continuing.")}</p>
+        <p role="status" className={styles.note}>{error || (busy ? "Preparing your event…" : guidance)}</p>
         <div className={styles.actions}>
           <Stamp type="submit" disabled={busy}>{busy ? "Preparing…" : "Make my stub"}</Stamp>
           <PaperButton type="button" onClick={onCancel} disabled={busy}>Use another link</PaperButton>
