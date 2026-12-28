@@ -229,7 +229,11 @@ export function cartTotals(items: CartItem[]) {
 }
 
 export function updateSeat(itemId: string, seatIndex: number, patch: Partial<CartSeat>): boolean {
-  return saveCart(loadCart().map((c) => (c.id === itemId ? { ...c, seats: c.seats.map((x, i) => (i === seatIndex ? { ...x, ...patch } : x)) } : c)));
+  const cart = tryLoadCart();
+  if (!Array.isArray(cart) || !Number.isSafeInteger(seatIndex) || seatIndex < 0) return false;
+  const item = cart.find((c) => c?.id === itemId);
+  if (!item || !Array.isArray(item.seats) || !item.seats[seatIndex] || typeof item.seats[seatIndex] !== "object") return false;
+  return saveCart(cart.map((c) => (c === item ? { ...c, seats: c.seats.map((x, i) => (i === seatIndex ? { ...x, ...patch } : x)) } : c)));
 }
 
 const storeOf = (key: string) => (key === CART_KEY ? "cart" : "orders");
