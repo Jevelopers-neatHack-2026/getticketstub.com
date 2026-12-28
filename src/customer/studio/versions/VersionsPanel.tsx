@@ -3,7 +3,7 @@
 // authorized server artifact resolution for pruned inline art, bounded pagination, cross-tab selection-conflict guard,
 // front/back compare in words and side by side (switchable on the phone); restore one without changing or generating
 // anything. The selected version is the one checkout and the wall use, and it is named at the top so nothing is ambiguous.
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type DesignVersion, type Stub } from "../types";
 import { StubView } from "@/customer/studio/stub/StubView";
 import { play } from "@/customer/studio/feedback";
@@ -243,6 +243,8 @@ export function VersionsPanel({ stub, onChange, layout, pageSize = DEFAULT_VERSI
   const [side, setSide] = useState<"a" | "b">("a");
   const [face, setFace] = useState<"front" | "back">("front");
   const [page, setPage] = useState(1);
+  const pageSummary = useRef<HTMLParagraphElement>(null);
+  const focusPageSummary = useRef(false);
   const [said, setSaid] = useState("");
   const [retryTick, setRetryTick] = useState(0);
   const [conflict, setConflict] = useState<CrossTabSelectionConflict | null>(null);
@@ -338,6 +340,12 @@ export function VersionsPanel({ stub, onChange, layout, pageSize = DEFAULT_VERSI
 
   const versions = listVersions(viewStub);
   const pageInfo = paginateVersions(versions, page, pageSize);
+  useLayoutEffect(() => {
+    if (focusPageSummary.current) {
+      focusPageSummary.current = false;
+      pageSummary.current?.focus();
+    }
+  }, [pageInfo.page]);
   const selected = selectedSummary(viewStub, resolutions);
   const selectedPage = findVersionPage(versions, stub.currentVersionId, pageSize);
   const [a, b] = picks.map((p) => viewStub.versions.find((v) => v.id === p));
@@ -443,7 +451,7 @@ export function VersionsPanel({ stub, onChange, layout, pageSize = DEFAULT_VERSI
 
       {pageInfo.totalPages > 1 && (
         <nav aria-label="Version history pages">
-          <p className={styles.note} data-version-page-summary="true">
+          <p ref={pageSummary} tabIndex={-1} className={styles.note} data-version-page-summary="true">
             Showing {pageInfo.startIndex}–{pageInfo.endIndex} of {pageInfo.totalItems} · Page {pageInfo.page} of {pageInfo.totalPages}
           </p>
           <Tags label="Version pages">
@@ -454,6 +462,7 @@ export function VersionsPanel({ stub, onChange, layout, pageSize = DEFAULT_VERSI
               onClick={() => {
                 const nextPage = Math.max(1, pageInfo.page - 1);
                 const target = paginateVersions(versions, nextPage, pageSize);
+                focusPageSummary.current = !target.hasPrev;
                 setPage(nextPage);
                 setSaid(`Showing versions ${target.startIndex}–${target.endIndex} of ${target.totalItems}.`);
               }}
@@ -467,6 +476,7 @@ export function VersionsPanel({ stub, onChange, layout, pageSize = DEFAULT_VERSI
               onClick={() => {
                 const nextPage = Math.min(pageInfo.totalPages, pageInfo.page + 1);
                 const target = paginateVersions(versions, nextPage, pageSize);
+                focusPageSummary.current = !target.hasNext;
                 setPage(nextPage);
                 setSaid(`Showing versions ${target.startIndex}–${target.endIndex} of ${target.totalItems}.`);
               }}
@@ -477,6 +487,7 @@ export function VersionsPanel({ stub, onChange, layout, pageSize = DEFAULT_VERSI
               <TearLink
                 type="button"
                 onClick={() => {
+                  focusPageSummary.current = true;
                   setPage(selectedPage);
                   setSaid(`Jumped to page ${selectedPage}, showing selected version #${selected.hash}.`);
                 }}
