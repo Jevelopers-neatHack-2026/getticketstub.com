@@ -5,10 +5,25 @@ import type { DesignVersion } from "../types";
 import { artUnavailable } from "../versions/retention";
 import { compareArtSrc } from "./art-identity";
 
+// Contexts are persisted as JSON. Object key order is immaterial; array order and duplicates are not.
+function sameContextData(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((value, i) => sameContextData(value, b[i]));
+  }
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const keys = Object.keys(left).filter((key) => left[key] !== undefined);
+  const otherKeys = Object.keys(right).filter((key) => right[key] !== undefined);
+  return keys.length === otherKeys.length && keys.every((key) => Object.hasOwn(right, key) && sameContextData(left[key], right[key]));
+}
+
 /** How two copies of one version id relate: identical identity and body ("same"), provably different, or not comparable. */
 export function compareVersions(a: DesignVersion, b: DesignVersion): "same" | "different" | "unverifiable" {
   if (a.id !== b.id || a.parentId !== b.parentId || a.edition !== b.edition || a.createdAt !== b.createdAt) return "different";
   if (a.art.seed !== b.art.seed || a.art.vibe !== b.art.vibe) return "different";
+  if (a.context && b.context && !sameContextData(a.context, b.context)) return "different";
   if (artUnavailable(a.art) || artUnavailable(b.art)) return "same"; // one side let go of its picture: not a different version
   if (a.art.kind !== b.art.kind || a.art.provenance !== b.art.provenance) return "different";
   // the account server moves an inline picture to a content-addressed file: the same bytes are the same body

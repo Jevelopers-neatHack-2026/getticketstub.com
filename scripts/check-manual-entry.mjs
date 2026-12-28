@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launchBrowser } from './lib/cdp.mjs';
+import { assertManualGuidance } from './lib/manual-entry-guidance.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const arg = process.argv.indexOf('--evidence-dir');
@@ -69,7 +70,7 @@ try {
       await page.key('Enter');
     }
     assert.ok(await page.waitFor('!!document.querySelector("input[name=title]")', 20000), 'fallback is shown');
-    assert.match(await page.eval('document.body.innerText'), /Resident Advisor blocks automated page reads/);
+    await assertManualGuidance(page);
     assert.ok(await page.eval('document.activeElement.tagName === "H2"'), 'fallback heading receives focus');
     assert.equal(await page.eval('document.documentElement.scrollWidth > innerWidth'), false, 'no horizontal overflow');
     const link = await page.eval(`document.querySelector(${JSON.stringify(`a[href="${sourceUrl}"]`)}).outerHTML`);
