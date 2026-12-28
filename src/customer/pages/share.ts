@@ -23,19 +23,28 @@ export async function copyText(text: string): Promise<boolean> {
   } catch {
     /* fall through */
   }
+  let ta: HTMLTextAreaElement | undefined;
+  let previous: Element | null = null;
   try {
-    const ta = document.createElement("textarea");
+    previous = document.activeElement;
+    ta = document.createElement("textarea");
     ta.value = text;
     ta.setAttribute("readonly", "");
     ta.style.position = "fixed";
     ta.style.opacity = "0";
     document.body.appendChild(ta);
     ta.select();
-    const ok = document.execCommand("copy");
-    ta.remove();
-    return ok;
+    return document.execCommand("copy");
   } catch {
     return false;
+  } finally {
+    if (ta) {
+      const restore = document.activeElement === ta;
+      ta.remove();
+      if (restore && previous instanceof HTMLElement && previous.isConnected) {
+        try { previous.focus(); } catch { /* focus may no longer be available */ }
+      }
+    }
   }
 }
 

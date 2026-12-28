@@ -166,3 +166,74 @@ test("Sympla listings are refused without fetching and bileto JS shell falls bac
   assert.equal(listingRes.status, 422);
   assert.equal((await listingRes.json()).error.code, "unsupported_url");
 });
+
+const structuredUrl = "https://www.sympla.com.br/evento/dados/900001";
+const startInstant = "2027-05-02T03:30:00Z";
+const endInstant = "2027-05-04T03:30:00Z";
+const visibleEvent = `<meta property="og:title" content="Evento visível">
+  <p>10 de junho de 2028 a 12 de junho de 2028</p>
+  <p>Evento presencial em Local Visível, Recife - PE</p>`;
+const nextBlock = (pageProps) => `<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({ props: { pageProps } })}</script>`;
+const nextEvent = (state, dates) => ({
+  name: "Evento hidratado",
+  ...dates,
+  address: { name: `Local ${state}`, city: state === "AC" ? "Rio Branco" : "São Paulo", state },
+});
+
+async function extractInline(html) {
+  setTransport(async (url) => {
+    assert.equal(url.href, structuredUrl);
+    return new Response(html);
+  });
+  const res = await POST(request(structuredUrl));
+  assert.equal(res.status, 200);
+  return res.json();
+}
+
+function assertMappedEvent(event, { title, venue, city, start, end, confidence }) {
+  assert.equal(event.title, title);
+  assert.equal(event.venue, venue);
+  assert.equal(event.city, city);
+  assert.equal(event.dateISO, start);
+  assert.equal(event.sourceUrl, structuredUrl);
+  for (const [id, value] of [["date", start], ["date_range", `${start} – ${end}`], ["venue", venue], ["city", city]]) {
+    const fact = event.facts.find((item) => item.id === id);
+    assert.equal(fact?.value, value, id);
+    assert.equal(fact?.source, "Sympla", id);
+    assert.equal(fact?.sourceUrl, structuredUrl, id);
+    assert.equal(fact?.confidence, confidence, id);
+  }
+}
+
+test("usable JSON-LD takes precedence over conflicting hydration and visible text", async () => {
+  const schema = {
+    "@context": "https://schema.org",
+    "@type": "Event",
+    name: "Evento schema",
+    startDate: startInstant,
+    endDate: endInstant,
+    location: { "@type": "Place", name: "Local Schema", address: { addressLocality: "Rio Branco", addressRegion: "AC" } },
+  };
+  const html = `<script type="application/ld+json">${JSON.stringify(schema)}</script>
+    ${nextBlock({ event: nextEvent("SP", { start_date: "2028-01-01", end_date: "2028-01-03" }) })}
+    ${visibleEvent}`;
+  const event = await extractInline(html);
+  assertMappedEvent(event, { title: "Evento schema", venue: "Local Schema", city: "Rio Branco", start: "2027-05-01", end: "2027-05-03", confidence: 0.9 });
+});
+
+test("both NEXT_DATA event shapes map local dates when schema is unusable", async () => {
+  for (const scenario of [
+    { state: "AC", pageProps: { event: nextEvent("AC", { start_date: startInstant, end_date: endInstant }) }, start: "2027-05-01", end: "2027-05-03", city: "Rio Branco" },
+    { state: "SP", pageProps: { hydrationData: { event: nextEvent("SP", { startDate: startInstant, endDate: endInstant }) } }, start: "2027-05-02", end: "2027-05-04", city: "São Paulo" },
+  ]) {
+    const html = `<script type="application/ld+json">{"@type":"Event","name":"Schema sem data"}</script>
+      ${nextBlock(scenario.pageProps)} ${visibleEvent}`;
+    const event = await extractInline(html);
+    assertMappedEvent(event, { title: "Evento hidratado", venue: `Local ${scenario.state}`, city: scenario.city, start: scenario.start, end: scenario.end, confidence: 0.9 });
+  }
+});
+
+test("malformed NEXT_DATA recovers a visible Portuguese event at lower confidence", async () => {
+  const event = await extractInline(`<script id="__NEXT_DATA__" type="application/json">{"props":</script>${visibleEvent}`);
+  assertMappedEvent(event, { title: "Evento visível", venue: "Local Visível", city: "Recife", start: "2028-06-10", end: "2028-06-12", confidence: 0.85 });
+});

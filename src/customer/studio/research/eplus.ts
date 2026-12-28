@@ -73,10 +73,24 @@ function inferType(types: string[], text: string): EventType {
   return "generic";
 }
 
-function extractTimeHHMM(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const m = /T([01]\d|2[0-3]):([0-5]\d)/.exec(value.trim());
-  return m ? `${m[1]}:${m[2]}` : undefined;
+function performanceDateTime(value: unknown): { dateISO: string; label: string } | undefined {
+  const dateISO = localCalendarDate(value, TIME_ZONE);
+  if (!dateISO || typeof value !== "string") return undefined;
+  const input = value.trim();
+  const time = /T([01]\d|2[0-3]):([0-5]\d)/.exec(input);
+  if (!time) return { dateISO, label: dateISO };
+  if (!/(?:Z|[+-]\d{2}:?\d{2})$/.test(input)) {
+    return { dateISO, label: `${dateISO} ${time[1]}:${time[2]}` };
+  }
+  const instant = new Date(input);
+  if (!Number.isFinite(instant.getTime())) return undefined;
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: TIME_ZONE, year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).formatToParts(instant);
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value;
+  const tokyoDate = `${part("year")}-${part("month")}-${part("day")}`;
+  return { dateISO: tokyoDate, label: `${tokyoDate} ${part("hour")}:${part("minute")}` };
 }
 
 function extractCityFromTitle(html: string): string | undefined {
@@ -129,10 +143,9 @@ export function eplusEvent(html: string, link: EplusEventLink): EplusExtractResu
 
   const datedPerformances: { node: Json; dateISO: string; label: string }[] = [];
   for (const node of nodes) {
-    const dateISO = localCalendarDate(node.startDate, TIME_ZONE);
-    if (!dateISO) continue;
-    const hhmm = extractTimeHHMM(node.startDate);
-    datedPerformances.push({ node, dateISO, label: hhmm ? `${dateISO} ${hhmm}` : dateISO });
+    const dateTime = performanceDateTime(node.startDate);
+    if (!dateTime) continue;
+    datedPerformances.push({ node, ...dateTime });
   }
   if (datedPerformances.length === 0) return undefined;
 
@@ -141,8 +154,8 @@ export function eplusEvent(html: string, link: EplusEventLink): EplusExtractResu
   const title = rawName ? cleanEventName(rawName) : undefined;
   if (!title) return undefined;
 
-  const uniqueDates = [...new Set(datedPerformances.map((p) => p.dateISO))];
-  const uniquePerfLabels = [...new Set(datedPerformances.map((p) => p.label))];
+  const uniqueDates = [...new Set(datedPerformances.map((p) => p.dateISO))].sort();
+  const uniquePerfLabels = [...new Set(datedPerformances.map((p) => p.label))].sort();
   const multiDates = uniqueDates.length > 1;
   const multiPerfs = uniquePerfLabels.length > 1;
 
@@ -180,7 +193,7 @@ export function eplusEvent(html: string, link: EplusEventLink): EplusExtractResu
   }
   if (multiPerfs) {
     facts.push({
-      ...fact("performance", `${uniquePerfLabels.length} performances`, uniquePerfLabels[0], 0.65),
+      ...fact("performance", `${uniquePerfLabels.length} performances`, primary.label, 0.65),
       alternatives: uniquePerfLabels,
     });
   }

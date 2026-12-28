@@ -97,9 +97,10 @@ export function parseTryBookingUrl(input: string | URL): TryBookingUrlMatch | un
     };
   }
 
-  const eid = url.searchParams.get("eid");
+  const eids = url.searchParams.getAll("eid");
+  const eid = eids[0];
   const joined = rest.map((s) => s.toLowerCase()).join("/");
-  if (eid && EID_RE.test(eid) && (joined === "events/landing" || joined === "book/event")) {
+  if (eid && EID_RE.test(eid) && eids.every((value) => value === eid) && (joined === "events/landing" || joined === "book/event")) {
     return {
       kind: "event",
       region,
