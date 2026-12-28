@@ -108,10 +108,10 @@ const VERB = String.raw`(?:fix|set|change|correct|update|switch|make|remix|regen
 const LEAD = String.raw`(?:(?:hi|hey|hello|ok(?:ay)?|so|well|actually|oh|u+m+|uh+|sorry|also|and|then|but|please|pls|kindly|(?:can|could|would|will) you(?: please)?|i'd like you to|i want you to|i (?:want|need|would like) to|i'd like to|let's|lets)\b[\s,.:;!-]*)*`;
 const SEPARATOR = String.raw`(?:[,:;.!?]\s*|\s+(?:and|then|also)\s+)`;
 const FIELD = String.raw`(?:title|subtitle|venue|date|note)`;
-// Descriptions like "of the stub" stop at another field, verb or clause.
-const description = String.raw`(?:(?!\b(?:${FIELD}\b|${VERB})|${SEPARATOR})[^"])*?`;
+// Words like "show" can be nouns inside a description. A new field or clause ends it.
+const description = String.raw`(?:(?!\b(?:${FIELD}|but)\b|${SEPARATOR})[^"])*?`;
 const connector = String.raw`(?::\s*|\b(?:from\s+"\s+to|to\s+be(?=\s+")|should\s+be|to|is|was|be|as)\b\s+)`;
-const fieldIntro = (field: string) => String.raw`\b${field}\b${description}${connector}`;
+const fieldIntro = (field: string, details = description) => String.raw`\b${field}\b${details}${connector}`;
 const CHOICE = String.raw`(?:finish|style|edition|look|material)`;
 const assignment = fieldIntro(`(?:${FIELD}|${CHOICE})`);
 const assignedValue = new RegExp(`${assignment}$`, "i");
@@ -131,7 +131,7 @@ const namedChoice = String.raw`(?:(?:set|change|update|switch|make)\s+)?(?:the\s
 const directChoice = String.raw`(?:switch\s+to|change\s+to|go\s+(?:with|for)|try|use|make\s+it)\s+(?:(?:a|the)\s+)?`;
 const choiceIntro = new RegExp(String.raw`(?:^|${SEPARATOR})${LEAD}(?:${namedChoice}|${directChoice})$`, "i");
 const quotedDateIntro = new RegExp(`${fieldIntro("date")}"$`, "i");
-const materialPattern = new RegExp(String.raw`\b(?:framed|digital|frame\s+it)\b|\b(?:as a|material\b[^.?!]*?|${directChoice})\s*\b(card|print)\b|\b(card|print)\s+(?:stock|material)\b`, "g");
+const materialPattern = new RegExp(String.raw`\b(?:framed|digital|frame\s+it)\b|\b(?:as a\s+|${fieldIntro("material")}(?:(?:a|the)\s+)?|material\s+|${directChoice})\b(card|print)\b|\b(card|print)\s+(?:stock|material)\b`, "g");
 const choiceLabel = new RegExp(String.raw`^\s+(${CHOICE})\b`, "i");
 type Choices = Partial<Pick<StateSummary, "edition" | "finish" | "material">>;
 
@@ -208,7 +208,7 @@ function quotedValues(raw: string, state: StateSummary, pendingDate = false, inc
   const boundaries = new Map<string, { field: QuotedField; index: number }>();
   const fields = includeNote || pendingDate ? "(title|subtitle|venue|note)" : "(title|subtitle|venue)";
   // Match assignments or any leftover quote. A replacement consumes the old marker too.
-  const start = new RegExp(`${fieldIntro(fields)}("?)|"`, "gi");
+  const start = new RegExp(`${fieldIntro(fields, `(${description})`)}("?)|"`, "gi");
   let commands = masked.replaceAll('"', " ");
   const completeDate = (index: number) => {
     const span = spans.get(index);
@@ -297,9 +297,13 @@ function quotedValues(raw: string, state: StateSummary, pendingDate = false, inc
     }
     const field = match[1].toLowerCase() as QuotedField;
     if (field === "note" && !includeNote) return unclear(match.index, "unknown");
-    if (match[2]) hasQuotedAssignment = true;
+    // Keep descriptive words ("of the remix") out of command matching without shifting offsets.
+    const descriptionStart = match.index + field.length;
+    const width = match[2].length;
+    commands = commands.slice(0, descriptionStart) + " ".repeat(width) + commands.slice(descriptionStart + width);
+    if (match[3]) hasQuotedAssignment = true;
     if (values[field] !== undefined) return unclear(match.index, field);
-    if (!match[2]) {
+    if (!match[3]) {
       // An unquoted value must finish the message. Keep it out of every command rule.
       const tail = masked.slice(start.lastIndex);
       if (match[0].includes('"') || tail.includes('"') || nextCommand.test(tail)) return unclear(match.index, field);

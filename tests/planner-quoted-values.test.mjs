@@ -583,3 +583,29 @@ test("the only question shown for missing venue and date accepts the next venue 
       [{ type: "set_fact", field: "venue", value: "Hall" }]);
   }
 });
+
+test("nouns in field descriptions keep date-like values with their field", () => {
+  for (const [field, description] of [["title", "of the show"], ["subtitle", "of the remix"], ["venue", "for the live show"]]) {
+    const message = `change the ${field} ${description} to "October 12"`;
+    const expected = [{ type: field === "venue" ? "set_fact" : "set_text", field, value: "October 12" }];
+    assert.deepEqual(plan(message).actions, expected, message);
+    assert.deepEqual(dateReply(message), expected, message);
+    const unfinished = `change the ${field} ${description} from "October 12"`;
+    assert.deepEqual(dateReply(unfinished).map((a) => [a.type, a.field]), [["ask_user", field]]);
+  }
+});
+
+test("printing a fact leaves the preceding material choice intact", () => {
+  const facts = [{ id: "opener", label: "Opener", kept: false, provenance: "verified" }];
+  const keep = { type: "set_fact", field: "keep", value: "opener" };
+  const message = 'print Opener and title of the show is "Encore"';
+  assert.deepEqual(planDemo({ state: { ...state, facts }, message }).actions, [encore, keep]);
+  for (const [instruction, material] of [["to digital and", "digital"], ["to framed, then", "framed"], [": print and", "print"], ["to digital then use card and", "card"]]) {
+    const message = `set title to "Encore" and set material ${instruction} print Opener`;
+    assert.deepEqual(planDemo({ state: { ...state, facts }, message }).actions, [
+      encore,
+      keep,
+      ...(material === state.material ? [] : [{ type: "set_material", material }]),
+    ], message);
+  }
+});
