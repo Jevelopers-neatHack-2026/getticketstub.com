@@ -2,7 +2,7 @@ import { html as htmlSpec, parse } from "parse5";
 import type { EventData, EventType, Fact } from "../types";
 import { australianTimeZone } from "./australianZones";
 import { localCalendarDate } from "./dates";
-import { analyzeJsonLdEvents, decodeHtmlEntities } from "./jsonLd";
+import { analyzeJsonLdEvents, decodeHtmlEntities, parseJsonLdBlocks } from "./jsonLd";
 import { cleanEventName } from "./names";
 
 const HOSTS = new Set(["oztix.com.au", "www.oztix.com.au", "tickets.oztix.com.au"]);
@@ -144,6 +144,8 @@ function documentBaseUrl(html: string, pageUrl: string): string {
 
 interface IdentityContext {
   base?: string;
+  vocab?: string;
+  jsonTerms: Set<string>;
   terms: Map<string, string | null>;
   prefixes: Map<string, string>;
 }
@@ -158,10 +160,13 @@ function expandPrefix(raw: string, prefixes: Map<string, string>): string {
 // Resolve definitions within each local context before applying the next one.
 // A prefix can appear after its use. Remote contexts are never fetched.
 function localContext(raw: unknown, inherited: IdentityContext, documentBase: string): IdentityContext {
-  let { base, terms, prefixes } = inherited;
+  if (raw === undefined) return inherited;
+  let { base, vocab, jsonTerms, terms, prefixes } = inherited;
   for (const entry of Array.isArray(raw) ? raw : [raw]) {
     if (entry === null) {
       base = documentBase;
+      vocab = undefined;
+      jsonTerms = new Set();
       terms = new Map();
       prefixes = new Map();
       continue;
@@ -170,6 +175,15 @@ function localContext(raw: unknown, inherited: IdentityContext, documentBase: st
     if (entry["@base"] === null) base = undefined;
     else if (typeof entry["@base"] === "string") base = URL.parse(entry["@base"], base)?.href;
 
+    if (entry["@vocab"] === null) vocab = undefined;
+    else if (typeof entry["@vocab"] === "string") {
+      const value = entry["@vocab"];
+      if (value.includes(":")) vocab = expandPrefix(value, prefixes);
+      else if (vocab !== undefined) vocab += value;
+      else vocab = URL.parse(value, base)?.href;
+    }
+
+    jsonTerms = new Set(jsonTerms);
     terms = new Map(terms);
     prefixes = new Map(prefixes);
     const definitions = new Map<string, string>();
@@ -178,6 +192,8 @@ function localContext(raw: unknown, inherited: IdentityContext, documentBase: st
       terms.delete(key);
       prefixes.delete(key);
       const definition = value && typeof value === "object" ? value as Json : undefined;
+      if (definition?.["@type"] === "@json") jsonTerms.add(key);
+      else jsonTerms.delete(key);
       const id = definition ? definition["@id"] : value;
       // A null mapping excludes the key, even when its literal name is "url".
       if (id === null) terms.set(key, null);
@@ -196,16 +212,19 @@ function localContext(raw: unknown, inherited: IdentityContext, documentBase: st
         definitions.delete(id);
         id = next;
       }
-      const expanded = property(id, { terms, prefixes });
+      const expanded = property(id, { vocab, jsonTerms, terms, prefixes });
       for (const alias of path) terms.set(alias, expanded);
     }
   }
-  return { base, terms, prefixes };
+  return { base, vocab, jsonTerms, terms, prefixes };
 }
 
 function property(key: string, context: IdentityContext): string | null {
   const term = context.terms.get(key);
-  return term === undefined ? expandPrefix(key, context.prefixes) : term;
+  if (term !== undefined) return term;
+  if (key.startsWith("@")) return key;
+  if (key.includes(":")) return expandPrefix(key, context.prefixes);
+  return (context.vocab ?? "") + key;
 }
 
 function resolveIdentity(raw: string, context: IdentityContext): string | undefined {
@@ -213,17 +232,39 @@ function resolveIdentity(raw: string, context: IdentityContext): string | undefi
   return id.startsWith("_:") ? id : URL.parse(id, context.base)?.href;
 }
 
+// A nested node can describe the selected subject without being a standalone event.
+// Walk the same parsed objects as the selector, carrying each enclosing context.
+function indexDescriptions(blocks: unknown[], documentBase: string): Map<Json, IdentityContext> {
+  const initial: IdentityContext = { base: documentBase, jsonTerms: new Set(), terms: new Map(), prefixes: new Map() };
+  const contexts = new Map<Json, IdentityContext>();
+  const pending = blocks.map((value) => ({ value, context: initial }));
+  while (pending.length) {
+    const { value, context } = pending.pop()!;
+    if (!value || typeof value !== "object") continue;
+    if (Array.isArray(value)) {
+      for (const item of value) pending.push({ value: item, context });
+      continue;
+    }
+    const entry = value as Json;
+    const local = localContext(entry["@context"], context, documentBase);
+    contexts.set(entry, local);
+    for (const [key, child] of Object.entries(entry)) {
+      // Skip context definitions and JSON literals when indexing descriptions.
+      if (!child || typeof child !== "object" || local.jsonTerms.has(key)) continue;
+      const name = property(key, local);
+      if (name === null || name === "@context" || name === "@value") continue;
+      pending.push({ value: child, context: local });
+    }
+  }
+  return contexts;
+}
+
 /** Compare only identities expressed in the same Oztix URL format. */
-function hasConflictingIdentity(node: Json, link: OztixEventLink, documentBase: string, parents: Map<Json, Json | undefined>): boolean {
+function hasConflictingIdentity(node: Json, link: OztixEventLink, documentBase: string, blocks: unknown[]): boolean {
   const isOutlet = (url: string) => /^\/outlet\/event\//i.test(new URL(url).pathname);
   const requestedOutlet = isOutlet(link.url);
   const requestedId = decodeUnreserved(link.id).toLowerCase();
-  const initial: IdentityContext = { base: documentBase, terms: new Map(), prefixes: new Map() };
-  const contexts = new Map<Json, IdentityContext>();
-  // collectNodes visits parents before their children, including untyped entries.
-  for (const [entry, parent] of parents) {
-    contexts.set(entry, localContext(entry["@context"], parent ? contexts.get(parent)! : initial, documentBase));
-  }
+  const contexts = indexDescriptions(blocks, documentBase);
 
   function subject(entry: Json, context: IdentityContext): string | undefined {
     for (const [key, value] of Object.entries(entry)) {
@@ -234,7 +275,8 @@ function hasConflictingIdentity(node: Json, link: OztixEventLink, documentBase: 
   function conflicts(raw: unknown, context: IdentityContext): boolean {
     if (Array.isArray(raw)) return raw.some((item) => conflicts(item, context));
     if (raw && typeof raw === "object") {
-      const nested = localContext((raw as Json)["@context"], context, documentBase);
+      const nested = contexts.get(raw as Json);
+      if (!nested) return false;
       return Object.entries(raw).some(([key, value]) => {
         const name = property(key, nested);
         return name !== null && ["@id", "@value", "@set", "@list"].includes(name) && conflicts(value, nested);
@@ -250,7 +292,9 @@ function hasConflictingIdentity(node: Json, link: OztixEventLink, documentBase: 
       identity.id.toLowerCase() !== requestedId;
   }
 
-  const selected = subject(node, contexts.get(node)!);
+  const selectedContext = contexts.get(node);
+  if (!selectedContext) return true;
+  const selected = subject(node, selectedContext);
   for (const [entry, context] of contexts) {
     if (entry !== node && (!selected || subject(entry, context) !== selected)) continue;
     for (const [key, value] of Object.entries(entry)) {
@@ -272,14 +316,14 @@ export type OztixExtractResult =
 
 /** Extract Oztix structured Event JSON-LD if present; never let the JS shell title become a stub. */
 export function oztixEvent(html: string, link: OztixEventLink, pageUrl = link.url): OztixExtractResult {
-  const parents = new Map<Json, Json | undefined>();
-  const analysis = analyzeJsonLdEvents(html, pageUrl, parents);
+  const blocks = parseJsonLdBlocks(html);
+  const analysis = analyzeJsonLdEvents(html, pageUrl, blocks);
   if (analysis.kind === "multi_event") {
     return { kind: "not_event", message: OZTIX_NOT_EVENT_MESSAGE };
   }
   if (analysis.kind === "event") {
     const node = analysis.node;
-    if (hasConflictingIdentity(node, link, documentBaseUrl(html, pageUrl), parents)) {
+    if (hasConflictingIdentity(node, link, documentBaseUrl(html, pageUrl), blocks)) {
       return { kind: "not_event", message: OZTIX_NOT_EVENT_MESSAGE };
     }
     const rawName = str(node.name);

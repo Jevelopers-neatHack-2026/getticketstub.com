@@ -246,7 +246,27 @@ for (const [slug, url, expectedStatus] of [
 const desired = "https://www.oztix.com.au/events/desired-show";
 const other = "https://www.oztix.com.au/events/other-show";
 const legacy = "https://tickets.oztix.com.au/outlet/event/ABCD-1234";
+const customVocabulary = {
+  "@vocab": "https://example.org/",
+  Event: "https://schema.org/Event",
+  name: "https://schema.org/name",
+  startDate: "https://schema.org/startDate",
+};
 for (const [label, requested, identity, status, context, markup = ""] of [
+  ["non-schema vocabulary", desired, { "@context": customVocabulary, "@id": "#event", url: "/events/other-show" }, 200],
+  ["schema vocabulary", desired, { "@id": "#event", url: other }, 422, { "@vocab": "https://schema.org/" }],
+  ["inherited non-schema vocabulary", desired, { "@context": { ref: "@id" }, ref: desired, url: other }, 200, customVocabulary],
+  ["vocabulary override", desired, { "@context": { "@vocab": "http://schema.org/" }, url: other }, 422, customVocabulary],
+  ["relative schema vocabulary", desired, {
+    "@context": { "@base": "https://schema.org/context/", "@vocab": "../" }, url: other,
+  }, 422],
+  ["vocabulary reset", desired, { "@context": { "@vocab": null }, url: other }, 422, customVocabulary],
+  ["full context reset", desired, { "@context": null, url: other }, 422, customVocabulary],
+  ["non-schema URL alias", desired, { page: other }, 200, [customVocabulary, { page: "url" }]],
+  ["schema URL mapping over another vocabulary", desired, {
+    "@context": { url: "https://schema.org/url" }, url: { "@id": other },
+  }, 422, customVocabulary],
+  ["conflicting ID under another vocabulary", desired, { "@id": other }, 422, customVocabulary],
   ["compact URL", desired, { "@context": { schema: "https://schema.org/" }, "schema:url": "/events/other-show" }, 422],
   ["matching compact URL", desired, { "s:url": "/events/desired-show" }, 200, { s: "http://schema.org/" }],
   ["inherited URL and ID aliases", desired, { page: { ref: other } }, 422, [
@@ -317,6 +337,31 @@ for (const [label, requested, identity, status, context, markup = ""] of [
 
 for (const [label, description, status] of [
   ["conflicting URL", { "@id": "#event", url: other }, 422],
+  ["conflicting mainEntity", { "@type": "WebPage", mainEntity: { "@id": "#event", url: "/events/other-show" } }, 422],
+  ["different mainEntity", { "@type": "WebPage", mainEntity: { "@id": "#venue", url: other } }, 200],
+  ["nested Event that is not standalone", {
+    "@type": "WebPage", mainEntity: { "@type": "Event", "@id": "#another", name: "Another Show", startDate: "2027-02-21" },
+  }, 200],
+  ["nested list item with inherited aliases", {
+    "@type": "ItemList", "@context": { subject: "@id", page: "s:url" },
+    itemListElement: [{ item: { subject: "#event", page: other } }],
+  }, 422],
+  ["mainEntity under a different vocabulary", {
+    "@context": customVocabulary, mainEntity: { "@id": "#event", url: other },
+  }, 200],
+  ["mainEntity under a different base", {
+    "@context": { "@base": other }, mainEntity: { "@id": "#event", url: other },
+  }, 200],
+  ["disabled mainEntity", {
+    "@context": { mainEntity: null }, mainEntity: { "@id": "#event", url: other },
+  }, 200],
+  ["property defined as JSON", {
+    "@context": { metadata: { "@id": "https://example.org/metadata", "@type": "@json" } },
+    metadata: { "@id": "#event", url: other },
+  }, 200],
+  ["JSON literal containing unrelated data", {
+    metadata: { "@type": "@json", "@value": { "@id": "#event", url: other } },
+  }, 200],
   ["matching URL", { "@id": "#event", url: desired }, 200],
   ["different fragment", { "@id": "#venue", url: other }, 200],
   ["different base", { "@context": { "@base": other }, "@id": "#event", url: other }, 200],
@@ -336,8 +381,12 @@ for (const [label, description, status] of [
       const res = await POST(request(desired));
       const body = await res.json();
       assert.equal(res.status, status);
-      if (status === 422) assert.equal(body.error.code, "unsupported_url");
-      else assert.equal(body.dateISO, "2027-02-20");
+      if (status === 422) {
+        assert.equal(body.error.code, "unsupported_url");
+        assert.equal(body.facts, undefined);
+      } else {
+        assert.equal(body.dateISO, "2027-02-20");
+      }
     });
   }
 }
