@@ -47,6 +47,7 @@ async function setup({ serverAuthIds = [], digitalApproval = false } = {}) {
   const serverViews = serverAuthIds.map((id) => ({
     status: "active", authorization: { id }, bound: { ...serverBound, authorizationId: id },
   }));
+  let standing = { approvals, authorizations: serverViews };
   const primitives = new Proxy({}, { get: (_, name) => name === "ui" ? {} : name });
   const jsx = (type, props) => ({ type, props });
   const flow = { placed: null, progress: {}, retry() {}, resetAttempt() {}, place: (...args) => orders.push(args), authorize: (args) => { const d = deferred(); requests.push({ ...d, args }); return d.promise; } };
@@ -60,7 +61,7 @@ async function setup({ serverAuthIds = [], digitalApproval = false } = {}) {
     "@/customer/cart/cartStore": { addToCartAndFly() {} }, "@/customer/pages/useMounted": { useMounted: () => true, nowMs: () => now },
     "@/customer/flows/events": { flow() {}, major: (n) => n / 100, variantId: (...v) => v.join("_") },
     "@/customer/account/Receipt": { ...primitives, useReceiptEmail: () => ({ email: "owner@example.test", signedIn, savingOff: false, problem: "" }), askToSignIn() {} },
-    "@/customer/account/useOrderFlow": { useOrderFlow: () => flow, fetchOrderStanding: async () => ({ approvals, authorizations: serverViews }), toBoundAuthorization: (view) => view.bound,
+    "@/customer/account/useOrderFlow": { useOrderFlow: () => flow, fetchOrderStanding: async () => standing, toBoundAuthorization: (view) => view.bound,
       revokeOrderConfirmation: (...args) => { const d = deferred(); revocations.push({ ...d, args }); return d.promise; } },
   };
   const exported = {};
@@ -79,6 +80,15 @@ async function setup({ serverAuthIds = [], digitalApproval = false } = {}) {
     advance(ms, tick = true) { now += ms; if (tick) interval(); render(); },
     setId(value) { id = value; render(); },
     setSignedIn(value) { signedIn = value; render(); },
+    async signInAgain(approvalId) {
+      this.setSignedIn(false);
+      const current = structuredClone(approval);
+      current.approval.id = approvalId;
+      standing = approvalId ? { approvals: [current], authorizations: [] } : { approvals: null, authorizations: null };
+      this.setSignedIn(true);
+      await Promise.resolve();
+      render();
+    },
     unmount() { unmounted = true; for (const c of cells) c?.cleanup?.(); },
     writesAfterUnmount: () => writesAfterUnmount,
   };
@@ -239,3 +249,32 @@ test("signing back in after a failed stale revocation shows the still valid noti
   assert.match(text(active(e)), /first/);
   assert.match(pageText(e), /Ready to place/);
 });
+
+for (const recovery of ["independent approval", "fresh confirmation"]) {
+  test(`failed standing reads keep a revoked quote blocked until ${recovery}`, async () => {
+    const e = await setup({ serverAuthIds: ["server-auth"] });
+    const revoke = e.button("Revoke confirmation").props.onClick();
+    e.revocations[0].resolve();
+    await revoke;
+    await e.signInAgain();
+    const pay = () => e.find((n) => n.type === "Stamp").props;
+    const blocked = pay();
+    blocked.onClick();
+    assert.deepEqual([blocked.disabled, e.orders.length], [true, 0]);
+
+    const independent = recovery === "independent approval";
+    const approvalId = independent ? "replacement" : "approval";
+    await e.signInAgain(approvalId);
+    if (!independent) {
+      assert.equal(pay().disabled, true);
+      const pending = e.confirm();
+      e.complete(e.requests[0], "fresh");
+      await pending;
+    }
+    assert.equal(pay().disabled, false);
+    pay().onClick();
+    assert.equal(e.orders.length, 1);
+    assert.equal(e.orders[0][2].approvalId, approvalId);
+    if (!independent) assert.equal(e.orders[0][2].existing.authorizationId, "fresh");
+  });
+}

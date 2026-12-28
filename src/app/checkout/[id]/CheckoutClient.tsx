@@ -87,7 +87,7 @@ export default function CheckoutClient({ id }: { id: string }) {
     authorizations: ServerOrderAuthView[] | null;
   } | null>(null);
   const [activeAuth, setActiveAuth] = useState<BoundOrderAuthorization | null>(null);
-  const [revokedTerms, setRevokedTerms] = useState<Record<string, number>>({});
+  const [revokedTerms, setRevokedTerms] = useState<Record<string, { quote: string; attempt: number }>>({});
   const [confirmedTerms, setConfirmedTerms] = useState<Record<string, number>>({});
   const [revokedAuthIds, setRevokedAuthIds] = useState<Set<string>>(() => new Set());
   const pendingRevocations = useRef(new Set<string>());
@@ -204,10 +204,20 @@ export default function CheckoutClient({ id }: { id: string }) {
   }, [printApprovals, stub, draft, currentEdition, material, finish, size]);
 
   // A refreshed quote still needs reconfirmation if its binding is unchanged.
-  const terms = JSON.stringify([stub?.id, stub?.currentVersionId, material, finish, size, q.quoteId,
-    q.totalMinor, q.currency, q.capabilityVersion, destination?.ref, destination?.digest, matchingApproval?.approval.id]);
+  const quoteTerms = JSON.stringify([stub?.id, stub?.currentVersionId, material, finish, size, q.quoteId,
+    q.totalMinor, q.currency, q.capabilityVersion, destination?.ref, destination?.digest]);
+  const approvalTerms = (approval: ApprovalInfo | null) => JSON.stringify([quoteTerms, approval?.approval.id]);
+  const terms = approvalTerms(matchingApproval);
   // Compare request order so a late revocation cannot supersede a newer confirmation.
-  const needsReconfirmation = (revokedTerms[terms] ?? 0) > (confirmedTerms[terms] ?? 0);
+  function requiresReconfirmation(approval: ApprovalInfo | null) {
+    const key = approvalTerms(approval);
+    if (approval) return (revokedTerms[key]?.attempt ?? 0) > (confirmedTerms[key] ?? 0);
+    // Missing standing cannot establish that a different approval covers this quote.
+    return Object.entries(revokedTerms).some(([binding, revoked]) =>
+      revoked.quote === quoteTerms && revoked.attempt > (confirmedTerms[binding] ?? 0),
+    );
+  }
+  const needsReconfirmation = requiresReconfirmation(matchingApproval);
 
   // A generation also changes when a quote is revisited, so an old reply cannot
   // become current again just because the visible terms happen to match.
@@ -412,7 +422,10 @@ export default function CheckoutClient({ id }: { id: string }) {
       await revokeOrderConfirmation(stub.id, authorizationId);
       if (!authMounted.current) return;
       setRevokedAuthIds((ids) => new Set(ids).add(authorizationId));
-      setRevokedTerms((previous) => ({ ...previous, [terms]: Math.max(previous[terms] ?? 0, attempt) }));
+      setRevokedTerms((previous) => ({
+        ...previous,
+        [terms]: { quote: quoteTerms, attempt: Math.max(previous[terms]?.attempt ?? 0, attempt) },
+      }));
       if (authAttempt.current !== attempt || Date.now() >= expiresAt) return;
       setActiveAuth(null);
       orderFlow.resetAttempt?.();
@@ -495,7 +508,7 @@ export default function CheckoutClient({ id }: { id: string }) {
       const latestApr = aprList[0] ?? null;
       const latestAuth = resolvedAuths?.[0] ?? null;
 
-      if (needsReconfirmation) {
+      if (requiresReconfirmation(activeMatch)) {
         setError("Your order confirmation was revoked. Confirm the updated terms again or review in studio before placing.");
         return;
       }
