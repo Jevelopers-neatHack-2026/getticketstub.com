@@ -237,8 +237,8 @@ test("response counts and shapes must be valid", () => {
   for (const value of [{}, { partialSuccess: {} }, { partial_success: { rejected_spans: "0" } },
     { partialSuccess: { rejectedSpans: 0 } }]) assert.equal(json(value), 0);
   for (const value of [{ partialSuccess: { rejectedSpans: "42" } }, { partial_success: { rejected_spans: 42 } }]) assert.equal(json(value), 42);
-  for (const value of [null, [], 1, "text", { partialSuccess: null }, { partialSuccess: [] },
-    ...[null, "no", "", " ", "1.5", "1e2", -1, 0.5, 9007199254740992, "9007199254740992", true, {}, []]
+  for (const value of [null, [], 1, "text", { partialSuccess: [] },
+    ...["no", "", " ", "1.5", -1, 0.5, 9007199254740992, "9007199254740992", true, {}, []]
       .map((count) => ({ partialSuccess: { rejectedSpans: count } }))]) assert.equal(json(value), -1, JSON.stringify(value));
   const cases = [
     [[0x0a, 0x00], 0], [[0x0a, 0x02, 0x08, 0x00], 0], [[0x0a, 0x02, 0x08, 0x03], 3],
@@ -248,6 +248,17 @@ test("response counts and shapes must be valid", () => {
     [[0x0a, 0x0b, 0x08, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01], -1], // -1 (int64)
   ];
   for (const [bytes, expected] of cases) assert.equal(rejectedSpans(Uint8Array.from(bytes), "application/x-protobuf"), expected, String(bytes));
+});
+
+test("ProtoJSON null fields and exact quoted numeric counts", () => {
+  const read = (value) => rejectedSpans(Buffer.from(JSON.stringify(value)), "application/json");
+  for (const value of [{ partialSuccess: null }, { partial_success: null },
+    { partialSuccess: { rejectedSpans: null, errorMessage: null } },
+    { partial_success: { rejected_spans: null, error_message: null } }]) assert.equal(read(value), 0);
+  for (const [token, expected] of [["1e2", 100], ["1.2e1", 12], ["1.00", 1], ["9007199254740991", Number.MAX_SAFE_INTEGER],
+    ["1e-400", -1], ["1.0000000000000001", -1], ["9007199254740991.1", -1], ["1e9999", -1], ["-1", -1]]) {
+    for (const key of ["rejectedSpans", "rejected_spans"]) assert.equal(read({ partialSuccess: { [key]: token } }), expected, token);
+  }
 });
 
 test("raw JSON rejects duplicate keys and inexact counts", () => {
@@ -307,7 +318,7 @@ test("protobuf error message must be length-delimited", () => {
 });
 
 test("error message fields must have the right type and unambiguous names", () => {
-  for (const partial of [{ errorMessage: false }, { error_message: null }, { errorMessage: "a", error_message: "b" }]) {
+  for (const partial of [{ errorMessage: false }, { errorMessage: "a", error_message: "b" }]) {
     assert.equal(rejectedSpans(Buffer.from(JSON.stringify({ partialSuccess: partial })), "application/json"), -1);
   }
   assert.equal(rejectedSpans(Buffer.from('{"partialSuccess":{"error_message":"ok"}}'), "application/json"), 0);
@@ -375,6 +386,10 @@ test("sink counts only confirmed responses and never logs response content", asy
     [null, "text/plain", 0],
     ["Error", "text/plain", -1],
     ["{}", "application/problem+json", -1],
+    ['{"partialSuccess":null}', "application/json", 0],
+    ['{"partialSuccess":{"rejectedSpans":"1e2"}}', "application/json", 100],
+    ['{"partial_success":{"rejected_spans":null,"error_message":null}}', "application/json", 0],
+    ['{"partialSuccess":{"rejectedSpans":"1.0000000000000001"}}', "application/json", -1],
     [Buffer.from("Error"), "", -1],
     [Buffer.from("Error"), "Application/X-Protobuf ; version=1", 0],
     ["00", "application/JSON", -1],

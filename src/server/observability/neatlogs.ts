@@ -315,22 +315,23 @@ export function rejectedSpans(body: Uint8Array, contentType: string): number {
       if (!isUtf8(body)) return -1;
       const text = Buffer.from(body).toString("utf8");
       assertNoDuplicateJsonKeys(text);
+      const invalidCount = Symbol("invalid count");
       // Node exposes the original primitive token to the reviver before its precision is lost.
       const p: unknown = JSON.parse(text, (key: string, value: unknown, context?: { source?: string }) =>
         (key === "rejectedSpans" || key === "rejected_spans") && typeof value === "number" &&
-        !exactSafeCount(context?.source ?? "") ? null : value);
+        !exactSafeCount(context?.source ?? "") ? invalidCount : value);
       const object = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
       if (!object(p)) return -1;
       if ("partialSuccess" in p && "partial_success" in p) return -1;
       const partial = "partialSuccess" in p ? p.partialSuccess : p.partial_success;
-      if (partial === undefined) return 0;
+      if (partial == null) return 0;
       if (!object(partial) || ("rejectedSpans" in partial && "rejected_spans" in partial)) return -1;
       if ("errorMessage" in partial && "error_message" in partial) return -1;
       const message = "errorMessage" in partial ? partial.errorMessage : partial.error_message;
-      if (message !== undefined && (typeof message !== "string" || !message.isWellFormed())) return -1;
+      if (message != null && (typeof message !== "string" || !message.isWellFormed())) return -1;
       const count = "rejectedSpans" in partial ? partial.rejectedSpans : partial.rejected_spans;
-      if (count === undefined) return 0;
-      if (typeof count !== "number" && (typeof count !== "string" || !/^[0-9]+$/.test(count))) return -1;
+      if (count == null) return 0;
+      if (typeof count !== "number" && (typeof count !== "string" || !exactSafeCount(count))) return -1;
       const n = Number(count);
       return Number.isSafeInteger(n) && n >= 0 ? n : -1;
     } catch { return -1; }
