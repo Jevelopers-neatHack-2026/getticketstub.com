@@ -1,10 +1,11 @@
 "use client";
 import Link from "next/link";
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { Stub } from "../types";
 import { LeavesMark } from "@/customer/pages/ui";
 import { PaperButton } from "@/customer/desk/Desk";
 import { readImageFile } from "./ops";
+import { MemoryPhotoBatch } from "./memory-photo-batch";
 import { flow } from "@/customer/flows/events";
 import styles from "./overlays.module.css";
 
@@ -17,22 +18,41 @@ interface Props {
 export function Memories({ stub, onChange }: Props) {
   const ev = stub.event;
   const fileRef = useRef<HTMLInputElement>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState<{ id: string; pending: boolean; error: string | null }>({ id: stub.id, pending: false, error: null });
+  const batch = useRef<MemoryPhotoBatch>(null);
+  if (batch.current === null) batch.current = new MemoryPhotoBatch();
   const noteAtFocus = useRef("");
+  const projectId = useRef(stub.id);
+  const pending = status.id === stub.id && status.pending;
+  const error = status.id === stub.id ? status.error : null;
 
-  const addPhotos = async (files: FileList | null) => {
-    if (!files?.length) return;
-    setError(null);
-    try {
-      const added = await Promise.all(Array.from(files).slice(0, 6).map((f) => readImageFile(f, 900)));
-      onChange({ ...stub, photos: [...stub.photos, ...added] });
-      flow("photo_add", { via: "memories", result: "success", photo_count: stub.photos.length + added.length });
-    } catch (e) {
-      flow("photo_add", { via: "memories", result: "error", photo_count: stub.photos.length });
-      setError(e instanceof Error ? e.message : "We couldn't read that photo. Try another one.");
-    } finally {
-      if (fileRef.current) fileRef.current.value = "";
+  useLayoutEffect(() => {
+    const controller = batch.current!;
+    controller.mount();
+    return () => controller.unmount();
+  }, []);
+  useLayoutEffect(() => {
+    batch.current!.commit(stub, onChange);
+    if (projectId.current !== stub.id) {
+      projectId.current = stub.id;
+      setStatus({ id: stub.id, pending: false, error: null });
     }
+  }, [stub, onChange]);
+
+  const addPhotos = (files: FileList | null) => {
+    if (!files?.length) return;
+    const id = stub.id;
+    const selected = Array.from(files);
+    if (fileRef.current) fileRef.current.value = "";
+    void batch.current!.add(selected, (file) => readImageFile(file, 900), {
+      pending: () => setStatus({ id, pending: true, error: null }),
+      success: (count) => flow("photo_add", { via: "memories", result: "success", photo_count: count }),
+      error: (e, count) => {
+        flow("photo_add", { via: "memories", result: "error", photo_count: count });
+        setStatus({ id, pending: true, error: e instanceof Error ? e.message : "We couldn't read that photo. Try another one." });
+      },
+      settled: () => setStatus((previous) => previous.id === id ? { ...previous, pending: false } : previous),
+    });
   };
 
   return (
@@ -113,12 +133,14 @@ export function Memories({ stub, onChange }: Props) {
             ))}
           </div>
         )}
-        <PaperButton onClick={() => fileRef.current?.click()}>Add photos</PaperButton>
+        <PaperButton disabled={pending} onClick={() => fileRef.current?.click()}>{pending ? "Adding photos…" : "Add photos"}</PaperButton>
+        {pending && <p className={styles.muted} role="status">Adding photos…</p>}
         <input
           ref={fileRef}
           type="file"
           accept="image/*"
           multiple
+          disabled={pending}
           className="visually-hidden"
           tabIndex={-1}
           aria-label="Choose photos"

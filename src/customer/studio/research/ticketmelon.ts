@@ -1,3 +1,4 @@
+import { parse, type DefaultTreeAdapterMap } from "parse5";
 import type { EventData, EventType, Fact } from "../types";
 import { localCalendarDate } from "./dates";
 import { analyzeJsonLdEvents, decodeHtmlEntities } from "./jsonLd";
@@ -70,6 +71,8 @@ export function parseTicketmelonUrl(input: string | URL): TicketmelonUrlMatch | 
 
 type Json = Record<string, unknown>;
 const str = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? decodeHtmlEntities(v) : undefined);
+const countryName = (v: unknown): string | undefined =>
+  str(v) ?? (v && typeof v === "object" && !Array.isArray(v) ? str((v as Json).name) : undefined);
 const shortDate = (date: string) =>
   new Date(`${date}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 
@@ -96,6 +99,25 @@ function inferTimeZone(city: string | undefined, country: string | undefined): s
   const hay = `${city ?? ""} ${country ?? ""}`.toLowerCase();
   if (/singapore|\bsg\b/.test(hay)) return "Asia/Singapore";
   return "Asia/Bangkok";
+}
+
+// Parse with scripting enabled, so templates and noscript examples are inert,
+// and foreign elements and attribute references follow HTML parsing rules.
+function nextDataScript(html: string): string | undefined {
+  const document = parse(html, { scriptingEnabled: true });
+  const pending: DefaultTreeAdapterMap["node"][] = [...document.childNodes].reverse();
+  while (pending.length) {
+    const node = pending.pop()!;
+    if (!("tagName" in node)) continue;
+    if (node.tagName === "script" && node.attrs.some((attr) => attr.name === "id" && attr.value === "__NEXT_DATA__")) {
+      return node.childNodes.map((child) => "value" in child ? child.value : "").join("");
+    }
+    // Template contents live in a separate document fragment and are not traversed.
+    for (let i = node.childNodes.length - 1; i >= 0; i--) {
+      pending.push(node.childNodes[i]);
+    }
+  }
+  return undefined;
 }
 
 export type TicketmelonExtractResult =
@@ -135,7 +157,7 @@ export function ticketmelonEvent(html: string, link: TicketmelonEventLink): Tick
     const venue = typeof loc === "string" ? str(loc) : str(place?.name);
     const addr = place?.address && typeof place.address === "object" ? (place.address as Json) : undefined;
     const city = str(addr?.addressLocality);
-    const country = str(addr?.addressCountry);
+    const country = countryName(addr?.addressCountry);
     const tz = inferTimeZone(city, country);
     const dateISO = localCalendarDate(node.startDate, tz);
     if (title && dateISO) {
@@ -151,16 +173,16 @@ export function ticketmelonEvent(html: string, link: TicketmelonEventLink): Tick
     }
   }
 
-  const nextRaw = /<script[^>]*id=["']__NEXT_DATA__["'][^>]*>([\s\S]*?)<\/script>/i.exec(html)?.[1];
+  const nextRaw = nextDataScript(html);
   if (nextRaw) {
     try {
       const data = JSON.parse(nextRaw) as { props?: { pageProps?: { event?: Json } } };
-      const ev = data.props?.pageProps?.event;
+      const ev = data?.props?.pageProps?.event;
       if (ev && typeof ev === "object") {
         const title = str(ev.name);
         const venue = str(ev.venueName ?? (ev.venue as Json | undefined)?.name);
         const city = str(ev.city ?? (ev.venue as Json | undefined)?.city);
-        const country = str(ev.country);
+        const country = countryName(ev.country);
         const tz = inferTimeZone(city, country);
         const dateISO = localCalendarDate(ev.startDate ?? ev.start_date, tz);
         if (title && dateISO) {

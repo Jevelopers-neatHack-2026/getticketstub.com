@@ -356,6 +356,16 @@ export function isTypographyFieldLocked(stub: Pick<Stub, "personal">, field: Typ
   return stub.personal.typography?.lockedFields?.includes(field) === true;
 }
 
+function effectiveFieldTypography(typography: TypographySettings | undefined, field: TypographyField): FieldTypography {
+  const override = typography?.fields?.[field];
+  const def = typography?.defaults?.[field];
+  return {
+    familyId: override?.familyId ?? def?.familyId,
+    sizePt: override?.sizePt ?? def?.sizePt,
+    fallbackFamilyId: override?.fallbackFamilyId ?? def?.fallbackFamilyId,
+  };
+}
+
 export function resolveFieldTypography(stub: Stub, field: TypographyField): ResolvedFieldTypography {
   const typo = stub.personal.typography;
   const locked = isTypographyFieldLocked(stub, field);
@@ -363,10 +373,9 @@ export function resolveFieldTypography(stub: Stub, field: TypographyField): Reso
   const def = typo?.defaults?.[field];
   const { widthIn } = stubDimensionsIn(stub);
 
-  const familyId = override?.familyId ?? def?.familyId;
+  const { familyId, sizePt, fallbackFamilyId } = effectiveFieldTypography(typo, field);
   const font = curatedFontById(familyId);
-  const fallbackFont = curatedFontById(override?.fallbackFamilyId ?? def?.fallbackFamilyId);
-  const sizePt = override?.sizePt ?? def?.sizePt;
+  const fallbackFont = curatedFontById(fallbackFamilyId);
   const source: ResolvedFieldTypography["source"] =
     override?.familyId !== undefined || override?.sizePt !== undefined
       ? "override"
@@ -519,8 +528,8 @@ export function enforceTypographyLocks(
     if (!nextLocked.includes(field)) {
       return { ok: false, field, message: `${FIELD_LABELS[field]} typography lock cannot be removed.` };
     }
-    const prevEffective = prevTypo?.fields?.[field] ?? prevTypo?.defaults?.[field];
-    const nextEffective = nextTypo?.fields?.[field] ?? nextTypo?.defaults?.[field];
+    const prevEffective = effectiveFieldTypography(prevTypo, field);
+    const nextEffective = effectiveFieldTypography(nextTypo, field);
     if (!sameFieldValue(prevEffective, nextEffective)) {
       return { ok: false, field, message: `${FIELD_LABELS[field]} typography is locked by the organizer.` };
     }

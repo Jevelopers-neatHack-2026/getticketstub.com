@@ -26,11 +26,13 @@ export function ConsentControls() {
   const cardRef = useRef<HTMLElement>(null);
   const tagRef = useRef<HTMLButtonElement>(null);
   const returnTo = useRef<HTMLElement | null>(null);
+  const pendingReturn = useRef(false);
 
   const open = mounted && (consent === "unset" || reopened);
 
   useEffect(() => {
     const onOpen = () => {
+      pendingReturn.current = false;
       returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setReopened(true);
     };
@@ -43,11 +45,18 @@ export function ConsentControls() {
     if (reopened) cardRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
   }, [reopened]);
 
+  useEffect(() => {
+    if (!open && pendingReturn.current) {
+      pendingReturn.current = false;
+      const back = returnTo.current?.isConnected ? returnTo.current : tagRef.current;
+      returnTo.current = null;
+      back?.focus();
+    }
+  }, [open]);
+
   const close = () => {
+    pendingReturn.current = true;
     setReopened(false);
-    const back = returnTo.current?.isConnected ? returnTo.current : tagRef.current;
-    returnTo.current = null;
-    requestAnimationFrame(() => back?.focus());
   };
 
   const choose = (decision: ConsentDecision) => {
@@ -116,6 +125,7 @@ export function ConsentControls() {
           className={c.tag}
           aria-label={`Analytics choices. Analytics is ${consent === "granted" ? "on" : "off"}.`}
           onClick={() => {
+            pendingReturn.current = false;
             returnTo.current = tagRef.current;
             setReopened(true);
           }}
