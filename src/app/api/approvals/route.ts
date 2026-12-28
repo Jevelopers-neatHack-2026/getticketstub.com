@@ -20,7 +20,7 @@ export const GET = route(async (req: Request) => {
   if (!m) throw notFound();
   const ctx = await getRequestContext(req, { kind: "stub", id: m[1] });
   requireCapability(ctx, "stub.approve"); // a stub that isn't theirs is a 404, exactly as if it did not exist
-  return json({ approvals: await listApprovals(ctx.tenant.id, m[1]) });
+  return json({ approvals: await listApprovals(ctx.tenant.id, m[1]), serverTimeMs: Date.now() });
 });
 
 /** POST /api/approvals { stubId, purpose, expectedVersionId, size? }: approve the stub's selected version for one purpose. */
@@ -44,5 +44,5 @@ export const POST = route(async (req: Request) => {
     { purpose: body.purpose, approval: refOf(view.approval.id), reissued: !created },
     { project: body.stubId, ctx, idempotencyKey: `approval:${view.approval.id}` },
   );
-  return json({ ...view, created });
+  return json({ ...view, created, serverTimeMs: Date.now() });
 });

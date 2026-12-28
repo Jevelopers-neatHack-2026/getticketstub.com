@@ -9,7 +9,7 @@ after(() => { globalThis.fetch = originalFetch; });
 const composition = { edition: "classic", material: "print", finish: "matte", size: "classic" };
 const at = offset => new Date(Date.now() + offset).toISOString();
 const row = () => ({ approval: { id: "apr_123", purpose: "print.compose", issuedAt: at(-60_000), expiresAt: at(60_000), project: { kind: "stub", id: "s1" }, binding: { versionId: "v1", composition } }, status: "active", revokedAt: null, summary: null, drift: null });
-const respond = (body, status = 200) => { globalThis.fetch = async () => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } }); };
+const respond = (body, status = 200) => { globalThis.fetch = async () => new Response(JSON.stringify({ serverTimeMs: Date.now(), ...body }), { status, headers: { "content-type": "application/json" } }); };
 const safeFailure = async (action, code = "unavailable") => assert.rejects(action, e => e instanceof ApiError && e.code === code && !JSON.stringify(e).includes("secret-token") && !e.message.includes("secret-token"));
 
 test("history and new or reused approvals require bounded base64url approval IDs", async () => {
@@ -79,19 +79,45 @@ test("new and reused approvals must match the composition shown at review", asyn
   }
 });
 
-test("active approvals allow only a minute of clock skew in history and issue replies", async t => {
-  const now = Date.now();
-  t.mock.method(Date, "now", () => now);
+test("history and new or reused approvals use server time even on slow or fast devices", async t => {
+  const serverTimeMs = Date.now();
+  const record = row();
+  record.approval.issuedAt = new Date(serverTimeMs).toISOString();
+  let deviceTime;
+  t.mock.method(Date, "now", () => deviceTime);
+  for (const offset of [-60_001, 3_600_000]) {
+    deviceTime = serverTimeMs + offset;
+    respond({ serverTimeMs, approvals: [record] });
+    assert.deepEqual(await api.approvals("s1"), [record]);
+    for (const created of [true, false]) {
+      respond({ serverTimeMs, ...record, created });
+      assert.equal((await api.approve("s1", "v1", composition)).created, created);
+    }
+  }
+});
+
+test("approval replies require a valid server timestamp", async () => {
+  for (const serverTimeMs of [undefined, null, "now", Date.now() + 0.5]) {
+    respond({ serverTimeMs, approvals: [row()] });
+    await safeFailure(() => api.approvals("s1"));
+    respond({ serverTimeMs, ...row(), created: true });
+    await safeFailure(() => api.approve("s1", "v1", composition));
+  }
+});
+
+test("active approvals allow only one minute of issuance skew relative to server time", async t => {
+  const serverTimeMs = Date.now();
   const day = 86_400_000;
+  t.mock.method(Date, "now", () => serverTimeMs + day);
   for (const issued of [60_000, 60_001, 30 * day]) {
     const record = row();
-    record.approval.issuedAt = at(issued);
-    record.approval.expiresAt = at(issued + 7 * day);
-    respond({ approvals: [record] });
+    record.approval.issuedAt = new Date(serverTimeMs + issued).toISOString();
+    record.approval.expiresAt = new Date(serverTimeMs + issued + 7 * day).toISOString();
+    respond({ serverTimeMs, approvals: [record] });
     if (issued === 60_000) assert.deepEqual(await api.approvals("s1"), [record]);
     else await safeFailure(() => api.approvals("s1"));
     for (const created of [true, false]) {
-      respond({ ...record, created });
+      respond({ serverTimeMs, ...record, created });
       if (issued === 60_000) assert.equal((await api.approve("s1", "v1", composition)).created, created);
       else await safeFailure(() => api.approve("s1", "v1", composition));
     }
@@ -129,18 +155,18 @@ test("history and issue reject active approvals that are revoked or drifting", a
 
 for (const endpoint of ["history", "issue"]) {
   test(endpoint + " requires active approvals to expire after both now and issuance", async t => {
-    const now = Date.now();
-    t.mock.method(Date, "now", () => now);
+    const serverTimeMs = Date.now();
+    t.mock.method(Date, "now", () => serverTimeMs - 10_000);
     for (const [issued, expires] of [[-2, -1], [-1, 0], [1, 1], [2, 1]]) {
       const record = row();
-      record.approval.issuedAt = at(issued);
-      record.approval.expiresAt = at(expires);
+      record.approval.issuedAt = new Date(serverTimeMs + issued).toISOString();
+      record.approval.expiresAt = new Date(serverTimeMs + expires).toISOString();
       if (endpoint === "history") {
-        respond({ approvals: [row(), record] });
+        respond({ serverTimeMs, approvals: [row(), record] });
         await safeFailure(() => api.approvals("s1"));
       } else {
         for (const created of [true, false]) {
-          respond({ ...record, created });
+          respond({ serverTimeMs, ...record, created });
           await safeFailure(() => api.approve("s1", "v1", composition));
         }
       }
