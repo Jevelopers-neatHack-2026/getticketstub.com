@@ -31,9 +31,9 @@ test('negation does not assert the negated condition or conflict with positive e
 });
 
 test('colon answers deny their condition without losing later observations', () => {
-  for (const condition of ['Rain', 'Snow', 'Sunshine']) {
+  for (const condition of ['Rain', 'Snow', 'Sunshine', 'Snow showers', 'Snow shower', 'Rain showers']) {
     const denial = fact(`${condition}: no`, { label: 'Weather' });
-    const affirmative = fact(condition);
+    const affirmative = fact(condition.split(' ')[0]);
     assert.equal(prompt([denial]), prompt([]), condition);
     for (const rows of [[denial, affirmative], [affirmative, denial]]) assert.equal(prompt(rows), prompt([]), condition);
     const splitPair = fact('no', { label: condition });
@@ -41,6 +41,28 @@ test('colon answers deny their condition without losing later observations', () 
     for (const rows of [[splitPair, affirmative], [affirmative, splitPair]]) assert.equal(prompt(rows), prompt([]), condition);
   }
   assert.equal(prompt([fact('Rain: no; snow', { label: 'Weather' })]), prompt([fact('snow')]));
+});
+
+test('negative predicates deny the preceding weather condition in either report order', () => {
+  for (const [text, condition] of [
+    ['Rain is not expected', 'rain'],
+    ['Snow was not observed', 'snow'],
+    ['Snow showers are not forecast', 'snow'],
+    ['Rain has never been recorded', 'rain'],
+    ["Sunshine isn't expected", 'sunny'],
+    ['Rain not detected', 'rain'],
+    ['Rain: not expected', 'rain'],
+    ["Snow won't fall", 'snow'],
+  ]) {
+    const denial = fact(text, { label: 'Weather' });
+    const positive = fact(condition);
+    for (const rows of [[denial], [denial, positive], [positive, denial]]) {
+      assert.equal(prompt(rows), prompt([]), text);
+    }
+  }
+  assert.equal(prompt([fact('not expected', { label: 'Snow showers' }), fact('snow')]), prompt([]));
+  assert.equal(prompt([fact('Rain is not expected, snow is likely')]), prompt([fact('snow')]));
+  assert.equal(prompt([fact('Rain, not snow')]), prompt([fact('rain')]));
 });
 
 test('free suffix denies only its own condition', () => {
