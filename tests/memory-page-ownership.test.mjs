@@ -35,6 +35,50 @@ const { createRoot } = await import("react-dom/client");
 const { default: MemoryPage } = await import("../src/app/s/[token]/MemoryPage.tsx");
 const { newStub, PALE_HOURS } = await import("../src/customer/studio/fixtures.ts");
 const store = await import("../src/customer/studio/store.ts");
+const { resolveFact } = await import("../src/customer/studio/facts/identity.ts");
+
+for (const action of ["add", "remove"]) {
+  test(`photo ${action} preserves an editor's legacy fact identities`, async t => {
+    localStorage.clear();
+    const stub = newStub(structuredClone(PALE_HOURS), "a");
+    stub.event.facts.forEach(fact => delete fact.clientEntityKey);
+    stub.photos = ["old.jpg"];
+    localStorage.setItem(store.WALL_STORAGE_KEY, JSON.stringify([stub]));
+    const refs = store.getStub("a").event.facts.map(fact => fact.clientEntityKey);
+    assert.ok(refs.every(Boolean));
+    const snapshot = store.readWallSyncSnapshot();
+    assert.equal(snapshot.status, "known");
+    assert.deepEqual(snapshot.stubs[0].event.facts.map(fact => fact.clientEntityKey), refs);
+    const root = createRoot(document.getElementById("root"));
+    t.after(async () => { await act(() => root.unmount()); localStorage.clear(); });
+    await act(async () => root.render(createElement(MemoryPage, { token: "test", gift: false })));
+    if (action === "add") {
+      const picker = document.querySelector('input[type="file"]');
+      Object.defineProperty(picker, "files", { value: [new dom.window.File([], "new.jpg")] });
+      await act(async () => picker.dispatchEvent(new dom.window.Event("change", { bubbles: true })));
+    } else {
+      await act(() => document.querySelector('[aria-label="Remove photo 1"]').click());
+    }
+    const saved = JSON.parse(localStorage.getItem(store.WALL_STORAGE_KEY))[0];
+    assert.deepEqual(saved.photos, action === "add" ? ["old.jpg", "new.jpg"] : []);
+    assert.deepEqual(saved.event.facts.map(fact => fact.clientEntityKey), refs);
+    for (const ref of refs) assert.ok(resolveFact(saved.event.facts, ref));
+  });
+}
+
+test("a snapshot read first shares identities with subsequent wall reads and isolates its copy", () => {
+  localStorage.clear();
+  const stub = newStub(structuredClone(PALE_HOURS), "a");
+  stub.event.facts.forEach(fact => delete fact.clientEntityKey);
+  localStorage.setItem(store.WALL_STORAGE_KEY, JSON.stringify([stub]));
+  const snapshot = store.readWallSyncSnapshot();
+  assert.equal(snapshot.status, "known");
+  const key = snapshot.stubs[0].event.facts[0].clientEntityKey;
+  assert.ok(key);
+  snapshot.stubs[0].event.facts[0].clientEntityKey = "changed";
+  assert.equal(store.getStub("a").event.facts[0].clientEntityKey, key);
+  localStorage.clear();
+});
 
 test("a deleted memory is explained when a pending photo finishes decoding", async t => {
   localStorage.clear();
