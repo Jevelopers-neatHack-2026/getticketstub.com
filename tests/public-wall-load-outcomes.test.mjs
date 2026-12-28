@@ -30,7 +30,7 @@ registerHooks({
     return next(url, context);
   },
 });
-const { readableWall } = await import('../src/customer/studio/store.ts');
+const { decodeStub, readableWall } = await import('../src/customer/studio/store.ts');
 const { validateTypographySettings } = await import('../src/customer/studio/stub/fonts.ts');
 const sizes = await import('../src/customer/studio/stub/sizes.ts');
 const { publicStub } = compile('../src/server/project.ts', { 'server-only': {}, '@/customer/studio/stub/fonts': { validateTypographySettings }, '@/customer/studio/stub/sizes': sizes });
@@ -160,6 +160,38 @@ test('404 is missing, transport failure is retryable, and diagnostics never esca
   assert.ok(h.nodes().some(n=>n.type === 'button')); assert.doesNotMatch(h.text(), /secret|private/); assert.equal(h.events.at(-1).data.result,'error');
 });
 
+
+function legacyStub() {
+  const row = stub();
+  row.id = 'art-1';
+  row.currentVersionId = 'art-1-v1';
+  row.versions.unshift({ ...row.versions[0], id: 'art-1-v', art: { ...row.versions[0].art, seed: 42 } });
+  return row;
+}
+
+test('a stale synced selection keeps both wall entries and links to the first design', async () => {
+  const row = legacyStub();
+  const h = harness(share);
+  h.render('shared');
+  h.requests[0].resolve({ stubs: [publicStub(row), publicStub(stub())] });
+  await tick();
+  h.render();
+  const displayed = h.nodes().filter(n => n.type === 'stub').map(n => n.props.stub);
+  assert.deepEqual(displayed.map(s => s.id), ['art-1', 's']);
+  assert.equal(displayed[0].currentVersionId, 'art-1-v');
+  const memories = h.nodes().filter(n => n.props.href?.startsWith('/s/')).map(n => decodeStub(n.props.href.slice(3)));
+  const memory = memories.find(s => s.id === row.id);
+  assert.equal(memory.currentVersionId, displayed[0].currentVersionId);
+  assert.equal(memory.versions.find(v => v.id === memory.currentVersionId).art.seed, 42);
+  assert.equal(row.currentVersionId, 'art-1-v1');
+});
+
+test('encoded walls carry the first design when the selection is stale', () => {
+  const decoded = share.decodeWall(share.encodeWall([legacyStub(), stub()]));
+  assert.equal(result().wallResult({ stubs: decoded }).status, 'success');
+  assert.equal(decoded[0].currentVersionId, 'art-1-v');
+  assert.deepEqual(decoded[0].versions.map(v => v.art.seed), [42]);
+});
 
 test('a real single-stub encoded wall opens its memory and records an encoded landing', () => {
   const original = stub();

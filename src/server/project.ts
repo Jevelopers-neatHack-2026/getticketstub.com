@@ -152,14 +152,16 @@ export function publicStub(s: Stub): Stub {
     used.add(candidate);
     return candidate;
   }
-  const currentVersionId = publicId(s.currentVersionId ?? "");
-  const versions = Array.isArray(s.versions) ? s.versions : [];
-  const selected = versions.find((v) => v?.id === s.currentVersionId);
+  const versions = (Array.isArray(s.versions) ? s.versions : []).filter(
+    (v): v is DesignVersion => !!v && typeof v === "object" && typeof v.id === "string" && !!v.id.trim()
+      && !!v.art && typeof v.art === "object",
+  );
+  // Legacy sync accepts stale selections. Match the studio's first-design fallback before remapping IDs.
+  const selected = versions.find((v) => v.id === s.currentVersionId) ?? versions[0];
+  const currentVersionId = publicId(selected?.id ?? "");
   const limited = versions.slice(0, 50);
   if (selected && !limited.includes(selected)) limited[limited.length - 1] = selected;
-  const baseVersions = limited
-    .filter((v): v is DesignVersion => !!v && typeof v === "object" && !!v.art && typeof v.art === "object")
-    .map((v) => version(v, publicId));
+  const baseVersions = limited.map((v) => version(v, publicId));
   const stubSize = publicSize(p?.stubSize);
   const stubStub = { versions: baseVersions, currentVersionId, personal: { stubSize } } as Pick<Stub, "versions" | "currentVersionId" | "personal">;
   const validTypo = p?.typography !== undefined ? validateTypographySettings(p.typography, stubStub) : null;
