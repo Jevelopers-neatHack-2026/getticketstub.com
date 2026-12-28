@@ -38,10 +38,19 @@ function board(grabStubs, cancelGesture = () => {}) {
   area.getBoundingClientRect = () => ({ left: 0, top: 0 });
   area.closest = () => null;
   area.contains = () => false;
-  const captures = new Set();
-  area.setPointerCapture = (id) => captures.add(id);
-  area.releasePointerCapture = (id) => { captures.delete(id); area.send("lostpointercapture", { pointerId: id }); };
-  area.hasPointerCapture = (id) => captures.has(id);
+  // Capture belongs to one element at a time, including during a pinch transfer.
+  const captures = new Map();
+  function captureTarget(el) {
+    el.setPointerCapture = (id) => captures.set(id, el);
+    el.hasPointerCapture = (id) => captures.get(id) === el;
+    el.releasePointerCapture = (id) => {
+      if (!el.hasPointerCapture(id)) return;
+      captures.delete(id);
+      area.send("lostpointercapture", { pointerId: id, target: el });
+    };
+    return el;
+  }
+  captureTarget(area);
   const world = { style: {} };
   area.querySelector = () => world;
   const link = { closest: (selector) => selector === "[data-stub-area]" ? link : null };
@@ -55,7 +64,7 @@ function board(grabStubs, cancelGesture = () => {}) {
   const cleanups = effects.map((fn) => fn()).filter(Boolean);
   const pointer = (type, id, x, y, pointerType = "touch", target = area) => area.send(type, { pointerId: id, pointerType, button: 0, clientX: x, clientY: y, target });
   const paint = () => { while (rafs.length) rafs.shift()(100); return world.style.transform; };
-  return { area, win, body, link, captures, camera, pointer, paint, cancels: () => cancels, cleanup: () => cleanups.reverse().forEach((fn) => fn()) };
+  return { area, win, body, link, captures, captureTarget, camera, pointer, paint, cancels: () => cancels, cleanup: () => cleanups.reverse().forEach((fn) => fn()) };
 }
 
 
@@ -63,16 +72,19 @@ function board(grabStubs, cancelGesture = () => {}) {
 function personalGestures() {
   const text = readFileSync(new URL("../src/app/wall/WallClient.tsx", import.meta.url), "utf8");
   const file = ts.createSourceFile("WallClient.tsx", text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-  let component;
+  let component, stubCancel;
   function visit(node) {
     if (ts.isFunctionDeclaration(node) && node.name?.text === "WallClient") component = node;
+    if (ts.isJsxAttribute(node) && node.name.getText(file) === "onPointerCancel" && node.parent.properties.some(
+      (attr) => attr.name?.getText(file) === "data-stub-id",
+    )) stubCancel = node.initializer.expression;
     ts.forEachChild(node, visit);
   }
   visit(file);
   const statements = component.body.statements;
   const cancel = statements.find((node) => ts.isVariableStatement(node) && node.declarationList.declarations.some((d) => d.name.getText(file) === "cancelDrag"));
   const handlers = statements.filter((node) => ts.isFunctionDeclaration(node) && ["stubDown", "stubMove"].includes(node.name?.text));
-  const snippet = `function make() { ${cancel.getText(file)} ${handlers.map((n) => n.getText(file)).join("\n")} return { cancelDrag, stubDown, stubMove }; }`;
+  const snippet = `function make() { ${cancel.getText(file)} ${handlers.map((n) => n.getText(file)).join("\n")} return { cancelDrag, stubDown, stubMove, stubCancel: ${stubCancel.getText(file)} }; }`;
   const compiled = ts.transpileModule(snippet, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const drag = { current: null };
   const context = { drag, canvasApi: { current: { panning: { current: false }, scale: () => 1 } }, useCallback: (fn) => fn, play() {}, haptic() {} };
@@ -80,23 +92,74 @@ function personalGestures() {
   return context.make();
 }
 
+function makeStub(b) {
+  const values = {};
+  const li = { dataset: {}, style: { setProperty: (key, value) => { values[key] = value; } } };
+  const el = b.captureTarget({
+    closest: (selector) => selector === "[data-stub-area]" ? li : null,
+  });
+  return { li, el, values };
+}
+const event = (stub, id, x) => ({ currentTarget: stub.el, pointerId: id, clientX: x, clientY: 0, button: 0 });
+
+for (const reason of ["blur", "pointercancel"]) {
+  test(`${reason} releases a personal stub button's capture after pinch takeover`, () => {
+    const gesture = personalGestures();
+    const b = board(false, gesture.cancelDrag);
+    const stub = makeStub(b);
+    b.pointer("pointerdown", 1, 0, 0, "touch", stub.el);
+    gesture.stubDown(event(stub, 1, 0), { id: "first" });
+    gesture.stubMove(event(stub, 1, 12));
+    assert.equal(stub.el.hasPointerCapture(1), true);
+    b.pointer("pointerdown", 2, 30, 0);
+    assert.equal(stub.li.dataset.drag, undefined);
+    if (reason === "blur") b.win.send("blur");
+    else b.pointer("pointercancel", 2, 30, 0);
+    assert.equal(b.captures.size, 0);
+    b.cleanup();
+  });
+
+  test(`${reason} releases implicit capture on a public stub child`, () => {
+    const b = board(true);
+    b.pointer("pointerdown", 1, 0, 0);
+    const child = b.captureTarget({ closest: b.link.closest });
+    child.setPointerCapture(2);
+    b.pointer("pointerdown", 2, 30, 0, "touch", child);
+    if (reason === "blur") b.win.send("blur");
+    else b.pointer("pointercancel", 1, 0, 0);
+    assert.equal(b.captures.size, 0);
+    b.cleanup();
+  });
+}
+
+test("a late stub cancellation leaves a new drag captured and moving", () => {
+  const gesture = personalGestures();
+  const b = board(false, gesture.cancelDrag);
+  const old = makeStub(b);
+  b.pointer("pointerdown", 1, 0, 0, "touch", old.el);
+  gesture.stubDown(event(old, 1, 0), { id: "old" });
+  b.pointer("pointerdown", 2, 30, 0);
+  b.win.send("blur");
+  const fresh = makeStub(b);
+  b.pointer("pointerdown", 3, 0, 0, "touch", fresh.el);
+  gesture.stubDown(event(fresh, 3, 0), { id: "fresh", wallX: 10 });
+  gesture.stubMove(event(fresh, 3, 12));
+  b.pointer("pointercancel", 1, 0, 0, "touch", old.el);
+  gesture.stubCancel(event(old, 1, 0));
+  assert.equal(fresh.el.hasPointerCapture(3), true);
+  gesture.stubMove(event(fresh, 3, 20));
+  assert.equal(fresh.values["--x"], "30px");
+  gesture.stubCancel(event(fresh, 3, 20));
+  assert.equal(fresh.values["--x"], "10px");
+  assert.equal(b.captures.size, 0);
+  b.cleanup();
+});
+
 for (const [reason, pointerType] of [["lostpointercapture", "touch"], ["blur", "touch"], ["pointercancel", "touch"], ["lostpointercapture", "mouse"], ["pointercancel", "mouse"]]) {
   test(`personal ${pointerType} stub drag recovers after ${reason}`, () => {
     const gesture = personalGestures();
     const b = board(false, gesture.cancelDrag);
-    const makeStub = () => {
-      const values = {};
-      const li = { dataset: {}, style: { setProperty: (key, value) => { values[key] = value; } } };
-      const captured = new Set();
-      const el = {
-        closest: (selector) => selector === "[data-stub-area]" ? li : null,
-        setPointerCapture: (id) => captured.add(id),
-        releasePointerCapture: (id) => captured.delete(id),
-      };
-      return { li, el, values, captured };
-    };
-    const first = makeStub();
-    const event = (stub, id, x) => ({ currentTarget: stub.el, pointerId: id, clientX: x, clientY: 0, button: 0 });
+    const first = makeStub(b);
     b.pointer("pointerdown", 1, 0, 0, pointerType, first.el);
     gesture.stubDown(event(first, 1, 0), { id: "first", wallX: 10, wallY: 20 });
     gesture.stubMove(event(first, 1, 15));
@@ -104,14 +167,14 @@ for (const [reason, pointerType] of [["lostpointercapture", "touch"], ["blur", "
     assert.equal(first.li.dataset.drag, "true");
     if (reason === "blur") b.win.send("blur");
     else {
-      if (reason === "lostpointercapture") first.captured.delete(1);
+      if (reason === "lostpointercapture") b.captures.delete(1);
       b.pointer(reason, 1, 15, 0, pointerType, first.el);
     }
     assert.equal(first.values["--x"], "10px");
     assert.equal(first.values["--y"], "20px");
     assert.equal(first.li.dataset.drag, undefined);
-    assert.equal(first.captured.size, 0);
-    const second = makeStub();
+    assert.equal(b.captures.size, 0);
+    const second = makeStub(b);
     b.pointer("pointerdown", 2, 0, 0, "touch", second.el);
     gesture.stubDown(event(second, 2, 0), { id: "second", wallX: 30, wallY: 40 });
     gesture.stubMove(event(second, 2, 12));
@@ -160,11 +223,24 @@ test("losing personal stub capture before an outside lift leaves the next touch 
 });
 
 for (const grab of [false, true]) {
+  test(`capture loss releases a third finger on a stub (grabStubs=${grab})`, () => {
+    const b = board(grab);
+    b.pointer("pointerdown", 1, 0, 0);
+    b.pointer("pointerdown", 2, 20, 0);
+    const stub = b.captureTarget(b.link);
+    stub.setPointerCapture(3);
+    b.pointer("pointerdown", 3, 40, 0, "touch", stub);
+    b.area.releasePointerCapture(1);
+    assert.equal(b.camera.panning.current, false);
+    assert.equal(b.captures.size, 0);
+    b.cleanup();
+  });
+
   for (const reason of ["blur", "pointercancel"]) {
     test(`${reason} releases the second finger's implicit board capture (grabStubs=${grab})`, () => {
       const b = board(grab);
       b.pointer("pointerdown", 1, 0, 0);
-      b.captures.add(2);
+      b.area.setPointerCapture(2);
       b.pointer("pointerdown", 2, 20, 0);
       assert.equal(b.captures.size, 2);
       if (reason === "blur") b.win.send("blur");
@@ -175,12 +251,11 @@ for (const grab of [false, true]) {
     });
   }
 
-  test(`implicit capture loss interrupts a pinch and allows a fresh gesture (grabStubs=${grab})`, () => {
+  test(`capture loss interrupts a pinch and allows a fresh gesture (grabStubs=${grab})`, () => {
     const b = board(grab);
     b.pointer("pointerdown", 1, 0, 0);
     b.pointer("pointerdown", 2, 20, 0);
-    // The browser implicitly captures the second touch on the board.
-    b.captures.add(2);
+    assert.equal(b.area.hasPointerCapture(2), true);
     b.pointer("pointermove", 2, 30, 0);
     const before = b.paint();
     // A bubbling transfer event must not interrupt while the board has capture.
@@ -271,7 +346,7 @@ for (const grab of [false, true]) {
     b.pointer("pointerdown", 1, 0, 0);
     b.pointer("pointerdown", 2, 20, 0, "touch", b.link);
     b.pointer("pointermove", 2, 30, 0, "touch", b.link);
-    assert.equal(b.area.hasPointerCapture(2), false);
+    assert.equal(b.area.hasPointerCapture(2), true);
     b.pointer("pointerup", 1, 0, 0);
     assert.equal(b.area.hasPointerCapture(2), true);
     const before = b.paint();

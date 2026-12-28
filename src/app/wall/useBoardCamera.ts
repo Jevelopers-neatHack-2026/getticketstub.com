@@ -383,7 +383,16 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
       if (!grabRef.current && onStub(e.target)) stubPointers.add(e.pointerId);
       if (e.pointerType === "touch") {
         touchPts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        // Take over the stub button's explicit capture and any implicit descendant
+        // captures so interruption can release every finger, including later arrivals.
+        if (pinch) {
+          capture(e.pointerId);
+          return;
+        }
         if (touchPts.size === 2) {
+          for (const id of touchPts.keys()) {
+            if (!captures.has(id)) capture(id);
+          }
           touched.current = true;
           cancelRef.current();
           const [a, b] = [...touchPts.values()];
@@ -469,7 +478,7 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
       if (e.pointerId === drag.id || touchPts.has(e.pointerId) || stubPointers.has(e.pointerId) || captures.has(e.pointerId)) interrupt();
     };
     const onLostCapture = (e: PointerEvent) => {
-      // A stub's loss bubbles here while the board takes capture after a pinch.
+      // A stub's loss bubbles here while the board takes capture for a pinch.
       if ((captures.has(e.pointerId) || touchPts.has(e.pointerId) || stubPointers.has(e.pointerId)) && !area.hasPointerCapture(e.pointerId)) interrupt();
     };
     // a drag that moved is not a click

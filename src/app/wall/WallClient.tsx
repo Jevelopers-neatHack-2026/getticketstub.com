@@ -516,7 +516,9 @@ export default function WallClient({ emailSent, pinnedId, liftId }: { emailSent:
                   onPointerDown={(e) => stubDown(e, st)}
                   onPointerMove={stubMove}
                   onPointerUp={(e) => stubUp(e, st)}
-                  onPointerCancel={() => cancelDrag(true)}
+                  onPointerCancel={(e) => {
+                    if (drag.current?.pid === e.pointerId) cancelDrag(true);
+                  }}
                   onClick={(e) => {
                     // a click with no pointer detail came from the keyboard (Enter or Space)
                     if (!suppressClick.current) openLift(st.id, e.detail === 0 ? "keyboard" : "pointer");
