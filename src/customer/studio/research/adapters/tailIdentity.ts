@@ -1,4 +1,4 @@
-import { resolveJsonLdId, urlIsJsonLdId } from "../jsonLd";
+import { jsonLdEventIdentities, resolveJsonLdId } from "../jsonLd";
 import type { Json } from "./tail";
 
 /** Reject any recognizable event declaration that identifies a different provider event. */
@@ -30,5 +30,5 @@ export function hasMismatchedTailIdentity(
       return false;
     }
   };
-  return mismatches(node.url, node, urlIsJsonLdId(node)) || mismatches(node["@id"], node, true);
+  return jsonLdEventIdentities(node).some(([raw, isId]) => mismatches(raw, node, isId));
 }

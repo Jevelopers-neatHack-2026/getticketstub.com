@@ -10,29 +10,37 @@ export function decodeHtmlEntities(value: string): string {
 }
 
 type Json = Record<string, unknown>;
+const URL_PROPERTIES = ["url", "http://schema.org/url", "https://schema.org/url"];
 
 // Retain the local context for each parsed node without changing its mapped data.
-type LocalContext = { base: string | null; urlIsId: boolean };
+type LocalContext = { base: string | null; urlIsId: Record<string, boolean> };
 const nodeContexts = new WeakMap<Json, LocalContext>();
 
 function localContext(value: unknown, inherited: LocalContext, documentUrl: string): LocalContext {
   if (Array.isArray(value)) return value.reduce((ctx, item) => localContext(item, ctx, documentUrl), inherited);
-  if (value === null) return { base: documentUrl, urlIsId: false };
+  if (value === null) return { base: documentUrl, urlIsId: {} };
   if (typeof value !== "object") return inherited; // Remote contexts are not fetched.
   const context = value as Json;
   const base = context["@base"];
-  const result = { ...inherited };
+  const result = { ...inherited, urlIsId: { ...inherited.urlIsId } };
   if (base === null) result.base = null;
   if (typeof base === "string") result.base = URL.parse(base, inherited.base ?? documentUrl)?.href ?? inherited.base;
-  if (Object.hasOwn(context, "url")) {
-    const term = context.url;
-    result.urlIsId = !!term && typeof term === "object" && (term as Json)["@type"] === "@id";
+  for (const key of URL_PROPERTIES) {
+    if (!Object.hasOwn(context, key)) continue;
+    const term = context[key];
+    result.urlIsId[key] = !!term && typeof term === "object" && (term as Json)["@type"] === "@id";
   }
   return result;
 }
 
-export function urlIsJsonLdId(node: Json): boolean {
-  return nodeContexts.get(node)?.urlIsId ?? false;
+export function jsonLdEventIdentities(node: Json): [raw: unknown, isId: boolean][] {
+  const context = nodeContexts.get(node);
+  const identities: [unknown, boolean][] = [];
+  for (const key of URL_PROPERTIES) {
+    if (Object.hasOwn(node, key)) identities.push([node[key], context?.urlIsId[key] ?? false]);
+  }
+  if (Object.hasOwn(node, "@id")) identities.push([node["@id"], true]);
+  return identities;
 }
 
 export function resolveJsonLdId(raw: string, node: Json, documentUrl: string): string | undefined {
@@ -156,7 +164,7 @@ function extractPageIdentityUrls(html: string, pageUrl: string): Set<string> {
 }
 
 function eventDistinctKey(node: Json, pageUrl: string): string {
-  for (const [raw, isId] of [[node.url, urlIsJsonLdId(node)], [node["@id"], true]] as const) {
+  for (const [raw, isId] of jsonLdEventIdentities(node)) {
     if (typeof raw === "string" && (isId || raw.trim())) {
       try {
         const u = new URL(isId ? resolveJsonLdId(raw.trim(), node, pageUrl) ?? raw.trim() : new URL(raw.trim(), pageUrl).href);
@@ -170,7 +178,7 @@ function eventDistinctKey(node: Json, pageUrl: string): string {
 }
 
 function nodeMatchesTargets(node: Json, pageUrl: string, targets: Set<string>): boolean {
-  for (const [raw, isId] of [[node.url, urlIsJsonLdId(node)], [node["@id"], true]] as const) {
+  for (const [raw, isId] of jsonLdEventIdentities(node)) {
     if (typeof raw !== "string" || (!isId && !raw.trim())) continue;
     const resolved = isId ? resolveJsonLdId(raw.trim(), node, pageUrl) : raw.trim();
     const norm = resolved ? normalizePathUrl(resolved, pageUrl) : undefined;
@@ -211,7 +219,9 @@ function primaryEventDeclarations(nodes: Json[], byId: Map<string, Json[]>, page
     const value = pending.pop();
     if (!value || typeof value !== "object") continue;
     if (Array.isArray(value)) {
-      pending.push(...value);
+      for (const item of value) {
+        if (item && typeof item === "object") pending.push(item);
+      }
       continue;
     }
     const node = value as Json;
@@ -238,13 +248,15 @@ export function analyzeJsonLdEvents(html: string, pageUrl: string, requestedUrl 
   const blocks = parseJsonLdBlocks(html);
   for (const block of blocks) collectNodes(block, standalone, itemListEvents);
   // Index every declaration separately from selection, including nested entities.
-  const initial = { base: pageUrl, urlIsId: false };
+  const initial = { base: pageUrl, urlIsId: {} };
   const pending: { value: unknown; context: LocalContext }[] = blocks.map((value) => ({ value, context: initial }));
   while (pending.length) {
     const { value, context } = pending.pop()!;
     if (!value || typeof value !== "object") continue;
     if (Array.isArray(value)) {
-      pending.push(...value.map((item) => ({ value: item, context })));
+      for (const item of value) {
+        if (item && typeof item === "object") pending.push({ value: item, context });
+      }
       continue;
     }
     const node = value as Json;

@@ -53,6 +53,25 @@ function page(properties) {
 }
 
 for (const provider of providers) {
+  for (const name of ["Structured Event", ""]) {
+    test(`${provider.name}: checks every Schema.org URL before ${name ? "mapping" : "dated preview"}`, () => {
+      const link = provider.parse(provider.requested);
+      for (const key of ["http://schema.org/url", "https://schema.org/url"]) {
+        const properties = { "@type": "https://schema.org/Event", name };
+        assert.equal(provider.extract(page({ ...properties, [key]: provider.otherTenant }), link).kind, "not_event");
+        const matching = {
+          ...properties, url: provider.matching,
+          "http://schema.org/url": provider.alias, "https://schema.org/url": provider.requested,
+        };
+        const conflict = { ...matching, [key]: [provider.matching, { "@id": provider.otherEvent }] };
+        assert.equal(provider.extract(page(conflict), link).kind, "not_event");
+        const result = provider.extract(page(matching), link);
+        assert.equal(result.kind, "ok");
+        assert.equal(result.event.title, name || "Summer Festival");
+      }
+    });
+  }
+
   test(`${provider.name}: rejects recognizable conflicting event declarations without OG recovery`, () => {
     const link = provider.parse(provider.requested);
     assert.equal(link.kind, "event");
@@ -90,6 +109,33 @@ function listing(events) {
     "@type": "Event", name: "Structured Event", startDate: "2026-10-03", ...event,
   })))}</script>`;
 }
+
+test("full Schema.org URLs distinguish and select same-name events", async () => {
+  const { analyzeJsonLdEvents } = await import("../src/customer/studio/research/jsonLd.ts");
+  const html = listing([{ "http://schema.org/url": "/winter" }, { "https://schema.org/url": "/summer" }]);
+  for (const path of ["/summer", "/winter"]) {
+    const result = analyzeJsonLdEvents(html, "https://example.org" + path);
+    assert.equal(result.kind, "event");
+    assert.equal(result.declarations.length, 1);
+    assert.equal(result.node["https://schema.org/url"] ?? result.node["http://schema.org/url"], path);
+  }
+});
+
+test("a large unrelated array leaves a named event readable", async () => {
+  const { analyzeJsonLdEvents } = await import("../src/customer/studio/research/jsonLd.ts");
+  const html = page({ unrelated: Array(200_000).fill(0) });
+  const result = analyzeJsonLdEvents(html, "https://example.org/summer");
+  assert.equal(result.kind, "event");
+  assert.equal(result.node.name, "Structured Event");
+});
+
+test("a large mainEntity array still blocks a conflicting preview", () => {
+  const link = parseTicketSpiceUrl("https://alpha.ticketspice.com/summer");
+  const mainEntity = Array(200_000).fill(0);
+  mainEntity[0] = { "@type": "Event", url: "/winter" };
+  const html = preview + `<script type="application/ld+json">${JSON.stringify({ "@type": "WebPage", mainEntity })}</script>`;
+  assert.equal(ticketSpiceEvent(html, link).kind, "not_event");
+});
 
 for (const provider of providers) {
   test(`${provider.name}: selects the requested event after a redirect`, () => {
@@ -327,6 +373,14 @@ test("empty IDs identify the effective base before mapping or preview", () => {
 });
 
 const iriTerm = { "@id": "https://schema.org/url", "@type": "@id" };
+
+test("the local base applies only to the URL property declared as an ID", () => {
+  const link = parseSimpleTixUrl("https://alpha.simpletix.com/e/summer");
+  const key = "https://schema.org/url";
+  const context = { "@base": "https://beta.simpletix.com/", [key]: iriTerm };
+  assert.equal(simpleTixEvent(page({ "@context": context, [key]: "/e/summer" }), link).kind, "not_event");
+  assert.equal(simpleTixEvent(page({ "@context": context, url: "/e/summer" }), link).kind, "ok");
+});
 
 test("only IRI-valued relative URLs use the local base", () => {
   const link = parseSimpleTixUrl("https://alpha.simpletix.com/e/summer");
