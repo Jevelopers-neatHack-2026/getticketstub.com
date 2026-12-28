@@ -913,3 +913,46 @@ test("live turns still use the model for new messages and non-conflict rejection
   }
   assert.equal(calls, 3);
 });
+
+for (const [code, guidance, procedural] of [
+  ["review_required", /required.*Facts/i, false],
+  ["review_required", /required.*Facts/i, true],
+  ["needs_review", /art.*ready.*review.*apply/i, false],
+  ["busy", /already in progress/i, false],
+]) {
+  const remix = { action: { type: "remix_art", procedural }, status: "rejected", code };
+  const conflict = { action: { type: "set_fact", field: "venue", value: "Hall" }, status: "rejected", code: "not_found" };
+  const label = procedural ? "procedural art" : "remix";
+  for (const mode of ["rules", "live"]) {
+    test(`${mode} planner explains ${code} for ${label} alongside a venue conflict without retrying`, async () => {
+      if (mode === "live") {
+        live();
+        globalThis.fetch = () => { assert.fail("unexpected provider call"); };
+      }
+      for (const results of [[conflict, remix], [remix, conflict]]) {
+        const input = request({ results });
+        const plan = mode === "live" ? await (await agent.POST(post(input))).json() : planDemo(input);
+        assert.match(plan.reply, /review the conflicting venue rows/i);
+        assert.match(plan.reply, guidance);
+        assert.doesNotMatch(plan.reply, /something went wrong|try the remix|other changes also/i);
+        assert.deepEqual(plan.actions, []);
+      }
+    });
+  }
+
+  test(`rules explain standalone ${code} for ${label} without retrying`, () => {
+    const plan = planDemo(request({ results: [remix] }));
+    assert.match(plan.reply, guidance);
+    assert.deepEqual(plan.actions, []);
+  });
+}
+
+test("a failed remix keeps recovery and acknowledges applied edits", () => {
+  const plan = planDemo(request({ results: [
+    { action: { type: "set_finish", finish: "foil" }, status: "applied" },
+    { action: { type: "remix_art" }, status: "failed", code: "network" },
+  ] }));
+  assert.match(plan.reply, /foil.*went through/i);
+  assert.doesNotMatch(plan.reply, /unchanged/i);
+  assert.deepEqual(plan.actions, [{ type: "remix_art", procedural: true }, { type: "remix_art" }]);
+});

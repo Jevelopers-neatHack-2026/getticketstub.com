@@ -224,12 +224,20 @@ export function ambiguousCoreField(result: ActionResult): "date" | "venue" | "ti
   return undefined;
 }
 
-function remixRecovery({ action, code }: ActionResult, progress = ""): AgentPlan | undefined {
-  if (action.type !== "remix_art" || action.procedural) return undefined;
+function remixFollowUp({ action, status, code }: ActionResult, applied = ""): AgentPlan | undefined {
+  if (action.type !== "remix_art") return undefined;
+  if (status === "rejected") {
+    let reply = "The art remix was declined.";
+    if (code === "review_required") reply = "Review the required details in Facts before remixing the art.";
+    if (code === "needs_review") reply = "Your new art is ready for review. You can apply it to your stub.";
+    if (code === "busy") reply = "Art generation is already in progress.";
+    return { reply: reply + applied, actions: [] };
+  }
+  if (status !== "failed" || action.procedural) return undefined;
   const reason = REASON_WORDS[code ?? ""] ?? "something went wrong";
   const retry: Action = { type: "remix_art", ...(action.vibe ? { vibe: action.vibe } : {}) };
   return {
-    reply: `The art was not remixed: ${reason}.${progress} I can use procedural art instead, which needs no art service, or try the remix again.`,
+    reply: `The art was not remixed: ${reason}.${applied} I can use procedural art instead, which needs no art service, or try the remix again.`,
     actions: [{ ...retry, procedural: true }, retry],
   };
 }
@@ -247,18 +255,18 @@ function fromResults(results: ActionResult[], state: StateSummary): AgentPlan {
   const conflicts = [...new Set(failed.map(ambiguousCoreField).filter((field) => field !== undefined))];
   const applied = done.length ? ` ${summary} went through.` : "";
   if (conflicts.length) {
-    const remix = failed.find((r) => r.action.type === "remix_art" && !r.action.procedural);
+    const remix = failed.find((r) => r.action.type === "remix_art" && (r.status === "rejected" || !r.action.procedural));
     const fields = conflicts.join(", ");
     const conflict = `I could not identify a unique ${fields} fact to change. Please review the conflicting ${fields} rows on your stub.`;
     const otherFailures = failed.some((r) => r !== remix && !ambiguousCoreField(r)) ? " Other changes also could not be applied." : "";
-    const recovery = remix && remixRecovery(remix);
-    const reply = conflict + otherFailures + (recovery ? ` ${recovery.reply}` : "");
+    const followUp = remix && remixFollowUp(remix);
+    const reply = conflict + otherFailures + (followUp ? ` ${followUp.reply}` : "");
     const progress = reply.length + applied.length <= LIMITS.reply ? applied : " Other changes went through.";
-    return { reply: reply + progress, actions: recovery?.actions ?? [] };
+    return { reply: reply + progress, actions: followUp?.actions ?? [] };
   }
   const first = failed[0];
-  const recovery = remixRecovery(first, ` Your stub is unchanged.${applied}`);
-  if (recovery) return recovery;
+  const followUp = remixFollowUp(first, first.status === "failed" && !done.length ? " Your stub is unchanged." : applied);
+  if (followUp) return followUp;
   const reason = REASON_WORDS[first.code ?? ""] ?? "something went wrong";
   const a = first.action;
   if (a.type === "set_fact" || a.type === "set_text") {
