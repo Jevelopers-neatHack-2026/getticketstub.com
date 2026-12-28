@@ -139,7 +139,7 @@ function isManifest(value: unknown, id: string): value is BackupManifest {
   const stamp = backupStamp(value.createdAt);
   if (!id.startsWith(`${stamp}-`) || !/^[a-f0-9]{6}$/.test(id.slice(stamp.length + 1))) return false;
   const db = value.database;
-  if (!isBackupFile(db) || db.name !== "ticketstub.sqlite" || !isRecord(db) || typeof db.integrity !== "string" ||
+  if (!isBackupFile(db) || db.bytes <= 0 || db.name !== "ticketstub.sqlite" || !isRecord(db) || typeof db.integrity !== "string" ||
       !isRecord(db.tables) || !Object.values(db.tables).every(isCount)) return false;
   if (!Array.isArray(value.files) || !Array.isArray(value.missing)) return false;
   const names = new Set<string>();

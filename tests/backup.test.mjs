@@ -241,7 +241,7 @@ test("backup ids require the writer's lowercase six-digit hex suffix", (t) => {
   assert.deepEqual(listBackups(dbFile).map((m) => m.id), [backup.id]);
 });
 
-test("contradictory flags or repeated art names cannot hide a due scheduled backup", (t) => {
+test("invalid manifest fields cannot hide a due scheduled backup", (t) => {
   const cases = [
     ["conflicting file sizes", (m) => { m.files.push({ ...m.files[0], bytes: m.files[0].bytes + 1 }); }],
     ["duplicate file", (m) => { m.files.push(m.files[0]); }],
@@ -249,6 +249,7 @@ test("contradictory flags or repeated art names cannot hide a due scheduled back
     ["duplicate missing art", (m) => { m.ok = false; m.missing = Array(2).fill(`${"0".repeat(64)}.png`); }],
     ["missing art", (m) => { m.missing = [`${"0".repeat(64)}.png`]; }],
     ["bad integrity", (m) => { m.database.integrity = "corrupt"; }],
+    ["zero-byte database", (m) => { m.database.bytes = 0; }],
     ...[DOWNLOAD_LIMIT_BYTES, DOWNLOAD_LIMIT_BYTES + 1].flatMap((bytes) => [
       [`database size ${bytes}`, (m) => { m.database.bytes = bytes; }],
       [`art size ${bytes}`, (m) => { m.files[0].bytes = bytes; }],
@@ -260,11 +261,12 @@ test("contradictory flags or repeated art names cannot hide a due scheduled back
     const dbFile = join(root, "db.sqlite");
     const db = new DatabaseSync(dbFile);
     db.exec("CREATE TABLE items (id INTEGER)");
-    db.close();
     const filesDir = join(root, "art");
     mkdirSync(filesDir);
     writeFileSync(join(filesDir, `${sha(PNG)}.png`), PNG);
     const older = createBackup({ dbFile, filesDir, now: new Date("2026-01-01T00:00:00.000Z") });
+    db.exec("INSERT INTO items VALUES (1)");
+    db.close();
     const newer = createBackup({ dbFile, filesDir, now: new Date("2026-01-02T00:00:00.000Z") });
     const manifest = join(backupsDir(dbFile), newer.id, "manifest.json");
     symlinkSync(join(root, "absent"), join(backupsDir(dbFile), "dangling"));
