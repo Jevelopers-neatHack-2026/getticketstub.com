@@ -55,6 +55,8 @@ test("late US concert uses venue local day and retains evidence", () => {
   const event = eventFor({});
   dateIs(event, "2026-09-18");
   assert.equal(fact(event, "date").confidence, 0.9);
+  assert.equal(fact(event, "doors")?.value, "23:30");
+  assert.equal(fact(event, "doors")?.label, "Doors 23:30");
   assert.equal(fact(event, "lineup")?.value, "First Act, Second Act");
   assert.equal(fact(event, "status")?.value, "Cancelled");
   const ticketer = fact(event, "ticketer");
@@ -62,6 +64,23 @@ test("late US concert uses venue local day and retains evidence", () => {
   assert.equal(ticketer?.source, "Songkick");
   assert.equal(ticketer?.sourceUrl, ticketer.value);
   assert.equal(ticketer?.provenance, "live");
+});
+
+test("Brooklyn uses the explicit UTC door time before the concert start", () => {
+  for (const suffix of ["Z", "+00:00", "-0000"]) {
+    const event = eventFor({ doorTime: `2026-09-19T02:15:00${suffix}` });
+    dateIs(event, "2026-09-18");
+    assert.equal(fact(event, "doors")?.value, "22:15");
+    assert.equal(fact(event, "doors")?.label, "Doors 22:15");
+  }
+});
+
+test("Brooklyn doors use the winter offset at midnight and preserve written local times", () => {
+  const startDate = "2026-01-19T05:00:00+0000";
+  assert.equal(fact(eventFor({ startDate }), "doors")?.value, "00:00");
+  for (const doorTime of ["2026-01-18T21:30:00", "2026-01-18T21:30:00+02:00"]) {
+    assert.equal(fact(eventFor({ startDate, doorTime }), "doors")?.value, "21:30");
+  }
 });
 
 test("festival converts both UTC range endpoints using object country and region", () => {
@@ -273,6 +292,18 @@ test("a festival keeps its written start but withholds an unresolved UTC end", (
   for (const endDate of ["2026-07-20", "2026-07-20T02:00:00+03:00"]) {
     const event = eventFor({ ...festival, endDate });
     assert.equal(fact(event, "date_range")?.value, "2026-07-17 – 2026-07-20");
+  }
+});
+
+test("a festival with a written end withholds its range while the UTC start needs confirmation", () => {
+  for (const endDate of ["2026-07-20", "2026-07-20T02:00:00+03:00"]) {
+    const event = eventFor({
+      "@type": "Festival", startDate: "2026-07-18T02:00:00Z", endDate,
+      location: venue({ addressLocality: "Miami", addressCountry: "US" }),
+    });
+    dateIs(event, "2026-07-18");
+    assert.deepEqual(fact(event, "date").alternatives, ["2026-07-17", "2026-07-18", "2026-07-19"]);
+    assert.equal(fact(event, "date_range"), undefined);
   }
 });
 

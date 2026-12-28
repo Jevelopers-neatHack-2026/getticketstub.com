@@ -1,5 +1,5 @@
 import type { EventData, EventType, Fact, ReviewAsset } from "../../types";
-import { localCalendarDate } from "../dates";
+import { isValidTimeZone, localCalendarDate } from "../dates";
 import { decodeHtmlEntities } from "../jsonLd";
 import { cleanEventName } from "../names";
 
@@ -285,10 +285,16 @@ export function extractOfferSummary(node: Json): { label: string; value: string;
   return { label: combined, value: combined, soldOut: allSoldOut };
 }
 
-function extractTimeHHMM(value: unknown): string | undefined {
+function extractTimeHHMM(value: unknown, timeZone?: string): string | undefined {
   if (typeof value !== "string") return undefined;
-  const m = /T([01]\d|2[0-3]):([0-5]\d)/.exec(value.trim());
-  return m ? `${m[1]}:${m[2]}` : undefined;
+  const raw = value.trim();
+  const match = /T((?:[01]\d|2[0-3]):[0-5]\d)/.exec(raw);
+  if (!match) return undefined;
+  if (!timeZone || !UTC_SUFFIX_RE.test(raw) || !isValidTimeZone(timeZone)) return match[1];
+
+  const instant = new Date(raw.replace(UTC_SUFFIX_RE, "Z"));
+  if (!Number.isFinite(instant.getTime())) return undefined;
+  return instant.toLocaleTimeString("en-GB", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 }
 
 function extractImages(node: Json, sourceName: string): ReviewAsset[] | undefined {
@@ -397,13 +403,13 @@ export function mapSchemaOrgEvent(node: Json, opts: SchemaOrgMapOptions): EventD
       ...makeFact("date", shortDate(dateISO), dateISO, dateConf, !needsUtcConfirm),
       ...(needsUtcConfirm ? { alternatives: [shiftCalendarDay(dateISO, -1), dateISO, shiftCalendarDay(dateISO, 1)] } : {}),
     });
-    if (endISO && endISO > dateISO && !unresolvedUtc(node.endDate)) {
+    if (endISO && endISO > dateISO && !needsUtcConfirm && !unresolvedUtc(node.endDate)) {
       facts.push(makeFact("date_range", `${shortDate(dateISO)} – ${shortDate(endISO)}`, `${dateISO} – ${endISO}`, dateConf));
     }
   }
 
   if (opts.extractDoors) {
-    const doors = extractTimeHHMM(node.doorTime) ?? extractTimeHHMM(node.startDate);
+    const doors = extractTimeHHMM(node.doorTime, opts.timeZone) ?? extractTimeHHMM(node.startDate, opts.timeZone);
     if (doors) facts.push(makeFact("doors", `Doors ${doors}`, doors));
   }
 
