@@ -1,3 +1,4 @@
+import { parse, type DefaultTreeAdapterMap } from "parse5";
 import type { EventData, EventType, Fact } from "../types";
 import { localCalendarDate } from "./dates";
 import { analyzeJsonLdEvents, decodeHtmlEntities } from "./jsonLd";
@@ -98,44 +99,19 @@ function inferTimeZone(city: string | undefined, country: string | undefined): s
   return "Asia/Bangkok";
 }
 
-// Scan tags, respecting quoted attributes and raw-text elements, so examples in
-// comments, templates, attributes, and script text cannot masquerade as page data.
+// Parse with scripting enabled, so templates and noscript examples are inert,
+// and foreign elements and attribute references follow HTML parsing rules.
 function nextDataScript(html: string): string | undefined {
-  const tag = /<!--[\s\S]*?(?:-->|$)|<![^>]*>|<\/?[a-zA-Z][^\s/>]*(?:\s+(?:"[^"]*"|'[^']*'|[^'">])*)?\s*\/?>/g;
-  const rawText = new Set(["script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes", "plaintext"]);
-  let templateDepth = 0;
-  let match: RegExpExecArray | null;
-  while ((match = tag.exec(html))) {
-    const token = match[0];
-    const nameMatch = /^<(\/?)([a-zA-Z][^\s/>]*)/.exec(token);
-    if (!nameMatch) continue;
-    const closing = nameMatch[1] === "/";
-    const name = nameMatch[2].toLowerCase();
-    if (name === "template") {
-      if (closing) templateDepth = Math.max(0, templateDepth - 1);
-      else templateDepth++;
-      continue;
+  const document = parse(html, { scriptingEnabled: true });
+  const pending: DefaultTreeAdapterMap["node"][] = [...document.childNodes].reverse();
+  while (pending.length) {
+    const node = pending.pop()!;
+    if (!("tagName" in node)) continue;
+    if (node.tagName === "script" && node.attrs.some((attr) => attr.name === "id" && attr.value === "__NEXT_DATA__")) {
+      return node.childNodes.map((child) => "value" in child ? child.value : "").join("");
     }
-    if (closing || !rawText.has(name)) continue;
-
-    const end = new RegExp(`</${name}(?=[\\s/>])[^>]*>`, "ig");
-    end.lastIndex = tag.lastIndex;
-    const endMatch = end.exec(html);
-    if (!endMatch) return undefined;
-    if (name === "script" && templateDepth === 0) {
-      const attrs = token.slice(nameMatch[0].length, -1);
-      const attr = /([^\s"'<>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
-      let a: RegExpExecArray | null;
-      while ((a = attr.exec(attrs))) {
-        if (a[1].toLowerCase() === "id") {
-          if (decodeHtmlEntities(a[2] ?? a[3] ?? a[4] ?? "") === "__NEXT_DATA__") {
-            return html.slice(tag.lastIndex, endMatch.index);
-          }
-          break; // HTML uses the first occurrence of a duplicate attribute.
-        }
-      }
-    }
-    tag.lastIndex = end.lastIndex;
+    // Template contents live in a separate document fragment and are not traversed.
+    pending.push(...node.childNodes.slice().reverse());
   }
   return undefined;
 }

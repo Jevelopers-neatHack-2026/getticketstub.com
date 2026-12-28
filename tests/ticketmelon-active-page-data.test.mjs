@@ -32,6 +32,9 @@ const decoys = [
   script(`data-example='id="__NEXT_DATA__"'`),
   `<div title='<script id="__NEXT_DATA__">${stale}</script>'></div>`,
   `<textarea>${script('id="__NEXT_DATA__"')}</textarea>`,
+  `<noscript>${script('id=__NEXT_DATA__')}</noscript>`,
+  script('id=" __NEXT_DATA__ "'),
+  script('id="&#32;__NEXT_DATA__&#32;"'),
 ];
 
 function expectReal(html) {
@@ -54,8 +57,25 @@ test("only decoys return the existing manual entry outcome", () => {
   }
 });
 
+test("padded IDs cannot shadow an exact ID or supply data alone", () => {
+  for (const id of ['" __NEXT_DATA__ "', '"&#32;__NEXT_DATA__&#32;"']) {
+    const decoy = script(`id=${id}`);
+    assert.equal(ticketmelonEvent(decoy, link).kind, "access_restricted");
+    expectReal(`${decoy}${script('id="__NEXT_DATA__"', active)}`);
+  }
+});
+
 test("a dated active page without JSON-LD maps one event", () => {
   expectReal(script('id=__NEXT_DATA__ type="application/json"', active));
+});
+
+test("foreign self-closing elements do not swallow the active script", () => {
+  expectReal(`<svg><title/></svg>${script('id="__NEXT_DATA__"', active)}`);
+  expectReal(`<math><mtext><svg><title/></svg></mtext></math>${script('id="__NEXT_DATA__"', active)}`);
+});
+
+test("HTML attribute references and duplicate IDs follow browser rules", () => {
+  expectReal(`${script('id="other" id="__NEXT_DATA__"')}${script('id="&#95;&#95;NEXT_DATA__"', active)}`);
 });
 
 test("malformed data and events without dates fall back safely", () => {
