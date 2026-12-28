@@ -226,12 +226,15 @@ try {
       "portal", "portal-autofocus", "portal-return", "portal-reentry",
       "portal-prepended-autofocus", "portal-prepended-return", "portal-prepended-reentry",
       "portal-new-autofocus", "portal-prepended-new-autofocus",
+      "portal-new-parent-focus", "portal-prepended-new-parent-focus",
       "nested", "nested-empty-parent", "nested-hidden", "nested-inert",
       "owned-portal", "owned-portal-autofocus", "owned-portal-return",
     ]) {
       for (const order of [["dialog", "child"], ["child", "dialog"]]) {
         const name = `${width}:${placement}-simultaneous-${order[0]}-first`;
-        const contents = '<button id="parent-first">parent</button>';
+        const parentFocus = placement.endsWith("-parent-focus");
+        const contents = '<button id="parent-first">parent</button>'
+          + (parentFocus ? '<button id="parent-opener">open child</button>' : "");
         await withPage(width, placement.includes("-new-") ? null : contents, async (page) => {
           await page.eval(`(() => {
             const placement = ${JSON.stringify(placement)};
@@ -247,6 +250,7 @@ try {
             } else {
               (placement.startsWith("nested") ? parent : document.body).insertAdjacentHTML("beforeend", child);
             }
+            if (placement.endsWith("-parent-focus")) document.getElementById("parent-opener").focus();
             const returnsToParent = placement.endsWith("-return") || placement.endsWith("-reentry");
             if (placement.endsWith("-autofocus") || returnsToParent) document.getElementById("child-first").focus();
             if (returnsToParent) document.getElementById("parent-first").focus();
@@ -281,7 +285,7 @@ try {
           await page.key("Tab");
           check(`${name}-tab`, await active(page), reentry ? "child-first" : "child-last");
           await page.eval("window.__closeChild(); true");
-          check(`${name}-restore-parent`, await active(page), placement === "nested-empty-parent" ? "dialog" : "parent-first");
+          check(`${name}-restore-parent`, await active(page), placement === "nested-empty-parent" ? "dialog" : parentFocus ? "parent-opener" : "parent-first");
           await page.eval("window.__cleanup(); window.__cleanup = null; true");
           check(`${name}-restore`, await active(page), "opener");
         });
@@ -588,7 +592,7 @@ try {
       });
     }
   }
-  check("complete unique native matrix", [report.checks.length, new Set(report.checks.map((item) => item.name)).size], [634, 634]);
+  check("complete unique native matrix", [report.checks.length, new Set(report.checks.map((item) => item.name)).size], [666, 666]);
   check("no page HTTP requests", requests, 0);
   check("no page exceptions", exceptions, 0);
   check("source and runtime metadata present", /^[a-f0-9]{40}$/.test(report.revision ?? "") && /^[a-f0-9]{40}$/.test(report.tree ?? "") && report.worktreeStatus === "" && /^\d+\.\d+\.\d+$/.test(report.npm ?? ""), true);

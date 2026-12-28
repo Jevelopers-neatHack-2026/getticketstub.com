@@ -47,18 +47,35 @@ function addedAfter(dialog: HTMLElement, other: HTMLElement) {
   return !modalsAtOutsideFocus.has(dialog) && modalsAtOutsideFocus.has(other);
 }
 
-// When both roots are new, the focused portal's actual entry from outside
-// outweighs the other effect's snapshot of a control inside that portal.
-function focusedFromOutside(dialog: HTMLElement) {
-  const entry = pendingOpenings.get(dialog)?.enteredFrom;
-  return !!entry && !entry.closest('[aria-modal="true"]') && document.activeElement?.closest('[aria-modal="true"]') === dialog;
+// When both roots are new, autofocus alone cannot distinguish a prepended
+// child from the parent of an appended child. Remember insertion order even
+// for dialogs mounted inside a newly inserted wrapper.
+const insertions = new WeakMap<Element, number>();
+let insertionOrder = 0;
+function rememberInsertions(records: MutationRecord[]) {
+  for (const record of records) {
+    for (const node of record.addedNodes) {
+      if (node instanceof Element) insertions.set(node, ++insertionOrder);
+    }
+  }
+}
+const insertionObserver = typeof document === "undefined" ? undefined : new MutationObserver(rememberInsertions);
+insertionObserver?.observe(document, { childList: true, subtree: true });
+
+function mountedAt(dialog: HTMLElement) {
+  if (modalsAtOutsideFocus.has(dialog)) return 0;
+  let order = 0;
+  for (let el: Element | null = dialog; el; el = el.parentElement) {
+    order = Math.max(order, insertions.get(el) ?? 0);
+  }
+  return order;
 }
 
 function compareOpenings(a: HTMLElement, b: HTMLElement) {
   if (addedAfter(a, b)) return 1;
   if (addedAfter(b, a)) return -1;
-  const focused = Number(focusedFromOutside(a)) - Number(focusedFromOutside(b));
-  if (focused) return focused;
+  const order = mountedAt(a) - mountedAt(b);
+  if (order) return order;
   return a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1;
 }
 
@@ -66,6 +83,8 @@ function compareOpenings(a: HTMLElement, b: HTMLElement) {
 // Portals can identify their parent through their opener or explicit ownership.
 // Document order breaks ties between unrelated roots mounted together.
 function resolveOpenings() {
+  // Effects can run before the observer callback in the same task.
+  if (pendingOpenings.size > 1 && insertionObserver) rememberInsertions(insertionObserver.takeRecords());
   // A sheet stack knows its own layer order, even when portals reverse DOM order.
   const dialogs = [...pendingOpenings].filter(([root, { topDialog }]) =>
     root.isConnected && (!topDialog || topDialog() === root)).map(([root]) => root).sort(compareOpenings);
