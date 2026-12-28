@@ -1,0 +1,58 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { test } from "node:test";
+import ts from "typescript";
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "../dates" && context.parentURL?.endsWith("/timezones.ts")) {
+      return { url: new URL("../dates.ts", context.parentURL).href, shortCircuit: true };
+    }
+    return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (url.endsWith(".ts")) {
+      return {
+        format: "module",
+        shortCircuit: true,
+        source: ts.transpileModule(readFileSync(fileURLToPath(url), "utf8"), {
+          compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+        }).outputText,
+      };
+    }
+    return nextLoad(url, context);
+  },
+});
+
+const { resolveEventTimeZone } = await import("../src/customer/studio/research/adapters/timezones.ts");
+const { localCalendarDate } = await import("../src/customer/studio/research/dates.ts");
+
+test("country and region evidence never becomes a different country's code", () => {
+  assert.equal(resolveEventTimeZone({ country: "US", region: "DE" }), "America/New_York");
+  assert.equal(resolveEventTimeZone({ country: "United States", region: "Delaware" }), "America/New_York");
+  assert.equal(resolveEventTimeZone({ country: "CA", city: "London" }), undefined);
+  assert.equal(resolveEventTimeZone({ country: "CA", region: "London" }), undefined);
+  assert.equal(resolveEventTimeZone({ country: "US", city: "Berlin" }), undefined);
+  assert.equal(resolveEventTimeZone({ country: "ZZ", city: "London" }), undefined);
+  assert.equal(resolveEventTimeZone({ country: "London" }), undefined);
+  assert.equal(resolveEventTimeZone({ region: "FR" }), undefined);
+});
+
+test("matching localities, supported regions, and country defaults remain available", () => {
+  assert.equal(resolveEventTimeZone({ country: " gb ", city: " london " }), "Europe/London");
+  assert.equal(resolveEventTimeZone({ city: "London" }), "Europe/London");
+  assert.equal(resolveEventTimeZone({ country: "France", city: "Reims" }), "Europe/Paris");
+  assert.equal(resolveEventTimeZone({ country: "FR", city: "London" }), "Europe/Paris");
+  assert.equal(resolveEventTimeZone({ country: "AU", region: "WA" }), "Australia/Perth");
+  assert.equal(resolveEventTimeZone({ country: "US", region: "WA" }), "America/Los_Angeles");
+  assert.equal(resolveEventTimeZone({ country: "CA", city: "Toronto" }), "America/Toronto");
+});
+
+test("valid explicit zones override conflicting address evidence and preserve local dates", () => {
+  const zone = resolveEventTimeZone({ explicit: "America/Toronto", country: "GB", city: "London" });
+  assert.equal(zone, "America/Toronto");
+  assert.equal(localCalendarDate("2026-07-18T02:00:00Z", zone), "2026-07-17");
+  assert.equal(resolveEventTimeZone({ explicit: "not/a-zone", country: "GB", city: "London" }), "Europe/London");
+});
