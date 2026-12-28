@@ -319,6 +319,51 @@ test("a peer undo whose target was discarded on an ID collision stays audit-only
   assert.equal(response.status, 200);
 });
 
+test("a same-key ID collision cannot undo the retained correction on replay or resubmission", async () => {
+  const { mergePeerStub } = await import("../src/customer/studio/wall-merge.ts");
+  const base = stub("same-key-collision");
+  const venue = { id: "venue", clientEntityKey: "ce_A", label: "Venue", value: "Winner", source: "ticket", provenance: "live" };
+  const target = { ...correction(), clientEntityKey: "ce_A", corrected: { value: "Winner", label: "Winner" } };
+  const other = { ...target, corrected: { value: "Loser", label: "Loser" } };
+  const undo = { ...other, id: "u", kind: "undo", undoes: target.id, at: "2026-10-11" };
+  const winner = { ...base, updatedAt: 200, event: { ...base.event, facts: [venue] }, corrections: [target] };
+  const peer = { ...base, updatedAt: 100, event: { ...base.event, facts: [venue] }, corrections: [other, undo] };
+  const merged = mergePeerStub(winner, peer);
+  assert.deepEqual(merged.corrections, [target, { ...undo, unresolvedIdentity: true }]);
+  assert.equal(activeCorrection(merged, "ce_A").corrected.value, "Winner");
+  const cookie = await session();
+  const first = await request({ stubs: [merged], deleted: [] }, cookie);
+  assert.equal(first.status, 200);
+  const saved = await first.json();
+  const retry = await request({ stubs: saved.stubs, deleted: [], expectedRevision: saved.revision }, cookie);
+  assert.equal(retry.status, 200);
+  const resubmitted = (await retry.json()).stubs[0];
+  assert.deepEqual(resubmitted.corrections, merged.corrections);
+  assert.equal(activeCorrection(resubmitted, "ce_A").corrected.value, "Winner");
+});
+
+test("reordered shared target remains replayable after ambiguity clears", async () => {
+  const { mergePeerStub } = await import("../src/customer/studio/wall-merge.ts");
+  const { older, newer, target, undo } = venuePeers();
+  const reversed = Object.fromEntries(Object.entries(target).reverse().map(([key, value]) => [key,
+    value && typeof value === "object" ? Object.fromEntries(Object.entries(value).reverse()) : value]));
+  older.corrections = [reversed, undo];
+  newer.corrections = [target];
+  const merged = mergePeerStub(newer, older);
+  assert.deepEqual(merged.corrections, [target, { ...undo, unresolvedIdentity: true, deferredUndo: true }]);
+  const cookie = await session();
+  const first = await request({ stubs: [merged], deleted: [] }, cookie);
+  assert.equal(first.status, 200);
+  const saved = await first.json();
+  const unique = { ...saved.stubs[0], updatedAt: 300, event: { ...saved.stubs[0].event, facts: [older.event.facts[0]] } };
+  const recovered = mergePeerStub(unique, saved.stubs[0]);
+  assert.deepEqual(recovered.corrections, [target, undo]);
+  assert.equal(activeCorrection(recovered, "ce_A"), undefined);
+  const retry = await request({ stubs: [recovered], deleted: [], expectedRevision: saved.revision }, cookie);
+  assert.equal(retry.status, 200);
+  assert.equal(activeCorrection((await retry.json()).stubs[0], "ce_A"), undefined);
+});
+
 test("a peer clock behind the correction cannot move its undo ahead of the target", async () => {
   const { mergePeerStub } = await import("../src/customer/studio/wall-merge.ts");
   const base = stub("skew");

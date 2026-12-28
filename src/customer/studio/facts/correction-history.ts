@@ -81,6 +81,15 @@ function replayCandidate(c: Correction): Correction {
   return candidate;
 }
 
+/** Compare the JSON representation, independent of object key order at every depth. */
+function sameCorrection(a: Correction, b: Correction): boolean {
+  const canonical = (value: Correction) => JSON.stringify(value, (_key, item: unknown) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+    return Object.fromEntries(Object.entries(item).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0));
+  });
+  return canonical(a) === canonical(b);
+}
+
 /** Combine immutable histories, retaining entries that cannot apply as audit records. */
 export function mergeCorrections(winner: Stub, loser: Stub): Correction[] | undefined {
   const facts = winner.event?.facts ?? [];
@@ -116,14 +125,18 @@ export function mergeCorrections(winner: Stub, loser: Stub): Correction[] | unde
   }
   const replay = new CorrectionHistory(facts);
   return history.map((c) => {
+    const peerTarget = validPeerUndos.has(c) && repairedPeer.find((entry) => entry.id === c.undoes && entry.kind !== "undo");
+    const winningTarget = peerTarget && history.find((entry) => entry.id === c.undoes && entry.kind !== "undo");
+    // A discarded peer target must never consume a different retained correction.
+    if (peerTarget && winningTarget && !sameCorrection(peerTarget, winningTarget)) {
+      return { ...replayCandidate(c), unresolvedIdentity: true };
+    }
     const entry = replay.reconcile(c, "merged");
     if (entry) return entry;
     // Retry a valid peer link after temporary ambiguity; collisions stay audit-only.
     // Leave references that were already invalid for server validation.
     if (validPeerUndos.has(c)) {
-      const peerTarget = repairedPeer.find((entry) => entry.id === c.undoes && entry.kind !== "undo");
-      const winningTarget = history.find((entry) => entry.id === c.undoes && entry.kind !== "undo");
-      if (peerTarget && winningTarget && JSON.stringify(peerTarget) === JSON.stringify(winningTarget) && undoMatch(winningTarget, c, facts) === "ambiguous") {
+      if (peerTarget && winningTarget && sameCorrection(peerTarget, winningTarget) && undoMatch(winningTarget, c, facts) === "ambiguous") {
         return deferUndo(c);
       }
       return { ...replayCandidate(c), unresolvedIdentity: true };
