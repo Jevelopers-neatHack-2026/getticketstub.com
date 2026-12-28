@@ -42,6 +42,16 @@ test("unsafe incoming facts cannot be upserted or written", () => {
   assert.deepEqual(bytes, before); assert.deepEqual(writes, []); assert.deepEqual(events, []);
 });
 
+for (const field of ["alternatives", "facts"]) test(`sparse ${field} cannot be upserted or written`, () => {
+  bytes.set(WALL, JSON.stringify([stub("valid")])); const before = new Map(bytes);
+  const invalid = stub("new");
+  invalid.event.facts = field === "facts" ? new Array(1) : [{ ...fact, alternatives: new Array(1) }];
+  assert.equal(store.readableWall([invalid]), false);
+  assert.equal(store.upsertStub(invalid), false);
+  assert.equal(store.writeWall([invalid]), false);
+  assert.deepEqual(bytes, before); assert.deepEqual(writes, []); assert.deepEqual(events, []);
+});
+
 test("pending and repeated legacy source IDs remain readable and survive mutation and sync", async () => {
   const legacy = stub("legacy");
   legacy.event.facts = [{ ...fact, extra: { kept: "unchanged" } }, { ...fact, label: "Second", value: "", alternatives: [] }];

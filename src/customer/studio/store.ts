@@ -119,13 +119,13 @@ function readableFact(value: unknown): boolean {
     && typeof value.value === "string" && typeof value.source === "string"
     && (value.clientEntityKey === undefined || typeof value.clientEntityKey === "string")
     && (value.alternatives === undefined || Array.isArray(value.alternatives)
-      && value.alternatives.every(alt => typeof alt === "string"));
+      && Array.from(value.alternatives).every(alt => typeof alt === "string"));
 }
 /** Local consumer readability, not a canonical schema or a data migration. Unknown fields are retained. */
 export function readableWall(value: unknown): value is Stub[] {
   return Array.isArray(value) && value.every(s => readableGenerationHistory(s) && record(s)
     && record(s.event) && typeof s.event.title === "string" && Array.isArray(s.event.facts)
-    && s.event.facts.every(readableFact)
+    && Array.from(s.event.facts).every(readableFact)
     && record(s.personal) && Array.isArray(s.personal.hiddenFields) && Array.isArray(s.personal.friends)
     && (s.photos === undefined || Array.isArray(s.photos))
     && (s.updatedAt === undefined || typeof s.updatedAt === "number" && Number.isFinite(s.updatedAt)));
