@@ -41,7 +41,7 @@ function proof(stub, frontRects, backRects) {
   const front = face(stub, "front", frontRects);
   const back = face(stub, "back", backRects);
   const requested = plan.listed.concat(plan.excluded.map((e) => stub.event.facts.find((f) => factKey(f) === e.id)));
-  const fit = combineStubFactFit(requested, measureFactFit(front.root, requested, { face: "front", backPlan: plan }), measureFactFit(back.root, requested, { face: "back", backPlan: plan }), plan);
+  const fit = combineStubFactFit(requested, measureFactFit(front.root, requested, { stub, face: "front", backPlan: plan }), measureFactFit(back.root, requested, { stub, face: "back", backPlan: plan }), plan);
   const clips = [...measureContentClipping(front.root), ...measureContentClipping(back.root)];
   return { plan, front, back, fit, clips, summary: summarizeFactFitWarnings(fit, plan, clips) };
 }
@@ -85,5 +85,26 @@ test("simulated, removed and corrected weather do not add a credit warning", () 
     assert.ok(!result.fit.some((f) => f.reasons.includes("weather_credit_overflow")));
     assert.ok(!result.clips.some((c) => c.field === "weather_credit"));
     assert.equal(result.summary.blockingMessage, null);
+  }
+});
+
+
+test("clipped credit blocks only the credited row when corrected weather is also visible", () => {
+  const original = makeStub([weather, { ...weather, label: "20°C", value: "20°C" }]);
+  const [live, other] = original.event.facts;
+  assert.notEqual(factKey(live), factKey(other));
+  const stub = applyCorrection(original, { factId: factKey(other), value: "Sunny" });
+  for (const [front, back] of [[clipped, fits], [fits, clipped]]) {
+    const result = proof(stub, front, back);
+    const liveFit = result.fit.find((f) => f.id === factKey(live));
+    const correctedFit = result.fit.find((f) => f.id === factKey(other));
+    assert.equal(liveFit.state, "blocked");
+    assert.ok(liveFit.reasons.includes("weather_credit_overflow"));
+    assert.equal(correctedFit.label, "Sunny");
+    assert.equal(correctedFit.state, "visible");
+    assert.equal(correctedFit.visibleOn, "both");
+    assert.deepEqual(correctedFit.reasons, []);
+    assert.match(result.summary.blockingMessage, /14°C/);
+    assert.doesNotMatch(result.summary.blockingMessage, /Sunny/);
   }
 });

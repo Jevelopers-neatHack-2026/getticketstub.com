@@ -143,7 +143,7 @@ function isElementVisibleInAncestors(el: HTMLElement, root: HTMLElement): boolea
 export function measureFactFit(
   root: HTMLElement,
   requested: Fact[],
-  opts?: { face?: "front" | "back"; backPlan?: BackFactPlan },
+  opts: { stub: Stub; face?: "front" | "back"; backPlan?: BackFactPlan },
 ): FactFit[] {
   const copies = Array.from(root.querySelectorAll<HTMLElement>("[data-fact-id]"));
   const face = opts?.face ?? "front";
@@ -153,7 +153,7 @@ export function measureFactFit(
   return requested.map((fact) => {
     const id = factKey(fact);
     const visible = copies.some((el) => el.dataset.factId === id && isElementVisibleInAncestors(el, root));
-    if (fact.id === "weather" && creditClipped && copies.some((el) => el.dataset.factId === id)) {
+    if (isFromOpenMeteo(opts.stub)(fact) && creditClipped && copies.some((el) => el.dataset.factId === id)) {
       return { id, label: fact.label, state: "blocked", visibleOn: "none", reasons: ["weather_credit_overflow"] };
     }
     if (visible) {
