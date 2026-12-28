@@ -594,3 +594,69 @@ test("padded explicit child time zone overrides the show across midnight", async
   assert.equal(event.dateISO, "2026-07-01");
   assert.equal(event.facts.find(f => f.id === "date").confidence, 0.9);
 });
+
+const civicUrl = "https://www.onthestage.com/show/civic-theatre/summer-nights";
+const civic = { name: "Civic", address: { addressLocality: "Oakland", addressRegion: "CA", addressCountry: "US" } };
+const midnightShow = { "@type": "MusicEvent", name: "Summer Nights", url: civicUrl, location: civic, startDate: "2026-07-02T05:00:00Z" };
+
+function serveShow(schedule) {
+  setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(schedule)}</script>`));
+}
+
+for (const source of ["show", "sibling"]) {
+  for (const online of [true, false]) {
+    test(`uses the performance's ${online ? "online" : "offline"} mode with a venue from the ${source}`, async () => {
+      const mode = value => `https://schema.org/${value ? "Online" : "Offline"}EventAttendanceMode`;
+      const date = online ? "2026-07-02" : "2026-07-01";
+      serveShow({
+        ...midnightShow, location: source === "show" ? civic : undefined, eventAttendanceMode: mode(!online),
+        subEvent: [
+          { "@type": "Event", startDate: "2026-06-30", location: source === "sibling" ? civic : undefined, eventAttendanceMode: mode(!online) },
+          { "@type": "Event", startDate: midnightShow.startDate, eventAttendanceMode: mode(online) },
+        ],
+      });
+      const prompt = await POST(request(civicUrl));
+      assert.equal(prompt.status, 422);
+      assert.deepEqual((await prompt.json()).error.message.match(/\d{4}-\d{2}-\d{2}/g), ["2026-06-30", date]);
+      const selected = await POST(request(`${civicUrl}?date=${date}`));
+      assert.equal(selected.status, 200);
+      const event = await selected.json();
+      assert.equal(event.dateISO, date);
+      assert.equal(event.city, online ? undefined : "Oakland");
+      assert.equal(event.facts.find(f => f.id === "date").confidence, online ? 0.5 : 0.9);
+    });
+  }
+}
+
+test("a differently named host keeps online attendance and skips weather", async () => {
+  const startDate = new Date().toISOString().slice(0, 10);
+  serveShow({ ...midnightShow, startDate, eventAttendanceMode: "https://schema.org/OnlineEventAttendanceMode",
+    subEvent: { "@type": "Event", startDate, location: { ...civic, name: "Other" } } });
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; return Response.json({ results: [] }); };
+  const event = await (await POST(request(civicUrl))).json();
+  assert.equal(calls, 0);
+  assert.equal(event.facts.find(f => f.id === "attendance")?.value, "Online");
+  assert.equal(event.city, undefined);
+  assert.equal(event.venue, undefined);
+});
+
+for (const location of [{ name: "Civic" }, { name: "Civic", address: { addressLocality: "OAKLAND" } }]) {
+  test(`fills missing show address fields for ${JSON.stringify(location)}`, async () => {
+    serveShow({ ...midnightShow, subEvent: { "@type": "Event", startDate: midnightShow.startDate, location } });
+    const event = await (await POST(request(civicUrl))).json();
+    assert.equal(event.venue, "Civic");
+    assert.equal(event.city, location.address?.addressLocality ?? "Oakland");
+    assert.equal(event.facts.find(f => f.id === "country")?.value, "US");
+    assert.equal(event.dateISO, "2026-07-01");
+  });
+}
+
+for (const type of ["TheaterEvent", "Event"]) {
+  test(`keeps the MusicEvent classification for a single ${type} performance`, async () => {
+    serveShow({ ...midnightShow, subEvent: { "@type": type, startDate: midnightShow.startDate } });
+    const event = await (await POST(request(civicUrl))).json();
+    assert.equal(event.title, "Summer Nights");
+    assert.equal(event.type, "concert");
+  });
+}

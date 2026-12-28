@@ -167,10 +167,18 @@ function shortDate(iso: string): string {
   return new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 }
 
-function inferType(schemaTypes: string[], text: string, defaultType: EventType = "generic"): EventType {
+export function tailSchemaEventType(raw: unknown): EventType | undefined {
+  const schemaTypes = (Array.isArray(raw) ? raw : [raw])
+    .filter((t): t is string => typeof t === "string")
+    .map((t) => t.replace(/^https?:\/\/schema\.org\//, ""));
   if (schemaTypes.some((t) => /MusicEvent|Festival/.test(t))) return "concert";
   if (schemaTypes.some((t) => /SportsEvent/.test(t))) return "game";
   if (schemaTypes.some((t) => /TheaterEvent|ComedyEvent|DanceEvent|ScreeningEvent/.test(t))) return "show";
+}
+
+function inferType(raw: unknown, text: string, defaultType: EventType = "generic"): EventType {
+  const schemaType = tailSchemaEventType(raw);
+  if (schemaType) return schemaType;
   const t = text.toLowerCase();
   if (/\b(vs\.?|v\.?)\s|\bmatch\b|\bfixture\b|\bstadium\b/.test(t)) return "game";
   if (/\bconcert\b|\btour\b|\bgig\b|\bfestival\b|\blive music\b/.test(t)) return "concert";
@@ -248,10 +256,7 @@ export function mapTailSchemaEvent(
   const endISO = localCalendarDate(node.endDate, timeZone);
   const needsUtcConfirm = !!(dateISO && !timeZone && typeof node.startDate === "string" && /(?:Z|[+-]00:?00)$/i.test(node.startDate.trim()));
   const uncertainEnd = !!(endISO && !timeZone && typeof node.endDate === "string" && /(?:Z|[+-]00:?00)$/i.test(node.endDate.trim()));
-  const schemaTypes = (Array.isArray(node["@type"]) ? node["@type"] : [node["@type"]])
-    .filter((t): t is string => typeof t === "string")
-    .map((t) => t.replace(/^https?:\/\/schema\.org\//, ""));
-  const type = inferType(schemaTypes, `${title} ${cleanStr(node.description) ?? ""}`, opts.defaultType);
+  const type = inferType(node["@type"], `${title} ${cleanStr(node.description) ?? ""}`, opts.defaultType);
 
   const makeFact = (id: string, label: string, value = label, kept?: boolean): Fact => ({
     id,

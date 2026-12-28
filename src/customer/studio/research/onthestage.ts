@@ -4,6 +4,7 @@ import {
   coercePublicHttpUrl,
   extractTailOpenGraphEvent,
   mapTailSchemaEvent,
+  tailSchemaEventType,
   resolveTailExplicitTimeZone,
   resolveTailNodeTimeZone,
   titleFromSlug,
@@ -108,6 +109,20 @@ function sameVenue(a: unknown, b: unknown): boolean {
     shared.every(key => left[key] === right[key]);
 }
 
+function mergeVenue(show: unknown, child: unknown): Json {
+  const place = (value: unknown): Json => {
+    const loc = Array.isArray(value) ? value[0] : value;
+    return typeof loc === "string" ? { name: loc } : loc as Json;
+  };
+  const base = place(show);
+  const override = place(child);
+  const address = base.address && typeof base.address === "object" &&
+    override.address && typeof override.address === "object"
+    ? { ...base.address, ...override.address }
+    : override.address ?? base.address;
+  return { ...base, ...override, address };
+}
+
 function resolvePerformances(candidates: Json[], parent?: Json) {
   const located = candidates.filter(n => n.location);
   const sameSiblingVenue = located.every((node, index) =>
@@ -115,32 +130,34 @@ function resolvePerformances(candidates: Json[], parent?: Json) {
   const siblingLocation = sameSiblingVenue ? located[0]?.location : undefined;
   const titles = new Set(candidates.map(n => typeof n.name === "string" ? n.name.trim() : "").filter(Boolean));
   const sharedTitle = !parent && sameSiblingVenue && titles.size === 1 ? [...titles][0] : undefined;
-  const siblingZones = candidates.filter(n => n.location || n.timeZone).map(n =>
-    parent?.location && !sameVenue(n.location, parent.location) ? undefined : resolveTailNodeTimeZone(n));
-  const siblingZone = siblingZones.length && siblingZones.every(zone => zone && zone === siblingZones[0])
-    ? siblingZones[0] : undefined;
-  const parentZone = parent && resolveTailNodeTimeZone(parent);
+  const evidence = candidates.filter(n => n.location || n.timeZone);
+  const siblingZones = new Map<unknown, string | undefined>();
+  function agreedSiblingZone(eventAttendanceMode: unknown) {
+    // Geographic evidence applies to the receiving performance's attendance mode.
+    if (!siblingZones.has(eventAttendanceMode)) {
+      const zones = evidence.map(n => parent?.location && !sameVenue(n.location, parent.location)
+        ? undefined : resolveTailNodeTimeZone({ ...n, eventAttendanceMode }));
+      siblingZones.set(eventAttendanceMode, zones.every(zone => zone === zones[0]) ? zones[0] : undefined);
+    }
+    return siblingZones.get(eventAttendanceMode);
+  }
   const explicitParentZone = parent && resolveTailExplicitTimeZone(parent);
+  const showType = parent && tailSchemaEventType(parent["@type"]) ? parent["@type"] : undefined;
   return candidates.map(node => {
-    const usesShowLocation = !node.location || (parent?.location && sameVenue(node.location, parent.location));
-    const parentCompatible = !!parent && (!parent.location || usesShowLocation);
-    const inheritedLocation = parent?.location ?? siblingLocation;
-    const location = node.location ?? inheritedLocation;
-    const eventAttendanceMode = node.eventAttendanceMode ??
-      ((!parent?.location || usesShowLocation) ? parent?.eventAttendanceMode : undefined);
-    const childZone = resolveTailNodeTimeZone({ ...node, eventAttendanceMode });
+    const compatible = sameVenue(node.location, parent?.location);
+    const location = compatible ? mergeVenue(parent?.location, node.location)
+      : node.location ?? parent?.location ?? siblingLocation;
+    const eventAttendanceMode = node.eventAttendanceMode ?? parent?.eventAttendanceMode;
     const venueZone = resolveTailNodeTimeZone({ location, eventAttendanceMode });
-    const conflictingUnlocatedParent = !!(parent && !parent.location && location && explicitParentZone && venueZone && explicitParentZone !== venueZone);
-    // A show zone is stronger than a provider default, but only follows compatible venues.
-    const inheritedZone = parentCompatible && explicitParentZone ? explicitParentZone :
-      !node.location ? (parentZone ?? siblingZone) :
-      usesShowLocation ? parentZone : undefined;
-    const timeZone = resolveTailExplicitTimeZone(node) ??
-      (conflictingUnlocatedParent ? undefined : (
-      (parentCompatible && explicitParentZone ? explicitParentZone : undefined) ??
-      childZone ?? inheritedZone));
+    const showZone = !parent?.location || !node.location || compatible ? explicitParentZone : undefined;
+    const conflict = !parent?.location && showZone && venueZone && showZone !== venueZone;
+    // A borrowed sibling venue cannot bypass disagreement between sibling zones.
+    const timeZone = resolveTailExplicitTimeZone(node) ?? (conflict ? undefined :
+      showZone ?? (node.location || parent?.location ? venueZone : undefined) ??
+      (!node.location ? agreedSiblingZone(eventAttendanceMode) : undefined));
     const effective = {
       ...node,
+      "@type": showType ?? node["@type"],
       name: parent?.name ?? (typeof node.name === "string" && node.name.trim() ? node.name : sharedTitle),
       location,
       eventAttendanceMode,
