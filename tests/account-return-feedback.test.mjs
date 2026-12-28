@@ -33,6 +33,7 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock
   const modules = {
     react, "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "fragment" },
     "@/customer/desk/Desk": { Stamped: "stamp", TearLink: "button" },
+    "@/customer/studio/types": { MATERIALS: [{ id: "print" }], EDITIONS: [], formatMoney: String, withGuestName: stub => stub },
     "@/customer/studio/feedback": { haptic() {}, play() {} },
     "@/customer/feedback-messages/messages": { messageFor: () => ({ message: "Link expired.", action: { label: "Send a fresh link" } }) },
     "./SignInSheet": { SignInSheet: "sheet" }, "./WallRecovery": { WallRecovery: "recovery" },
@@ -93,11 +94,11 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock
       "@/customer/pages/commerce": { FINISHES: [], finishPrices: defaults, finishMarks: defaults, sizesFor: () => [], defaultSize: () => "", quote: defaults, gateFor: defaults },
       "@/customer/pages/capabilities": { statusMark: () => null, SIZE_COPY: { "": {} } },
       "@/customer/pages/ticket-stickers": { evaluateTicketStickerAvailability: defaults, estimateUnverifiedStickerUnits: defaults, comparePaperVsStickerQuotes: defaults },
-      "@/customer/studio/types": { MATERIALS: [], EDITIONS: [], formatMoney: String, withGuestName: stub => stub },
       "@/customer/studio/stub/fonts": { checkBatchTypography: () => ({ ok: true }) },
       "@/customer/studio/assets/assets": { validateBatchOwnAssets: () => ({ ok: true, warnings: [] }) },
     });
     modules["@/customer/desk/Desk"].Stamp = "button";
+    modules["@/customer/desk/Desk"].PaperButton = "button";
     vm.runInNewContext(clientCode, { exports: client, require: name => modules[name] ?? { default: {} } });
   }
   let draft, pendingPublish = false;
@@ -106,7 +107,7 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock
     index = 0;
     const tree = exports.AccountRoot();
     if (clientStorage) tree.props.children.push(client.default());
-    if (draft) organizer.useOrganizerSignIn(draft, pendingPublish);
+    if (draft) organizer.useOrganizerSignIn(draft, pendingPublish, () => {});
     effects.splice(0).forEach(fn => fn());
     return tree;
   };
@@ -117,7 +118,7 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock
     sheetText, signin, listeners, publications, controls: () => all(render()), get refreshCalls() { return refreshCalls; }, get resumes() { return resumes; },
     organizer, storage, goReturn: (url = opens.at(-1).returnTo) => { location.href = new URL(url, location.href).href; }, setDraft: (value, pending = false) => { draft = value; pendingPublish = pending; }, render, text, refresh, sync, events, opens, get syncCalls() { return syncCalls; }, setState: v => { state = v; }, setOff: v => { savingOff = v; }, cleanup: () => cells.forEach(c => c?.cleanup?.()), buttons: () => all(render()).filter(n => n.type === "button") };
 }
-const account = id => ({ status: "in", account: { id, email: "example@example.test" } });
+const account = (id, email = "example@example.test") => ({ status: "in", account: { id, email } });
 
 test("unconfirmed return offers a fresh sign-in and never starts return sync", async () => {
   const f = fixture(); f.render(); f.setState({ status: "out" }); f.refresh.resolve(); await flush();
@@ -141,7 +142,8 @@ test("account retry returns to the account page", async () => {
 });
 
 const claimDraft = {
-  design: { title: "Original" }, publish: "claim",
+  design: { setId: "same", title: "Original", locks: {}, allowed: [] }, publish: "claim",
+  fileName: "guests.csv", material: "print", finish: "foil", sizePick: null,
   list: { headers: ["Guest", "Seat"], rows: [["Guest", "A1"]] },
   map: { name: 0, seat: 1, extra: -1 },
 };
@@ -191,7 +193,7 @@ test("organizer retry saves the edited draft again for the next publish return",
   assert.equal(f.organizer.takeDraft(), null);
   f.setDraft(restored, true);
   f.render(); f.setState({ status: "out" }); f.refresh.resolve(); await flush();
-  const edits = { design: { title: "Updated" }, list: { ...claimDraft.list, rows: [["Guest", "B2"]] } };
+  const edits = { design: { ...claimDraft.design, title: "Updated" }, list: { ...claimDraft.list, rows: [["Guest", "B2"]] } };
   f.setDraft({ ...restored, ...edits }, true);
   f.buttons()[0].props.onClick();
   assert.equal(f.opens[1].reason, "claim");
@@ -292,8 +294,87 @@ test("a failed replacement cannot restore the superseded guest list", () => {
   assert.equal(f.organizer.takeDraft(), null);
 });
 
+const legacyKey = "ticketstub.organizer.draft.v1";
+const legacyDraft = at => JSON.stringify({
+  ...namedDraft, at,
+  design: { ...namedDraft.design, v: 1, title: "Before deployment", organizer: "", edition: "classic",
+    allowed: ["classic", "minimal"], locks: { logo: true, title: true } },
+});
+
+test("a pre-deployment link offers one-time guest list recovery and requires explicit publication", async () => {
+  const storage = new Map([[legacyKey, legacyDraft(Date.now() - 29 * 60_000)]]);
+  const f = fixture("?signedIn=1", "/organizer", storage);
+  f.render(); f.setState(account("a")); f.refresh.resolve(); await flush(); f.render();
+  const button = label => f.buttons().find(b => b.props.children === label);
+  assert.ok(button("Add your guest list"));
+  assert.ok(storage.has(legacyKey));
+  assert.equal(f.publications.length, 0);
+  button("Restore guest list").props.onClick();
+  f.render(); await flush();
+  assert.equal(storage.has(legacyKey), false);
+  assert.equal(button("Restore guest list"), undefined);
+  assert.equal(f.publications.length, 0);
+  button("Publish 1 guest link").props.onClick();
+  await flush();
+  assert.equal(f.publications.length, 1);
+  assert.equal(f.publications[0][0], "Before deployment");
+  assert.deepEqual(JSON.parse(JSON.stringify(f.publications[0][2])), [{ name: "Guest", seat: "A1" }]);
+});
+
+test("a new sign-in saves and restores only its own draft alongside a valid legacy draft", async () => {
+  const raw = legacyDraft(Date.now());
+  const storage = new Map([[legacyKey, raw]]);
+  const f = fixture("", "/organizer", storage);
+  f.organizer.signInToPublish({ ...namedDraft, design: { ...namedDraft.design, title: "New event" } });
+  assert.equal(storage.get(legacyKey), raw);
+  f.goReturn(); f.signin.closeSignIn(); f.setState(account("a"));
+  f.render(); f.render(); await flush();
+  assert.equal(f.publications.length, 1);
+  assert.equal(f.publications[0][0], "New event");
+  assert.equal(storage.get(legacyKey), raw);
+  assert.doesNotMatch(f.text(), /Restore guest list/);
+});
+
+test("a stale recovery offer cannot consume another tab's newer legacy draft", () => {
+  const now = Date.now();
+  const storage = new Map([[legacyKey, legacyDraft(now - 1000)]]);
+  const f = fixture("", "/organizer", storage);
+  f.render();
+  const restore = f.buttons().find(b => b.props.children === "Restore guest list");
+  assert.ok(restore);
+  const replacement = legacyDraft(now);
+  storage.set(legacyKey, replacement);
+  restore.props.onClick();
+  assert.equal(storage.get(legacyKey), replacement);
+  assert.doesNotMatch(f.text(), /Sign in to publish/);
+});
+
+test("expired or malformed legacy drafts are removed and an open recovery offer respects expiry", () => {
+  let now = Date.now();
+  for (const raw of [
+    legacyDraft(now - 30 * 60_000), "{", JSON.stringify(namedDraft), legacyDraft(now + 1),
+    JSON.stringify({ ...namedDraft, at: now, design: {} }),
+    JSON.stringify({ ...namedDraft, at: now, material: "unknown" }),
+  ]) {
+    const storage = new Map([[legacyKey, raw]]);
+    const f = fixture("", "/organizer", storage, { now: () => now });
+    f.render();
+    assert.doesNotMatch(f.text(), /Restore guest list/);
+    assert.equal(storage.has(legacyKey), false);
+  }
+  const storage = new Map([[legacyKey, legacyDraft(now)]]);
+  const f = fixture("", "/organizer", storage, { now: () => now });
+  f.render();
+  const restore = f.buttons().find(b => b.props.children === "Restore guest list");
+  assert.ok(restore);
+  now += 30 * 60_000;
+  restore.props.onClick();
+  assert.equal(storage.has(legacyKey), false);
+  assert.doesNotMatch(f.text(), /Restore guest list|Sign in to publish/);
+});
+
 for (const action of ["entry", "save"]) {
-  test(`organizer ${action} prunes abandoned, malformed and legacy drafts only`, () => {
+  test(`organizer ${action} prunes expired drafts and malformed data from both versions`, () => {
     const storage = new Map([["unrelated", "keep"]]);
     let now = Date.now();
     const tab = () => fixture("", "/organizer", storage, { now: () => now });
@@ -370,7 +451,7 @@ for (const failure of ["draft limit", "write error"]) {
     const other = fixture("?signedIn=1", "/organizer", storage);
     other.render(); other.setState(account("a")); other.refresh.resolve(); await flush(); other.render();
     assert.equal(other.publications.length, 0);
-    f.setSession(account("a"));
+    f.setSession(account("a", "guest@example.test"));
     f.listeners.get("focus")();
     assert.equal(f.refreshCalls, 2);
     await flush(); f.render();
@@ -386,6 +467,81 @@ for (const failure of ["draft limit", "write error"]) {
     assert.equal(f.publications[0][0], "In memory");
     assert.deepEqual(JSON.parse(JSON.stringify(f.publications[0][2])), [{ name: "Guest", seat: "A1" }]);
     assert.match(f.text(), /Published/);
+  });
+}
+
+test("a saved retry transfers publication to the latest link and disarms the original tab", async () => {
+  const storage = new Map();
+  const f = fixture("", "/organizer", storage);
+  f.organizer.signInToPublish(namedDraft);
+  f.goReturn(f.opens[0].returnTo + "&signedIn=1");
+  f.signin.closeSignIn();
+  f.render(); f.setState({ status: "out" }); f.refresh.resolve(); await flush();
+  const click = label => f.buttons().find(b => b.props.children === label).props.onClick();
+  click("Sign in to publish");
+  f.signin.closeSignIn();
+  click("Sign in");
+  assert.match(f.opens.at(-1).returnTo, /publishDraft=/);
+  assert.equal(storage.size, 1);
+  f.setState(account("b")); f.render(); await flush();
+  assert.equal(f.publications.length, 0);
+  const next = fixture("", "/organizer", storage);
+  next.goReturn(f.opens.at(-1).returnTo);
+  next.setState(account("a")); next.render(); next.render(); await flush();
+  assert.equal(next.publications.length, 1);
+  assert.equal(storage.size, 0);
+});
+
+test("publishing manually retires the saved request so its link cannot publish twice", async () => {
+  const storage = new Map();
+  const f = startPublish(storage);
+  assert.equal(storage.size, 1);
+  f.signin.closeSignIn();
+  f.setState(account("a"));
+  f.buttons().find(b => b.props.children === "Publish 1 guest link").props.onClick();
+  await flush();
+  assert.equal(f.publications.length, 1);
+  f.goReturn();
+  assert.equal(f.organizer.takeDraft(), null);
+});
+
+for (const dismiss of [false, true]) {
+  test(`a failed restored-draft retry waits for the requested account and a click (dismissed: ${dismiss})`, async () => {
+    const storage = new Map();
+    const f = fixture("", "/organizer", storage);
+    f.organizer.signInToPublish(namedDraft);
+    f.goReturn(f.opens[0].returnTo + "&signedIn=1");
+    f.signin.closeSignIn();
+    f.render(); f.setState({ status: "out" }); f.refresh.resolve(); await flush();
+    storage.set = () => { throw new Error("quota"); };
+    const button = label => f.buttons().find(b => b.props.children === label);
+    button(dismiss ? "Sign in" : "Sign in to publish").props.onClick();
+    assert.equal(f.opens.at(-1).unsavedPublish, true);
+    f.signin.updateSignIn({ sent: { email: "Guest@Example.test" } });
+    f.render();
+    if (dismiss) { f.signin.closeSignIn(); f.render(); }
+    f.setSession(account("b", "other@example.test"));
+    f.listeners.get("focus")();
+    await flush(); f.render(); await flush();
+    assert.equal(f.publications.length, 0);
+    assert.equal(!!f.signin.useSignInRequest(), !dismiss);
+    assert.ok(f.listeners.has("focus"));
+    assert.equal(button("Publish 1 guest link"), undefined);
+    f.setSession(account("a", "guest@example.test"));
+    f.listeners.get("visibilitychange")();
+    await flush(); f.render(); await flush();
+    assert.equal(f.signin.useSignInRequest(), null);
+    assert.equal(f.listeners.has("focus"), false);
+    assert.equal(f.publications.length, 0);
+    if (dismiss) {
+      f.setState(account("b", "other@example.test"));
+      assert.equal(button("Publish 1 guest link"), undefined);
+      f.setState(account("a", "guest@example.test"));
+    }
+    button("Publish 1 guest link").props.onClick();
+    await flush();
+    assert.equal(f.publications.length, 1);
+    assert.deepEqual(JSON.parse(JSON.stringify(f.publications[0][2])), [{ name: "Guest", seat: "A1" }]);
   });
 }
 
@@ -411,12 +567,12 @@ test("a stale account from a failed publish cannot close the unsaved sign-in she
   storage.set = () => { throw new Error("quota"); };
   const f = startPublish(storage);
   f.signin.closeSignIn();
-  f.setState(account("old"));
+  f.setState(account("old", "guest@example.test"));
   f.controls().find(c => c.props.onSignIn).props.onSignIn();
   f.signin.updateSignIn({ sent: { email: "guest@example.test" } });
   f.render();
   assert.ok(f.signin.useSignInRequest());
-  f.setSession(account("new"));
+  f.setSession(account("new", "guest@example.test"));
   f.listeners.get("focus")();
   await flush(); f.render();
   assert.equal(f.signin.useSignInRequest(), null);

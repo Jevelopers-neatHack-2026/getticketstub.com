@@ -13,7 +13,7 @@ import { EDITIONS, MATERIALS, formatMoney, withGuestName, type Edition, type Fin
 import { api, type OrganizerEventReply } from "@/customer/account/api";
 import { goToCheckout, placeOrder, resendOrder, type Placed } from "@/customer/account/orders";
 import { FeedbackNote, ProgressNote, useProgress } from "@/customer/feedback-messages/progress";
-import { discardPublishDraft, takeDraft, useOrganizerSignIn, useUnsavedPublishReturn } from "@/customer/account/organizerSignIn";
+import { discardPublishDraft, legacyDraftTime, takeDraft, takeLegacyDraft, useOrganizerSignIn, useUnsavedPublishReturn, type Draft } from "@/customer/account/organizerSignIn";
 import { useAccount } from "@/customer/account/useAccount";
 import { absoluteUrl, copyLink } from "@/customer/pages/share";
 import { errorCode, flow } from "@/customer/flows/events";
@@ -164,9 +164,15 @@ export default function OrganizerClient() {
   const publishProgress = useProgress();
   const orderProgress = useProgress();
   const [heldOrder, setHeldOrder] = useState<Placed | null>(null);
-  const [pendingPublish, setPendingPublish] = useState(false);
-  const signInToPublish = useOrganizerSignIn({ design, list, fileName, map, material, finish, sizePick, publish }, pendingPublish);
-  useUnsavedPublishReturn(publish === "claim" && !published, account);
+  const [legacyAt, setLegacyAt] = useState<number | null>(null);
+  const [publishRequest, setPublishRequest] = useState<"auto" | "manual" | null>(null);
+  const pendingPublish = publishRequest === "auto";
+  const signInToPublish = useOrganizerSignIn(
+    { design, list, fileName, map, material, finish, sizePick, publish },
+    publishRequest !== null,
+    () => setPublishRequest("manual"),
+  );
+  const accountMatches = useUnsavedPublishReturn(publish === "claim" && !published, account);
   const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>("shared");
   const [sharedAddress, setSharedAddress] = useState<ShippingAddress>(() => ({ ...SANDBOX_SHARED_ADDRESS }));
   const [participants, setParticipants] = useState<RosterParticipant[]>([]);
@@ -175,14 +181,7 @@ export default function OrganizerClient() {
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
   const [stickerFormat, setStickerFormat] = useState<StickerFormat>("die-cut");
 
-  // Back from the emailed link: put the design, the guest list and the choices back as they were.
-  const opened = useRef(false);
-  useEffect(() => {
-    const d = takeDraft();
-    // the step the wizard settles on, reported once (Strict Mode's second run finds no draft and is ignored)
-    reportOpeningStep(opened, !!d);
-    if (!d) return;
-    /* eslint-disable react-hooks/set-state-in-effect */
+  function restoreDraft(d: Draft, autoPublish: boolean) {
     setDesign(d.design);
     setList(d.list);
     setFileName(d.fileName);
@@ -192,7 +191,19 @@ export default function OrganizerClient() {
     setSizePick(d.sizePick);
     setPublish(d.publish);
     setStep(3);
-    setPendingPublish(true);
+    setPublishRequest(autoPublish ? "auto" : null);
+  }
+
+  // Only a request-specific link can resume automatic publication.
+  const opened = useRef(false);
+  useEffect(() => {
+    if (opened.current) return;
+    const savedAt = legacyDraftTime();
+    const d = takeDraft();
+    reportOpeningStep(opened, !!d);
+    /* eslint-disable react-hooks/set-state-in-effect */
+    if (d) restoreDraft(d, true);
+    else setLegacyAt(savedAt);
     /* eslint-enable react-hooks/set-state-in-effect */
   }, []);
 
@@ -424,13 +435,13 @@ export default function OrganizerClient() {
   }
 
   function cancelPendingPublish() {
-    setPendingPublish(false);
+    setPublishRequest(null);
     discardPublishDraft(design.setId);
   }
 
   /** Publishing keeps the guest links on the server, so it needs an account. Signed out, the sheet opens first. */
   async function publishClaims() {
-    if (acct !== "in") {
+    if (acct !== "in" || !accountMatches) {
       signInToPublish();
       return;
     }
@@ -451,6 +462,7 @@ export default function OrganizerClient() {
     // guest links kept on the server: prepared, not delivered (the organizer hands them out)
     flow("organizer_publish", { mode: "links", result: "server", guest_count: res.claims.length });
     publishProgress.reset();
+    cancelPendingPublish();
     setEvents(res);
     setPublished(true);
     play("success");
@@ -459,12 +471,12 @@ export default function OrganizerClient() {
 
   // Back from sign-in with the draft restored: publish without asking twice.
   useEffect(() => {
-    if (!pendingPublish || acct !== "in" || publish !== "claim" || n === 0) return;
+    if (!pendingPublish || !accountMatches || acct !== "in" || publish !== "claim" || n === 0) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setPendingPublish(false);
+    setPublishRequest(null);
     void publishClaims();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pendingPublish, acct, publish, n]);
+  }, [pendingPublish, accountMatches, acct, publish, n]);
 
   const stepNav = (
     <nav aria-label="Steps" className={s.steps}>
@@ -504,6 +516,18 @@ export default function OrganizerClient() {
 
           {step === 0 ? (
             <div className={s.body}>
+              {legacyAt !== null && !list ? (
+                <div className={s.group}>
+                  <p className={ui.muted}>A guest list was saved in this browser. Restore it to review the design and guests before publishing.</p>
+                  <PaperButton type="button" onClick={() => {
+                    const draft = takeLegacyDraft(legacyAt);
+                    setLegacyAt(null);
+                    if (draft) restoreDraft(draft, false);
+                  }}>
+                    Restore guest list
+                  </PaperButton>
+                </div>
+              ) : null}
               <Field id="org-name" label="Organizer name" value={design.organizer} maxLength={40} onChange={(e) => patch({ organizer: e.target.value })} placeholder="Your organization" />
               <Field id="org-title" label="Event title" value={design.title} maxLength={48} onChange={(e) => patch({ title: e.target.value })} />
 
@@ -1163,7 +1187,7 @@ export default function OrganizerClient() {
                   ) : (
                     <>
                       <Stamp block disabled={publishProgress.busy || n === 0 || savingOff} onClick={() => void publishClaims()}>
-                        {publishProgress.busy ? "Publishing" : savingOff ? "Saving is off on this preview" : acct === "in" ? `Publish ${n} guest ${n === 1 ? "link" : "links"}` : "Sign in to publish"}
+                        {publishProgress.busy ? "Publishing" : savingOff ? "Saving is off on this preview" : acct === "in" && accountMatches ? `Publish ${n} guest ${n === 1 ? "link" : "links"}` : "Sign in to publish"}
                       </Stamp>
                       <ProgressNote
                         state={publishProgress.state}

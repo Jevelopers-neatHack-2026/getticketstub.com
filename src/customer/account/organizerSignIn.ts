@@ -1,21 +1,22 @@
 "use client";
-import { useEffect, useRef } from "react";
+import { useEffect, useState } from "react";
 import type { ColumnMap, GuestList, OrganizerDesign } from "@/customer/pages/organizer";
 import type { PrintSize } from "@/customer/pages/commerce";
-import type { Finish, Material } from "@/customer/studio/types";
+import { MATERIALS, type Finish, type Material } from "@/customer/studio/types";
 import { storageFailure } from "@/customer/flows/events";
 import type { Account } from "./api";
-import { closeSignIn, openSignIn, useSignInRequest } from "./signin";
+import { closeSignIn, openSignIn, useSignInRequest, type SignInRequest } from "./signin";
 import { refreshAccount } from "./useAccount";
 
 /** Signing in leaves the page, so the work in progress waits in the browser for the trip. It is used once. */
+const LEGACY_KEY = "ticketstub.organizer.draft.v1";
 const DRAFT_KEY = "ticketstub.organizer.draft.v2.";
 const DRAFT_PARAM = "publishDraft";
 const DRAFT_MAX_AGE = 30 * 60_000;
 const MAX_DRAFTS = 8;
 // Only this tab's requests may be superseded or cancelled, even for the same set.
 const activeKeys = new Map<string, string>();
-interface Draft {
+export interface Draft {
   at: number;
   design: OrganizerDesign;
   list: GuestList | null;
@@ -44,19 +45,21 @@ function readDraft(key: string): Draft | null {
   try {
     const draft = JSON.parse(raw) as Draft;
     const age = Date.now() - draft.at;
-    return Number.isFinite(draft.at) && age >= 0 && age < DRAFT_MAX_AGE && draft.design && canResumePublish(draft)
-      ? draft : null;
+    if (!Number.isFinite(draft.at) || age < 0 || age >= DRAFT_MAX_AGE) return null;
+    // The preview reads these fields immediately, even before the organizer edits anything.
+    if (!draft.design?.locks || !Array.isArray(draft.design.allowed) || !Array.isArray(draft.list?.headers)) return null;
+    if (!MATERIALS.some(m => m.id === draft.material)) return null;
+    return canResumePublish(draft) ? draft : null;
   } catch {
     return null;
   }
 }
 
 function pruneDrafts(): number {
-  localStorage.removeItem("ticketstub.organizer.draft.v1");
   const keys = new Set<string>();
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i);
-    if (key?.startsWith(DRAFT_KEY)) keys.add(key);
+    if (key === LEGACY_KEY || key?.startsWith(DRAFT_KEY)) keys.add(key);
   }
   for (const key of keys) {
     if (!readDraft(key)) {
@@ -103,33 +106,58 @@ export function takeDraft(): Draft | null {
   }
 }
 
-// AccountRoot owns the retry button. Only the mounted organizer knows the latest edits.
-let currentDraft: CurrentDraft | undefined;
+// Old links have no request ID. Offer recovery on plain visits and recheck expiry
+// and ownership of the storage slot when the organizer chooses to restore.
+export function legacyDraftTime(): number | null {
+  try {
+    if (new URL(window.location.href).searchParams.has(DRAFT_PARAM)) return null;
+    return readDraft(LEGACY_KEY)?.at ?? null;
+  } catch {
+    return null;
+  }
+}
 
-export function useOrganizerSignIn(draft: CurrentDraft, pendingPublish: boolean) {
+export function takeLegacyDraft(at: number): Draft | null {
+  try {
+    const draft = readDraft(LEGACY_KEY);
+    if (draft && draft.at !== at) return null;
+    localStorage.removeItem(LEGACY_KEY);
+    return draft;
+  } catch {
+    return null;
+  }
+}
+
+// AccountRoot owns the retry button. Only the mounted organizer knows the latest edits.
+let currentDraft: { draft: CurrentDraft; onRetry: () => void } | undefined;
+
+export function useOrganizerSignIn(draft: CurrentDraft, retryable: boolean, onRetry: () => void) {
   useEffect(() => {
-    if (!pendingPublish) return;
-    currentDraft = draft;
-    return () => { if (currentDraft === draft) currentDraft = undefined; };
-  }, [draft, pendingPublish]);
+    if (!retryable) return;
+    currentDraft = { draft, onRetry };
+    return () => { if (currentDraft?.draft === draft) currentDraft = undefined; };
+  }, [draft, retryable, onRetry]);
   return () => signInToPublish(draft);
 }
 
-// Only this tab has the unsaved list. Keep watching if the sheet is dismissed to check email.
+// Keep the sent address through sheet dismissal. Even after confirmation a later
+// account switch must not enable publication to a different account.
 export function useUnsavedPublishReturn(active: boolean, account: Account | null) {
   const request = useSignInRequest();
-  const waiting = useRef<{ previous: Account | null } | null>(null);
+  const sent = request?.unsavedPublish ? request.sent : undefined;
+  const [waiting, setWaiting] = useState<{ sent: NonNullable<SignInRequest["sent"]>; previous: Account | null } | null>(null);
+  let target = waiting;
+  if (!active) target = null;
+  else if (sent && sent !== waiting?.sent) target = { sent, previous: account };
+  if (target !== waiting) setWaiting(target);
+
+  // A failed publish can leave a stale account cached until the server answers again.
+  const confirmed = !!target && !!account && account !== target.previous
+    && account.email.trim().toLowerCase() === target.sent.email.trim().toLowerCase();
   useEffect(() => {
-    if (!active || (request && !(request.unsavedPublish && request.sent))) {
-      waiting.current = null;
-      return;
-    }
-    if (request) waiting.current ??= { previous: account };
-    if (!waiting.current) return;
-    // A failed publish can leave a stale account cached until the server answers again.
-    if (account && account !== waiting.current.previous) {
-      waiting.current = null;
-      if (request) closeSignIn();
+    if (!target || (request && !sent)) return;
+    if (confirmed) {
+      if (sent) closeSignIn();
       return;
     }
     const checkAccount = () => { if (!document.hidden) void refreshAccount(); };
@@ -139,10 +167,11 @@ export function useUnsavedPublishReturn(active: boolean, account: Account | null
       window.removeEventListener("focus", checkAccount);
       document.removeEventListener("visibilitychange", checkAccount);
     };
-  }, [active, request, account]);
+  }, [target, request, sent, confirmed]);
+  return !target || confirmed;
 }
 
-export function signInToPublish(draft = currentDraft) {
+export function signInToPublish(draft = currentDraft?.draft) {
   let returnTo = "/organizer";
   let saveFailed = false;
   if (draft && canResumePublish(draft)) {
@@ -162,6 +191,8 @@ export function signInToPublish(draft = currentDraft) {
       storageFailure("prefs", "write", e);
     }
   }
+  // Only a new link carrying its own draft can publish automatically after a retry.
+  if (currentDraft && currentDraft.draft === draft) currentDraft.onRetry();
   openSignIn({
     reason: "claim",
     returnTo,
