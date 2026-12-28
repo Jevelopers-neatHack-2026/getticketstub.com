@@ -159,6 +159,7 @@ export function physicalLocation(node: Json) {
     address: {
       city: cleanStr(address?.addressLocality),
       region: cleanStr(address?.addressRegion),
+      postalCode: cleanStr(address?.postalCode),
       country: countryName(address?.addressCountry),
     },
   };

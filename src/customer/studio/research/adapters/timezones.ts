@@ -222,9 +222,10 @@ export function resolveEventTimeZone(opts: {
   }
   if (country === "AU" || country === "AUS" || country === "AUSTRALIA") {
     if (!region) return city ? AU_CITY_TZ[city] : undefined;
-    if (region === "NSW" || region === "NEW SOUTH WALES") return city ? NSW_CITY_TZ[city] : undefined;
-    if (region === "WA" || region === "WESTERN AUSTRALIA") return city ? WESTERN_AUSTRALIA_CITY_TZ[city] : undefined;
-    return AU_REGION_TZ[region];
+    const state = region.replace(/^AU-/, "");
+    if (state === "NSW" || state === "NEW SOUTH WALES") return city ? NSW_CITY_TZ[city] : undefined;
+    if (state === "WA" || state === "WESTERN AUSTRALIA") return city ? WESTERN_AUSTRALIA_CITY_TZ[city] : undefined;
+    return AU_REGION_TZ[state];
   }
   if (ZONE_COUNTRIES["Europe/Paris"].includes(country)) return frenchTimeZone(region, city);
   for (const place of [city, region]) {

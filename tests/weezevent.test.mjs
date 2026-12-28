@@ -342,3 +342,26 @@ test("Weezevent keeps mainland French festival dates with or without the matchin
     assert.equal(facts.find((f) => f.id === "date_range"), undefined, region);
   }
 });
+
+
+test("structured Reims postal evidence resolves the venue and rejects conflicts", () => {
+  const link = parseWeezeventUrl("https://my.weezevent.com/structured-postal");
+  for (const [addressLocality, postalCode, description, resolved] of [
+    ["Reims", "51100", "A concert", true],
+    ["Reims", "51100", "51100 REIMS", true],
+    ["Reims", "35203", "51100 REIMS", false],
+    ["Reims", "51100", "35203 REIMS", false],
+    ["Reims", "51100", "51100 Birmingham", false],
+    ["Birmingham", "51100", "A concert", false],
+  ]) {
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@type": "Event", name: "Synthetic event", startDate: "2026-07-17T23:00:00Z", description,
+      location: { "@type": "Place", address: { "@type": "PostalAddress", addressLocality, postalCode } },
+    })}</script>`;
+    const result = weezeventEvent(html, link);
+    assert.equal(result?.kind, "ok");
+    assert.equal(result.event.dateISO, resolved ? "2026-07-18" : "2026-07-17");
+    assert.equal(result.event.facts.find((fact) => fact.id === "date")?.confidence, resolved ? 0.9 : 0.5);
+    assert.equal(result.event.facts.find((fact) => fact.id === "doors")?.value, resolved ? "01:00" : "23:00");
+  }
+});

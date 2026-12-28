@@ -176,6 +176,10 @@ test("split Australian regions use known localities at the Sydney midnight bound
     dateIs(event, day);
     assert.equal(fact(event, "date").confidence, 0.9);
   }
+  assert.equal(resolveEventTimeZone({ city: "Broken Hill", region: "AU-NSW", country: "AU" }), "Australia/Broken_Hill");
+  assert.equal(resolveEventTimeZone({ city: "Eucla", region: "AU-WA", country: "AU" }), "Australia/Eucla");
+  assert.equal(resolveEventTimeZone({ city: "Unknown", region: "AU-NSW", country: "AU" }), undefined);
+  assert.equal(resolveEventTimeZone({ region: "AU-VIC", country: "AU" }), "Australia/Melbourne");
   assert.equal(resolveEventTimeZone({ city: "Broken Hill", country: "AU" }), "Australia/Broken_Hill");
   assert.equal(resolveEventTimeZone({ city: "Lord Howe Island", region: "New South Wales", country: "AUS" }), "Australia/Lord_Howe");
   assert.equal(resolveEventTimeZone({ city: "Eucla", region: "WA", country: "AU" }), "Australia/Eucla");
