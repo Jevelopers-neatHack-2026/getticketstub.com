@@ -325,6 +325,28 @@ function NoteCard({
   const drag = useRef<{ x: number; y: number; on: boolean; id: number } | null>(null);
   const [draft, setDraft] = useState("");
 
+  useEffect(() => {
+    const clearPendingDrag = (event: PointerEvent) => {
+      if (drag.current?.id === event.pointerId && !drag.current.on) drag.current = null;
+    };
+    window.addEventListener("pointerup", clearPendingDrag, true);
+    window.addEventListener("pointercancel", clearPendingDrag, true);
+    return () => {
+      window.removeEventListener("pointerup", clearPendingDrag, true);
+      window.removeEventListener("pointercancel", clearPendingDrag, true);
+    };
+  }, []);
+
+  const restore = (node: HTMLElement) => {
+    delete node.dataset.dragging;
+    node.style.transform = "";
+    node.style.opacity = "";
+  };
+  const cancel = (e: React.PointerEvent) => {
+    if (drag.current?.id !== e.pointerId) return;
+    drag.current = null;
+    if (el.current) restore(el.current);
+  };
   const move = (e: React.PointerEvent) => {
     const d = drag.current;
     const node = el.current;
@@ -332,8 +354,17 @@ function NoteCard({
     const dx = e.clientX - d.x;
     const dy = e.clientY - d.y;
     if (!d.on && Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+      try {
+        node.setPointerCapture(e.pointerId);
+      } catch {
+        cancel(e);
+        return;
+      }
+      if (!node.hasPointerCapture(e.pointerId)) {
+        cancel(e);
+        return;
+      }
       d.on = true;
-      node.setPointerCapture(e.pointerId);
       node.dataset.dragging = "true";
     }
     if (d.on) {
@@ -344,15 +375,13 @@ function NoteCard({
   const end = (e: React.PointerEvent) => {
     const d = drag.current;
     const node = el.current;
+    if (!d || e.pointerId !== d.id) return;
     drag.current = null;
-    if (!d || !node || !d.on) return;
+    if (!node || !d.on) return;
     const dx = e.clientX - d.x;
     delete node.dataset.dragging;
     if (Math.abs(dx) > 70) onDismiss(dx > 0 ? 1 : -1);
-    else {
-      node.style.transform = "";
-      node.style.opacity = "";
-    }
+    else restore(node);
   };
 
   return (
@@ -362,12 +391,16 @@ function NoteCard({
       data-leaving={leaving || undefined}
       style={{ ["--dir" as string]: leaving }}
       onPointerDown={(e) => {
-        if (!swipe || e.button !== 0 || (e.target as HTMLElement).closest("button, input, a")) return;
+        if (!swipe || drag.current || e.button !== 0 || (e.target as HTMLElement).closest("button, input, a, textarea, select")) return;
         drag.current = { x: e.clientX, y: e.clientY, on: false, id: e.pointerId };
       }}
       onPointerMove={move}
       onPointerUp={end}
-      onPointerCancel={end}
+      onPointerCancel={cancel}
+      onLostPointerCapture={(e) => {
+        if (e.target !== e.currentTarget && e.currentTarget.hasPointerCapture(e.pointerId)) return;
+        cancel(e);
+      }}
     >
       <header className={styles.head}>
         <span className="desk-label">

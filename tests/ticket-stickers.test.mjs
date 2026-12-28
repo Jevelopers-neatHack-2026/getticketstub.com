@@ -900,3 +900,78 @@ test("strict quote-to-submission binding enforces format, finish, layout options
   assert.equal(missingTrim.ok, false);
   assert.ok(missingTrim.errors.length > 0);
 });
+
+test("roll capacity rotates rectangular trims and preflight enforces roll limits", () => {
+  const vendor = syntheticVerifiedVendor({
+    rollSpec: { ...syntheticVerifiedVendor().rollSpec, maxRollsPerOrder: 2 },
+  });
+  const trimIn = { widthIn: 2, heightIn: 5 };
+  const capacity = stickers.computeStickerRollCapacity(vendor, trimIn, { allowUniformRotation: true });
+  assert.equal(capacity.fits, true);
+  assert.equal(capacity.rotationDeg, 90);
+  assert.equal(capacity.cellWidthIn, 5);
+  assert.equal(capacity.cellHeightIn, 2);
+  assert.equal(capacity.stickersPerRoll, 25);
+  assert.equal(capacity.effectiveGapIn, 0.25);
+  assert.equal(stickers.computeStickerRollCapacity(vendor, trimIn, { allowUniformRotation: false }).fits, false);
+
+  const exact = stickers.computeStickerRollCapacity(vendor, { widthIn: 6, heightIn: 3 });
+  assert.equal(exact.fits, true);
+  assert.equal(exact.rotationDeg, 0);
+  assert.equal(exact.cellWidthIn, 6);
+  assert.equal(exact.cellHeightIn, 3);
+  assert.equal(exact.stickersPerRoll, 25);
+  assert.equal(stickers.computeStickerRollCapacity(vendor, { widthIn: 6.01, heightIn: 3.01 }).fits, false);
+
+  const input = {
+    orderId: "ord_roll_rotation",
+    vendor,
+    format: "roll",
+    finish: "matte",
+    deliveryMode: "shared",
+    sharedAddress: ADDR_SF,
+    allowUniformRotation: true,
+  };
+  for (const [quantity, rolls, spare] of [[25, 1, 0], [26, 2, 24], [50, 2, 0]]) {
+    const items = [syntheticStickerItem({ quantity, trimIn })];
+    const preflight = stickers.runTicketStickerPreflight({ ...input, items });
+    assert.equal(preflight.ok, true);
+    assert.equal(preflight.checkedStickers, quantity);
+    assert.equal(preflight.checkedUnits, rolls);
+    const plan = stickers.planTicketStickerOrder({ ...input, items });
+    assert.equal(plan.ok, true);
+    assert.equal(plan.totalStickers, quantity);
+    assert.equal(plan.rollCount, rolls);
+    assert.equal(plan.unitCount, rolls);
+    assert.equal(plan.stickersPerRoll, 25);
+    assert.equal(plan.occupiedSlots, quantity);
+    assert.equal(plan.unusedSlots, spare);
+    assert.equal(plan.units.at(-1).rotationDeg, 90);
+    assert.equal(plan.units.flatMap((unit) => unit.slots).filter((slot) => slot.status === "occupied").length, quantity);
+    assert.equal(plan.units.flatMap((unit) => unit.slots).filter((slot) => slot.status === "unused" && slot.sticker === null).length, spare);
+    assert.equal(stickers.verifyStickerPlanIntegrity(plan, items).ok, true);
+  }
+
+  const noRotation = stickers.runTicketStickerPreflight({
+    ...input, allowUniformRotation: false, items: [syntheticStickerItem({ quantity: 25, trimIn })],
+  });
+  assert.equal(noRotation.ok, false);
+  assert.ok(noRotation.issues.some((issue) => issue.code === "ticket_exceeds_format_bounds"));
+
+  const tooMany = stickers.runTicketStickerPreflight({
+    ...input, items: [syntheticStickerItem({ quantity: 51, trimIn })],
+  });
+  assert.equal(tooMany.ok, false);
+  assert.equal(tooMany.checkedStickers, 51);
+  assert.equal(tooMany.checkedUnits, 3);
+  assert.ok(tooMany.issues.some((issue) => issue.code === "exceeds_maximum_order_units" && issue.field === "unitCount"));
+
+  const narrowGapVendor = syntheticVerifiedVendor({
+    rollSpec: { ...vendor.rollSpec, gapIn: 0.24 },
+  });
+  const narrowGap = stickers.runTicketStickerPreflight({
+    ...input, vendor: narrowGapVendor, items: [syntheticStickerItem({ quantity: 25, trimIn })],
+  });
+  assert.equal(narrowGap.ok, false);
+  assert.ok(narrowGap.issues.some((issue) => issue.code === "invalid_roll_gap"));
+});

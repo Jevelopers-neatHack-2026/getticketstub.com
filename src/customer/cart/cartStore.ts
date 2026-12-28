@@ -12,8 +12,8 @@ export const CART_FLY = "ticketstub:cart-fly";
 export interface CartFlyDetail {
   from: DOMRect;
   stub: Stub;
-  /** The flight is holding one off the count; release it on landing. */
-  hold: boolean;
+  /** Release this flight's count hold, at most once. */
+  release: () => void;
 }
 
 const listeners = new Set<() => void>();
@@ -54,14 +54,6 @@ export function useCartItems(): CartItem[] {
 
 // While a stub is in the air the count waits for it: it stamps up when the stub lands, not before.
 let held = 0;
-export const holdCount = (n: number) => {
-  held += n;
-  emit();
-};
-export const releaseCount = (n: number) => {
-  held = Math.max(0, held - n);
-  emit();
-};
 
 /** The count the corner button shows. */
 export function useCartCount(): number {
@@ -102,8 +94,24 @@ export function useMiniCartOpen(): boolean {
 export function flyToCart(fromEl: Element | null, stub: Stub, grew = true): void {
   if (typeof document === "undefined" || !fromEl || !document.querySelector("[data-cart-button]")) return;
   const hold = grew && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  if (hold) holdCount(1);
-  window.dispatchEvent(new CustomEvent<CartFlyDetail>(CART_FLY, { detail: { from: fromEl.getBoundingClientRect(), stub, hold } }));
+  const from = fromEl.getBoundingClientRect();
+  let released = false;
+  let safety: ReturnType<typeof setTimeout> | undefined;
+  const release = () => {
+    if (released) return;
+    released = true;
+    if (safety !== undefined) clearTimeout(safety);
+    if (hold) {
+      held -= 1;
+      emit();
+    }
+  };
+  if (hold) {
+    held += 1;
+    safety = setTimeout(release, 1440);
+    emit();
+  }
+  window.dispatchEvent(new CustomEvent<CartFlyDetail>(CART_FLY, { detail: { from, stub, release } }));
 }
 
 /** The one way screens add: saves the line, then flies the stub to the corner. The caller stays on the page. True when stored. */
@@ -114,7 +122,7 @@ export function addToCartAndFly(item: CartItem, stub: Stub, fromEl: Element | nu
   if (stored) {
     const seats = Math.max(1, item.seats.filter((x) => x.decision !== "drop").length);
     flow("add_to_cart", { currency: "USD", value: major(item.unitMinor * seats), item_id: variantId(item.material, item.finish, item.size), quantity: seats, context, capability: "sandbox" });
+    flyToCart(fromEl, stub, parse(rawCart()).length > before);
   }
-  flyToCart(fromEl, stub, parse(rawCart()).length > before);
   return stored;
 }
