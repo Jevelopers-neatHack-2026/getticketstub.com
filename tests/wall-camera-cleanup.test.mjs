@@ -56,15 +56,16 @@ function board(grabStubs, cancelGesture = () => {}) {
   const link = { closest: (selector) => selector === "[data-stub-area]" ? link : null };
   const rafs = [];
   const body = { closest: () => null };
-  const sandbox = { exports: {}, require: () => react, window: win, document: { body }, navigator: { platform: "" }, performance,
+  const doc = Object.assign(new Target(), { body });
+  const sandbox = { exports: {}, require: () => react, window: win, document: doc, navigator: { platform: "" }, performance,
     requestAnimationFrame: (fn) => (rafs.push(fn), rafs.length), cancelAnimationFrame() {} };
   vm.runInNewContext(source, sandbox);
   let cancels = 0;
-  const camera = sandbox.exports.useBoardCamera({ areaRef: { current: area }, grabStubs, onCancelGesture: (interrupted) => { if (!interrupted) cancels++; cancelGesture(interrupted); } });
+  const camera = sandbox.exports.useBoardCamera({ areaRef: { current: area }, grabStubs, onCancelGesture: (interrupted) => { if (!interrupted) cancels++; return cancelGesture(interrupted); } });
   const cleanups = effects.map((fn) => fn()).filter(Boolean);
   const pointer = (type, id, x, y, pointerType = "touch", target = area) => area.send(type, { pointerId: id, pointerType, button: 0, clientX: x, clientY: y, target });
   const paint = () => { while (rafs.length) rafs.shift()(100); return world.style.transform; };
-  return { area, win, body, link, captures, captureTarget, camera, pointer, paint, cancels: () => cancels, cleanup: () => cleanups.reverse().forEach((fn) => fn()) };
+  return { area, win, doc, body, link, captures, captureTarget, camera, pointer, paint, cancels: () => cancels, cleanup: () => cleanups.reverse().forEach((fn) => fn()) };
 }
 
 
@@ -371,6 +372,77 @@ for (const grab of [false, true]) {
     b.pointer("pointerup", 2, 40, 0);
     assert.equal(b.camera.panning.current, false);
     assert.equal(b.area.send("click", { detail: 1 }).defaultPrevented, true);
+    b.cleanup();
+  });
+}
+
+test("document capture loss after removing a stub frees the remaining stub", () => {
+  const gesture = personalGestures();
+  const b = board(false, gesture.cancelDrag);
+  const removed = makeStub(b);
+  const remaining = makeStub(b);
+  b.pointer("pointerdown", 1, 0, 0, "touch", removed.el);
+  gesture.stubDown(event(removed, 1, 0), { id: "removed" });
+  assert.equal(b.captures.get(1), removed.el);
+  // Removing the button drops capture. Only the document sees the loss.
+  b.captures.delete(1);
+  b.doc.send("lostpointercapture", { pointerId: 1 });
+  b.pointer("pointerdown", 2, 0, 0, "touch", remaining.el);
+  gesture.stubDown(event(remaining, 2, 0), { id: "remaining" });
+  b.doc.send("lostpointercapture", { pointerId: 9 });
+  gesture.stubMove(event(remaining, 2, 12));
+  assert.equal(remaining.values["--x"], "12px");
+  assert.equal(b.cancels(), 0);
+  b.cleanup();
+  assert.equal(b.doc.listeners.get("lostpointercapture")?.length ?? 0, 0);
+});
+
+for (const personal of [false, true]) {
+  test(`capture loss blocks only the moved pointer's trailing click (personal=${personal})`, () => {
+    const gesture = personalGestures();
+    const b = board(!personal, gesture.cancelDrag);
+    const stub = makeStub(b);
+    const target = personal ? stub.el : b.link;
+    const click = (pointerId, detail = 1) => b.area.send("click", { target, pointerId, detail }).defaultPrevented;
+    function loseCapture() {
+      b.pointer("pointerdown", 1, 0, 0, "mouse", target);
+      if (personal) {
+        gesture.stubDown(event(stub, 1, 0), { id: "first" });
+        gesture.stubMove(event(stub, 1, 10));
+      }
+      b.pointer("pointermove", 1, 10, 0, "mouse", target);
+      b.captures.get(1).releasePointerCapture(1);
+      b.pointer("pointerup", 1, 10, 0, "mouse", target);
+    }
+    loseCapture();
+    assert.equal(click(-1, 0), undefined);
+    assert.equal(click(2), undefined);
+    assert.equal(click(1), true);
+    assert.equal(click(1), undefined);
+    loseCapture();
+    b.pointer("pointerdown", 1, 10, 0, "mouse", target);
+    b.pointer("pointerup", 1, 10, 0, "mouse", target);
+    assert.equal(click(1), undefined);
+    b.cleanup();
+  });
+}
+
+for (const pointerType of ["mouse", "pen"]) {
+  test(`pinch releases a ${pointerType} stub drag and keeps both touches until cancellation`, () => {
+    const gesture = personalGestures();
+    const b = board(false, gesture.cancelDrag);
+    const stub = makeStub(b);
+    b.pointer("pointerdown", 1, 0, 0, pointerType, stub.el);
+    gesture.stubDown(event(stub, 1, 0), { id: "first" });
+    gesture.stubMove(event(stub, 1, 12));
+    b.pointer("pointerdown", 2, 0, 0);
+    b.pointer("pointerdown", 3, 30, 0);
+    assert.equal(stub.el.hasPointerCapture(1), false);
+    assert.equal(b.area.hasPointerCapture(2), true);
+    assert.equal(b.area.hasPointerCapture(3), true);
+    b.pointer("pointercancel", 3, 30, 0);
+    assert.equal(b.captures.size, 0);
+    assert.equal(b.camera.panning.current, false);
     b.cleanup();
   });
 }

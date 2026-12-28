@@ -68,8 +68,8 @@ interface Opts {
   areaRef: RefObject<HTMLElement | null>;
   /** The public wall has nothing to drag, so a drag that starts on a stub pans instead. */
   grabStubs: boolean;
-  /** Another gesture must give way to a pinch or an interrupted input. */
-  onCancelGesture: (interrupted?: boolean) => void;
+  /** Another gesture must give way to a pinch or an interrupted input. Return the moved pointer ID, if any. */
+  onCancelGesture: (interrupted?: boolean) => number | undefined;
 }
 
 export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): BoardCamera {
@@ -361,6 +361,13 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
         /* already released */
       }
     };
+    // Capture can be lost before pointerup. Keep click suppression independent
+    // of the active gesture until the click arrives or a fresh press starts.
+    const movedPointers = new Set<number>();
+    const cancelStub = (interrupted: boolean) => {
+      const id = cancelRef.current(interrupted);
+      if (id !== undefined) movedPointers.add(id);
+    };
     const interrupt = () => {
       // A touch can have implicit board capture even if it never started a drag.
       for (const id of touchPts.keys()) {
@@ -375,10 +382,10 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
       setMode();
       stop();
       for (const id of captures) release(id);
-      cancelRef.current(true);
+      cancelStub(true);
     };
     const onDown = (e: PointerEvent) => {
-      if (drag.id === -1 && !pinch) drag.moved = 0;
+      if (drag.id === -1 && !pinch) movedPointers.clear();
       if (onUi(e.target)) return;
       if (!grabRef.current && onStub(e.target)) stubPointers.add(e.pointerId);
       if (e.pointerType === "touch") {
@@ -386,15 +393,20 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
         // Take over the stub button's explicit capture and any implicit descendant
         // captures so interruption can release every finger, including later arrivals.
         if (pinch) {
+          movedPointers.add(e.pointerId);
           capture(e.pointerId);
           return;
         }
         if (touchPts.size === 2) {
           for (const id of touchPts.keys()) {
+            movedPointers.add(id);
             if (!captures.has(id)) capture(id);
           }
           touched.current = true;
-          cancelRef.current();
+          // Releasing a mouse or pen on the stub can itself fire capture
+          // loss. Only the touches belong to the new gesture.
+          stubPointers.clear();
+          cancelStub(false);
           const [a, b] = [...touchPts.values()];
           const r = rectOf();
           const mx = (a.x + b.x) / 2 - r.left;
@@ -404,7 +416,7 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
           drag.id = -1;
           panning.current = true;
           area.dataset.panning = "true";
-          drag.moved = 99;
+          drag.moved = 0;
           anchor.current = null;
           tgt.current = { ...cam.current };
           return;
@@ -425,6 +437,10 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
       anchor.current = null;
       tgt.current = { ...cam.current };
     };
+    const recordMove = (dx: number, dy: number) => {
+      drag.moved += Math.abs(dx) + Math.abs(dy);
+      if (drag.moved > 4) movedPointers.add(drag.id);
+    };
     const onMove = (e: PointerEvent) => {
       if (e.pointerType === "touch" && touchPts.has(e.pointerId)) {
         const prev = touchPts.get(e.pointerId)!;
@@ -439,7 +455,7 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
           return;
         }
         if (drag.id === e.pointerId) {
-          drag.moved += Math.abs(e.clientX - prev.x) + Math.abs(e.clientY - prev.y);
+          recordMove(e.clientX - prev.x, e.clientY - prev.y);
           jump({ ...cam.current, x: cam.current.x + (e.clientX - prev.x), y: cam.current.y + (e.clientY - prev.y) });
         }
         return;
@@ -449,7 +465,7 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
       const dy = e.clientY - drag.y;
       drag.x = e.clientX;
       drag.y = e.clientY;
-      drag.moved += Math.abs(dx) + Math.abs(dy);
+      recordMove(dx, dy);
       jump({ ...cam.current, x: cam.current.x + dx, y: cam.current.y + dy });
     };
     const onUp = (e: PointerEvent) => {
@@ -481,13 +497,21 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
       // A stub's loss bubbles here while the board takes capture for a pinch.
       if ((captures.has(e.pointerId) || touchPts.has(e.pointerId) || stubPointers.has(e.pointerId)) && !area.hasPointerCapture(e.pointerId)) interrupt();
     };
+    const onDocumentLoss = (e: PointerEvent) => {
+      // When a captured stub is removed during sync, the loss targets document.
+      if (e.target === document) onLostCapture(e);
+    };
     // a drag that moved is not a click
     const onClickCap = (e: MouseEvent) => {
-      if (drag.moved > 4) {
-        drag.moved = 0;
-        e.stopPropagation();
-        e.preventDefault();
+      if (e.detail === 0 || !movedPointers.size) return;
+      if ("pointerId" in e && typeof e.pointerId === "number") {
+        if (!movedPointers.delete(e.pointerId)) return;
+      } else {
+        // Older browsers send a MouseEvent without a pointer ID.
+        movedPointers.clear();
       }
+      e.stopPropagation();
+      e.preventDefault();
     };
     const noMiddle = (e: MouseEvent) => {
       if (e.button === 1) e.preventDefault();
@@ -549,6 +573,7 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
     area.addEventListener("pointerup", onUp);
     area.addEventListener("pointercancel", onCancel);
     area.addEventListener("lostpointercapture", onLostCapture);
+    document.addEventListener("lostpointercapture", onDocumentLoss);
     area.addEventListener("click", onClickCap, true);
     area.addEventListener("auxclick", noMiddle);
     area.addEventListener("mousedown", noMiddle);
@@ -567,6 +592,7 @@ export function useBoardCamera({ areaRef, grabStubs, onCancelGesture }: Opts): B
       area.removeEventListener("pointerup", onUp);
       area.removeEventListener("pointercancel", onCancel);
       area.removeEventListener("lostpointercapture", onLostCapture);
+      document.removeEventListener("lostpointercapture", onDocumentLoss);
       area.removeEventListener("click", onClickCap, true);
       area.removeEventListener("auxclick", noMiddle);
       area.removeEventListener("mousedown", noMiddle);
