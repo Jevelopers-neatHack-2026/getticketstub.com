@@ -28,6 +28,8 @@ function clearTabDraft() {
 export interface Draft {
   at: number;
   expectedEmail?: string;
+  /** An unsent retry keeps the previous destination for recovery only. */
+  manualOnly?: boolean;
   design: OrganizerDesign;
   list: GuestList | null;
   fileName: string;
@@ -38,7 +40,7 @@ export interface Draft {
   publish: "print" | "claim";
 }
 
-type CurrentDraft = Omit<Draft, "at" | "expectedEmail">;
+type CurrentDraft = Omit<Draft, "at" | "manualOnly">;
 
 // Only a guest-link request can start sign-in. Older retries also stored ordinary forms.
 function canResumePublish({ publish, list, map }: CurrentDraft): boolean {
@@ -153,26 +155,29 @@ export function takeRecoverableDraft(ref: { key: string; at: number }): Draft | 
 }
 
 // AccountRoot owns the retry button. Only the mounted organizer knows the latest edits.
-let currentDraft: { draft: CurrentDraft; onRetry: () => void } | undefined;
+type OnPublishRequest = (email?: string) => void;
+let currentDraft: { draft: CurrentDraft; onRequest: OnPublishRequest } | undefined;
 
-export function useOrganizerSignIn(draft: CurrentDraft, retryable: boolean, onRetry: () => void) {
+export function useOrganizerSignIn(draft: CurrentDraft, retryable: boolean, onRequest: OnPublishRequest) {
   useEffect(() => {
     if (!retryable) return;
-    currentDraft = { draft, onRetry };
+    currentDraft = { draft, onRequest };
     return () => { if (currentDraft?.draft === draft) currentDraft = undefined; };
-  }, [draft, retryable, onRetry]);
-  return () => signInToPublish(draft);
+  }, [draft, retryable, onRequest]);
+  return () => signInToPublish(draft, onRequest);
 }
 
 // Keep the sent address through sheet dismissal. Even after confirmation a later
 // account switch must not enable publication to a different account.
-export function useUnsavedPublishReturn(active: boolean, account: Account | null) {
+export function useUnsavedPublishReturn(active: boolean, account: Account | null, expectedEmail?: string) {
   const request = useSignInRequest();
   const sent = request?.unsavedPublish ? request.sent : undefined;
   const [waiting, setWaiting] = useState<{ sent: NonNullable<SignInRequest["sent"]>; previous: Account | null } | null>(null);
   let target = waiting;
   if (!active) target = null;
   else if (sent && sent !== waiting?.sent) target = { sent, previous: account };
+  // A later saved retry may target a different email without starting another focus check.
+  else if (!sent && expectedEmail && waiting?.sent.email !== expectedEmail) target = null;
   if (target !== waiting) setWaiting(target);
 
   // A failed publish can leave a stale account cached until the server answers again.
@@ -221,17 +226,18 @@ function saveDraft(draft: Draft) {
 // Bind before requesting mail. Even a send whose response was lost may have
 // issued a link, so never assign an already-bound key to another address.
 export function preparePublishLink(request: SignInRequest, email?: string): SignInRequest {
+  if (email) request.onPublishEmail?.(email);
   const key = requestDraftKey(request);
   if (!key) return request;
   try {
     const draft = readDraft(key);
     if (draft && activeKeys.get(draft.design.setId) === key) {
-      if (email && !draft.expectedEmail) {
-        localStorage.setItem(key, JSON.stringify({ ...draft, expectedEmail: email }));
+      if (email && (!draft.expectedEmail || draft.manualOnly)) {
+        localStorage.setItem(key, JSON.stringify({ ...draft, expectedEmail: email, manualOnly: false }));
         return request;
       }
       retireDraft(draft.design.setId);
-      return { ...request, returnTo: saveDraft({ ...draft, expectedEmail: email }) };
+      return { ...request, returnTo: saveDraft({ ...draft, expectedEmail: email ?? draft.expectedEmail, manualOnly: !email }) };
     }
   } catch (e) {
     storageFailure("prefs", "write", e);
@@ -239,7 +245,8 @@ export function preparePublishLink(request: SignInRequest, email?: string): Sign
   return { ...request, ...unsaved };
 }
 
-export function signInToPublish(draft = currentDraft?.draft) {
+export function signInToPublish(draft?: CurrentDraft, onRequest?: OnPublishRequest) {
+  if (!draft && currentDraft) ({ draft, onRequest } = currentDraft);
   let request: SignInRequest = {
     reason: "claim",
     returnTo: "/organizer",
@@ -247,10 +254,13 @@ export function signInToPublish(draft = currentDraft?.draft) {
     lede: "Guest links live in your account, so you can find them again. We'll email you a link.",
   };
   if (draft && canResumePublish(draft)) {
+    // Opening a retry disarms the original tab. Only submitting a new address changes its destination.
+    onRequest?.(draft.expectedEmail);
+    request.onPublishEmail = onRequest;
     try {
       retireDraft(draft.design.setId);
       if (pruneDrafts() < MAX_DRAFTS) {
-        request.returnTo = saveDraft({ ...draft, at: Date.now(), expectedEmail: undefined });
+        request.returnTo = saveDraft({ ...draft, at: Date.now(), manualOnly: true });
         request.formKey = request.returnTo;
       } else {
         request = { ...request, ...unsaved };
@@ -260,7 +270,5 @@ export function signInToPublish(draft = currentDraft?.draft) {
       storageFailure("prefs", "write", e);
     }
   }
-  // Only a new link carrying its own draft can publish automatically after a retry.
-  if (currentDraft && currentDraft.draft === draft) currentDraft.onRetry();
   openSignIn(request);
 }

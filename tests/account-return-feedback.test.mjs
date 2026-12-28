@@ -898,6 +898,98 @@ test("the replacement link cannot automatically publish under a different sessio
   assert.ok(tab.buttons().some(b => b.props.children === "Sign in to publish"));
 });
 
+async function returnGuestDraft() {
+  const f = startPublish(new Map());
+  const tab = fixture("", "/organizer", f.storage);
+  tab.goReturn(await f.sendLink("Guest@Example.test"));
+  return tab;
+}
+
+test("dismissing a sign-in retry keeps the intended account and requires a click even when it returns", async () => {
+  const tab = await returnGuestDraft();
+  tab.setState(account("b", "other@example.test"));
+  tab.render();
+  const button = label => tab.buttons().find(b => b.props.children === label);
+  button("Sign in to publish").props.onClick();
+  tab.signin.closeSignIn();
+  assert.equal(button("Publish 1 guest link"), undefined);
+  button("Sign in to publish").props.onClick();
+  assert.equal(tab.publications.length, 0);
+  tab.signin.closeSignIn();
+  tab.setState(account("a", "guest@example.test"));
+  tab.render(); await flush();
+  assert.equal(tab.publications.length, 0);
+  button("Publish 1 guest link").props.onClick();
+  await flush();
+  assert.deepEqual(tab.publications.map(args => args[3]), ["a"]);
+});
+
+test("a dismissed retry still checks the intended email after a reload", async () => {
+  const tab = await returnGuestDraft();
+  tab.setState(account("b"));
+  tab.render();
+  tab.buttons().find(b => b.props.children === "Sign in to publish").props.onClick();
+  tab.signin.closeSignIn();
+  const reload = fixture("", "/organizer", tab.storage, Date, tab.tabStorage);
+  reload.setState(account("b")); reload.render();
+  reload.buttons().find(b => b.props.children === "Restore guest list").props.onClick();
+  assert.ok(reload.buttons().some(b => b.props.children === "Sign in to publish"));
+  assert.equal(reload.publications.length, 0);
+});
+
+test("replacing a guest list cancels the previous list's automatic publication", async () => {
+  const tab = await returnGuestDraft();
+  tab.setState(account("b")); tab.render();
+  const click = label => tab.buttons().find(b => b.props.children === label).props.onClick();
+  click("Back");
+  click("Back");
+  click("Use a sample list");
+  tab.setState(account("a", "guest@example.test"));
+  tab.render(); await flush();
+  assert.equal(tab.publications.length, 0);
+  tab.setState(account("b"));
+  click("Check the stubs");
+  click("Publish");
+  click("Publish 1 guest link");
+  await flush();
+  assert.deepEqual(tab.publications.map(args => args[3]), ["b"]);
+});
+
+test("a failed automatic publish still checks the intended account on retry", async () => {
+  const tab = await returnGuestDraft();
+  tab.failPublish({ code: "offline" });
+  tab.setState(account("a", "guest@example.test"));
+  tab.render(); tab.render(); await flush();
+  assert.deepEqual(tab.publications.map(args => args[3]), ["a"]);
+  tab.setState(account("b"));
+  tab.controls().find(c => c.props.state?.code === "offline").props.onRetry();
+  await flush();
+  assert.deepEqual(tab.publications.map(args => args[3]), ["a"]);
+  assert.equal(tab.signin.useSignInRequest()?.reason, "claim");
+});
+
+test("the original tab follows the last requested email across dismissal and mode changes", async () => {
+  const f = startPublish(new Map());
+  await f.sendLink("guest@example.test");
+  f.changeEmail();
+  f.signin.closeSignIn();
+  f.setState(account("b", "other@example.test"));
+  const button = label => f.buttons().find(b => b.props.children === label);
+  const select = mode => f.controls().find(c => c.props.label === "How to publish").props.onChange(mode);
+  select("print");
+  select("claim");
+  assert.equal(button("Publish 1 guest link"), undefined);
+  button("Sign in to publish").props.onClick();
+  await f.sendLink("other@example.test");
+  f.signin.closeSignIn();
+  f.setState(account("a", "guest@example.test"));
+  assert.equal(button("Publish 1 guest link"), undefined);
+  f.setState(account("b", "other@example.test"));
+  button("Publish 1 guest link").props.onClick();
+  await flush();
+  assert.deepEqual(f.publications.map(args => args[3]), ["b"]);
+});
+
 test("changing email retires the old link immediately and keeps the unsent replacement recoverable", async () => {
   const f = startPublish(new Map());
   const oldLink = await f.sendLink("old@example.test");
@@ -908,6 +1000,42 @@ test("changing email retires the old link immediately and keeps the unsent repla
   old.goReturn(oldLink);
   assert.equal(old.organizer.takeDraft(), null);
   assert.ok(f.organizer.recoverableDraft());
+  const reload = fixture("", "/organizer", f.storage, Date, f.tabStorage);
+  reload.setState(account("b")); reload.render();
+  reload.buttons().find(b => b.props.children === "Restore guest list").props.onClick();
+  assert.ok(reload.buttons().some(b => b.props.children === "Sign in to publish"));
+});
+
+test("the unsent replacement URL keeps the destination without permission to auto-publish", async () => {
+  const tab = await returnGuestDraft();
+  tab.setState(account("b")); tab.render();
+  tab.buttons().find(b => b.props.children === "Sign in to publish").props.onClick();
+  const next = fixture("", "/organizer", tab.storage);
+  next.goReturn(tab.opens.at(-1).returnTo);
+  next.setState(account("a", "guest@example.test"));
+  next.render(); next.render(); await flush();
+  assert.equal(next.publications.length, 0);
+  assert.ok(next.buttons().some(b => b.props.children === "Publish 1 guest link"));
+  next.setState(account("b"));
+  assert.ok(next.buttons().some(b => b.props.children === "Sign in to publish"));
+});
+
+test("a saved retry replaces an earlier unsaved destination in the original tab", async () => {
+  const storage = new Map();
+  storage.set = () => { throw new Error("quota"); };
+  const f = startPublish(storage);
+  await f.sendLink("guest@example.test");
+  f.signin.closeSignIn();
+  delete storage.set;
+  f.buttons().find(b => b.props.children === "Sign in to publish").props.onClick();
+  assert.match(await f.sendLink("other@example.test"), /publishDraft=/);
+  f.signin.closeSignIn();
+  f.setState(account("a", "guest@example.test"));
+  assert.equal(f.buttons().some(b => b.props.children === "Publish 1 guest link"), false);
+  f.setState(account("b", "other@example.test"));
+  f.buttons().find(b => b.props.children === "Publish 1 guest link").props.onClick();
+  await flush();
+  assert.deepEqual(f.publications.map(args => args[3]), ["b"]);
 });
 
 test("a wall sign-in after dismissing publish preserves guest list recovery on reload", async () => {
@@ -1003,7 +1131,7 @@ test("sent draft survives reload after the link expires and restore retires the 
   const link = await f.sendLink("guest@example.test");
   now += 16 * 60_000;
   const reload = fixture("", "/organizer", storage, Clock, tabStorage);
-  reload.setState(account("a")); reload.render();
+  reload.setState(account("b", "other@example.test")); reload.render();
   const restore = reload.buttons().find(b => b.props.children === "Restore guest list");
   assert.ok(restore);
   restore.props.onClick(); reload.render(); await flush();
@@ -1011,7 +1139,13 @@ test("sent draft survives reload after the link expires and restore retires the 
   const expired = fixture("", "/organizer", storage, Clock);
   expired.goReturn(link);
   assert.equal(expired.organizer.takeDraft(), null);
+  assert.equal(reload.buttons().some(b => b.props.children === "Publish 1 guest link"), false);
+  assert.ok(reload.buttons().some(b => b.props.children === "Sign in to publish"));
+  reload.setState(account("a", "guest@example.test"));
+  reload.render(); await flush();
+  assert.equal(reload.publications.length, 0);
   reload.buttons().find(b => b.props.children === "Publish 1 guest link").props.onClick();
   await flush();
+  assert.equal(reload.publications[0][3], "a");
   assert.deepEqual(JSON.parse(JSON.stringify(reload.publications[0][2])), [{ name: "Guest", seat: "A1" }]);
 });

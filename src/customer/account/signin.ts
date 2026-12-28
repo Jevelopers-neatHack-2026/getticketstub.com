@@ -18,6 +18,8 @@ export interface SignInRequest {
   onGuest?: () => void;
   /** Only the original organizer tab has this draft and can publish it after sign-in. */
   unsavedPublish?: boolean;
+  /** Bind the open organizer tab to the requested address before sending the link. */
+  onPublishEmail?: (email: string) => void;
   /** Set once the link is sent: the sheet then shows where it went. */
   sent?: { email: string; devLink?: string };
 }

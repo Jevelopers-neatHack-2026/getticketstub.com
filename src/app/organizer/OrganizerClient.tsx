@@ -165,15 +165,20 @@ export default function OrganizerClient() {
   const orderProgress = useProgress();
   const [heldOrder, setHeldOrder] = useState<Placed | null>(null);
   const [draftRef, setDraftRef] = useState<{ key: string; at: number } | null>(null);
-  const [publishRequest, setPublishRequest] = useState<{ email: string } | "manual" | null>(null);
-  const pendingPublish = publishRequest !== null && publishRequest !== "manual";
+  // Cancelling automatic publication does not change the guest list's destination.
+  const [expectedEmail, setExpectedEmail] = useState<string>();
+  const [publishRequest, setPublishRequest] = useState<"auto" | "manual" | null>(null);
+  const pendingPublish = publishRequest === "auto";
   const signInToPublish = useOrganizerSignIn(
-    { design, list, fileName, map, material, finish, sizePick, publish },
+    { design, list, fileName, map, material, finish, sizePick, publish, expectedEmail },
     publishRequest !== null,
-    () => setPublishRequest("manual"),
+    (email) => {
+      setExpectedEmail(email);
+      setPublishRequest("manual");
+    },
   );
-  const accountMatches = useUnsavedPublishReturn(publish === "claim" && !published, account)
-    && (!pendingPublish || matchesPublishEmail(account, publishRequest.email));
+  const accountMatches = useUnsavedPublishReturn(publishRequest !== null, account, expectedEmail)
+    && (!expectedEmail || matchesPublishEmail(account, expectedEmail));
   const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>("shared");
   const [sharedAddress, setSharedAddress] = useState<ShippingAddress>(() => ({ ...SANDBOX_SHARED_ADDRESS }));
   const [participants, setParticipants] = useState<RosterParticipant[]>([]);
@@ -192,7 +197,8 @@ export default function OrganizerClient() {
     setSizePick(d.sizePick);
     setPublish(d.publish);
     setStep(3);
-    setPublishRequest(autoPublish ? (d.expectedEmail ? { email: d.expectedEmail } : "manual") : null);
+    setExpectedEmail(d.expectedEmail);
+    setPublishRequest(autoPublish && d.expectedEmail && !d.manualOnly ? "auto" : "manual");
   }
 
   // Only a request-specific link can resume automatic publication.
@@ -276,6 +282,8 @@ export default function OrganizerClient() {
     const autoBulk = autoMatchBulkColumns(parsed.headers);
     flow("organizer_mapping", { result: "auto", has_seat: auto.seat >= 0, has_extra: auto.extra >= 0 });
     setFileError("");
+    if (publishRequest !== null) cancelPendingPublish();
+    setExpectedEmail(undefined);
     setList(parsed);
     setFileName(name);
     setMap(auto);
@@ -475,7 +483,7 @@ export default function OrganizerClient() {
   useEffect(() => {
     if (!pendingPublish || !accountMatches || acct !== "in" || publish !== "claim" || n === 0) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setPublishRequest(null);
+    setPublishRequest("manual");
     void publishClaims();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingPublish, accountMatches, acct, publish, n]);
