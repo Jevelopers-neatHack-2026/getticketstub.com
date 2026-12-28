@@ -254,3 +254,17 @@ test("unknown location requires confirmation for UTC but preserves an explicit o
     assert.equal(dateFact?.sourceUrl, link.url);
   }
 });
+
+test("resolves canonical identity against the final redirect URL", async () => {
+  setTransport(async (url) => {
+    pageCalls.push(url.href);
+    if (url.pathname === "/REIMS2026") {
+      return new Response(null, { status: 302, headers: { location: "/REIMS2026/" } });
+    }
+    return new Response(`<link rel="canonical" href="REIMS2026">${fixture("reims2026.capture.html")}`, { status: 200 });
+  });
+  const res = await POST(request("https://my.weezevent.com/REIMS2026"));
+  assert.equal(res.status, 422);
+  assert.equal((await res.json()).error.code, "unsupported_url");
+  assert.deepEqual(pageCalls, ["https://my.weezevent.com/REIMS2026", "https://my.weezevent.com/REIMS2026/"]);
+});

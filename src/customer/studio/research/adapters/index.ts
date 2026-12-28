@@ -63,7 +63,7 @@ export interface MatchedEventAdapter {
   destinationAllowed?: (url: URL) => boolean;
   /** Optional custom refusal when an internal redirect lands on a non-event page for the same provider. */
   redirectNotEventMessage?: (url: URL) => string | undefined;
-  extract: (html: string, url: string) => AdapterExtractResult;
+  extract: (html: string, url: string, documentUrl?: string) => AdapterExtractResult;
 }
 
 export type AdapterMatch =
@@ -581,7 +581,7 @@ const weezeventAdapter: ResearchAdapter = {
           const next = parseWeezeventUrl(destination);
           return next && next.kind !== "event" ? next.message : undefined;
         },
-        extract: (html) => weezeventEvent(html, parsed),
+        extract: (html, _url, documentUrl) => weezeventEvent(html, parsed, documentUrl),
       },
     };
   },

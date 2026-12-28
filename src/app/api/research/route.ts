@@ -87,7 +87,7 @@ class AdapterHttpStatusError extends Error {
   }
 }
 
-async function fetchPage(url: string, adapter?: MatchedEventAdapter): Promise<string> {
+async function fetchPage(url: string, adapter?: MatchedEventAdapter): Promise<{ html: string; documentUrl: string }> {
   const providerSpec = providerForUrl(new URL(url));
   const restrictedHost = Boolean(providerSpec && !providerSpec.attributionOnly);
   const destinationAllowed = adapter
@@ -102,6 +102,7 @@ async function fetchPage(url: string, adapter?: MatchedEventAdapter): Promise<st
   for (let attempt = 0; attempt < 2; attempt++) {
     const done = sourceTimer(adapter?.id === "luma" ? "luma" : "event_page");
     let waitingRoomRedirect = false;
+    let documentUrl = url;
     let res: Response;
     try {
       // The only page fetch for user links: each hop is checked and the socket is pinned to a validated address.
@@ -114,7 +115,9 @@ async function fetchPage(url: string, adapter?: MatchedEventAdapter): Promise<st
           waitingRoomRedirect = true;
           return false;
         }
-        return destinationAllowed ? destinationAllowed(destination) : true;
+        const allowed = destinationAllowed ? destinationAllowed(destination) : true;
+        if (allowed) documentUrl = destination.href;
+        return allowed;
       });
     } catch (error) {
       if (waitingRoomRedirect) {
@@ -161,7 +164,7 @@ async function fetchPage(url: string, adapter?: MatchedEventAdapter): Promise<st
       throw new Error(`HTTP ${res.status}`);
     }
     done("ok", res.status);
-    return text;
+    return { html: text, documentUrl };
   }
   throw new Error("Event page request did not complete.");
 }
@@ -251,10 +254,10 @@ type ExtractResult =
   | { kind: "multi_event" }
   | undefined;
 
-function extract(html: string, url: string, adapter?: MatchedEventAdapter): ExtractResult {
+function extract(html: string, url: string, adapter?: MatchedEventAdapter, documentUrl?: string): ExtractResult {
   const text = pageText(html);
   if (adapter) {
-    const res = adapter.extract(html, url);
+    const res = adapter.extract(html, url, documentUrl);
     if (!res) return undefined;
     if (res.kind === "not_event") return { kind: "not_event", message: res.message };
     if (res.kind === "private_manual") return { kind: "private_manual", message: res.message };
@@ -723,7 +726,7 @@ export const POST = route(observeRoute("research", async (req: Request) => {
     if (fixture === NEATHACK && url && process.env.TICKETSTUB_RUNTIME_MODE === "live") {
       // Enrich: confirm the page is reachable and record its live title.
       try {
-        const html = await fetchPage(url.toString());
+        const { html } = await fetchPage(url.toString());
         const t = metaContent(html, "og:title") ?? titleTag(html);
         if (t) e.facts.push({ id: "page", label: t.slice(0, 40), value: t, source: "event page (title)", sourceUrl: url.toString(), confidence: 0.9, provenance: "live" });
       } catch {
@@ -755,8 +758,8 @@ export const POST = route(observeRoute("research", async (req: Request) => {
     });
   }
   try {
-    const html = await fetchPage(url.toString(), adapter);
-    const ex = extract(html, url.toString(), adapter);
+    const { html, documentUrl } = await fetchPage(url.toString(), adapter);
+    const ex = extract(html, url.toString(), adapter, documentUrl);
     if (ex?.kind === "not_event") {
       recordParse({ parser: "none", facts: 0, date: false });
       return intakeRefusal(req, 422, "unsupported_url", ex.message);

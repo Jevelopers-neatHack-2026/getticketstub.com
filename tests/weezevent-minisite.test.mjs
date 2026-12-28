@@ -83,3 +83,19 @@ test("resolves relative page declarations using the first active base href", () 
     '<base href="/"><link rel="canonical" href="REIMS2026">',
   ]) assert.equal(check(hints), "ok", hints);
 });
+
+test("ignores identity-like text in title and nested templates", () => {
+  for (const hints of [
+    "<title>Example <link rel='canonical' href='/other'></title>",
+    "<template><template></template><meta property='og:url' content='/other'></template>",
+  ]) assert.equal(check(hints), "ok", hints);
+});
+
+test("decodes named character references in identity attributes", () => {
+  assert.equal(check("<meta property='og&colon;url' content='/other'>"), "not_event");
+});
+
+test("resolves empty canonical href against the active base", () => {
+  assert.equal(check("<base href='https://my.weezevent.com/other'><link rel='canonical' href=''>"), "not_event");
+  assert.equal(check("<base href='https://my.weezevent.com/other'><link rel='canonical'>"), "ok");
+});
