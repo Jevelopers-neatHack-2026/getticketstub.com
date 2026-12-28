@@ -157,15 +157,19 @@ function stripTags(html: string): string {
 }
 
 function parsePtDates(text: string): { startISO?: string; endISO?: string } {
-  const dateRe = /\b(\d{1,2})\s+de\s+(janeiro|jan|fevereiro|fev|mar[cç]o|mar|abril|abr|maio|mai|junho|jun|julho|jul|agosto|ago|setembro|set|outubro|out|novembro|nov|dezembro|dez)\s+de\s+(20\d{2})\b/gi;
-  const matches = [...text.matchAll(dateRe)];
-  if (matches.length === 0) return {};
-  const toIso = (m: RegExpMatchArray) => {
-    const mo = PT_MONTHS[m[2].toLowerCase()];
-    return mo ? formatCalendarDate(Number(m[3]), mo, Number(m[1])) : undefined;
-  };
-  const startISO = toIso(matches[0]);
-  const endISO = matches[1] ? toIso(matches[1]) : undefined;
+  const month = "janeiro|jan|fevereiro|fev|mar[cç]o|mar|abril|abr|maio|mai|junho|jun|julho|jul|agosto|ago|setembro|set|outubro|out|novembro|nov|dezembro|dez";
+  // A range must have an explicit connector; allow the time between endpoints
+  // used by Sympla's visible event markup, but not arbitrary intervening text.
+  const range = new RegExp(`\\b(\\d{1,2})(?:\\s+de\\s+(${month})(?:\\s+de\\s+(20\\d{2}))?)?\\s*(?:,\\s*às\\s+\\d{1,2}h\\d{0,2}\\s*;\\s*)?(?:a\\s+|até\\s+|[–—-]\\s*)(\\d{1,2})\\s+de\\s+(${month})\\s+de\\s+(20\\d{2})\\b`, "i");
+  const single = new RegExp(`\\b(\\d{1,2})\\s+de\\s+(${month})\\s+de\\s+(20\\d{2})\\b`, "i");
+  const interval = range.exec(text);
+  const date = single.exec(text);
+  if (date && (!interval || date.index < interval.index)) {
+    return { startISO: formatCalendarDate(Number(date[3]), PT_MONTHS[date[2].toLowerCase()], Number(date[1])) };
+  }
+  if (!interval) return {};
+  const startISO = formatCalendarDate(Number(interval[3] ?? interval[6]), PT_MONTHS[(interval[2] ?? interval[5]).toLowerCase()], Number(interval[1]));
+  const endISO = formatCalendarDate(Number(interval[6]), PT_MONTHS[interval[5].toLowerCase()], Number(interval[4]));
   return { startISO, endISO: endISO && startISO && endISO > startISO ? endISO : undefined };
 }
 
