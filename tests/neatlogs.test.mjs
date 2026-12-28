@@ -380,7 +380,6 @@ test("JSON error messages require paired Unicode surrogates", () => {
 
 test("sink counts only confirmed responses and never logs response content", async () => {
   const { resetNeatlogsNotes } = await import("../src/server/observability/neatlogs.ts");
-  resetNeatlogsNotes();
   const replies = [
     [null, "application/x-protobuf", 0],
     [null, "text/plain", 0],
@@ -408,16 +407,25 @@ test("sink counts only confirmed responses and never logs response content", asy
     [Buffer.concat([Buffer.from('{"partialSuccess":{"errorMessage":"'), Buffer.of(0xff), Buffer.from('"}}')]), "application/json", -1],
     [Uint8Array.from([10, 3, 18, 1, 0xff]), "application/x-protobuf", -1],
   ];
-  const observed = [], lines = [];
+  const observed = [], logs = [];
   const warn = console.warn, info = console.info;
-  console.warn = (line) => lines.push(line); console.info = (line) => lines.push(line);
+  console.warn = (...args) => logs.push(["warn", ...args]);
+  console.info = (...args) => logs.push(["info", ...args]);
   try {
     const sink = neatlogsSink({ config: { apiKey: KEY, endpoint: "https://ingest.neatlogs.com", tags: ["ticketstub"] },
       fetchImpl: async () => { const [body, type] = replies[observed.length]; return new Response(body, { status: 200, headers: { "content-type": type } }); },
       onSent: (result) => observed.push(result.rejectedSpans) });
     for (let i = 0; i < replies.length; i++) {
+      // Give each reply its own first log, including those containing SEED.
+      resetNeatlogsNotes();
+      logs.length = 0;
       await sink.write({ schema: "ticketstub.ops/1", name: "api_request", at: Date.now(), environment: "test", mode: "live",
         operationId: `op_${String(i).padStart(16, "A")}`, fields: { route: "research", status: 200, outcome: "success", durationMs: 5 } });
+      const rejected = replies[i][2];
+      const expectedLog = rejected === 0 ? ["info", "[ops] neatlogs: export accepted (HTTP 200)"]
+        : rejected > 0 ? ["warn", `[ops] neatlogs: receiver rejected ${rejected} span(s)`]
+        : ["warn", "[ops] neatlogs: export response unreadable; acceptance unknown"];
+      assert.deepEqual(logs, [expectedLog], `reply ${i} should log only its outcome`);
       const expected = replies.slice(0, i + 1).map((reply) => reply[2]);
       assert.deepEqual(neatlogsStats(), {
         traces: i + 1,
@@ -429,8 +437,6 @@ test("sink counts only confirmed responses and never logs response content", asy
     }
   } finally { console.warn = warn; console.info = info; }
   assert.deepEqual(observed, replies.map((r) => r[2]));
-  assert.ok(lines.some((line) => line.includes("unreadable")));
-  assert.ok(!lines.join(" ").includes(SEED));
 });
 
 test("open operations are bounded and a trace without a closing event is never sent", () => {
