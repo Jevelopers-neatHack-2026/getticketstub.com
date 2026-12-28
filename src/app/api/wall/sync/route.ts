@@ -84,6 +84,7 @@ function assertSyncStubValid(stub: Stub): Stub {
     if (!Array.isArray(stub.corrections) || stub.corrections.length > MAX_CORRECTIONS_PER_STUB) {
       throw new HttpError(400, "bad_request", "A stub correction history is not valid.");
     }
+    const outstanding: typeof stub.corrections = [];
     for (const c of stub.corrections) {
       if (
         !isObject(c) || typeof c.id !== "string" || c.id.length < 1 || typeof c.factId !== "string" || typeof c.at !== "string" ||
@@ -102,6 +103,23 @@ function assertSyncStubValid(stub: Stub): Stub {
       ) {
         throw new HttpError(400, "bad_request", "A stub correction entry is not valid.");
       }
+      // Unresolved records are audit-only and cannot add or consume correction authority.
+      if (c.unresolvedIdentity) continue;
+      if (c.kind !== "undo") {
+        outstanding.push(c);
+        continue;
+      }
+      const index = outstanding.findIndex((target) => {
+        if (target.id !== c.undoes || target.factId !== c.factId) return false;
+        if (target.clientEntityKey === c.clientEntityKey) return true;
+        // A legacy source ID and a local key identify the same fact only when
+        // the source ID is unambiguous and the key belongs to that fact.
+        if (target.clientEntityKey && c.clientEntityKey) return false;
+        const facts = stub.event.facts.filter((fact) => fact.id === c.factId);
+        return facts.length === 1 && facts[0].clientEntityKey === (target.clientEntityKey ?? c.clientEntityKey);
+      });
+      if (index < 0) throw new HttpError(400, "bad_request", "A stub undo reference is not valid.");
+      outstanding.splice(index, 1);
     }
   }
   return stub;

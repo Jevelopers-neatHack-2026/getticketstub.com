@@ -112,3 +112,53 @@ test("syncs a correction of unknown confidence with unrelated edits and deletion
   const read = await (await request({ stubs: [], deleted: [] }, cookie)).json();
   assert.deepEqual(read.stubs.find((s) => s.id === "corrected").corrections, JSON.parse(JSON.stringify(fixed.corrections)));
 });
+
+test("validates undo targets in history order before saving any batch changes", async () => {
+  const cookie = await session();
+  const seed = await request({ stubs: [stub("previous")], deleted: ["already-deleted"] }, cookie);
+  const before = await seed.json();
+  const base = stub("history");
+  base.event.facts = [
+    { id: "venue", clientEntityKey: "ce_venue", label: "Venue", value: "Old", source: "ticket", provenance: "live" },
+    { id: "date", clientEntityKey: "ce_date", label: "Date", value: "Old", source: "ticket", provenance: "live" },
+    { id: "venue", clientEntityKey: "ce_other", label: "Other", value: "Old", source: "ticket", provenance: "live" },
+  ];
+  const entry = (patch = {}) => ({ ...correction(), clientEntityKey: "ce_venue", ...patch });
+  const undo = (patch = {}) => entry({ id: "u1", kind: "undo", undoes: "c1", ...patch });
+  const cases = [
+    [entry(), undo({ undoes: "missing" })],
+    [entry(), undo({ factId: "date", clientEntityKey: "ce_date" })],
+    [entry(), undo({ clientEntityKey: "ce_other" })],
+    [entry(), undo(), undo({ id: "u2" })],
+    [undo(), entry()],
+    [entry({ unresolvedIdentity: true }), undo()],
+    [entry(), undo({ unresolvedIdentity: true }), undo(), undo({ id: "u2" })],
+  ];
+  for (const corrections of cases) {
+    const res = await request({ stubs: [stub("good"), { ...base, corrections }], deleted: ["previous"], expectedRevision: before.revision }, cookie);
+    assert.equal(res.status, 400, JSON.stringify(corrections));
+    const read = await (await request({ stubs: [], deleted: [] }, cookie)).json();
+    assert.deepEqual({ stubs: read.stubs, deleted: read.deleted, revision: read.revision, incarnations: read.incarnations }, { stubs: before.stubs, deleted: before.deleted, revision: before.revision, incarnations: before.incarnations });
+  }
+  const valid = [entry(), undo({ unresolvedIdentity: true, undoes: "missing" }), undo(), entry({ id: "c2", kind: "confirm" }), undo({ id: "u2", undoes: "c2" })];
+  const res = await request({ stubs: [{ ...base, corrections: valid }], deleted: [], expectedRevision: before.revision }, cookie);
+  assert.equal(res.status, 200);
+  assert.deepEqual((await res.json()).stubs.find((s) => s.id === "history").corrections, valid);
+});
+
+test("legacy and keyed references can undo one another only for an unambiguous fact", async () => {
+  const cookie = await session();
+  const base = stub("legacy-undo");
+  base.event.facts = [{ id: "venue", clientEntityKey: "ce_venue", label: "Venue", value: "Old", source: "ticket", provenance: "live" }];
+  const legacy = { ...correction() };
+  delete legacy.clientEntityKey;
+  const keyed = { ...legacy, id: "c2", kind: "confirm", clientEntityKey: "ce_venue" };
+  const undoLegacy = { ...keyed, id: "u1", kind: "undo", undoes: "c1" };
+  const undoKeyed = { ...legacy, id: "u2", kind: "undo", undoes: "c2" };
+  const corrections = [legacy, keyed, undoLegacy, undoKeyed];
+  const valid = await request({ stubs: [{ ...base, corrections }], deleted: [] }, cookie);
+  assert.equal(valid.status, 200);
+  base.event.facts.push({ ...base.event.facts[0], clientEntityKey: "ce_other" });
+  const ambiguous = await request({ stubs: [{ ...base, corrections }], deleted: [] }, cookie);
+  assert.equal(ambiguous.status, 400);
+});
