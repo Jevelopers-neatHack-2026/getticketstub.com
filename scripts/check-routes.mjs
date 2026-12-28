@@ -277,6 +277,16 @@ export function checkRouteMatrix(root = DEFAULT_ROOT) {
   return { matrixRows: matrixTable.rows.length, coveredCount: coveredRoutes.size };
 }
 
+/** Checks the unverified payment return guidance and its recovery links. */
+export function checkPaymentReturnBoundary(paymentReturn) {
+  assert.match(paymentReturn, /index:\s*false/);
+  assert.match(paymentReturn, /payment status is not confirmed here/i);
+  assert.match(paymentReturn, /before paying again, check your email for a receipt or contact your payment provider/i);
+  for (const href of ["/cart", "/account", "/wall"]) {
+    assert.ok(paymentReturn.includes(`href="${href}"`), `payment/return/page.tsx missing recovery link ${href}`);
+  }
+}
+
 /** Verifies source-level error, redirect, metadata, and recovery boundaries match the doc. */
 export function checkRouteBoundaries(root = DEFAULT_ROOT) {
   const notFound = readFileSync(join(root, "src/app/not-found.tsx"), "utf8");
@@ -301,11 +311,7 @@ export function checkRouteBoundaries(root = DEFAULT_ROOT) {
   assert.match(stubLabPage, /index:\s*false,\s*follow:\s*false/);
 
   const paymentReturn = readFileSync(join(root, "src/app/payment/return/page.tsx"), "utf8");
-  assert.match(paymentReturn, /index:\s*false/);
-  assert.match(paymentReturn, /status === "failed" \|\| status === "cancelled"/);
-  for (const href of ["/cart", "/wall", "/make"]) {
-    assert.ok(paymentReturn.includes(`href="${href}"`), `payment/return/page.tsx missing recovery link ${href}`);
-  }
+  checkPaymentReturnBoundary(paymentReturn);
 
   const sharePage = readFileSync(join(root, "src/app/s/[token]/page.tsx"), "utf8");
   assert.match(sharePage, /index:\s*false,\s*follow:\s*false/);
