@@ -167,6 +167,28 @@ for (const pending of [false, true]) {
   });
 }
 
+for (const pending of [false, true]) {
+  test(`a legacy mute cycle cancels a print started at 0 (${pending ? "pending resume" : "active"})`, async () => {
+    event("ticketstub.muted", "0");
+    FakeAudioContext.last.state = pending ? "suspended" : "running";
+    try {
+      feedback.play("print");
+      if (pending) assert.equal(resumes.length, 1);
+      else assert.equal(loops(), 1);
+      const mute = queueChange("ticketstub.muted", "1");
+      const unmute = queueChange("ticketstub.muted", "0");
+      mute();
+      unmute();
+      if (pending) await resume();
+      assert.equal(feedback.isMuted(), false);
+      assert.equal(loops(), 0);
+    } finally {
+      feedback.stopPrint();
+      await resume();
+    }
+  });
+}
+
 test("only a remote mute cycle after print start cancels the loop", async () => {
   const localHandler = handlers.get("storage");
   const remote = await import("../src/customer/studio/feedback.ts?remote");

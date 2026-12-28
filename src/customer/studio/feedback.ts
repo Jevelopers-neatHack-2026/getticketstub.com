@@ -84,9 +84,13 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
       const queuedMute = event.key === MUTE_KEY && event.newValue === "1";
       const current = storage.getItem(MUTE_KEY);
       next = current === "1";
-      if (next || (queuedMute && current !== printPreference)) stopPrint();
+      // Only our revision values identify an unmute reliably. Legacy values can
+      // be reused across a whole mute cycle, so equality cannot establish order.
+      const newerThan = (preference: typeof printPreference) =>
+        current?.startsWith("0:") && current === preference;
+      if (next || (queuedMute && !newerThan(printPreference))) stopPrint();
       // An older loop can still be running while the latest request awaits resume.
-      else if (queuedMute && printNodes && current !== printNodes.preference) fadePrint();
+      else if (queuedMute && printNodes && !newerThan(printNodes.preference)) fadePrint();
     } catch {
       return; // storage unavailable
     }
