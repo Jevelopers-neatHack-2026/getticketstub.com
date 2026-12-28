@@ -70,6 +70,8 @@ export function parseTicketmelonUrl(input: string | URL): TicketmelonUrlMatch | 
 
 type Json = Record<string, unknown>;
 const str = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? decodeHtmlEntities(v) : undefined);
+const countryName = (v: unknown): string | undefined =>
+  str(v) ?? (v && typeof v === "object" && !Array.isArray(v) ? str((v as Json).name) : undefined);
 const shortDate = (date: string) =>
   new Date(`${date}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 
@@ -135,7 +137,7 @@ export function ticketmelonEvent(html: string, link: TicketmelonEventLink): Tick
     const venue = typeof loc === "string" ? str(loc) : str(place?.name);
     const addr = place?.address && typeof place.address === "object" ? (place.address as Json) : undefined;
     const city = str(addr?.addressLocality);
-    const country = str(addr?.addressCountry);
+    const country = countryName(addr?.addressCountry);
     const tz = inferTimeZone(city, country);
     const dateISO = localCalendarDate(node.startDate, tz);
     if (title && dateISO) {
@@ -160,7 +162,7 @@ export function ticketmelonEvent(html: string, link: TicketmelonEventLink): Tick
         const title = str(ev.name);
         const venue = str(ev.venueName ?? (ev.venue as Json | undefined)?.name);
         const city = str(ev.city ?? (ev.venue as Json | undefined)?.city);
-        const country = str(ev.country);
+        const country = countryName(ev.country);
         const tz = inferTimeZone(city, country);
         const dateISO = localCalendarDate(ev.startDate ?? ev.start_date, tz);
         if (title && dateISO) {
