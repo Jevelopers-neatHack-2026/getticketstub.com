@@ -8,7 +8,7 @@ import { captureFocusHandoff, type FocusHandoff } from "../generation/focus-hand
 import { photoProducer, remixProducer } from "../generation/producers";
 import { play } from "@/customer/studio/feedback";
 import { blockerMessage, requiredBlockers } from "../facts/corrections";
-import { restoreVersion, versionHash } from "../versions/versions";
+import { restoreVersion } from "../versions/versions";
 import { earlierArtChoices } from "./remix-history";
 import { vibeOf } from "@/customer/flows/events";
 import styles from "./overlays.module.css";
@@ -124,11 +124,11 @@ export function RemixPanel({ stub, onChange, generation, onDescribe, onReviewFac
         <>
           <span className="desk-label">Go back to</span>
           <Tags label="Earlier art">
-            {earlier.map(({ version: v, label }) => (
+            {earlier.map(({ version: v, label, reference }) => (
               <Tag
                 key={v.id}
                 disabled={busy}
-                aria-label={`Go back to ${label}, version ${versionHash(v)}`}
+                aria-label={`Go back to ${label}, version ${reference}`}
                 onClick={() => {
                   // Selects the version that already exists. Nothing is made again, and the next edit branches from it.
                   onChange(restoreVersion(stub, v.id));
@@ -136,7 +136,8 @@ export function RemixPanel({ stub, onChange, generation, onDescribe, onReviewFac
                   onDone?.();
                 }}
               >
-                {label}
+                <bdi className={styles.artName}>{label}</bdi>{" "}
+                <bdi dir="ltr" className={styles.artVersion}>version {reference}</bdi>
               </Tag>
             ))}
           </Tags>

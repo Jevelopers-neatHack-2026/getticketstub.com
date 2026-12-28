@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
 import { test } from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import vm from "node:vm";
 import ts from "typescript";
 import "./analytics-hooks.mjs";
@@ -12,7 +15,7 @@ const make = (id, vibe, edition = "classic", artId = id, parentId = "parent") =>
   id, edition, parentId, createdAt: "2026-01-01T00:00:00Z",
   art: { kind: "image", src: artId, seed: 1, ...(vibe ? { vibe } : {}) },
 });
-const stub = (items, current = "current") => ({ id: "stub", versions: items, currentVersionId: current, event: { facts: [] } });
+const stub = (items, current = "current") => ({ id: "stub", versions: items, currentVersionId: current, event: { title: "Concert", facts: [] } });
 
 test("reserves literal names while allocating unique suffixes across all choices", () => {
   const items = [make("a", "Neon"), make("b", "Neon"), make("c", "Neon 2"), make("d", "Neon 3"),
@@ -136,6 +139,46 @@ test("equal timestamps keep history order, exclude current art and prefer curren
   assert.equal(choices[1].version, newestPreferred);
 });
 
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.endsWith(".css")) return { url: "data:text/javascript,export default {}", shortCircuit: true };
+    return nextResolve(specifier, context);
+  },
+});
+const { RemixPanel } = await import("../src/customer/studio/editor/RemixSheet.tsx");
+
+function earlierButtons(items) {
+  const generation = { subscribe() {}, version: () => 0, get: () => null };
+  const html = renderToStaticMarkup(createElement(RemixPanel, {
+    stub: stub([...items, make("current", "current")]), generation, onChange() {}, onDescribe() {},
+  }));
+  return [...html.matchAll(/<button[^>]*aria-label="Go back to ([^"]+)"[^>]*>(.*?)<\/button>/g)]
+    .map(([, name, content]) => [name, content]);
+}
+
+test("Hebrew names with a literal or generated number have separate visible version references", () => {
+  const first = make("first", "שלום");
+  const duplicate = make("duplicate", "שלום\u200B");
+  const literal = make("literal", "2 שלום");
+  const buttons = earlierButtons([literal, duplicate, first]);
+  assert.deepEqual(buttons, [[first, "שלום"], [duplicate, "שלום 2"], [literal, "2 שלום"]].map(([version, label]) => {
+    const hash = versions.versionHash(version);
+    return [`${label}, version ${hash}`, `<bdi>${label}</bdi> <bdi dir="ltr">version ${hash}</bdi>`];
+  }));
+});
+
+test("repeated short version references stay distinct on screen and in accessible names", () => {
+  // The short reference joins fields with pipes and samples only the length and end of inline images.
+  const first = make("a|b", "Neon", "classic", "data:Xabcdefghijklmnopqrstuvwxyz", "c");
+  const second = make("a", "Neon", "classic", "data:Yabcdefghijklmnopqrstuvwxyz", "b|c");
+  const hash = versions.versionHash(first);
+  assert.equal(versions.versionHash(second), hash);
+  assert.deepEqual(earlierButtons([second, first]), [
+    [`Neon, version ${hash}`, `<bdi>Neon</bdi> <bdi dir="ltr">version ${hash}</bdi>`],
+    [`Neon 2, version ${hash} (2)`, `<bdi>Neon 2</bdi> <bdi dir="ltr">version ${hash} (2)</bdi>`],
+  ]);
+});
+
 const jsx = (type, props) => ({ type, props });
 const descendants = (node) => Array.isArray(node) ? node.flatMap(descendants) : !node || typeof node !== "object" ? [] : [node, ...descendants(node.props?.children)];
 test("each rendered chip names and selects its exact existing version without generation", () => {
@@ -162,7 +205,9 @@ test("each rendered chip names and selects its exact existing version without ge
   assert.equal(chips.length, choices.length);
   chips.forEach((chip, i) => {
     const { version, label } = choices[i];
-    assert.equal(chip.props.children, label);
+    const [name, , reference] = chip.props.children;
+    assert.equal(name.props.children, label);
+    assert.equal(reference.props.children.join(""), `version ${versions.versionHash(version)}`);
     assert.equal(chip.props["aria-label"], `Go back to ${label}, version ${versions.versionHash(version)}`);
     chip.props.onClick();
     assert.equal(changes[i].currentVersionId, version.id);

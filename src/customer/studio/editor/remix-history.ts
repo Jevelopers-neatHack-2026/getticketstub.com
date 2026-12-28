@@ -1,6 +1,6 @@
 import type { DesignVersion, Stub } from "../types";
 import { currentVersion } from "../types";
-import { listVersions, sameArt } from "../versions/versions";
+import { listVersions, sameArt, versionHash } from "../versions/versions";
 
 // Compare what remains visible, without removing shaping characters from the label.
 function labelKey(label: string): string {
@@ -9,7 +9,7 @@ function labelKey(label: string): string {
 }
 
 /** One choice per earlier artwork, preferring a version in the current edition. */
-export function earlierArtChoices(stub: Stub): { version: DesignVersion; label: string }[] {
+export function earlierArtChoices(stub: Stub): { version: DesignVersion; label: string; reference: string }[] {
   const current = currentVersion(stub);
   const earlier: DesignVersion[] = [];
   for (const version of listVersions(stub)) {
@@ -30,6 +30,7 @@ export function earlierArtChoices(stub: Stub): { version: DesignVersion; label: 
   // Reserve every literal base before assigning suffixes, including names appearing later in history.
   const reserved = new Set(bases.map(labelKey));
   const used = new Set<string>();
+  const hashCounts = new Map<string, number>();
   return earlier.map((version, index) => {
     const base = bases[index];
     let label = base;
@@ -39,6 +40,11 @@ export function earlierArtChoices(stub: Stub): { version: DesignVersion; label: 
       label = `${base} ${suffix}`;
     }
     used.add(labelKey(label));
-    return { version, label };
+
+    // Different names can render identically in mixed-direction text. Keep the short reference unique too.
+    const hash = versionHash(version);
+    const count = (hashCounts.get(hash) ?? 0) + 1;
+    hashCounts.set(hash, count);
+    return { version, label, reference: count === 1 ? hash : `${hash} (${count})` };
   });
 }
