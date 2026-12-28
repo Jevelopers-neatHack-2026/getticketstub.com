@@ -185,9 +185,14 @@ export function buildWebMcpTools(ctx: WebMcpRegistrationContext): ModelContextTo
 
         const liveHandler = getIntakeHandler();
         if (!liveHandler || ctx.signal.aborted) return staleError();
-        const outcome = await liveHandler(checked.url.href);
-        if (ctx.signal.aborted) return staleError();
-        return outcome;
+        try {
+          const outcome = await liveHandler(checked.url.href);
+          if (ctx.signal.aborted) return staleError();
+          return outcome;
+        } catch {
+          if (ctx.signal.aborted) return staleError();
+          return { ok: false, error: { code: "unreadable_link", message: "Intake could not be completed. Check your wall before submitting again." } };
+        }
       },
     });
   }
