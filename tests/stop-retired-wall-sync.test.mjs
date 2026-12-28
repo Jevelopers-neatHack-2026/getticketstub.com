@@ -110,3 +110,72 @@ test("stop clears acknowledged ids, and a new session can acknowledge them again
   assert.equal(sync.isOnServer("acknowledged"), true);
   stopNew();
 });
+
+test("a late storage unavailable reply cannot disable a restarted session", async () => {
+  const h = setup("late-storage");
+  const old = sync.syncNow();
+  const stop = sync.startSync();
+  stop();
+  const stopNew = sync.startSync();
+  const current = sync.syncNow();
+  h.requests[0].resolve(Response.json({ error: { code: "storage_unavailable" } }, { status: 503 }));
+  assert.equal((await old).ok, false);
+  h.requests[1].resolve(success());
+  assert.equal((await current).ok, true);
+  const next = sync.syncNow();
+  assert.equal(h.requests.length, 3);
+  h.requests[2].resolve(success());
+  assert.equal((await next).ok, true);
+  stopNew();
+});
+
+for (const phase of ["fetch", "body"]) test(`stop aborts ${phase} and releases the exclusive lock`, async () => {
+  const h = setup(`lock-${phase}`);
+  let tail = Promise.resolve();
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks: { request(_name, fn) {
+    const run = tail.then(fn);
+    tail = run.catch(() => {});
+    return run;
+  } } } });
+  const entered = deferred();
+  let oldSignal;
+  let firstRequest = true;
+  globalThis.fetch = (_url, init) => {
+    if (firstRequest) {
+      firstRequest = false;
+      oldSignal = init.signal;
+      const pending = new Promise((_resolve, reject) => {
+        oldSignal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+      });
+      entered.resolve();
+      return phase === "fetch" ? pending : Promise.resolve({ ok: true, status: 200, json: () => pending });
+    }
+    const d = deferred();
+    h.requests.push(d);
+    return d.promise;
+  };
+  const old = sync.syncNow();
+  const stop = sync.startSync();
+  await entered.promise;
+  stop();
+  const stopNew = sync.startSync();
+  const current = sync.syncNow();
+  await tick();
+  assert.equal(oldSignal?.aborted, true);
+  assert.equal((await old).ok, false);
+  assert.equal(h.requests.length, 1, "new request starts without waiting for the retired response");
+  h.requests[0].resolve(success());
+  assert.equal((await current).ok, true);
+  stopNew();
+});
+
+test("an owned storage unavailable reply still disables saving", async () => {
+  const h = setup("owned-storage");
+  const stop = sync.startSync();
+  const current = sync.syncNow();
+  h.requests[0].resolve(Response.json({ error: { code: "storage_unavailable" } }, { status: 503 }));
+  assert.equal((await current).ok, false);
+  assert.equal((await sync.syncNow()).ok, true);
+  assert.equal(h.requests.length, 1);
+  stop();
+});
