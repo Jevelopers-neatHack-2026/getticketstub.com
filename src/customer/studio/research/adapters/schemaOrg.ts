@@ -241,22 +241,27 @@ export function extractOfferSummary(node: Json): { label: string; value: string;
   if (list.length === 0) return undefined;
 
   const prices: number[] = [];
-  let currency = "USD";
+  const currencies = new Set<string>();
+  let missingCurrency = false;
   let soldOutCount = 0;
-  let totalWithAvail = 0;
   let limited = false;
   let preOrder = false;
 
   for (const o of list) {
-    if (typeof o.priceCurrency === "string" && o.priceCurrency.trim()) {
-      currency = o.priceCurrency.trim().toUpperCase();
-    }
+    const currency = typeof o.priceCurrency === "string" ? o.priceCurrency.trim().toUpperCase() : "";
+    let hasPrice = false;
     for (const field of [o.price, o.lowPrice, o.highPrice]) {
       const n = typeof field === "number" ? field : typeof field === "string" && field.trim() !== "" ? Number(field) : Number.NaN;
-      if (Number.isFinite(n) && n >= 0) prices.push(n);
+      if (Number.isFinite(n) && n >= 0) {
+        prices.push(n);
+        hasPrice = true;
+      }
+    }
+    if (hasPrice) {
+      if (/^[A-Z]{3}$/.test(currency)) currencies.add(currency);
+      else missingCurrency = true;
     }
     if (typeof o.availability === "string") {
-      totalWithAvail++;
       const avail = o.availability.replace(/^https?:\/\/schema\.org\//, "");
       if (/SoldOut|OutOfStock/i.test(avail)) soldOutCount++;
       else if (/LimitedAvailability/i.test(avail)) limited = true;
@@ -264,15 +269,18 @@ export function extractOfferSummary(node: Json): { label: string; value: string;
     }
   }
 
-  const allSoldOut = totalWithAvail > 0 && soldOutCount === totalWithAvail;
+  const allSoldOut = soldOutCount === list.length;
   let priceText = "";
   if (prices.length > 0) {
     const min = Math.min(...prices);
     const max = Math.max(...prices);
     if (max === 0) priceText = "Free";
-    else if (min === 0) priceText = `Free–${formatMoneyAmount(max, currency)}`;
-    else if (min === max) priceText = formatMoneyAmount(min, currency);
-    else priceText = `${formatMoneyAmount(min, currency)}–${formatMoneyAmount(max, currency)}`;
+    else if (!missingCurrency && currencies.size === 1) {
+      const currency = [...currencies][0];
+      if (min === 0) priceText = `Free–${formatMoneyAmount(max, currency)}`;
+      else if (min === max) priceText = formatMoneyAmount(min, currency);
+      else priceText = `${formatMoneyAmount(min, currency)}–${formatMoneyAmount(max, currency)}`;
+    }
   }
 
   const suffix = allSoldOut ? "Sold out" : preOrder ? "Pre-sale" : limited ? "Limited" : "";
