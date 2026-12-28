@@ -179,3 +179,18 @@ test("full US country name converts Los Angeles UTC dates", () => {
   assert.equal(result.event.dateISO, "2026-07-17");
   assert.equal(result.event.facts.find((fact) => fact.id === "date").confidence, 0.9);
 });
+
+test("Canadian three-letter country code converts Vancouver UTC dates", () => {
+  const link = parsePartifulUrl("https://partiful.com/e/sunset1234");
+  const html = `<script type="application/ld+json">${JSON.stringify({
+    "@context": "https://schema.org", "@type": "Event", name: "Synthetic Celebration",
+    startDate: "2026-07-18T06:00:00Z",
+    location: { "@type": "Place", name: "The Hall", address: {
+      "@type": "PostalAddress", addressCountry: "CAN", addressLocality: "Vancouver",
+    } },
+  })}</script>`;
+  const result = partifulEvent(html, link);
+  assert.equal(result?.kind, "ok");
+  assert.equal(result.event.dateISO, "2026-07-17");
+  assert.equal(result.event.facts.find((fact) => fact.id === "date").confidence, 0.9);
+});

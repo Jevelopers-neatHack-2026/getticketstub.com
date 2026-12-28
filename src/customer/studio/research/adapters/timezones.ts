@@ -66,6 +66,7 @@ const COUNTRY_ALIASES: Record<string, string> = {
   "UNITED STATES": "US",
   "UNITED STATES OF AMERICA": "US",
   CA: "CA",
+  CAN: "CA",
   CANADA: "CA",
   NZ: "NZ",
   "NEW ZEALAND": "NZ",
