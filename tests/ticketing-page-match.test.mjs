@@ -882,3 +882,133 @@ test("nested types, graph entries, list properties and URL references retain the
     assert.equal(ticketSpiceEvent(page(properties), link).kind, "not_event", JSON.stringify(properties));
   }
 });
+
+for (const provider of providers) {
+  for (const name of ["Structured Event", ""]) {
+    test(`${provider.name}: type-scoped URL aliases are checked before ${name ? "mapping" : "preview"}`, () => {
+      const link = provider.parse(provider.requested);
+      const context = {
+        kind: "@type", s: "https://schema.org/",
+        Show: { "@id": "s:Event", "@context": { booking: "s:url" } },
+      };
+      for (const type of [{ "@type": "Show" }, { "@type": undefined, kind: ["Show", "Thing"] }]) {
+        const extract = (booking) => provider.extract(page({ "@context": context, ...type, name, booking }), link);
+        assert.equal(extract(provider.otherTenant).kind, "not_event");
+        assert.equal(extract([provider.matching, provider.otherEvent]).kind, "not_event");
+        assert.equal(extract(provider.alias).event.title, name || "Summer Festival");
+      }
+    });
+  }
+
+  test(`${provider.name}: list and set containers in ItemList block dated previews`, () => {
+    const link = provider.parse(provider.requested);
+    const event = { "@type": "Event", url: provider.otherEvent };
+    for (const key of ["@list", "@set", "ordered", "entries"]) {
+      const wrapped = { [key]: [event] };
+      for (const itemListElement of [
+        wrapped,
+        { [key]: [{ "@type": "ListItem", item: event }] },
+        { "@type": "ListItem", item: wrapped },
+      ]) {
+        const html = page({ "@context": { ordered: "@list", entries: "@set" }, "@type": "ItemList", itemListElement });
+        assert.equal(provider.extract(html, link).kind, "not_event", JSON.stringify(itemListElement));
+      }
+    }
+  });
+
+  test(`${provider.name}: included events participate in standalone selection before preview`, () => {
+    const link = provider.parse(provider.requested);
+    const winter = { "@type": "Event", url: provider.otherTenant, name: "Winter" };
+    const summer = { "@type": "Event", url: provider.matching, name: "Summer" };
+    for (const key of ["@included", "included"]) {
+      const extract = (entries) => provider.extract(page({
+        "@context": { included: "@included" }, "@type": "WebPage", [key]: entries,
+      }), link);
+      assert.equal(extract([winter]).kind, "not_event");
+      assert.equal(extract(summer).event.title, "Summer");
+      assert.equal(extract([winter, summer]).event.title, "Summer");
+    }
+  });
+}
+
+test("type scopes follow type name order and keep the original type definitions", () => {
+  const link = parseSimpleTixUrl("https://alpha.simpletix.com/e/summer");
+  const context = {
+    Show: { "@id": "https://schema.org/Event", "@context": { booking: null } },
+    Ticketed: {
+      "@id": "https://example.org/Ticketed",
+      "@context": [{ Show: null, booking: "https://schema.org/url" }, { ref: "@id" }],
+    },
+  };
+  for (const types of [["Ticketed", "Show"], ["Show", "Ticketed"]]) {
+    const html = page({ "@context": context, "@type": types, "@nest": { booking: { ref: "/e/winter" } } });
+    assert.equal(simpleTixEvent(html, link).kind, "not_event");
+  }
+});
+
+test("a page's type scope applies to its primary property and stays local to the page", () => {
+  const link = parseTicketSpiceUrl("https://alpha.ticketspice.com/summer");
+  const context = {
+    booking: "https://schema.org/url",
+    Page: { "@id": "https://schema.org/WebPage", "@context": { focus: "https://schema.org/mainEntity", booking: null } },
+  };
+  const html = page({ "@context": context, "@type": "Page", focus: { "@type": "Event", booking: "/winter" } });
+  assert.equal(ticketSpiceEvent(html, link).kind, "not_event");
+});
+
+test("included sets and nested listing containers stay on their own selection paths", () => {
+  const link = parseSimpleTixUrl("https://alpha.simpletix.com/e/summer");
+  const context = { collection: "@set", extra: "@included", ordered: "@list" };
+  const summer = { "@type": "Event", url: link.url, name: "Summer" };
+  const listing = {
+    "@context": context, "@type": "ItemList",
+    itemListElement: { collection: [{ "@type": "ListItem", item: { ordered: [summer] } }] },
+  };
+  assert.equal(simpleTixEvent(page(listing), link).kind, "not_event");
+  const included = { ...listing, "@nest": { extra: { collection: [summer] } } };
+  assert.equal(simpleTixEvent(page(included), link).event.title, "Summer");
+});
+
+test("an explicit propagating type scope reaches child events", () => {
+  const link = parseSimpleTixUrl("https://alpha.simpletix.com/e/summer");
+  const context = {
+    Page: { "@id": "https://schema.org/WebPage", "@context": { "@propagate": true, booking: "https://schema.org/url" } },
+  };
+  const html = page({ "@context": context, "@type": "Page", mainEntity: { "@type": "Event", booking: "/e/winter" } });
+  assert.equal(simpleTixEvent(html, link).kind, "not_event");
+});
+
+test("a scoped mainEntity property supplies the local terms of its event", () => {
+  const link = parseTicketSpiceUrl("https://alpha.ticketspice.com/summer");
+  const context = {
+    focus: { "@id": "https://schema.org/mainEntity", "@context": {
+      Show: { "@id": "https://schema.org/Event", "@context": { booking: "https://schema.org/url" } },
+    } },
+  };
+  const extract = (booking) => ticketSpiceEvent(page({
+    "@context": context, "@type": "WebPage", focus: [{ "@type": "Show", booking }],
+  }), link);
+  assert.equal(extract("/winter").kind, "not_event");
+  assert.equal(extract("/summer").event.title, "Summer Festival");
+});
+
+test("events sharing a type reuse its scoped definitions", (t) => {
+  const link = parseTicketSpiceUrl("https://alpha.ticketspice.com/summer");
+  const scope = Object.fromEntries(Array.from({ length: 64 }, (_, i) => [`booking${i}`, "https://schema.org/url"]));
+  const html = page({
+    "@context": { Show: { "@id": "https://schema.org/Event", "@context": scope } },
+    "@type": "WebPage", "@graph": Array.from({ length: 64 }, (_, i) => ({
+      "@type": "Show", name: "Summer", [`booking${i}`]: i ? "/winter" : "/summer",
+    })),
+  });
+  const set = Map.prototype.set;
+  let writes = 0;
+  t.mock.method(Map.prototype, "set", function (key, value) {
+    if (typeof key === "string" && key.startsWith("booking")) writes++;
+    return set.call(this, key, value);
+  });
+  const result = ticketSpiceEvent(html, link);
+  t.mock.restoreAll();
+  assert.equal(result.event.title, "Summer");
+  assert.equal(writes, Object.keys(scope).length);
+});

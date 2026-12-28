@@ -14,15 +14,17 @@ export function decodeHtmlEntities(value: string): string {
 type Json = Record<string, unknown>;
 
 // Retain local definitions without rewriting the nodes used for fact mapping.
-type Term = { iri: string; isId: boolean; prefix: boolean };
+type Term = { iri: string; isId: boolean; prefix: boolean; scopedContext?: unknown };
 type LocalContext = {
   documentBase: string;
   base: string | null;
   vocab?: string;
   parent?: LocalContext;
+  previous?: LocalContext;
   terms: Map<string, Term | null>;
 };
 const nodeContexts = new WeakMap<Json, LocalContext>();
+const typeContexts = new WeakMap<Json, LocalContext>();
 
 function initialContext(documentBase: string): LocalContext {
   return { documentBase, base: documentBase, terms: new Map() };
@@ -43,12 +45,15 @@ function expandCompactIri(key: string, context: LocalContext): string {
   return prefix?.prefix ? prefix.iri + key.slice(colon + 1) : key;
 }
 
-function localContext(value: unknown, inherited: LocalContext): LocalContext {
+function localContext(value: unknown, inherited: LocalContext, propagate = true): LocalContext {
   // A node owns one layer, even for a sequence of local contexts. Children
   // share that layer and never mutate or copy their parent's definitions.
   if (value === undefined) return inherited;
   let result = inherited;
-  for (const item of Array.isArray(value) ? value : [value]) {
+  const items = Array.isArray(value) ? value : [value];
+  const propagation = items[0]?.["@propagate"];
+  if (typeof propagation === "boolean") propagate = propagation;
+  for (const item of items) {
     if (item === null) {
       result = initialContext(inherited.documentBase);
       continue;
@@ -57,6 +62,7 @@ function localContext(value: unknown, inherited: LocalContext): LocalContext {
     if (result === inherited) result = { ...inherited, parent: inherited, terms: new Map() };
     applyContext(item as Json, result);
   }
+  if (!propagate && result !== inherited) result.previous = inherited.previous ?? inherited;
   return result;
 }
 
@@ -78,7 +84,7 @@ function applyContext(context: Json, result: LocalContext): void {
     }
     const iri = typeof id === "string" ? id : key;
     terms.set(key, {
-      iri, isId: options?.["@type"] === "@id",
+      iri, isId: options?.["@type"] === "@id", scopedContext: options?.["@context"],
       prefix: options?.["@prefix"] === true || (options?.["@prefix"] !== false && /[/#:]$/.test(iri)),
     });
   }
@@ -135,9 +141,8 @@ function schemaProperties(node: Json, property: "url" | "mainEntity" | "itemList
   return values;
 }
 
-export function jsonLdKeywordValues(node: Json, keyword: string): unknown[] {
+export function jsonLdKeywordValues(node: Json, keyword: string, context = nodeContexts.get(node)): unknown[] {
   const values = Object.hasOwn(node, keyword) ? [node[keyword]] : [];
-  const context = nodeContexts.get(node);
   if (context && (context.parent || context.terms.size)) {
     for (const key of Object.keys(node)) {
       if (lookupTerm(context, key)?.iri === keyword) values.push(node[key]);
@@ -210,56 +215,103 @@ function hasSchemaType(node: Json, pattern: RegExp): boolean {
   return false;
 }
 
-function groupHasSchemaType(node: Json, pattern: RegExp): boolean {
-  return jsonLdKeywordValues(node, "@type").some((value) => {
-    const types = Array.isArray(value) ? value : [value];
-    const context = nodeContexts.get(node);
-    return types.some((type) => {
-      if (typeof type !== "string") return false;
-      const term = lookupTerm(context, type);
-      if (term === null) return false;
-      const iri = term?.iri ?? (type.includes(":")
-        ? context ? expandCompactIri(type, context) : type
-        : (context?.vocab ?? "") + type);
-      return pattern.test(iri.replace(/^https?:\/\/schema\.org\//, ""));
-    });
+function typeNames(node: Json, context?: LocalContext): string[] {
+  return jsonLdKeywordValues(node, "@type", context).flat().filter((type) => typeof type === "string");
+}
+
+// Siblings with the same inherited context can share a term's definitions.
+// Type scopes default to the current node, property scopes to its descendants.
+const scopes = {
+  type: new WeakMap<Term, WeakMap<LocalContext, LocalContext>>(),
+  property: new WeakMap<Term, WeakMap<LocalContext, LocalContext>>(),
+};
+
+function scopedContext(context: LocalContext, term: Term | null | undefined, kind: keyof typeof scopes): LocalContext {
+  if (term?.scopedContext === undefined) return context;
+  let cache = scopes[kind].get(term);
+  if (!cache) scopes[kind].set(term, cache = new WeakMap());
+  let result = cache.get(context);
+  if (!result) {
+    result = localContext(term.scopedContext, context, kind === "property");
+    cache.set(context, result);
+  }
+  return result;
+}
+
+// Resolve all type names in the original context, then apply their property
+// definitions in lexical order, independent of the order in the @type array.
+function applyTypeScopes(node: Json, context: LocalContext): LocalContext {
+  let effective = context;
+  for (const name of new Set(typeNames(node, context).sort())) {
+    effective = scopedContext(effective, lookupTerm(context, name), "type");
+  }
+  if (effective !== context) typeContexts.set(node, context);
+  return effective;
+}
+
+// A type scope stays with the node's properties, including value containers
+// and references, but does not redefine the properties of a child entity.
+function retainsTypeScope(node: Json, context: LocalContext): boolean {
+  const keys = Object.keys(node);
+  return keys.some((key) => {
+    const keyword = lookupTerm(context, key)?.iri ?? key;
+    return keyword === "@value" || keyword === "@list" || keyword === "@set" ||
+      (keyword === "@id" && keys.length === 1);
   });
 }
 
-function collectNodes(value: unknown, out: Json[], itemListOut?: Json[]): void {
-  if (Array.isArray(value)) {
-    value.forEach((item) => collectNodes(item, out, itemListOut));
-    return;
-  }
-  if (!value || typeof value !== "object") return;
-  const node = value as Json;
-  if (itemListOut && hasSchemaType(node, ITEM_LIST_TYPE)) {
-    for (const group of propertyGroups(node)) {
-      for (const [elements] of schemaProperties(group, "itemListElement")) collectItemListEvents(elements, itemListOut);
-    }
-    return;
-  }
-  out.push(node);
-  for (const group of propertyGroups(node)) {
-    for (const graph of jsonLdKeywordValues(group, "@graph")) collectNodes(graph, out, itemListOut);
-    if (group.subEvent) collectNodes(group.subEvent, out, itemListOut);
+function groupHasSchemaType(node: Json, pattern: RegExp): boolean {
+  const context = typeContexts.get(node) ?? nodeContexts.get(node);
+  return typeNames(node, context).some((type) => {
+    const term = lookupTerm(context, type);
+    if (term === null) return false;
+    const iri = term?.iri ?? (type.includes(":")
+      ? context ? expandCompactIri(type, context) : type
+      : (context?.vocab ?? "") + type);
+    return pattern.test(iri.replace(/^https?:\/\/schema\.org\//, ""));
+  });
+}
+
+// Preserve declaration order without recursing through nested containers.
+function walkNodes(value: unknown, visit: (node: Json, children: unknown[]) => void): void {
+  const pending = [value];
+  while (pending.length) {
+    const entry = pending.pop();
+    if (!entry || typeof entry !== "object") continue;
+    const children: unknown[] = Array.isArray(entry) ? entry : [];
+    if (!Array.isArray(entry)) visit(entry as Json, children);
+    for (let i = children.length - 1; i >= 0; i--) pending.push(children[i]);
   }
 }
 
+function collectNodes(value: unknown, out: Json[], itemListOut?: Json[]): void {
+  walkNodes(value, (node, children) => {
+    const listing = itemListOut && hasSchemaType(node, ITEM_LIST_TYPE);
+    if (!listing) out.push(node);
+    for (const group of propertyGroups(node)) {
+      for (const key of ["@graph", "@included", "@set"]) {
+        for (const child of jsonLdKeywordValues(group, key)) children.push(child);
+      }
+      if (listing) {
+        for (const [elements] of schemaProperties(group, "itemListElement")) collectItemListEvents(elements, itemListOut);
+      } else if (group.subEvent) children.push(group.subEvent);
+    }
+  });
+}
+
 function collectItemListEvents(value: unknown, out: Json[]): void {
-  if (Array.isArray(value)) {
-    value.forEach((entry) => collectItemListEvents(entry, out));
-    return;
-  }
-  if (!value || typeof value !== "object") return;
-  const obj = value as Json;
-  if (hasSchemaType(obj, EVENT_TYPES)) {
-    out.push(obj);
-    return;
-  }
-  for (const group of propertyGroups(obj)) {
-    for (const [item] of schemaProperties(group, "item")) collectItemListEvents(item, out);
-  }
+  walkNodes(value, (node, children) => {
+    if (hasSchemaType(node, EVENT_TYPES)) {
+      out.push(node);
+      return;
+    }
+    for (const group of propertyGroups(node)) {
+      for (const key of ["@list", "@set"]) {
+        for (const child of jsonLdKeywordValues(group, key)) children.push(child);
+      }
+      for (const [item] of schemaProperties(group, "item")) children.push(item);
+    }
+  });
 }
 
 function parseJsonLdBlocks(html: string): unknown[] {
@@ -498,24 +550,27 @@ export function analyzeJsonLdEvents(html: string, pageUrl: string, requestedUrl 
   // Index every declaration separately from selection, including nested entities.
   const initial = initialContext(htmlDocumentBase(html, pageUrl));
   const entities: Json[] = [];
-  const pending: { value: unknown; context: LocalContext; nested?: boolean }[] = blocks.map((value) => ({ value, context: initial }));
+  const pending: { value: unknown; context: LocalContext; property?: Term | null; nested?: boolean }[] = blocks.map((value) => ({ value, context: initial }));
   while (pending.length) {
-    const { value, context, nested } = pending.pop()!;
+    const { value, context, property, nested } = pending.pop()!;
     if (!value || typeof value !== "object") continue;
     if (Array.isArray(value)) {
       for (const item of value) {
-        if (item && typeof item === "object") pending.push({ value: item, context, nested });
+        if (item && typeof item === "object") pending.push({ value: item, context, property, nested });
       }
       continue;
     }
     const node = value as Json;
-    const effective = localContext(node["@context"], context);
+    const inherited = context.previous && !nested && !retainsTypeScope(node, context) ? context.previous : context;
+    const local = localContext(node["@context"], scopedContext(inherited, property, "property"));
+    const effective = applyTypeScopes(node, local);
     nodeContexts.set(node, effective);
     if (!nested) entities.push(node);
     for (const [key, child] of Object.entries(node)) {
       if (key === "@context" || !child || typeof child !== "object") continue;
-      const isGroup = key === "@nest" || lookupTerm(effective, key)?.iri === "@nest";
-      pending.push({ value: child, context: effective, nested: isGroup });
+      const term = lookupTerm(effective, key);
+      const isGroup = key === "@nest" || term?.iri === "@nest";
+      pending.push({ value: child, context: effective, property: term, nested: isGroup });
     }
   }
   // Resolve only after the contexts of all nested properties are available.
