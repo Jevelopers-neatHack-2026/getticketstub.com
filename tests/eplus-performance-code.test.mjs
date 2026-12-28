@@ -57,6 +57,32 @@ test("grouped P021 children resolve relative URLs against the requested page", (
   assert.deepEqual(result.event.facts.find((f) => f.id === "date").alternatives, ["2028-02-01", "2028-02-02"]);
 });
 
+test("bare eplus hostnames identify the advertised performance", () => {
+  for (const host of ["eplus.jp", "www.eplus.jp"]) {
+    const result = eplusEvent(html(node(`${host}${path("P0030001")}`, "2028-02-04")), link());
+    assert.equal(result?.kind, "ok", host);
+    assert.equal(result.event.dateISO, "2028-02-04");
+  }
+});
+
+test("explicit conflicting event IDs cannot select a performance or use the URL-less fallback", () => {
+  for (const url of [path("P0030001"), "?ref=event", undefined]) {
+    for (const id of [path("P0030002"), "/sf/detail/9999999999-P0030001"]) {
+      const result = eplusEvent(html({ ...node(url, "2028-02-05"), "@id": id }), link());
+      assert.equal(result, undefined, `${url} ${id}`);
+    }
+  }
+});
+
+test("fragment-only URLs do not inherit the requested performance", () => {
+  const result = eplusEvent(html(
+    node("#related", "2028-02-05", "Recommendation"),
+    node(path("P0030001P021001"), "2028-02-06"),
+  ), link());
+  assert.equal(result?.kind, "ok");
+  assert.equal(result.event.dateISO, "2028-02-06");
+});
+
 test("conflicting advertised performance or show identifiers do not supply another venue or date", () => {
   for (const url of [path("P0030002"), "/sf/detail/9999999999-P0030001", path("P00300010"), path("P0030001P022001")]) {
     const result = eplusEvent(html(node(url, "2028-03-01", "Wrong show"), node(undefined, "2028-03-02", "Recommendation")), link());

@@ -172,6 +172,15 @@ test("sanitized live -P0030001 capture maps Tokyo local dates and Chiba city", a
   assert.deepEqual(event.facts.find((f) => f.id === "date")?.alternatives, ["2027-01-10", "2027-01-11"]);
 });
 
+test("fragment recommendation with a conflicting event ID does not replace captured performances", async () => {
+  const recommendation = { "@type": "Event", "@id": "/sf/detail/4635300001-P0030002", url: "#related", name: "Related", startDate: "2027-02-01" };
+  setTransport(async () => new Response(`${fixture("arknights-4635300001.html")}<script type="application/ld+json">${JSON.stringify(recommendation)}</script>`));
+  const res = await POST(request("https://eplus.jp/sf/detail/4635300001-P0030001"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.deepEqual(event.facts.find((f) => f.id === "date")?.alternatives, ["2027-01-10", "2027-01-11"]);
+});
+
 test("slash-ended performance input fetches the canonical Arknights page", async () => {
   setTransport(async (u) => {
     pageCalls.push(u.href);

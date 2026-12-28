@@ -111,19 +111,33 @@ export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.ur
   const allNodes = findJsonLdEvents(html);
   if (allNodes.length === 0) return undefined;
 
+  const parseReference = (raw: string): EplusUrlMatch | undefined => {
+    if (!raw || raw.startsWith("#")) return undefined;
+    const direct = parseEplusUrl(raw);
+    if (direct) return direct;
+    try {
+      return parseEplusUrl(new URL(raw, pageUrl));
+    } catch {
+      return undefined;
+    }
+  };
+  const compatible = (a: EplusEventLink, b: EplusEventLink): boolean => {
+    if (a.code !== b.code) return false;
+    if (!a.perf || !b.perf || a.perf === b.perf) return true;
+    const parentOf = (parent: string, child: string) =>
+      /^P003\d{4}$/.test(parent) && new RegExp(`^${parent}P021\\d{3}$`).test(child);
+    return parentOf(a.perf, b.perf) || parentOf(b.perf, a.perf);
+  };
   const advertised = allNodes.map((node) => {
     const rawUrl = typeof node.url === "string" ? node.url.trim() : "";
-    let parsed: EplusUrlMatch | undefined;
-    if (rawUrl) {
-      try {
-        parsed = parseEplusUrl(new URL(rawUrl, pageUrl));
-      } catch {
-        // An invalid advertised URL cannot identify this event.
-      }
-    }
-    return { node, rawUrl, parsed };
+    const rawId = typeof node["@id"] === "string" ? node["@id"].trim() : "";
+    const parsed = parseReference(rawUrl);
+    const id = parseReference(rawId);
+    const conflict = id?.kind === "event" &&
+      (!compatible(id, link) || (parsed?.kind === "event" && !compatible(id, parsed)));
+    return { node, rawUrl, parsed, conflict };
   });
-  const matchingCode = advertised.filter(({ parsed }) => parsed?.kind === "event" && parsed.code === link.code);
+  const matchingCode = advertised.filter(({ parsed, conflict }) => !conflict && parsed?.kind === "event" && parsed.code === link.code);
   let nodes: Json[];
   if (link.perf) {
     const exact = matchingCode.filter(({ parsed }) => parsed?.kind === "event" && parsed.perf === link.perf);
@@ -134,10 +148,10 @@ export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.ur
       : [];
     const selected = exact.length ? exact : grouped;
     if (selected.length) nodes = selected.map(({ node }) => node);
-    else if (advertised.every(({ rawUrl }) => !rawUrl)) nodes = allNodes;
+    else if (advertised.every(({ rawUrl }) => !rawUrl)) nodes = advertised.filter(({ conflict }) => !conflict).map(({ node }) => node);
     else return undefined;
   } else {
-    nodes = advertised.filter(({ rawUrl, parsed }) => !rawUrl || (parsed?.kind === "event" && parsed.code === link.code))
+    nodes = advertised.filter(({ rawUrl, parsed, conflict }) => !conflict && (!rawUrl || (parsed?.kind === "event" && parsed.code === link.code)))
       .map(({ node }) => node);
   }
 
