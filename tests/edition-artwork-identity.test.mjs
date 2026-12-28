@@ -170,6 +170,32 @@ test("an uploaded parent alone cannot establish a procedural remix", () => {
   }
 });
 
+test("sharing strips the live photo but preserves edition reuse for its legacy procedural remix", async () => {
+  const { resolveStubVersionArtifacts } = await import("../src/customer/studio/versions/retention.ts");
+  const photo = { kind: "image", src: "data:image/png;base64,AAAA", seed: 7, vibe: "photo", provenance: "live" };
+  const remix = { kind: "procedural", seed: 8, vibe: "photo", provenance: "simulated" };
+  const draft = {
+    ...stub(photo, photo), id: "shared",
+    versions: [version("photo", "classic", photo), version("current", "classic", remix, "photo")],
+  };
+  const shared = decodeStub(encodeStub(setEdition(draft, "minimal")));
+  const savedVersions = structuredClone(shared.versions);
+  const [parent, original, copy] = shared.versions;
+  assert.deepEqual(parent.art, { kind: "procedural", seed: 7, vibe: "photo", provenance: "live" });
+  assert.match(compareVersions(shared, parent.id, original.id)[0].text, /cannot be compared/);
+  assert.equal(compareVersions(shared, original.id, copy.id)[0].text, "Art: the same.");
+  assert.equal(howMade(shared, copy).kind, "edition");
+
+  const resolutions = await resolveStubVersionArtifacts(shared);
+  assert.equal(resolutions[parent.id].status, "unavailable");
+  assert.equal(resolutions[original.id].status, "inline");
+  assert.equal(resolutions[copy.id].status, "inline");
+  for (const result of [previewEdition(shared, "classic"), setEdition(shared, "classic", resolutions)]) {
+    assert.equal(result.currentVersionId, original.id);
+    assert.deepEqual(result.versions, savedVersions);
+  }
+});
+
 test("reopened legacy photo remixes and style copies remain available without changing saved artwork", async () => {
   const { resolveStubVersionArtifacts, releaseArt } = await import("../src/customer/studio/versions/retention.ts");
   const photo = { kind: "image", src: "data:image/png;base64,AAAA", seed: 7, vibe: "photo" };

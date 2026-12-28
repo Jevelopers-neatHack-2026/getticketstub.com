@@ -19,8 +19,10 @@ export function historyArt(stub: Stub, version: DesignVersion): ArtLayer {
     const parent = stub.versions.find((v) => v.id === child.parentId);
     if (!parent) break;
     const prior = parent.art;
-    if (prior.provenance === "customer" || (prior.kind === "image" && (isUpload(prior) || prior.vibe === "photo")) ||
-        (prior.vibe === "photo" && prior.unavailable === true)) {
+    // Share links drop inline photos without setting unavailable, but keep their live provenance.
+    const photoParent = prior.vibe === "photo" &&
+      (prior.kind === "image" || prior.unavailable === true || (prior.provenance === "live" && !prior.src));
+    if (photoParent || prior.provenance === "customer" || (prior.kind === "image" && isUpload(prior))) {
       if (Number.isFinite(prior.seed) && prior.seed !== a.seed) return { ...version.art, vibe: undefined };
       break;
     }
