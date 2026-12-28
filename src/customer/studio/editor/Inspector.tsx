@@ -89,15 +89,19 @@ export function TitleStyleControls({
   const currentSizePt = resolveFieldTypography(stub, sel).sizePt ?? bounds.defaultPt;
   return (
     <div className={styles.stack}>
-      <span className="desk-label">Font{titleLocked ? " (Locked by organizer)" : ""}</span>
-      {!titleLocked ? (
-        <PunchTabs
-          label="Font"
-          options={fonts.map((f) => ({ value: f.value, label: f.label }))}
-          value={String(stub.personal.titleFont)}
-          onChange={(v) => onChange(setFont(stub, Number(v) as 0 | 1 | 2 | 3))}
-        />
-      ) : null}
+      {sel === "title" && (
+        <>
+          <span className="desk-label">Font{titleLocked ? " (Locked by organizer)" : ""}</span>
+          {!titleLocked ? (
+            <PunchTabs
+              label="Font"
+              options={fonts.map((f) => ({ value: f.value, label: f.label }))}
+              value={String(stub.personal.titleFont)}
+              onChange={(v) => onChange(setFont(stub, Number(v) as 0 | 1 | 2 | 3))}
+            />
+          ) : null}
+        </>
+      )}
       <div className={styles.swatches}>
         <PaperButton
           type="button"
@@ -115,30 +119,34 @@ export function TitleStyleControls({
           + pt
         </PaperButton>
       </div>
-      <span className="desk-label">Colour · {swatchLabel(stub.personal.titleColor)}</span>
-      <div role="radiogroup" aria-label="Title colour" className={styles.swatches}>
-        {TITLE_SWATCHES.map((sw) => (
-          <button
-            key={sw.label}
-            type="button"
-            role="radio"
-            aria-checked={stub.personal.titleColor === sw.value}
-            className={styles.swatch}
-            title={sw.label}
-            onClick={() => {
-              if (stub.personal.titleColor === sw.value) return;
-              play("select");
-              onChange(setTitleColour(stub, sw.value));
-            }}
-          >
-            <span className={styles.dot} style={{ background: sw.value || "var(--ts-foil)" }} aria-hidden="true" />
-            <span className="visually-hidden">{sw.label}</span>
-          </button>
-        ))}
-      </div>
-      <Switch checked={stub.personal.foilTitle} onChange={() => onChange(toggleFoil(stub))} hint="A foil title catches the light">
-        Foil title
-      </Switch>
+      {sel === "title" && (
+        <>
+          <span className="desk-label">Colour · {swatchLabel(stub.personal.titleColor)}</span>
+          <div role="radiogroup" aria-label="Title colour" className={styles.swatches}>
+            {TITLE_SWATCHES.map((sw) => (
+              <button
+                key={sw.label}
+                type="button"
+                role="radio"
+                aria-checked={stub.personal.titleColor === sw.value}
+                className={styles.swatch}
+                title={sw.label}
+                onClick={() => {
+                  if (stub.personal.titleColor === sw.value) return;
+                  play("select");
+                  onChange(setTitleColour(stub, sw.value));
+                }}
+              >
+                <span className={styles.dot} style={{ background: sw.value || "var(--ts-foil)" }} aria-hidden="true" />
+                <span className="visually-hidden">{sw.label}</span>
+              </button>
+            ))}
+          </div>
+          <Switch checked={stub.personal.foilTitle} onChange={() => onChange(toggleFoil(stub))} hint="A foil title catches the light">
+            Foil title
+          </Switch>
+        </>
+      )}
       {stub.event.subtitle && (
         <PaperButton
           onClick={() => {
