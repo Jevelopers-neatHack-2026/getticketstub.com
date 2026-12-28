@@ -138,7 +138,7 @@ test("maps Japanese JST, Singapore SGT, and US online Peatix fixtures cleanly (s
   assert.equal(weatherCalls, 0);
 });
 
-test("uses California venue dates ahead of USD fallback for ranges and single nights", async () => {
+test("uses California and Vancouver venue dates ahead of USD fallback for ranges and single nights", async () => {
   const canonical = "https://peatix.com/event/1234567";
   const event = {
     "@context": "https://schema.org",
@@ -155,6 +155,10 @@ test("uses California venue dates ahead of USD fallback for ranges and single ni
     assert.equal(res.status, 200);
     return res.json();
   };
+  const vancouver = await load({ ...event, location: { ...event.location, address: { addressLocality: "Vancouver", addressCountry: "Canada" } } });
+  assert.equal(vancouver.dateISO, "2026-11-14");
+  assert.equal(vancouver.facts.find(f => f.id === "date_range").value, "2026-11-14 – 2026-11-15");
+
   const range = await load(event);
   assert.equal(range.dateISO, "2026-11-14", "06:00Z is still Nov 14 in Los Angeles, but Nov 15 in New York");
   const date = range.facts.find((f) => f.id === "date");

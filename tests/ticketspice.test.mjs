@@ -154,3 +154,22 @@ test("normalizes trailing-dot TicketSpice FQDNs so non-event roots are refused p
     assert.deepEqual(pageCalls, []);
   }
 });
+
+test("weather for an uncertain TicketSpice UTC day stays unkept", async () => {
+  const event = {
+    "@type": "Event", name: "Night Market",
+    startDate: new Date().toISOString().slice(0, 10) + "T02:00:00Z",
+    location: { "@type": "Place", address: { addressLocality: "Springfield", addressCountry: "US" } },
+  };
+  setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(event)}</script>`));
+  globalThis.fetch = async (url) => Response.json(String(url).includes("/v1/search")
+    ? { results: [{ latitude: 39, longitude: -89, name: "Springfield" }] }
+    : { daily: { temperature_2m_max: [21], precipitation_sum: [0] } });
+  const res = await POST(request("https://loudoun.ticketspice.com/night-market"));
+  assert.equal(res.status, 200);
+  const { facts } = await res.json();
+  assert.equal(facts.find(f => f.id === "date").confidence, 0.5);
+  const weather = facts.find(f => f.id === "weather");
+  assert.equal(weather.kept, false);
+  assert.equal(weather.confidence, 0.6);
+});

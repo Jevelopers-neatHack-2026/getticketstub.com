@@ -281,3 +281,26 @@ test("normalizes trailing-dot On The Stage FQDNs so non-event roots are refused 
     assert.deepEqual(pageCalls, []);
   }
 });
+
+for (const nested of [true, false]) {
+  test(`inherits the explicit show zone through selection and mapping (${nested ? "subEvent" : "separate records"})`, async () => {
+    const children = ["02", "03"].map(day => ({
+      "@type": "TheaterEvent", name: "Summer Show", startDate: `2026-07-${day}T05:00:00Z`,
+    }));
+    const parent = {
+      ...children[0], timeZone: "America/New_York",
+      location: { name: "Civic Theatre", address: { addressRegion: "CA", addressCountry: "US" } },
+    };
+    const url = "https://www.onthestage.com/show/civic-theatre/summer-show";
+    const schedule = nested ? { ...parent, url, subEvent: children } : [parent, children[1]];
+    setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(schedule)}</script>`));
+    const prompt = await POST(request(url));
+    assert.equal(prompt.status, 422);
+    assert.match((await prompt.json()).error.message, /2026-07-02, 2026-07-03/);
+    const picked = await POST(request(url + "?date=2026-07-03"));
+    assert.equal(picked.status, 200);
+    const event = await picked.json();
+    assert.equal(event.dateISO, "2026-07-03");
+    assert.equal(event.venue, "Civic Theatre");
+  });
+}

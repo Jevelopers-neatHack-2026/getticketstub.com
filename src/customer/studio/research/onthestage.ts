@@ -99,70 +99,36 @@ export function onTheStageEvent(html: string, link: OnTheStageShowLink): TailExt
   }
 
   const analysis = analyzeJsonLdEvents(html, link.canonicalUrl);
-  if (analysis.kind === "multi_event") {
-    const candidates = findJsonLdEvents(html);
-    const parent = candidates.find((n) => Array.isArray(n.subEvent) || n.location);
-    const locationNode = candidates.find((n) => n.location);
-    const venueTimeZone = candidates.map((n) => resolveTailNodeTimeZone(n)).find((tz): tz is string => !!tz);
-    const perfTimeZone = (n: Json) => resolveTailNodeTimeZone(n, venueTimeZone);
-    if (link.selectedDate) {
-      const picked = candidates.find((n) => localCalendarDate(n.startDate, perfTimeZone(n)) === link.selectedDate);
-      if (picked) {
-        const event = mapTailSchemaEvent(
-          { ...picked, name: parent?.name ?? picked.name, location: picked.location ?? locationNode?.location },
-          {
-            sourceName: "On The Stage",
-            canonicalUrl: link.canonicalUrl,
-            defaultType: "show",
-            defaultTimeZone: perfTimeZone(picked),
-          },
-        );
-        if (event) return { kind: "ok", event };
-      }
-    }
-    const dates = [...new Set(candidates.map((n) => localCalendarDate(n.startDate, perfTimeZone(n))).filter((d): d is string => !!d))];
-    if (dates.length >= 2) {
-      return {
-        kind: "not_event",
-        message: `This On The Stage show has multiple performances (${dates.slice(0, 4).join(", ")}). Pick the performance you attended or enter that date manually.`,
-      };
-    }
-    return { kind: "not_event", message: ONTHESTAGE_NOT_EVENT_MESSAGE };
-  }
-
-  if (analysis.kind === "event") {
-    const perfs = collectPerformanceNodes(analysis.node);
-    const venueTimeZone =
-      resolveTailNodeTimeZone(analysis.node) ??
-      perfs.map((n) => resolveTailNodeTimeZone(n)).find((tz): tz is string => !!tz);
-    const perfTimeZone = (n: Json) => resolveTailNodeTimeZone(n, venueTimeZone);
-    const dates = [...new Set(perfs.map((n) => localCalendarDate(n.startDate, perfTimeZone(n))).filter((d): d is string => !!d))];
-    if (dates.length >= 2) {
-      if (link.selectedDate) {
-        const picked = perfs.find((n) => localCalendarDate(n.startDate, perfTimeZone(n)) === link.selectedDate);
-        if (picked) {
-          const event = mapTailSchemaEvent(
-            { ...picked, name: analysis.node.name ?? picked.name, location: picked.location ?? analysis.node.location },
-            {
-              sourceName: "On The Stage",
-              canonicalUrl: link.canonicalUrl,
-              defaultType: "show",
-              defaultTimeZone: perfTimeZone(picked),
-            },
-          );
-          if (event) return { kind: "ok", event };
-        }
-      }
-      return {
-        kind: "not_event",
-        message: `This On The Stage show has multiple performances (${dates.slice(0, 4).join(", ")}). Pick the performance you attended or enter that date manually.`,
-      };
-    }
-    const event = mapTailSchemaEvent(analysis.node, {
-      sourceName: "On The Stage",
-      canonicalUrl: link.canonicalUrl,
-      defaultType: "show",
+  if (analysis.kind === "multi_event" || analysis.kind === "event") {
+    const multi = analysis.kind === "multi_event";
+    const candidates = multi ? findJsonLdEvents(html) : collectPerformanceNodes(analysis.node);
+    const parent = multi
+      ? candidates.find(n => Array.isArray(n.subEvent)) ?? candidates.find(n => n.location)
+      : analysis.node;
+    const location = parent?.location ?? candidates.find(n => n.location)?.location;
+    const venueTimeZone = (parent && resolveTailNodeTimeZone(parent)) ??
+      candidates.map(n => resolveTailNodeTimeZone(n)).find(Boolean);
+    const performances = candidates.map(node => {
+      // Preserve the chosen zone when adding the inherited address for display.
+      const timeZone = resolveTailNodeTimeZone(node, venueTimeZone);
+      const effective = { ...node, name: parent?.name ?? node.name, location: node.location ?? location, timeZone };
+      return { node: effective, date: localCalendarDate(node.startDate, timeZone) };
     });
+    const dates = [...new Set(performances.map(p => p.date).filter((d): d is string => !!d))];
+    const opts = { sourceName: "On The Stage", canonicalUrl: link.canonicalUrl, defaultType: "show" } as const;
+    if (link.selectedDate && (multi || dates.length >= 2)) {
+      const picked = performances.find(p => p.date === link.selectedDate);
+      const event = picked && mapTailSchemaEvent(picked.node, opts);
+      if (event) return { kind: "ok", event };
+    }
+    if (dates.length >= 2) {
+      return {
+        kind: "not_event",
+        message: `This On The Stage show has multiple performances (${dates.slice(0, 4).join(", ")}). Pick the performance you attended or enter that date manually.`,
+      };
+    }
+    if (multi) return { kind: "not_event", message: ONTHESTAGE_NOT_EVENT_MESSAGE };
+    const event = mapTailSchemaEvent(analysis.node, opts);
     if (event) return { kind: "ok", event };
   }
 

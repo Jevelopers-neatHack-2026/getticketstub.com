@@ -106,3 +106,27 @@ test("an unknown UTC range end is marked for review", () => {
   assert.equal(event.facts.find(f => f.id === "date").confidence, 0.9);
   assert.equal(event.facts.find(f => f.id === "date_range").confidence, 0.5);
 });
+
+test("Western Australia needs city evidence near midnight", () => {
+  const address = { addressCountry: "AU", addressRegion: "WA" };
+  for (const [addressLocality, day, confidence] of [
+    ["Eucla", "2026-07-02", 0.9], ["Perth", "2026-07-01", 0.9], [undefined, "2026-07-01", 0.5],
+  ]) {
+    const event = mapTailSchemaEvent(node({ ...address, addressLocality }, { startDate: "2026-07-01T15:30:00Z" }), {
+      sourceName: "Synthetic", canonicalUrl: "https://example.com/", defaultTimeZone: "Australia/Sydney",
+    });
+    assert.equal(event.dateISO, day);
+    assert.equal(event.facts.find(f => f.id === "date").confidence, confidence);
+  }
+});
+
+test("city evidence beats weak defaults only for consistent addresses", () => {
+  const fallback = "Europe/London";
+  assert.equal(resolveTailTimeZone({ city: "Singapore", fallback }), "Asia/Singapore");
+  assert.equal(resolveTailTimeZone({ city: "London", fallback }), undefined);
+  assert.equal(resolveTailTimeZone({ city: "Sydney", country: "Australia", fallback }), "Australia/Sydney");
+  assert.equal(resolveTailTimeZone({ city: "Los Angeles", country: "US", fallback }), "America/Los_Angeles");
+  assert.equal(resolveTailTimeZone({ city: "Vancouver", country: "Canada", region: "ON", fallback }), undefined);
+  assert.equal(resolveTailTimeZone({ city: "Vancouver", fallback }), undefined);
+  assert.equal(resolveTailTimeZone({ city: "Auckland", fallback }), "Pacific/Auckland");
+});

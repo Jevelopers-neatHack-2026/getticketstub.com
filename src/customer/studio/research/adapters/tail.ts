@@ -50,11 +50,37 @@ const US_REGIONS = new Set([
   "IL", "ILLINOIS", "MN", "MINNESOTA", "WI", "MO", "NY", "NEW YORK",
   "MA", "MASSACHUSETTS", "NJ", "CT", "DC", "GA", "NC", "MD", "OH", "HI",
 ]);
-const CANADIAN_CITIES: Record<string, { regions: string[]; zone: string }> = {
-  VANCOUVER: { regions: ["BC", "BRITISH COLUMBIA"], zone: "America/Vancouver" },
-  TORONTO: { regions: ["ON", "ONTARIO"], zone: "America/Toronto" },
-  OTTAWA: { regions: ["ON", "ONTARIO"], zone: "America/Toronto" },
-  MONTREAL: { regions: ["QC", "QUEBEC", "QUÉBEC"], zone: "America/Toronto" },
+const US = ["US", "USA", "UNITED STATES"];
+const AU = ["AU", "AUSTRALIA"];
+const CANADA = ["CA", "CANADA"];
+const NZ = ["NZ", "NEW ZEALAND"];
+
+// City names shared across time zones need a country or a matching region.
+const CITY_ZONES: Record<string, { countries: string[]; regions: string[]; zone: string; standalone?: boolean }> = {
+  AUCKLAND: { countries: NZ, regions: ["AUK", "AUCKLAND"], zone: "Pacific/Auckland", standalone: true },
+  WELLINGTON: { countries: NZ, regions: ["WGN", "WELLINGTON"], zone: "Pacific/Auckland" },
+  SYDNEY: { countries: AU, regions: ["NSW", "NEW SOUTH WALES"], zone: "Australia/Sydney" },
+  MELBOURNE: { countries: AU, regions: ["VIC", "VICTORIA"], zone: "Australia/Melbourne" },
+  BRISBANE: { countries: AU, regions: ["QLD", "QUEENSLAND"], zone: "Australia/Brisbane" },
+  ADELAIDE: { countries: AU, regions: ["SA", "SOUTH AUSTRALIA"], zone: "Australia/Adelaide" },
+  PERTH: { countries: AU, regions: ["WA", "WESTERN AUSTRALIA"], zone: "Australia/Perth" },
+  EUCLA: { countries: AU, regions: ["WA", "WESTERN AUSTRALIA"], zone: "Australia/Eucla", standalone: true },
+  VANCOUVER: { countries: CANADA, regions: ["BC", "BRITISH COLUMBIA"], zone: "America/Vancouver" },
+  TORONTO: { countries: CANADA, regions: ["ON", "ONTARIO"], zone: "America/Toronto" },
+  OTTAWA: { countries: CANADA, regions: ["ON", "ONTARIO"], zone: "America/Toronto" },
+  MONTREAL: { countries: CANADA, regions: ["QC", "QUEBEC", "QUÉBEC"], zone: "America/Toronto" },
+  "NEW YORK": { countries: US, regions: ["NY", "NEW YORK"], zone: "America/New_York" },
+  BROOKLYN: { countries: US, regions: ["NY", "NEW YORK"], zone: "America/New_York" },
+  "LOS ANGELES": { countries: US, regions: ["CA", "CALIFORNIA"], zone: "America/Los_Angeles" },
+  "SAN FRANCISCO": { countries: US, regions: ["CA", "CALIFORNIA"], zone: "America/Los_Angeles" },
+  SEATTLE: { countries: US, regions: ["WA", "WASHINGTON"], zone: "America/Los_Angeles" },
+  CHICAGO: { countries: US, regions: ["IL", "ILLINOIS"], zone: "America/Chicago" },
+  AUSTIN: { countries: US, regions: ["TX", "TEXAS"], zone: "America/Chicago" },
+  DENVER: { countries: US, regions: ["CO", "COLORADO"], zone: "America/Denver" },
+};
+const DISTINCTIVE_CITIES: Record<string, string> = {
+  TOKYO: "Asia/Tokyo", OSAKA: "Asia/Tokyo", SINGAPORE: "Asia/Singapore",
+  JOHANNESBURG: "Africa/Johannesburg", "CAPE TOWN": "Africa/Johannesburg", DURBAN: "Africa/Johannesburg",
 };
 const SINGLE_ZONE_COUNTRIES: Record<string, string> = {
   GB: "Europe/London", UK: "Europe/London", "UNITED KINGDOM": "Europe/London",
@@ -74,21 +100,25 @@ export function resolveTailTimeZone(opts: {
   const country = opts.country?.trim().toUpperCase();
   const region = opts.region?.trim().toUpperCase();
   const city = opts.city?.trim().toUpperCase();
-  if (region && country && ["US", "USA", "UNITED STATES"].includes(country) && US_REGIONS.has(region)) {
+  const match = city && CITY_ZONES[city];
+  if (match && (!country || match.countries.includes(country))) {
+    if (region && !match.regions.includes(region)) return undefined;
+    if (country || region || match.standalone) return match.zone;
+  }
+  if (region && country && US.includes(country) && US_REGIONS.has(region)) {
     return resolveEventTimeZone({ country: "US", region });
   }
-  if (country && ["AU", "AUSTRALIA"].includes(country) && region &&
-      ["ACT", "VIC", "VICTORIA", "QLD", "QUEENSLAND", "SA", "WA", "TAS"].includes(region)) {
+  if (country && AU.includes(country) && region &&
+      ["ACT", "VIC", "VICTORIA", "QLD", "QUEENSLAND", "SA", "TAS"].includes(region)) {
     return resolveEventTimeZone({ country: "AU", region });
   }
-  if (country && ["CA", "CANADA"].includes(country) && region && ["AB", "ALBERTA"].includes(region)) {
+  if (country && CANADA.includes(country) && region && ["AB", "ALBERTA"].includes(region)) {
     return "America/Edmonton";
   }
-  if (country && ["CA", "CANADA"].includes(country) && region && city) {
-    const match = CANADIAN_CITIES[city];
-    if (match?.regions.includes(region)) return match.zone;
-  }
   if (country && SINGLE_ZONE_COUNTRIES[country]) return SINGLE_ZONE_COUNTRIES[country];
+  if (city && !country && !region) return DISTINCTIVE_CITIES[city];
+  // Currency and site defaults cannot disambiguate an incomplete address.
+  if (country || region) return undefined;
   return opts.fallback && isValidTimeZone(opts.fallback) ? opts.fallback : undefined;
 }
 
