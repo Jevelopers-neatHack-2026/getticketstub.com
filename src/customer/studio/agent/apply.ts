@@ -13,6 +13,14 @@ export type Applied = { ok: true; stub: Stub } | { ok: false; code: "invalid_val
 
 const refuse = (code: "invalid_value" | "not_found" | "unchanged"): Applied => ({ ok: false, code });
 
+function setCoreFact(stub: Stub, field: "date" | "venue" | "title", value: string): Applied {
+  const current = field === "date" ? stub.event.dateISO : stub.event[field];
+  if (current === value) return refuse("unchanged");
+  const next = setFactValue(stub, field, value, "Changed with the agent");
+  const applied = field === "date" ? next.event.dateISO : next.event[field];
+  return applied === value ? { ok: true, stub: next } : refuse("not_found");
+}
+
 /** The synchronous actions. remix_art, show_back and ask_user are carried out by the chat (art route, editor view, a question). */
 export function applyToStub(stub: Stub, action: Action, opts: { allowSimulate?: boolean } = {}): Applied {
   const checked = parseAction(action, opts);
@@ -27,9 +35,7 @@ export function applyToStub(stub: Stub, action: Action, opts: { allowSimulate?: 
         if (!!f.kept === (a.field === "keep")) return refuse("unchanged");
         return { ok: true, stub: toggleKept(stub, factKey(f)) };
       }
-      const current = a.field === "date" ? stub.event.dateISO : stub.event.venue;
-      if (current === a.value) return refuse("unchanged");
-      return { ok: true, stub: setFactValue(stub, a.field, a.value, "Changed with the agent") };
+      return setCoreFact(stub, a.field, a.value);
     }
     case "set_style":
       if (currentVersion(stub).edition === a.edition) return refuse("unchanged");
@@ -43,7 +49,7 @@ export function applyToStub(stub: Stub, action: Action, opts: { allowSimulate?: 
       return next === stub ? refuse("invalid_value") : { ok: true, stub: next };
     }
     case "set_text": {
-      if (a.field === "title") return stub.event.title === a.value ? refuse("unchanged") : { ok: true, stub: setFactValue(stub, "title", a.value, "Changed with the agent") };
+      if (a.field === "title") return setCoreFact(stub, "title", a.value);
       if (a.field === "subtitle") {
         if (stub.event.subtitle === a.value) return refuse("unchanged");
         return { ok: true, stub: setHidden({ ...stub, event: { ...stub.event, subtitle: a.value } }, "subtitle", false) };
