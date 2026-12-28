@@ -46,8 +46,8 @@ Every fact is `provenance: "live"`, `source: "Ticketmaster"`, `sourceUrl` = the 
 
 | Studio fact id | Discovery field | Notes |
 | --- | --- | --- |
-| `date` | `dates.start.localDate` | pending when `dateTBD` or `dateTBA` |
-| `time` | `dates.start.localTime`, `dates.timezone` | pending when `timeTBA` or `noSpecificTime` |
+| `date` | `dates.start.localDate` | pending when absent, not a valid Gregorian date, `dateTBD`, or `dateTBA` |
+| `time` | `dates.start.localTime`, `dates.timezone` | pending when absent, not a valid local clock value, `timeTBA`, or `noSpecificTime` |
 | `venue` | `_embedded.venues[0].name`, `city.name`, `country.name` | pending when absent |
 | `lineup` | `_embedded.attractions[1..]` | supporting acts; the first attraction becomes the title for concerts |
 | `genre` | `classifications[primary].segment/genre` | |
