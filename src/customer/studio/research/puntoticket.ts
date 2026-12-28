@@ -69,7 +69,13 @@ export function parsePuntoticketUrl(input: string | URL): PuntoTicketUrlMatch | 
     return { kind: "not_event", message: PUNTOTICKET_NOT_EVENT_MESSAGE };
   }
   const slug = segments[0];
-  if (RESERVED_SEGMENTS.has(slug.toLowerCase())) {
+  let decodedSlug: string;
+  try {
+    decodedSlug = decodeURIComponent(slug);
+  } catch {
+    return { kind: "not_event", message: PUNTOTICKET_NOT_EVENT_MESSAGE };
+  }
+  if (RESERVED_SEGMENTS.has(decodedSlug.toLowerCase())) {
     return { kind: "not_event", message: PUNTOTICKET_NOT_EVENT_MESSAGE };
   }
   return {
@@ -118,8 +124,33 @@ export type PuntoTicketExtractResult =
   | { kind: "not_event"; message: string }
   | undefined;
 
+function hasCategoryCanonical(html: string, pageUrl: string): boolean {
+  const active = html.replace(/<!--[\s\S]*?(?:-->|$)/g, "").replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "");
+  for (const tag of active.matchAll(/<link\b[^>]*>/gi)) {
+    const attributes = new Map<string, string>();
+    for (const attr of tag[0].matchAll(/\s+([^\s=/>]+)\s*=\s*(["'])(.*?)\2/g)) {
+      attributes.set(attr[1].toLowerCase(), decodeHtmlEntities(attr[3]));
+    }
+    if (!attributes.get("rel")?.split(/\s+/).some((rel) => rel.toLowerCase() === "canonical")) continue;
+    const href = attributes.get("href");
+    if (!href) continue;
+    try {
+      const canonical = new URL(href, pageUrl);
+      const segments = canonical.pathname.split("/").filter(Boolean);
+      if (segments.length === 1 && RESERVED_SEGMENTS.has(decodeURIComponent(segments[0]).toLowerCase()) &&
+          parsePuntoticketUrl(canonical)?.kind === "not_event") return true;
+    } catch {
+      // An invalid canonical URL is not evidence that this is a category page.
+    }
+  }
+  return false;
+}
+
 /** Extract a Punto Ticket event from schema.org Event JSON-LD. Pages without an Event node never become title stubs. */
 export function puntoticketEvent(html: string, link: PuntoTicketEventLink): PuntoTicketExtractResult {
+  if (hasCategoryCanonical(html, link.url)) {
+    return { kind: "not_event", message: PUNTOTICKET_NOT_EVENT_MESSAGE };
+  }
   const analysis = analyzeJsonLdEvents(html, link.url);
   if (analysis.kind === "multi_event") {
     return { kind: "not_event", message: PUNTOTICKET_NOT_EVENT_MESSAGE };
