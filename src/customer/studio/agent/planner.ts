@@ -17,11 +17,14 @@ export function findDate(t: string, fallbackYear?: number, fallbackMonth?: numbe
   return r && { iso: r.iso, real: r.real };
 }
 
+const relativeMonthBefore = /\b(next|following|last|previous|this)\s+month\s*,?\s*(?:(?:on|for)\s+)?(?:the\s+)?$/i;
+
 /** True when the text holds a date candidate: an ISO date, a bare ordinal, or a day beside a month name. */
-function hasDateCandidate(t: string): boolean {
-  if (/\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}(?:st|nd|rd|th)\b/i.test(t)) return true;
-  const named = [...t.matchAll(/\b\d{1,2}(?:st|nd|rd|th)?(?:\s+of)?\s+([a-z]{3,9})\b/gi), ...t.matchAll(/\b([a-z]{3,9})\.?\s+\d{1,2}\b/gi)];
-  return named.some((m) => monthIndex(m[1].toLowerCase()) >= 0);
+function hasDateCandidate(t: string, atStart = false): boolean {
+  const numeric = /\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}(?:st|nd|rd|th)\b/i.exec(t);
+  if (numeric && (!atStart || numeric.index === 0 || relativeMonthBefore.exec(t.slice(0, numeric.index))?.index === 0)) return true;
+  const named = [...t.matchAll(/\b\d{1,2}(?:st|nd|rd|th)?(?:\s+of)?\s+([a-z]{3,9})\b/gi), ...t.matchAll(/\b([a-z]{3,9})\.?\s+\d{1,2}(?:st|nd|rd|th)?\b/gi)];
+  return named.some((m) => (!atStart || m.index === 0) && monthIndex(m[1].toLowerCase()) >= 0);
 }
 
 type Located = { iso: string; real: boolean; span: { start: number; end: number } };
@@ -90,7 +93,7 @@ function locateFirst(t: string, fallbackYear?: number, fallbackMonth?: number): 
     return { iso: out, real: isRealDate(out), span: dateSpan(ordinal, month[0] + (yq?.text ?? "")) };
   }
   const relAfter = /^\s*,?\s*(?:(?:of|in|on)\s+)?(?:the\s+)?(next|following|last|previous|this)\s+month\b/i.exec(after);
-  const relBefore = /\b(next|following|last|previous|this)\s+month\s*,?\s*(?:(?:on|for)\s+)?(?:the\s+)?$/i.exec(before);
+  const relBefore = relativeMonthBefore.exec(before);
   if (relAfter && relBefore) return null;
   const rel = relAfter ?? relBefore;
   const bare = /^\s*(?:$|[.,;!?]|(?:and|then|please|also|but|instead|make|remix|switch|show|use|change|keep)\b)/i.test(after);
@@ -114,10 +117,11 @@ const connector = String.raw`(?::\s*|\b(?:from\s+"\s+to|to\s+be(?=\s+")|should\s
 const fieldIntro = (field: string, details = description) => String.raw`\b${field}\b${details}${connector}`;
 const CHOICE = String.raw`(?:finish|style|edition|look|material)`;
 const assignment = fieldIntro(`(?:${FIELD}|${CHOICE})`);
-const assignedValue = new RegExp(`${assignment}$`, "i");
+const assignedValue = new RegExp(String.raw`${assignment}(?:the\s+)?$`, "i");
 // Allow descriptive words such as "the show's" without crossing into another clause or field.
-const venueModifier = String.raw`(?!(?:${FIELD}|${CHOICE}|and|then|also|but|keep|at|for)\s)[\p{L}\p{N}'’-]+\s+`;
-const venueRequest = new RegExp(String.raw`\b(?:fix|change|correct|set|update|switch)\s+(?:${venueModifier})*venue\b`, "iu");
+const fieldModifier = String.raw`(?!(?:${FIELD}|${CHOICE}|and|then|also|but|keep|at|for)\s)[\p{L}\p{N}'’-]+\s+`;
+const possessiveModifier = new RegExp(String.raw`^\s+(?:${fieldModifier})*(?:${FIELD}|${CHOICE})\b`, "iu");
+const venueRequest = new RegExp(String.raw`\b(?:fix|change|correct|set|update|switch)\s+(?:${fieldModifier})*venue\b`, "iu");
 const COMMAND = String.raw`${LEAD}(?:${VERB}|(?:the\s+)?${assignment})`;
 const commandStart = new RegExp(String.raw`(?:^|${SEPARATOR})${COMMAND}`, "i");
 const nextCommand = new RegExp(String.raw`${SEPARATOR}(?=${COMMAND})`, "i");
@@ -175,15 +179,20 @@ type QuotedField = "title" | "subtitle" | "venue" | "note";
 function maskQuotes(raw: string) {
   const spans = new Map<number, { value: string; closing: string; end: number }>();
   const chars = raw.split("");
+  const singleClosings = new Set<string>();
   const start = /["“”‘]|(?<![\p{L}\p{N}])['’]|['’](?![\p{L}\p{N}])/gu;
   let match: RegExpExecArray | null;
   while ((match = start.exec(raw))) {
     const opening = match[0];
     const closing = opening === "“" ? "”" : opening === "‘" ? "’" : opening;
     const single = closing === "'" || closing === "’";
-    // A trailing apostrophe can compete with an earlier single quote.
-    if (single && !spans.size && /[\p{L}\p{N}]/u.test(raw[match.index - 1] ?? "") && opening !== "‘") continue;
     const begin = start.lastIndex;
+    // Only a matching mark can close an earlier literal. In "the artists' venue"
+    // the apostrophe belongs to the field description even after a single quote.
+    if (single && opening !== "‘" && /[\p{L}\p{N}]/u.test(raw[match.index - 1] ?? "")) {
+      if (!singleClosings.has(closing) || possessiveModifier.test(raw.slice(begin))) continue;
+    }
+    if (single) singleClosings.add(closing);
     let end = begin;
     while (end < raw.length) {
       if (raw[end] === closing && !(single && /[\p{L}\p{N}]/u.test(raw[end - 1] ?? "") && /[\p{L}\p{N}]/u.test(raw[end + 1] ?? ""))) break;
@@ -232,26 +241,32 @@ function quotedValues(raw: string, state: StateSummary, pendingDate = false, inc
     // Find boundaries on the masked text so even an unfinished quote hides its contents.
     if (pendingDate) {
       if (hasDateCandidate(prefix)) dateCount++;
-      // A colon can introduce a field value or a separate answer. Leave assigned
-      // literals to their own field, including date commands counted below.
-      for (const offset of spans.keys()) {
-        if (offset <= index) continue;
-        const before = masked.slice(0, offset);
-        if (!beforeAnswer.test(before) || assignedValue.test(before) || !completeDate(offset)) continue;
-        standaloneQuotedDate = true;
-        dateCount++;
-      }
-      const separators = [...masked.matchAll(new RegExp(nextCommand.source, "gi"))];
+      // Field colons and periods in month abbreviations do not start answers.
+      const separators = [...masked.matchAll(new RegExp(answerSeparator, "gi"))].filter(({ index: at, 0: separator }) => {
+        if (at < index) return false;
+        const end = at + separator.length;
+        if (separator.startsWith(":")) return !assignedValue.test(masked.slice(0, end));
+        if (separator.startsWith(".") && /^\d/.test(masked.slice(end))) {
+          const word = /[a-z]+$/i.exec(masked.slice(0, at));
+          if (word && monthIndex(word[0].toLowerCase()) >= 0) return false;
+        }
+        return true;
+      });
       const dateCommand = new RegExp(String.raw`^${LEAD}(?:(?:fix|change|correct|set|update)\s+)?(?:the\s+)?(?:${fieldIntro("date")}|date\b\s*)`, "i");
       for (const [i, separator] of separators.entries()) {
-        if (separator.index < index) continue;
         const begin = separator.index + separator[0].length;
         const clause = masked.slice(begin, separators[i + 1]?.index);
-        const intro = dateCommand.exec(clause);
-        if (!intro) continue;
-        const value = clause.slice(intro[0].length);
-        const candidate = value.startsWith('"') ? completeDate(begin + intro[0].length) : value.split('"')[0];
-        if (candidate && hasDateCandidate(candidate)) dateCount++;
+        const intro = dateCommand.exec(clause)?.[0] ?? "";
+        const value = clause.slice(intro.length);
+        if (value.startsWith('"')) {
+          if (!completeDate(begin + intro.length)) continue;
+          if (!intro) standaloneQuotedDate = true;
+          dateCount++;
+        } else {
+          // A bare candidate must start the clause. It can compete even if
+          // the stub has no year or month to resolve it against.
+          if (hasDateCandidate(value.split('"')[0], !intro)) dateCount++;
+        }
       }
     }
     return { commands: prefix, unresolvedDate, competingDates: dateCount > 1, values, choices, hasQuotedAssignment, standaloneQuotedDate, ambiguous };
@@ -513,8 +528,8 @@ export function resolvePending(message: string, pending: PendingQuestion, state:
   }
   const parsed = isOption ? undefined : quotedValues(raw, state, pending.field === "date");
   const dateInput = pending.field === "date" ? parsed : undefined;
-  if (!isOption && raw.endsWith("?") && !dateInput?.standaloneQuotedDate) return undefined;
   if (dateInput?.competingDates) return again("I found more than one possible date.");
+  if (!isOption && raw.endsWith("?") && !dateInput?.standaloneQuotedDate) return undefined;
   const answer = isOption ? pending.options!.find((o) => o.toLowerCase() === raw.toLowerCase())! : tidy(dateInput?.commands ?? raw);
   const found = pending.field === "date" && !dateInput?.unresolvedDate ? locateDate(answer, stateYear(state), stubMonth(state)) : null;
   // Even an ambiguous date ("the 12th or 13th") is an answer, not a change of topic.

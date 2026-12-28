@@ -609,3 +609,59 @@ test("printing a fact leaves the preceding material choice intact", () => {
     ], message);
   }
 });
+
+test("a possessive in a later instruction leaves the venue edit visible", () => {
+  const hall = { type: "set_fact", field: "venue", value: "Hall" };
+  const pending = { field: "title", question: "What title?" };
+  for (const message of [
+    `"Encore" and change the artists' venue to "Hall"`,
+    "“Encore”, then update the artists’ venue to ‘Hall’",
+    "'Encore' and change the artists' concert venue to 'Hall'",
+    "‘Encore’ and set the artists’ venue to Hall",
+  ]) {
+    assert.deepEqual(plan("set title to " + message).actions, [hall, encore], message);
+    assert.deepEqual(planDemo({ state, pending, message }).actions, [hall, encore], message);
+  }
+  assert.deepEqual(plan(`title: "Encore" and fix the artists' venue`).actions, [encore, venueQuestion]);
+  assert.deepEqual(dateReply(`"October 12" and change the artists' venue to "Hall"`), [october12, hall]);
+});
+
+test("a matching single quote can still compete after another quoted field", () => {
+  const message = `title: 'Encore' and venue: "Hall" and remix the art'`;
+  assert.deepEqual(plan(message).actions.map(({ type, field }) => [type, field]), [["ask_user", "title"]]);
+});
+
+test("standalone unquoted dates compete beyond an unclear edit", () => {
+  for (const message of [
+    "2024-10-12 and set title to Encore and show the back, 2024-10-13",
+    '"October 12" and set subtitle to Live, then flip the stub and the 13th',
+    "2024-10-12 and set venue to Hall and remix the art; October 13, 2024",
+    "2024-10-12 and set venue to Hall and show the back. 13 October?",
+    "2024-10-12 and set title to Encore and show the back, Oct. 13",
+    "2024-10-12 and set title to Encore and show the back, next month the 13th",
+    '2024-10-12 and set title to "Encore" Live, 13 Oct 2024',
+    'set title to Encore and show the back, October 12 and 2024-10-13',
+    'set title to Encore and date: "October 12" then the 13th',
+  ]) {
+    assert.deepEqual(dateReply(message), [{ type: "ask_user", ...pendingDate }], message);
+  }
+});
+
+test("unquoted dates owned by other fields do not compete beyond an unclear edit", () => {
+  for (const tail of [
+    "venue: 2024-10-13", "set subtitle to October 13", "venue of the show: the 13th",
+    "venue: Oct. 13th", "finish: October 13", 'set venue to "Hall, 2024-10-13', "show the back, keep October 13",
+  ]) {
+    const actions = dateReply("2024-10-12 and set title to Encore and " + tail);
+    assert.deepEqual(actions[0], october12, tail);
+    assert.deepEqual(actions.slice(1).map(({ type, field }) => [type, field]), [["ask_user", "title"]], tail);
+  }
+});
+
+test("a competing bare date needs no year from the stub", () => {
+  for (const date of ["October 13, 2024", "October 13", "the 13th"]) {
+    const message = "2024-10-12 and set title to Encore and show the back, " + date;
+    const actions = planDemo({ state: { ...state, dateISO: undefined }, pending: pendingDate, message }).actions;
+    assert.deepEqual(actions, [{ type: "ask_user", ...pendingDate }], date);
+  }
+});
