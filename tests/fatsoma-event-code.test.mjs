@@ -557,3 +557,142 @@ test("a compact index term can use a prefix declared later in the same context",
   assert.equal(fatsomaEvent(show("/e/b2he728o"), link)?.kind, "not_event");
   assert.equal(fatsomaEvent(show(link.url), link)?.kind, "ok");
 });
+
+test("every shared event URL groups copies before falling back to scalar IDs", () => {
+  const shared = "/e/7724m810/new-slug";
+  const tour = "https://example.org/tour";
+  for (const url of [
+    [shared], { "@id": shared }, { "@value": shared },
+    { "@set": [{ "@list": [tour, { "@id": shared }] }] },
+    ["/e/7724m810/alternate", shared],
+  ]) {
+    const show = html({ "@id": link.url, url });
+    for (const otherUrl of [url, shared]) {
+      const conflict = html({ "@id": "/e/b2he728o", url: otherUrl });
+      const copy = html({ "@id": "#show", url: otherUrl });
+      for (const page of [show + conflict, conflict + show]) {
+        assert.equal(fatsomaEvent(page, link)?.kind, "not_event", JSON.stringify(url));
+      }
+      assert.equal(fatsomaEvent(show + copy, link)?.kind, "ok");
+    }
+  }
+});
+
+test("ID maps supply URL node identities for selection and validation", () => {
+  const other = html({ name: "Recommendation", url: "/e/b2he728o" });
+  for (const container of ["@id", ["@id", "@set"]]) {
+    const show = (url) => html({
+      "@context": {
+        "@vocab": "https://schema.org/", "@base": "/e/", fs: "https://www.fatsoma.com/e/",
+        url: { "@container": container }, ref: "@id",
+      }, url,
+    });
+    for (const key of ["https://www.fatsoma.com/e/b2he728o", "fs:b2he728o", "b2he728o"]) {
+      assert.equal(fatsomaEvent(show({ [key]: {} }), link)?.kind, "not_event");
+      assert.equal(fatsomaEvent(show({ [key]: [{ ref: link.url }, {}] }), link)?.kind, "not_event");
+      assert.equal(fatsomaEvent(show({ [key]: { ref: link.url } }), link)?.kind, "ok");
+    }
+    assert.equal(fatsomaEvent(show({ "@none": { "@id": "/e/b2he728o" } }), link)?.kind, "not_event");
+    assert.equal(fatsomaEvent(other + show({ "fs:7724m810/original-slug": [{}] }), link)?.event?.title, "Example Show");
+  }
+});
+
+test("only ID map keys identify separate descriptions of the selected subject", () => {
+  const show = html({ "@id": "urn:show", url: link.url });
+  const description = (container) => html({
+    "@type": "WebPage",
+    "@context": { mainEntity: { "@id": "https://schema.org/mainEntity", "@container": container } },
+    mainEntity: { "urn:show": [{ url: "/e/b2he728o" }] },
+  });
+  assert.equal(fatsomaEvent(description("@id") + show, link)?.kind, "not_event");
+  assert.equal(fatsomaEvent(description("@index") + show, link)?.kind, "ok");
+});
+
+test("URL property contexts apply to their values and leave sibling terms alone", () => {
+  const context = {
+    "@vocab": "https://schema.org/", fs: "https://example.org/e/",
+    url: { "@context": { fs: "https://www.fatsoma.com/e/", "@base": "/e/" } },
+  };
+  const show = (url) => html({ "@context": context, url, "@id": "fs:b2he728o" });
+  for (const url of [{ "@id": "fs:b2he728o" }, ["fs:b2he728o"], { "@list": ["b2he728o"] }]) {
+    assert.equal(fatsomaEvent(show(url), link)?.kind, "not_event");
+  }
+  assert.equal(fatsomaEvent(show({ "@id": "fs:7724m810" }), link)?.kind, "ok");
+  assert.equal(fatsomaEvent(show({ "@context": null, "@id": "fs:b2he728o" }), link)?.kind, "ok");
+  const other = html({ name: "Other", url: "/e/b2he728o" });
+  assert.equal(fatsomaEvent(other + show({ "@id": "fs:7724m810/original-slug" }), link)?.event?.title, "Example Show");
+});
+
+test("property contexts also scope nested descriptions and aliased nests", () => {
+  const show = html({ "@id": "urn:show", url: link.url });
+  const local = { ref: "@id", target: "https://schema.org/url", "@base": "/e/" };
+  const page = (key) => html({
+    "@type": "WebPage", "@context": { mainEntity: { "@id": "https://schema.org/mainEntity", "@context": local } },
+    [key]: { ref: "urn:show", target: "b2he728o" },
+  });
+  assert.equal(fatsomaEvent(page("mainEntity") + show, link)?.kind, "not_event");
+  assert.equal(fatsomaEvent(page("other") + show, link)?.kind, "ok");
+  const nested = html({
+    "@context": { details: { "@id": "@nest", "@context": local } }, details: { target: "b2he728o" },
+  });
+  assert.equal(fatsomaEvent(nested, link)?.kind, "not_event");
+});
+
+test("only active scripts can describe a live event or add another performance", () => {
+  const show = html({ "@id": "urn:show", url: link.url });
+  const conflict = '<script type="application/ld+json">{"@id":"urn:show","url":"/e/b2he728o"}</script>';
+  const another = html({ name: "Another Show", url: link.url });
+  for (const script of [conflict, another]) {
+    for (const tag of ["template", "noscript", "textarea"]) {
+      assert.equal(fatsomaEvent(`<${tag}>${script}</${tag}>` + show, link)?.kind, "ok", tag);
+    }
+    assert.equal(fatsomaEvent(script + show, link)?.kind, "not_event");
+  }
+  assert.equal(fatsomaEvent(`<template>${show}</template>`, link), undefined);
+});
+
+test("inert canonical and Open Graph links cannot select a recommendation", () => {
+  const show = html({ url: link.url });
+  const other = html({ name: "Recommendation", url: "/e/b2he728o" });
+  for (const hint of ['<link rel="canonical" href="/e/b2he728o">', '<meta property="og:url" content="/e/b2he728o">']) {
+    assert.equal(fatsomaEvent(`<template>${hint}</template>` + other + show, link)?.kind, "ok");
+    assert.equal(fatsomaEvent(hint + other + show, link)?.kind, "not_event");
+  }
+});
+
+test("a shared event URL can be supplied by another description of the copy", () => {
+  const shared = "/e/7724m810/new-slug";
+  const show = html({ "@id": link.url, url: [shared] });
+  const copy = html({ "@id": "/e/b2he728o" });
+  const detail = html({ "@type": undefined, "@id": "/e/b2he728o", url: { "@id": shared } });
+  for (const page of [show + copy + detail, detail + copy + show]) {
+    assert.equal(fatsomaEvent(page, link)?.kind, "not_event");
+  }
+  assert.equal(fatsomaEvent(show + copy, link)?.kind, "ok");
+});
+
+test("property-scoped prefixes resolve ID map keys but never index labels", () => {
+  const show = (container) => html({
+    "@context": {
+      links: {
+        "@id": "https://schema.org/url", "@container": container,
+        "@context": { fs: "https://www.fatsoma.com/e/" },
+      },
+    },
+    links: { "fs:b2he728o": { "@context": { fs: "https://example.org/" } } },
+  });
+  assert.equal(fatsomaEvent(show("@id"), link)?.kind, "not_event");
+  assert.equal(fatsomaEvent(show("@index"), link)?.kind, "ok");
+});
+
+test("subEvent maps expose candidates with the IDs supplied by their keys", () => {
+  const show = { "@type": "Event", name: "Show", startDate: "2026-10-29" };
+  const other = { ...show, name: "Other" };
+  const page = (container) => html({
+    "@type": "WebPage",
+    "@context": { "@vocab": "https://schema.org/", subEvent: { "@container": container } },
+    subEvent: { "/e/b2he728o": other, [link.url]: [show] },
+  });
+  assert.equal(fatsomaEvent(page("@id"), link)?.event?.title, "Show");
+  assert.equal(fatsomaEvent(page("@index"), link)?.kind, "not_event");
+});
