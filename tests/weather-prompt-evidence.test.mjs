@@ -189,6 +189,32 @@ test('split weather answers apply to the whole label', () => {
   }
 });
 
+test('research validates performance cards and keeps them when remixing corrected weather', async t => {
+  const { applyCorrection } = await import('../src/customer/studio/facts/corrections.ts');
+  const { researchEvent, remixArtNoted } = await import('../src/customer/studio/research/client.ts');
+  const card = { dateISO: '2026-03-01', venue: 'Hall' };
+  const date = { id: 'date', label: 'Date', value: card.dateISO, source: 'Ticket Pia', provenance: 'live', confidence: 1 };
+  const weather = fact('Not known yet', { source: 'Open-Meteo.com', provenance: 'pending', confidence: 0 });
+  let performances = [{ ...card, venue: null }];
+  let facts;
+  t.mock.method(globalThis, 'fetch', async (url, request) => {
+    if (url === '/api/research') return Response.json({
+      type: 'concert', title: 'Tour', facts: [{ ...date, performances }, weather],
+    });
+    facts = JSON.parse(request.body).event.facts;
+    return Response.json({ kind: 'procedural', provenance: 'simulated' });
+  });
+
+  const input = { url: 'https://example.com/tour' };
+  await assert.rejects(researchEvent(input), { code: 'unavailable' });
+  performances = [card];
+  const event = await researchEvent(input);
+  const corrected = applyCorrection({ event, versions: [] }, { factId: event.facts[1].clientEntityKey, value: 'Rain' });
+  await remixArtNoted(corrected);
+  assert.deepEqual(facts[0], { ...date, performances: [card] });
+  assert.equal(prompt(facts), prompt([fact('Rain')]));
+});
+
 test('remix uses only the corrected pending row until undo', async t => {
   const { applyCorrection, undoCorrection } = await import('../src/customer/studio/facts/corrections.ts');
   const { remixArtNoted } = await import('../src/customer/studio/research/client.ts');

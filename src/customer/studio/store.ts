@@ -2,7 +2,7 @@
 // Local persistence: the cache and the signed-out mode. Signed in, account/sync.ts merges it with the account's wall.
 // Old share links carry the stub itself (see encodeStub),
 // so memory pages work without a backend. Storage can throw (private mode): every access is guarded.
-import type { Correction, Provenance, Stub } from "./types";
+import { readablePerformances, type Correction, type Provenance, type Stub } from "./types";
 import { normalizeStubFacts } from "./facts/identity";
 import { releasable, releaseOldest, retainArt } from "./versions/retention";
 import { applyCorrection, entries, undoCorrection, type CorrectionInput } from "./facts/corrections";
@@ -125,6 +125,7 @@ function readableFact(value: unknown): boolean {
       && Number.isFinite(value.confidence) && value.confidence >= 0 && value.confidence <= 1)
     && (factProvenances as readonly unknown[]).includes(value.provenance)
     && (value.clientEntityKey === undefined || typeof value.clientEntityKey === "string")
+    && readablePerformances(value.performances)
     && (value.alternatives === undefined || Array.isArray(value.alternatives)
       && Array.from(value.alternatives).every(alt => typeof alt === "string"));
 }

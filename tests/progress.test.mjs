@@ -62,10 +62,10 @@ function deferred() {
 
 const roots = [];
 /** Mounts a component that exposes the latest hook value as `.current`. */
-function mount() {
+function mount(useValue = useProgress) {
   const out = { current: null };
   function Probe() {
-    out.current = useProgress({ slowMs: SLOW, unknownMs: UNKNOWN });
+    out.current = useValue({ slowMs: SLOW, unknownMs: UNKNOWN });
     return null;
   }
   const container = { nodeType: 1, namespaceURI: "http://www.w3.org/1999/xhtml", tagName: "DIV", ownerDocument: { nodeType: 9, addEventListener() {}, removeEventListener() {} }, addEventListener() {}, removeEventListener() {}, appendChild() {}, removeChild() {} };
@@ -242,4 +242,307 @@ test("the timers belong to the current run only", async (t) => {
   assert.equal(m.out.current.state.phase, "done");
   await advance(t, UNKNOWN);
   assert.equal(m.out.current.state.phase, "done", "completed state stays final after later clock advances");
+});
+
+test("editing claim inputs clears published links and ignores an earlier request after republishing", async () => {
+  const { useClaimPublication } = await import("@/app/organizer/useClaimPublication");
+  const m = mount(useClaimPublication);
+  await m.render();
+  const old = { claims: [{ name: "Alex", seat: "A1" }, { name: "Sam" }] };
+  const edited = { claims: [{ name: "Alex", seat: "B4" }] };
+  await settle(() => m.out.current.publishGuests(async () => old));
+  assert.equal(m.out.current.publication, old);
+  act(() => m.out.current.invalidateClaims());
+  assert.equal(m.out.current.publication, null);
+
+  const pending = deferred();
+  let request;
+  act(() => { request = m.out.current.publishGuests(() => pending.promise); });
+  assert.equal(m.out.current.progress.busy, true);
+  act(() => m.out.current.invalidateClaims());
+  assert.equal(m.out.current.progress.busy, false);
+  await settle(() => m.out.current.publishGuests(async () => edited));
+  await settle(async () => { pending.resolve(old); assert.equal(await request, undefined); });
+  assert.equal(m.out.current.publication, edited);
+});
+
+// Run the organizer's hooks and handlers, leaving the returned screen tree unmounted.
+test("organizer sign-in restores edits and only auto-publishes an unchanged roster", async (t) => {
+  const screens = {
+    "@/customer/desk/Desk": "FinishSwatches Field PaperButton PunchTabs Rule MarkLegend SandboxStrip SourceMark Stamp Stamped Tag Tags TearLink",
+    "@/customer/studio/stub/StubView": "StubView",
+    "@/customer/studio/editor/TypographyPanel": "TypographyPanel",
+    "@/customer/studio/editor/OwnAssetPanel": "OwnAssetPanel",
+    "@/customer/studio/editor/MaterialPicker": "VariantNote",
+    "@/customer/studio/feedback": "haptic play",
+    "@/customer/account/orders": "goToCheckout placeOrder resendOrder",
+    "@/customer/pages/share": "absoluteUrl copyLink",
+    "@/customer/pages/ui": "PageShell CopyField OnDesk PaperLink TearAnchor ui",
+    "@/customer/pages/useMounted": "useMounted",
+    "./LockSwitch": "LockSwitch Padlock",
+    "./PrintRun": "PrintRun",
+  };
+  const hooks = registerHooks({
+    resolve(spec, context, next) {
+      if (spec === "@/customer/account/signin") return stub("export const prompts = []; export const openSignIn = data => prompts.push(data);");
+      if (spec === "@/customer/account/api") return stub("export const api = {};");
+      if (spec === "@/customer/account/useAccount") return stub("export const session = {status:'out'}; export const useAccount = () => session;");
+      if (spec === "@/customer/flows/events") return stub(`
+        export const steps = [];
+        export const flow = (event, data) => { if (event === "organizer_step") steps.push(data); };
+        export const errorCode = () => null, storageFailure = () => null;
+      `);
+      if (screens[spec]) return stub(screens[spec].split(" ").map(name => `export const ${name} = () => null;`).join("\n"));
+      return next(spec, context);
+    },
+  });
+  t.after(() => hooks.deregister());
+  const { default: Organizer } = await import("@/app/organizer/OrganizerClient");
+  const { steps } = await import("@/customer/flows/events");
+  const { prompts } = await import("@/customer/account/signin");
+  const { session } = await import("@/customer/account/useAccount");
+  const { api } = await import("@/customer/account/api");
+  const sent = [];
+  api.publishEvent = async (_, __, guests) => {
+    sent.push(guests);
+    return { claims: [] };
+  };
+  const store = new Map();
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    setItem: (key, value) => store.set(key, value), getItem: key => store.get(key), removeItem: key => store.delete(key),
+  } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "localStorage", previous) : delete globalThis.localStorage);
+
+  let page;
+  async function open(status) {
+    steps.length = 0;
+    session.status = status;
+    page = mount(Organizer);
+    await page.render();
+  }
+  function controls(match) {
+    const found = [];
+    function visit(node) {
+      if (Array.isArray(node)) return node.forEach(visit);
+      if (!node?.props) return;
+      if (match(node.props)) found.push(node.props);
+      visit(node.props.children);
+    }
+    visit(page.out.current);
+    return found;
+  }
+  const click = (label, index = 0) => settle(() => controls(p => p.children === label && p.onClick)[index].onClick());
+  const step = label => settle(() => controls(p => p.onClick && Array.isArray(p.children) && p.children.some(c => c?.props?.children === label))[0].onClick());
+  async function upload(csv) {
+    const file = { name: "guests.csv", text: async () => csv };
+    await settle(() => controls(p => p.type === "file")[0].onChange({ currentTarget: { files: [file] } }));
+  }
+  async function requestLink(sample = false, edit = false) {
+    await open("out");
+    await click("Add your guest list");
+    if (sample) await click("Use a sample list");
+    else await upload("name,seat\nAlex,A1\nSam,B2");
+    if (edit) {
+      await step("Check");
+      await settle(() => controls(p => p.placeholder === "Seat")[0].onChange({ target: { value: "D4" } }));
+    }
+    await step("Publish");
+    await settle(() => controls(p => p.label === "How to publish")[0].onChange("claim"));
+    await click("Sign in to publish");
+    assert.equal(store.size, 1);
+  }
+
+  await requestLink();
+  await step("Check");
+  await click("Exclude", 1);
+  await settle(() => controls(p => p.placeholder === "Seat")[0].onChange({ target: { value: "C3" } }));
+  await page.unmount();
+  await open("in");
+  assert.deepEqual(sent, []);
+  await click("Publish 1 guest link");
+  assert.deepEqual(sent, [[{ name: "Alex", seat: "C3" }]]);
+  await page.unmount();
+
+  await requestLink();
+  await page.unmount();
+  await open("in");
+  assert.deepEqual(sent[1], [{ name: "Alex", seat: "A1" }, { name: "Sam", seat: "B2" }]);
+  assert.equal(store.size, 0);
+  await page.unmount();
+
+  // Re-including someone must not reactivate the original publish request.
+  await requestLink();
+  await step("Check");
+  await click("Exclude");
+  await click("Exclude");
+  await page.unmount();
+  await open("in");
+  assert.deepEqual(steps, [{ step: "check", via: "restore" }]);
+  await click("Include");
+  await step("Publish");
+  assert.equal(sent.length, 2);
+  await page.unmount();
+
+  // Account resolution can lag behind restoration in the returning tab.
+  await requestLink();
+  await page.unmount();
+  await open("loading");
+  await step("Check");
+  await click("Exclude");
+  session.status = "in";
+  await page.render();
+  assert.equal(sent.length, 2);
+  await page.unmount();
+
+  // Dismissing sign-in for the sample does not opt the next file into persistence.
+  await requestLink(true);
+  await step("Guest list");
+  await upload("name,seat");
+  assert.equal(store.size, 1);
+  await upload("name,seat,address\nGuest,C1,Example");
+  assert.equal(store.size, 0);
+  await step("Check");
+  await click("Exclude");
+  await page.unmount();
+  await open("out");
+  assert.deepEqual(steps, [{ step: "design", via: "open" }]);
+  await page.unmount();
+
+  const accessWarning = () => controls(p => p.role === "alert" && /may still publish/.test(p.children));
+  function blockStorage(method) {
+    const original = globalThis.localStorage[method];
+    globalThis.localStorage[method] = () => { throw new Error("storage blocked"); };
+    return () => { globalThis.localStorage[method] = original; };
+  }
+
+  // A retry must check whether another tab has replaced the draft.
+  await requestLink();
+  await step("Guest list");
+  const [key] = store.keys();
+  const resume = blockStorage("removeItem");
+  await upload("name,seat\nReplacement,C3");
+  assert.equal(accessWarning().length, 1);
+  resume();
+  store.set(key, "another tab");
+  await click("Use a sample list");
+  assert.equal(store.get(key), "another tab");
+  assert.equal(accessWarning().length, 0);
+  store.clear();
+  await page.unmount();
+
+  const share = "Share one link without guest names";
+  await requestLink(false, true);
+  await page.unmount();
+  await open("loading");
+  await click(share);
+  session.status = "in";
+  await page.render();
+  assert.equal(sent.length, 2);
+  assert.equal(controls(p => p.label === "Guest claim link").length, 1);
+  await page.unmount();
+
+  await requestLink(false, true);
+  const original = JSON.parse(store.get(key));
+  await click(share);
+  assert.deepEqual(JSON.parse(store.get(key)), { ...original, autoPublish: false });
+  await page.unmount();
+  await open("in");
+  assert.equal(sent.length, 2);
+  await page.unmount();
+
+  await requestLink();
+  store.set(key, "another tab");
+  await click(share);
+  assert.equal(store.get(key), "another tab");
+  store.clear();
+  await page.unmount();
+
+  // Recovering access must let a replacement cancel the original email request.
+  for (const method of ["getItem", "removeItem"]) {
+    await requestLink();
+    const restore = blockStorage(method);
+    if (method === "getItem") {
+      await step("Check");
+      await click("Exclude");
+    } else {
+      await click(share);
+    }
+    assert.equal(accessWarning().length, 1);
+    assert.equal(JSON.parse(store.get(key)).autoPublish, true);
+    restore();
+    await step("Guest list");
+    await upload("name,seat\nReplacement,C3");
+    assert.equal(accessWarning().length, 0);
+    assert.equal(store.size, 0);
+    await page.unmount();
+    await open("in");
+    assert.equal(sent.length, 2);
+    assert.deepEqual(steps, [{ step: "design", via: "open" }]);
+    await page.unmount();
+  }
+
+  // If replacement itself fails to remove the draft, later edits can only remove it.
+  await requestLink();
+  await step("Guest list");
+  const saved = store.get(key);
+  const allowRemoval = blockStorage("removeItem");
+  await upload("name,seat\nReplacement,C3");
+  await upload("name,seat\nAnother,D4");
+  assert.equal(accessWarning().length, 1);
+  assert.equal(store.get(key), saved);
+  allowRemoval();
+  await step("Check");
+  await click("Exclude");
+  assert.equal(accessWarning().length, 0);
+  assert.equal(store.size, 0);
+  await page.unmount();
+
+  // Sharing after a failed update can still save edits to the same list.
+  await requestLink();
+  await step("Check");
+  const allowRead = blockStorage("getItem");
+  await click("Exclude");
+  allowRead();
+  await step("Publish");
+  await click(share);
+  assert.equal(accessWarning().length, 0);
+  const updated = JSON.parse(store.get(key));
+  assert.equal(updated.autoPublish, false);
+  assert.equal(updated.participants[0].included, false);
+  await page.unmount();
+  await open("in");
+  assert.equal(sent.length, 2);
+  await page.unmount();
+
+  // A larger draft may no longer fit. Never fall back to the authorized snapshot.
+  await requestLink();
+  await step("Check");
+  const write = globalThis.localStorage.setItem;
+  const warning = () => controls(p => p.role === "alert" && /draft/i.test(p.children));
+  globalThis.localStorage.setItem = () => { throw new Error("storage full"); };
+  await click("Exclude");
+  assert.equal(store.size, 0);
+  assert.equal(warning().length, 1);
+  await step("Publish");
+  prompts.length = 0;
+  await click("Sign in to publish");
+  assert.equal(prompts.length, 0);
+  assert.equal(warning().length, 1);
+  globalThis.localStorage.setItem = write;
+  await click("Sign in to publish");
+  assert.equal(prompts.length, 1);
+  assert.equal(warning().length, 0);
+  assert.equal(JSON.parse(store.get(key)).participants[0].included, false);
+  await page.unmount();
+
+  api.publishEvent = async () => { throw { code: "signin_expired" }; };
+  await open("in");
+  store.clear();
+  prompts.length = 0;
+  globalThis.localStorage.setItem = () => { throw new Error("storage full"); };
+  await settle(() => controls(p => p.onSignIn)[0].onSignIn());
+  assert.equal(prompts.length, 0);
+  assert.equal(warning().length, 1);
+  await page.unmount();
 });
