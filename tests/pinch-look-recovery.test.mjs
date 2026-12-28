@@ -42,7 +42,7 @@ function harness(reduced = false) {
   let active = render(true);
   function pointer(type, id, x = 0, y = 0, destination = area) { destination.dispatch(type, { pointerType: 'touch', pointerId: id, clientX: x, clientY: y }); }
   function pinch() { pointer('pointerdown', 1, 0); pointer('pointerdown', 2, 100); pointer('pointermove', 2, 200); }
-  function click(detail) { const e = { detail, prevented: false, stopped: false, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } }; area.dispatch('click', e); return e; }
+  function click(detail, pointerType) { const e = { detail, pointerType, prevented: false, stopped: false, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } }; area.dispatch('click', e); return e; }
   return { area, deck, window, captured, pointer, pinch, click, render, get active() { return active.current; }, get starts() { return starts; },
     disable() { active = render(false); }, unmount() { cleanup(); }, tick() { now += 1000; for (const fn of [...timers.values()]) fn(); timers.clear(); }, get timers() { return timers.size; } };
 }
@@ -99,6 +99,25 @@ test('a delayed pinch contact release suppresses its click even with a third fin
     assert.equal(h.click(0).prevented, false);
     h.tick(); assert.equal(h.click(1).prevented, false);
     h.pointer('pointerup', 3);
+  }
+});
+
+test('mouse and pen clicks pass through without clearing delayed pinch click suppression', () => {
+  for (const pointerType of ['mouse', 'pen']) {
+    const h = harness();
+    h.pinch();
+    h.pointer('pointerup', 1);
+    h.tick();
+    h.pointer('pointerup', 2);
+
+    const release = h.click(1, 'touch');
+    assert.equal(release.prevented, true);
+    assert.equal(release.stopped, true);
+
+    const click = h.click(1, pointerType);
+    assert.equal(click.prevented, false, pointerType);
+    assert.equal(click.stopped, false, pointerType);
+    assert.equal(h.click(1).prevented, true);
   }
 });
 

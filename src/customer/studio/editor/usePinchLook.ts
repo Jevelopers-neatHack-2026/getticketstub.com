@@ -150,6 +150,7 @@ export function usePinchLook({ enabled, areaRef, onStart }: Opts): { active: Ref
     };
     // the lifting fingers must not count as a tap on a field
     const onClick = (e: MouseEvent) => {
+      if ("pointerType" in e && (e.pointerType === "mouse" || e.pointerType === "pen")) return;
       if (e.detail !== 0 && (pinchContacts.size > 0 || (lastEnd && performance.now() - lastEnd < 400))) {
         e.stopPropagation();
         e.preventDefault();
