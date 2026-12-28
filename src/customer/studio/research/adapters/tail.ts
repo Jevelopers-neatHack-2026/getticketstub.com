@@ -134,6 +134,10 @@ export function resolveTailTimeZone(opts: {
 const cleanStr = (v: unknown): string | undefined =>
   typeof v === "string" && v.trim() ? decodeHtmlEntities(v) : undefined;
 
+export function resolveTailExplicitTimeZone(node: Json): string | undefined {
+  return resolveTailTimeZone({ explicit: cleanStr(node.timeZone) });
+}
+
 const first = (v: unknown): unknown => (Array.isArray(v) ? v[0] : v);
 
 export function extractMeta(html: string, key: string): string | undefined {
@@ -217,7 +221,7 @@ function extractNodeLocation(node: Json): {
 /** Resolves a schema.org Event node's venue timezone using the same location extraction as `mapTailSchemaEvent`. */
 export function resolveTailNodeTimeZone(node: Json, fallback?: string): string | undefined {
   const { country, region, city } = extractNodeLocation(node);
-  return resolveTailTimeZone({ explicit: cleanStr(node.timeZone), country, region, city, fallback });
+  return resolveTailExplicitTimeZone(node) ?? resolveTailTimeZone({ country, region, city, fallback });
 }
 
 export function mapTailSchemaEvent(

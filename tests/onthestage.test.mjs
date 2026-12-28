@@ -511,3 +511,86 @@ test("a single performance inherits online attendance with the host address and 
   assert.equal(event.facts.some(f => f.id === "weather"), false);
   assert.deepEqual(calls, []);
 });
+
+test("inherited sibling venue conflicts with an unlocated show zone in prompt and selection", async () => {
+  const url = "https://www.onthestage.com/show/civic-theatre/summer-show";
+  const location = { name: "West Theatre", address: { addressLocality: "Oakland", addressRegion: "CA", addressCountry: "US" } };
+  const schedule = { "@type": "TheaterEvent", name: "Summer Show", url, timeZone: "America/New_York", subEvent: [
+    { "@type": "TheaterEvent", startDate: "2026-06-30", location },
+    { "@type": "TheaterEvent", startDate: "2026-07-02T05:00:00Z" },
+  ] };
+  setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(schedule)}</script>`));
+  const prompt = await POST(request(url));
+  assert.deepEqual((await prompt.json()).error.message.match(/\d{4}-\d{2}-\d{2}/g), ["2026-06-30", "2026-07-02"]);
+  const selected = await POST(request(`${url}?date=2026-07-02`));
+  assert.equal(selected.status, 200);
+  const event = await selected.json();
+  assert.equal(event.city, "Oakland");
+  assert.equal(event.dateISO, "2026-07-02");
+  assert.equal(event.facts.find(f => f.id === "date").confidence, 0.5);
+  assert.notEqual(event.facts.find(f => f.id === "date").kept, true);
+  schedule.subEvent[1].timeZone = "America/Los_Angeles";
+  const explicitPrompt = await POST(request(url));
+  assert.deepEqual((await explicitPrompt.json()).error.message.match(/\d{4}-\d{2}-\d{2}/g), ["2026-06-30", "2026-07-01"]);
+  const explicit = await POST(request(`${url}?date=2026-07-01`));
+  assert.equal(explicit.status, 200);
+  assert.equal((await explicit.json()).facts.find(f => f.id === "date").confidence, 0.9);
+});
+
+test("child host address inherits an unlocated online show's attendance and skips weather", async () => {
+  const url = "https://www.onthestage.com/show/civic-theatre/summer-show";
+  const schedule = { "@type": "TheaterEvent", name: "Summer Show", url,
+    eventAttendanceMode: "https://schema.org/OnlineEventAttendanceMode",
+    subEvent: { "@type": "TheaterEvent", startDate: new Date().toISOString().slice(0, 10),
+      location: { name: "Host", address: { addressLocality: "Oakland", addressRegion: "CA", addressCountry: "US" } } } };
+  setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(schedule)}</script>`));
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; return Response.json({ results: [] }); };
+  const response = await POST(request(url));
+  assert.equal(response.status, 200);
+  const event = await response.json();
+  assert.equal(event.facts.find(f => f.id === "attendance")?.value, "Online");
+  assert.equal(event.venue, undefined);
+  assert.equal(event.city, undefined);
+  assert.equal(event.facts.some(f => f.id === "weather"), false);
+  assert.equal(calls, 0);
+  schedule.subEvent.eventAttendanceMode = "https://schema.org/OfflineEventAttendanceMode";
+  const offline = await POST(request(url));
+  const physical = await offline.json();
+  assert.equal(physical.venue, "Host");
+  assert.equal(physical.city, "Oakland");
+  assert.ok(calls > 0);
+});
+
+test("single performance inherits organizer and image while allowing child overrides", async () => {
+  const url = "https://www.onthestage.com/show/civic-theatre/summer-show";
+  const schedule = { "@type": "TheaterEvent", name: "Summer Show", url, startDate: "2026-07-01",
+    organizer: { name: "Parent Organizer" }, image: "https://example.com/parent.jpg",
+    subEvent: { "@type": "TheaterEvent", startDate: "2026-07-01" } };
+  setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(schedule)}</script>`));
+  for (const [organizer, image] of [["Parent Organizer", "https://example.com/parent.jpg"], ["Child Organizer", "https://example.com/child.jpg"]]) {
+    const response = await POST(request(url));
+    assert.equal(response.status, 200);
+    const event = await response.json();
+    assert.equal(event.facts.find(f => f.id === "organizer")?.value, organizer);
+    assert.equal(event.assets?.find(a => a.id === "cover")?.sourceUrl, image);
+    schedule.subEvent.organizer = { name: "Child Organizer" };
+    schedule.subEvent.image = "https://example.com/child.jpg";
+  }
+});
+
+test("padded explicit child time zone overrides the show across midnight", async () => {
+  const url = "https://www.onthestage.com/show/civic-theatre/summer-show";
+  const schedule = { "@type": "TheaterEvent", name: "Summer Show", url, timeZone: "America/New_York", subEvent: [
+    { "@type": "TheaterEvent", startDate: "2026-07-02T05:00:00Z", timeZone: " America/Los_Angeles " },
+    { "@type": "TheaterEvent", startDate: "2026-07-04T05:00:00Z" },
+  ] };
+  setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(schedule)}</script>`));
+  const prompt = await POST(request(url));
+  assert.deepEqual((await prompt.json()).error.message.match(/\d{4}-\d{2}-\d{2}/g), ["2026-07-01", "2026-07-04"]);
+  const selected = await POST(request(`${url}?date=2026-07-01`));
+  assert.equal(selected.status, 200);
+  const event = await selected.json();
+  assert.equal(event.dateISO, "2026-07-01");
+  assert.equal(event.facts.find(f => f.id === "date").confidence, 0.9);
+});

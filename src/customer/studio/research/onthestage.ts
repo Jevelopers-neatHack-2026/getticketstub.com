@@ -4,8 +4,8 @@ import {
   coercePublicHttpUrl,
   extractTailOpenGraphEvent,
   mapTailSchemaEvent,
+  resolveTailExplicitTimeZone,
   resolveTailNodeTimeZone,
-  resolveTailTimeZone,
   titleFromSlug,
   type Json,
   type TailExtractOutcome,
@@ -120,29 +120,32 @@ function resolvePerformances(candidates: Json[], parent?: Json) {
   const siblingZone = siblingZones.length && siblingZones.every(zone => zone && zone === siblingZones[0])
     ? siblingZones[0] : undefined;
   const parentZone = parent && resolveTailNodeTimeZone(parent);
-  const explicitParentZone = parent && resolveTailTimeZone({
-    explicit: typeof parent.timeZone === "string" ? parent.timeZone : undefined,
-  });
+  const explicitParentZone = parent && resolveTailExplicitTimeZone(parent);
   return candidates.map(node => {
     const usesShowLocation = !node.location || (parent?.location && sameVenue(node.location, parent.location));
     const parentCompatible = !!parent && (!parent.location || usesShowLocation);
-    const childZone = resolveTailNodeTimeZone(node);
-    const conflictingUnlocatedParent = !!(parent && !parent.location && node.location && explicitParentZone && childZone && explicitParentZone !== childZone);
     const inheritedLocation = parent?.location ?? siblingLocation;
+    const location = node.location ?? inheritedLocation;
+    const eventAttendanceMode = node.eventAttendanceMode ??
+      ((!parent?.location || usesShowLocation) ? parent?.eventAttendanceMode : undefined);
+    const childZone = resolveTailNodeTimeZone({ ...node, eventAttendanceMode });
+    const venueZone = resolveTailNodeTimeZone({ location, eventAttendanceMode });
+    const conflictingUnlocatedParent = !!(parent && !parent.location && location && explicitParentZone && venueZone && explicitParentZone !== venueZone);
     // A show zone is stronger than a provider default, but only follows compatible venues.
     const inheritedZone = parentCompatible && explicitParentZone ? explicitParentZone :
       !node.location ? (parentZone ?? siblingZone) :
       usesShowLocation ? parentZone : undefined;
-    const timeZone = resolveTailTimeZone({ explicit: typeof node.timeZone === "string" ? node.timeZone : undefined }) ??
+    const timeZone = resolveTailExplicitTimeZone(node) ??
       (conflictingUnlocatedParent ? undefined : (
       (parentCompatible && explicitParentZone ? explicitParentZone : undefined) ??
       childZone ?? inheritedZone));
     const effective = {
       ...node,
       name: parent?.name ?? (typeof node.name === "string" && node.name.trim() ? node.name : sharedTitle),
-      location: node.location ?? inheritedLocation,
-      eventAttendanceMode: node.eventAttendanceMode ??
-        (usesShowLocation ? parent?.eventAttendanceMode : undefined),
+      location,
+      eventAttendanceMode,
+      organizer: node.organizer ?? parent?.organizer,
+      image: node.image ?? parent?.image,
       timeZone,
     };
     return { node: effective, timeZone, date: localCalendarDate(node.startDate, timeZone) };
