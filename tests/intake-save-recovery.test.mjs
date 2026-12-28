@@ -16,6 +16,7 @@ function harness(kind, { stored = false, demo = false } = {}) {
     useId() { return `id-${cursor++}`; },
     useEffect(fn, d) { const i = cursor++; if (!d || !deps[i] || d.some((x, n) => x !== deps[i][n])) { deps[i] = d; effects.push(() => { cleanups[i]?.(); cleanups[i] = fn(); }); } },
   };
+  react.useLayoutEffect = react.useEffect;
   const jsx = (type, props) => ({ type, props: props || {} });
   const components = new Proxy({}, { get: (_, key) => key });
   const make = {
@@ -44,7 +45,7 @@ function harness(kind, { stored = false, demo = false } = {}) {
   vm.runInNewContext(code, { exports, require: id => modules[id] || (id.endsWith('.css') ? { __esModule: true, default: components } : components), sessionStorage, window: { setTimeout: fn => { timers.push(fn); return timers.length; }, clearTimeout() {} }, requestAnimationFrame: fn => fn(), structuredClone, Math, console });
   const component = kind === 'start' ? exports.StudioStart : exports.NewStub;
   function render() { cursor = 0; tree = component({}); while (effects.length) effects.shift()(); return tree; }
-  function find(type, node = tree) { if (!node || typeof node !== 'object') return undefined; if (node.type === type) return node; const children = node.props?.children; for (const child of Array.isArray(children) ? children : [children]) { const result = find(type, child); if (result) return result; } }
+  function find(type, node = tree) { if (!node || typeof node !== 'object') return undefined; if (node.type === type) return node; const children = node.props?.children; for (const child of Array.isArray(children) ? children : [children]) { if (child == null) continue; const result = find(type, child); if (result) return result; } }
   function button(label, node = tree) { if (!node || typeof node !== 'object') return undefined; const children = node.props?.children; const list = Array.isArray(children) ? children : [children]; if (node.props?.onClick && list.some(x => typeof x === 'string' && x.includes(label))) return node; for (const c of list) { const found = button(label, c); if (found) return found; } }
   function tick() { while (timers.length) timers.shift()(); }
   function complete() { const p = find('Printing'); assert.ok(p, 'printing rendered'); prints++; p.props.onDone(event); render(); }
@@ -60,7 +61,9 @@ for (const kind of ['start', 'new']) {
     assert.equal(settled, false);
     assert.ok(h.button('Retry')); h.button('Retry').props.onClick(); h.render();
     assert.equal(h.nav.length, 0); assert.equal(h.removed, 0);
-    h.button('Retry').props.onClick(); h.render(); h.tick();
+    h.button('Retry').props.onClick(); h.render();
+    if (kind === 'start') assert.equal(h.find('Printing'), undefined, 'retry must not remount Printing while leaving');
+    h.tick();
     assert.equal(h.nav.length, 1); assert.equal(h.prints, 1); assert.equal(h.saves.length, 3);
     assert.ok(h.saves.every(([event, id]) => event === h.event && id === h.saves[0][1]));
     assert.equal(h.removed, kind === 'new' ? 1 : 0);
@@ -99,10 +102,20 @@ for (const kind of ['start', 'new']) {
   test(`${kind}: retry can reopen a stub saved elsewhere without duplicate navigation`, async () => {
     const h = harness(kind); h.write(false); const pending = h.start(); h.complete();
     h.storeElsewhere();
-    const retry = h.button('Retry'); retry.props.onClick(); retry.props.onClick(); h.render(); h.tick();
+    const retry = h.button('Retry'); retry.props.onClick(); retry.props.onClick(); h.render();
+    if (kind === 'start') assert.equal(h.find('Printing'), undefined, 'reopening must not remount Printing while leaving');
+    h.tick();
     assert.equal(h.nav.length, 1); assert.match(h.nav[0][1], /existing$/);
     assert.equal(h.saves.length, 2); assert.equal(h.prints, 1);
     if (pending) { const result = await pending; assert.equal(result.ok, true); assert.equal(result.created, false); }
     h.unmount();
   });
 }
+
+test('start: first-attempt success keeps Printing mounted for the exit animation', async () => {
+  const h = harness('start'); h.write(true); const pending = h.start(); h.complete();
+  assert.ok(h.find('Printing'));
+  h.tick(); assert.equal(h.nav.length, 1);
+  assert.equal((await pending).ok, true);
+  h.unmount();
+});

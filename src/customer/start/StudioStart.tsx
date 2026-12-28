@@ -282,6 +282,7 @@ export function StudioStart({ fill = false }: { fill?: boolean } = {}) {
       pendingWebMcpRef.current = null;
       resolvePending({ ok: true, stubId: kept.id, title: event.title, created: kept.created, stored: true });
     }
+    if (!first) setJob(null);
     open(kept.id);
   };
 
