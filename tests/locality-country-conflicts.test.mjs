@@ -116,3 +116,25 @@ test("Australia needs a supported region, locality or explicit zone", () => {
     assert.equal(resolveEventTimeZone({ country, explicit: "Australia/Perth" }), "Australia/Perth");
   }
 });
+
+test("Australian split-zone locality exceptions precede state defaults", () => {
+  for (const country of ["AU", "AUS", "Australia"]) {
+    for (const [region, city, zone] of [
+      ["NSW", "Broken Hill", "Australia/Broken_Hill"],
+      ["New South Wales", "Lord Howe Island", "Australia/Lord_Howe"],
+      ["WA", "Eucla", "Australia/Eucla"],
+    ]) {
+      assert.equal(resolveEventTimeZone({ country, region, city }), zone);
+    }
+  }
+  assert.equal(resolveEventTimeZone({ country: "US", region: "WA", city: "Eucla" }), "America/Los_Angeles");
+  assert.equal(resolveEventTimeZone({ country: "AUS", region: "NSW", city: "Broken Hill", explicit: "UTC" }), "UTC");
+});
+
+test("Chatham Islands region precedes the New Zealand default", () => {
+  for (const country of ["NZ", "NZL", "New Zealand"]) {
+    assert.equal(resolveEventTimeZone({ country, region: " Chatham Islands ", city: "Waitangi" }), "Pacific/Chatham");
+  }
+  assert.equal(resolveEventTimeZone({ country: "NZL", region: "Chatham Islands", explicit: "UTC" }), "UTC");
+  assert.equal(resolveEventTimeZone({ country: "US", region: "Chatham Islands" }), undefined);
+});

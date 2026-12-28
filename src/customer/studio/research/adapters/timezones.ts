@@ -60,6 +60,15 @@ const AU_REGION_TZ: Record<string, string> = {
   TAS: "Australia/Hobart",
 };
 
+function australianException(region: string | undefined, city: string | undefined): string | undefined {
+  if (region === "NSW" || region === "NEW SOUTH WALES") {
+    if (city === "BROKEN HILL") return "Australia/Broken_Hill";
+    if (city === "LORD HOWE ISLAND") return "Australia/Lord_Howe";
+  }
+  if ((region === "WA" || region === "WESTERN AUSTRALIA") && city === "EUCLA") return "Australia/Eucla";
+  return undefined;
+}
+
 const COUNTRY_ALIASES: Record<string, string> = {
   US: "US",
   USA: "US",
@@ -190,7 +199,10 @@ export function resolveEventTimeZone(opts: {
     const zone = lookup(US_REGION_TZ, region);
     if (zone) return zone;
   }
+  if (country === "NZ" && region === "CHATHAM ISLANDS") return "Pacific/Chatham";
   if (country === "AU") {
+    const exception = australianException(region, city);
+    if (exception) return exception;
     const zone = lookup(AU_REGION_TZ, region);
     if (zone) return zone;
   }
@@ -230,15 +242,14 @@ export function resolveTicketbudTimeZone(opts: { country?: string; region?: stri
   const australia = country === "AU" || country === "AUSTRALIA";
   // NSW and Western Australia each span multiple zones.
   if (region && (australia || !country)) {
+    const exception = australianException(region, city);
+    if (exception) return exception;
     if (region === "NSW" || region === "NEW SOUTH WALES") {
-      if (city === "BROKEN HILL") return "Australia/Broken_Hill";
-      if (city === "LORD HOWE ISLAND") return "Australia/Lord_Howe";
       if (city === "SYDNEY") return "Australia/Sydney";
       return undefined;
     }
     if (region === "WA" || region === "WESTERN AUSTRALIA") {
       if (city === "PERTH") return "Australia/Perth";
-      if (city === "EUCLA") return "Australia/Eucla";
       if (australia) return undefined;
     }
   }

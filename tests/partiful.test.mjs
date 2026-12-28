@@ -194,3 +194,21 @@ test("Canadian three-letter country code converts Vancouver UTC dates", () => {
   assert.equal(result.event.dateISO, "2026-07-17");
   assert.equal(result.event.facts.find((fact) => fact.id === "date").confidence, 0.9);
 });
+
+test("Australian and Chatham Islands exceptions use the local date across midnight", () => {
+  const link = parsePartifulUrl("https://partiful.com/e/sunset1234");
+  for (const [country, region, city, startDate, expected] of [
+    ["AUS", "NSW", "Broken Hill", "2026-06-06T14:15:00Z", "2026-06-06"],
+    ["AUS", "WA", "Eucla", "2026-06-06T15:30:00Z", "2026-06-07"],
+    ["NZL", "Chatham Islands", "Waitangi", "2026-07-18T11:30:00Z", "2026-07-19"],
+  ]) {
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@context": "https://schema.org", "@type": "Event", name: "Synthetic Celebration", startDate,
+      location: { "@type": "Place", address: { "@type": "PostalAddress", addressCountry: country, addressRegion: region, addressLocality: city } },
+    })}</script>`;
+    const result = partifulEvent(html, link);
+    assert.equal(result?.kind, "ok");
+    assert.equal(result.event.dateISO, expected, city);
+    assert.equal(result.event.facts.find((fact) => fact.id === "date").confidence, 0.9, city);
+  }
+});
