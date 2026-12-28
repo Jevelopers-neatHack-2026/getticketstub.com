@@ -59,6 +59,35 @@ test("hiding both venue and city leaves no location to display", () => {
   assert.equal(buildKeepsakePassModel(s).venueDisplay, "Venue not listed");
 });
 
+test("duplicate source IDs use the fact supplying each event value", () => {
+  for (const [id, eventKey, value, other, property, shown, hidden] of [
+    ["venue", "venue", "Example hall", "Other hall", "venueDisplay", "Example hall, Example city", "Example city"],
+    ["city", "city", "Example city", "Other city", "venueDisplay", "Example hall, Example city", "Example hall"],
+    ["date", "dateISO", "2020-02-02", "2021-01-01", "dateDisplay", "2 Feb 2020", "Date hidden"],
+    ["seat", "seat", "Row A", "Row B", "seatDisplay", "Row A", undefined],
+  ]) {
+    const s = stub();
+    s.event[eventKey] = value;
+    s.event.facts = [{ id, clientEntityKey: "ce_other", value: other }, { id, clientEntityKey: "ce_current", value }];
+    s.personal.hiddenFields = ["ce_other"];
+    assert.equal(buildKeepsakePassModel(s)[property], shown, id);
+    s.personal.hiddenFields = ["ce_current"];
+    assert.equal(buildKeepsakePassModel(s)[property], hidden, id);
+    s.personal.hiddenFields = [id];
+    assert.equal(buildKeepsakePassModel(s)[property], hidden, `legacy ${id}`);
+  }
+});
+
+test("ambiguous or unmatched duplicate values preserve hidden content", () => {
+  const s = stub();
+  s.event.facts = [{ id: "venue", clientEntityKey: "ce_one", value: "Example hall" }, { id: "venue", clientEntityKey: "ce_two", value: "Example hall" }];
+  s.personal.hiddenFields = ["ce_one"];
+  assert.equal(buildKeepsakePassModel(s).venueDisplay, "Example city");
+  s.event.facts[0].value = "Different hall";
+  s.event.facts[1].value = "Another hall";
+  assert.equal(buildKeepsakePassModel(s).venueDisplay, "Example city");
+});
+
 test("art must remain public HTTPS and explicitly cleared even after restoring visibility", () => {
   const s = stub();
   for (const [src, status] of [["/api/files/private.png", "allowed"], ["https://example.com/poster.png", "blocked"], ["http://example.com/poster.png", "allowed"]]) {
