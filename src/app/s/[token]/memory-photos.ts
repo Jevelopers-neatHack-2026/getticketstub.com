@@ -4,6 +4,8 @@ export type PhotoRetry =
   | { kind: "add"; results: (string | null)[] }
   | { kind: "remove"; index: number; expected: readonly string[] };
 
+export const photosChangedMessage = "The photos changed. Please select the photo again.";
+
 export function samePhotos(a: readonly string[], b: readonly string[]) {
   return a.length === b.length && a.every((photo, index) => photo === b[index]);
 }
@@ -20,7 +22,7 @@ type PhotoHost<F> = {
   display: (stub: Stub) => void;
   updateRemovals?: (before: readonly string[], after: readonly string[], fromIndex: number) => void;
   say: (text: string, ok?: boolean, retry?: PhotoRetry, operation?: number) => void;
-  addedEvent: (result: "success" | "error", count: number) => void;
+  addedEvent: (result: "success" | "error", count?: number) => void;
   removedEvent: (storage: "ok" | "failed", count: number) => void;
   added: () => void;
   decode: (file: F) => Promise<string | null>;
@@ -59,7 +61,7 @@ export function createPhotoActions<F>(host: PhotoHost<F>) {
     const current = readCurrent();
     if (current === undefined) return;
     if (!urls.length) {
-      host.addedEvent("error", current?.photos?.length ?? 0);
+      host.addedEvent("error", current === null ? undefined : current.photos?.length ?? 0);
       host.say("We couldn't read those photos. Try a JPG or PNG.", false, undefined, operation);
       return;
     }
@@ -95,7 +97,7 @@ export function createPhotoActions<F>(host: PhotoHost<F>) {
     if (index < 0 || index >= photos.length || !samePhotos(expected, photos)) {
       host.updateRemovals?.(photos, photos, photos.length);
       host.display(current);
-      host.say("The photos changed. Please select the photo again.", false, undefined, operation);
+      host.say(photosChangedMessage, false, undefined, operation);
       return;
     }
     const next = { ...current, photos: photos.filter((_, i) => i !== index) };

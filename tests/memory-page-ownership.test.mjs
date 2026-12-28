@@ -431,6 +431,37 @@ test("photo progress and results do not follow navigation to another token", asy
   assert.doesNotMatch(document.body.textContent, /Photo removed/);
 });
 
+test("wall recovery drops a removal invalidated by a peer but keeps a pending addition", async t => {
+  localStorage.clear();
+  const stub = newStub(structuredClone(PALE_HOURS), "a");
+  stub.photos = ["first.jpg", "second.jpg"];
+  assert.ok(store.upsertStub(stub));
+  const root = createRoot(document.getElementById("root"));
+  t.after(async () => { delete globalThis.decodePhoto; await act(() => root.unmount()); localStorage.clear(); });
+  await act(async () => root.render(createElement(MemoryPage, { token: "test", gift: false })));
+  const retries = () => Array.from(document.querySelectorAll("button")).filter(b => b.textContent === "Try again");
+  let finish;
+  globalThis.decodePhoto = () => new Promise(resolve => { finish = resolve; });
+  const picker = document.querySelector('input[type="file"]');
+  Object.defineProperty(picker, "files", { value: [new dom.window.File([], "new.jpg")] });
+  await act(() => picker.dispatchEvent(new dom.window.Event("change", { bubbles: true })));
+
+  localStorage.setItem("ticketstub.wall.deleted.v1", "{}");
+  await act(() => document.querySelector('[aria-label="Remove photo 2"]').click());
+  await act(async () => finish("new.jpg"));
+  assert.match(document.body.textContent, /can't edit photos/i);
+  localStorage.setItem("ticketstub.wall.deleted.v1", "[]");
+  assert.ok(store.upsertStub({ ...stub, photos: ["first.jpg"] }));
+  await act(() => retries()[0].click());
+  assert.equal(document.querySelector('img[src="second.jpg"]'), null);
+  assert.doesNotMatch(document.body.textContent, /remove photo 2/i);
+  assert.match(document.body.textContent, /select the photo again/i);
+  assert.equal(retries().length, 1);
+  await act(() => retries()[0].click());
+  assert.deepEqual(store.getStub("a").photos, ["first.jpg", "new.jpg"]);
+  assert.equal(retries().length, 0);
+});
+
 test("recovery discards retries when the saved memory has been replaced", async t => {
   localStorage.clear();
   const stub = newStub(structuredClone(PALE_HOURS), "a");

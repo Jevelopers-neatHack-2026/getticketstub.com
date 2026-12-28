@@ -90,6 +90,23 @@ test('out-of-order additions use the most recent saved wall', async () => {
   assert.deepEqual(f.wall.photos, ['old', 'second', 'first']);
 });
 
+test('a failed decode reports a count only when the wall is readable', async () => {
+  const f = fixture(), d = deferred();
+  const pending = f.actions.add([() => d.promise]);
+  f.unreadable = true;
+  d.resolve(null); await pending;
+  assert.deepEqual(f.events, [{ result: 'error', count: undefined }]);
+  assert.deepEqual(f.wall.photos, ['old']);
+
+  f.unreadable = false;
+  await f.actions.add([async () => null]);
+  assert.deepEqual(f.events.at(-1), { result: 'error', count: 1 });
+  f.wall.photos = [];
+  await f.actions.add([async () => null]);
+  assert.deepEqual(f.events.at(-1), { result: 'error', count: 0 });
+  assert.equal(f.writes.length, 0);
+});
+
 test('a saved row without photos during decoding supports additions and error counts', async () => {
   const f = fixture(), d = deferred();
   const pending = f.actions.add([() => d.promise]);

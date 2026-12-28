@@ -20,7 +20,7 @@ import { DownloadStub } from "@/customer/studio/download/DownloadStub";
 import { renderStoryPng, downloadBlob, photoToDataUrl } from "@/customer/pages/storyImage";
 import { useMounted } from "@/customer/pages/useMounted";
 import { EventContent, Facts } from "./EventContent";
-import { createPhotoActions, samePhotos, type PhotoRetry } from "./memory-photos";
+import { createPhotoActions, photosChangedMessage, samePhotos, type PhotoRetry } from "./memory-photos";
 import s from "./memory.module.css";
 
 /** What printing costs: the stock plus the finish add-on, the same sum checkout shows. */
@@ -207,6 +207,27 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
   function say(text: string, ok = false) {
     setStatus({ text, ok });
     setStampKey((k) => k + 1);
+  }
+
+  function recoverWall(state: OwnedState) {
+    const next = readOwnership(state);
+    if (!next.stub || (photoIncarnation !== undefined && next.incarnation !== photoIncarnation)) {
+      setOwnedState({ id: state.id, retiredFor: token });
+      setStatus(reopenStatus(token, !!next.stub));
+      return;
+    }
+    setOwnedState(next);
+    if (!next.wallUnavailable && next.incarnation !== undefined) {
+      const photos = next.stub.photos ?? [];
+      const staleRemoval = ({ retry }: { retry: PhotoRetry }) =>
+        retry.kind === "remove" && !samePhotos(retry.expected, photos);
+      if (photoFailures.some(staleRemoval)) {
+        setPhotoFailures((prev) => prev.filter((failure) => !staleRemoval(failure)));
+        setStatus({ text: photosChangedMessage, photo: { token, id: next.id, incarnation: next.incarnation } });
+        return;
+      }
+    }
+    say("");
   }
 
   function flip() {
@@ -416,16 +437,7 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
                 {isOwner && !canEditPhotos ? (
                   <div className={s.emptyPhotos}>
                     <p className={ui.muted}>We can&apos;t edit photos until we can read your wall. Check your browser storage settings and try again.</p>
-                    <PaperButton type="button" onClick={() => {
-                      const next = readOwnership(ownedState);
-                      if (!next.stub || (photoIncarnation !== undefined && next.incarnation !== photoIncarnation)) {
-                        setOwnedState({ id: ownedState.id, retiredFor: token });
-                        setStatus(reopenStatus(token, !!next.stub));
-                        return;
-                      }
-                      setOwnedState(next);
-                      say("");
-                    }}>
+                    <PaperButton type="button" onClick={() => recoverWall(ownedState)}>
                       Try again
                     </PaperButton>
                   </div>
