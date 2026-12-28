@@ -221,7 +221,11 @@ try {
         check(`${width}:wrap-redirect-${shift}`, await active(page), "outside");
       });
     }
-    for (const placement of ["portal", "portal-autofocus", "nested", "owned-portal", "owned-portal-autofocus", "owned-portal-return"]) {
+    for (const placement of [
+      "portal", "portal-autofocus", "portal-return", "portal-reentry",
+      "nested", "nested-hidden", "nested-inert",
+      "owned-portal", "owned-portal-autofocus", "owned-portal-return",
+    ]) {
       for (const order of [["dialog", "child"], ["child", "dialog"]]) {
         const name = `${width}:${placement}-simultaneous-${order[0]}-first`;
         await withPage(width, '<button id="parent-first">parent</button>', async (page) => {
@@ -233,23 +237,32 @@ try {
               parent.setAttribute("aria-owns", "child");
               parent.insertAdjacentHTML("beforebegin", child);
             } else {
-              (placement === "nested" ? parent : document.body).insertAdjacentHTML("beforeend", child);
+              (placement.startsWith("nested") ? parent : document.body).insertAdjacentHTML("beforeend", child);
             }
-            if (placement.endsWith("-autofocus") || placement === "owned-portal-return") document.getElementById("child-first").focus();
-            if (placement === "owned-portal-return") document.getElementById("parent-first").focus();
+            const returnsToParent = placement.endsWith("-return") || placement === "portal-reentry";
+            if (placement.endsWith("-autofocus") || returnsToParent) document.getElementById("child-first").focus();
+            if (returnsToParent) document.getElementById("parent-first").focus();
+            if (placement === "portal-reentry") document.getElementById("child-last").focus();
             const cleanups = {};
             for (const id of ${JSON.stringify(order)}) {
               window.__focus.useDialogFocus({ current: document.getElementById(id) }, true);
               cleanups[id] = window.__cleanup;
             }
+            if (placement === "nested-hidden") document.getElementById("child").style.display = "none";
+            if (placement === "nested-inert") document.getElementById("child").inert = true;
             window.__cleanup = () => { cleanups.child(); cleanups.dialog(); };
             return true;
           })()`);
           await page.eval("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))");
-          check(`${name}-open`, await active(page), "child-first");
+          if (placement === "nested-hidden" || placement === "nested-inert") {
+            check(`${name}-open`, await active(page), "parent-first");
+            return;
+          }
+          const reentry = placement === "portal-reentry";
+          check(`${name}-open`, await active(page), reentry ? "child-last" : "child-first");
           await page.key("Tab");
-          check(`${name}-tab`, await active(page), "child-last");
-          if (placement.startsWith("owned-portal") || placement === "portal-autofocus") {
+          check(`${name}-tab`, await active(page), reentry ? "child-first" : "child-last");
+          if (placement.startsWith("owned-portal") || placement.startsWith("portal-")) {
             await page.eval('document.getElementById("parent-first").focus(); window.__cleanup(); window.__cleanup = null; true');
             check(`${name}-restore`, await active(page), "opener");
           }
@@ -524,7 +537,7 @@ try {
       });
     }
   }
-  check("complete unique native matrix", [report.checks.length, new Set(report.checks.map((item) => item.name)).size], [418, 418]);
+  check("complete unique native matrix", [report.checks.length, new Set(report.checks.map((item) => item.name)).size], [450, 450]);
   check("no page HTTP requests", requests, 0);
   check("no page exceptions", exceptions, 0);
   check("source and runtime metadata present", /^[a-f0-9]{40}$/.test(report.revision ?? "") && /^[a-f0-9]{40}$/.test(report.tree ?? "") && report.worktreeStatus === "" && /^\d+\.\d+\.\d+$/.test(report.npm ?? ""), true);

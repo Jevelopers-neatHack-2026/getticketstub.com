@@ -14,8 +14,9 @@ let lastOutside: FocusTarget | null = null;
 let lastFocused: FocusTarget | null = null;
 const modalOpeners = new WeakMap<Element, FocusTarget>();
 const pendingOpenings = new Map<HTMLElement, {
+  enteredFrom: FocusTarget | undefined;
   resolveOpener: (dialogs: HTMLElement[]) => void;
-  open: () => void;
+  open: () => boolean;
 }>();
 let openingFrame: number | undefined;
 
@@ -41,6 +42,18 @@ function focusTopOpening() {
   openingFrame = undefined;
   const dialogs = [...pendingOpenings.keys()].filter((root) => root.isConnected);
   for (const root of dialogs) pendingOpenings.get(root)?.resolveOpener(dialogs);
+  const openings = new Map(pendingOpenings);
+  pendingOpenings.clear();
+  // A connected child can have become hidden or inert since registration.
+  // Only yield to another opening if every attempt failed without a redirect.
+  while (dialogs.length) {
+    const top = topOpening(dialogs);
+    if (!top || openings.get(top)?.open()) return;
+    dialogs.splice(dialogs.indexOf(top), 1);
+  }
+}
+
+function topOpening(dialogs: HTMLElement[]) {
   const explicitLeaves = dialogs.filter((parent) =>
     !dialogs.some((child) => child !== parent && ownsFocus(parent, child)));
   // Inferred openers can break ties, but must never promote an explicit parent.
@@ -48,11 +61,8 @@ function focusTopOpening() {
     const opener = modalOpeners.get(child);
     return child !== parent && opener && parent.contains(opener) && !ownsFocus(child, opener);
   }));
-  const top = (leaves.length ? leaves : explicitLeaves.length ? explicitLeaves : dialogs).sort((a, b) =>
+  return (leaves.length ? leaves : explicitLeaves.length ? explicitLeaves : dialogs).sort((a, b) =>
     a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1).at(-1);
-  const open = top && pendingOpenings.get(top)?.open;
-  pendingOpenings.clear();
-  open?.();
 }
 
 if (typeof document !== "undefined") {
@@ -244,17 +254,27 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
     const here = isFocusTarget(document.activeElement) ? document.activeElement : null;
     const enteredFrom = modalOpeners.get(root);
     const outside = lastOutside;
-    const findOpener = (current: FocusTarget | null) => [current, enteredFrom, outside].find((target) =>
+    let opener = [here, enteredFrom, outside].find((target) =>
       target?.isConnected && !ownsFocus(root, target));
-    let opener = findOpener(here);
     if (opener) modalOpeners.set(root, opener);
     const resolveOpener = (dialogs: HTMLElement[]) => {
-      // A snapshot inside a later, simultaneously opening portal can be its
-      // autofocus. Only a recorded entry or explicit ownership overrides DOM order.
-      if (!here || opener !== here || !dialogs.some((other) =>
-        other.contains(here) && !ownsFocus(other, root)
-        && (root.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING))) return;
-      opener = findOpener(null);
+      // Both the effect snapshot and the recorded entry can be controls in
+      // the same appended portal. Follow original entries, independent of
+      // the order in which effects update modalOpeners.
+      const portalOf = (target: FocusTarget) => dialogs.find((other) =>
+        ownsFocus(other, target) && !ownsFocus(other, root)
+        && (root.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING));
+      if (!opener || !portalOf(opener)) return;
+      const seen = new Set<HTMLElement>();
+      let source: FocusTarget | undefined = enteredFrom ?? opener;
+      while (source) {
+        const portal = portalOf(source);
+        if (!portal || seen.has(portal)) break;
+        seen.add(portal);
+        source = pendingOpenings.get(portal)?.enteredFrom;
+      }
+      opener = [source, outside].find((target) =>
+        target?.isConnected && !ownsFocus(root, target) && !portalOf(target));
       if (opener) modalOpeners.set(root, opener);
       else modalOpeners.delete(root);
     };
@@ -281,9 +301,9 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
     };
     const open = () => {
       const current = document.activeElement;
-      if (isFocusTarget(current) && ownsFocus(root, current) && current !== root && availableForFocus(current)) return;
+      if (isFocusTarget(current) && ownsFocus(root, current) && current !== root && availableForFocus(current)) return true;
       // Respect focus deliberately moved after the effect began, including to a portaled child modal.
-      if (current && current !== here && current !== document.body) return;
+      if (current && current !== here && current !== document.body) return true;
       // Explicit initial targets may have tabindex=-1 (for example a heading), but must still be available.
       const requested = initial && initial !== "self" ? root.querySelector<FocusTarget>(initial) : null;
       const list = focusables(root);
@@ -297,10 +317,11 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
         // Earlier focus handlers can move, hide, disable, or remove later candidates.
         if (!root.isConnected || !root.contains(target) || !availableForFocus(target)) continue;
         if (target !== root && target !== requested && target.tabIndex < 0 && !isEditingHost(target)) continue;
-        if (tryFocus(target, true)) return;
+        if (tryFocus(target, true)) return true;
       }
+      return false;
     };
-    pendingOpenings.set(root, { resolveOpener, open });
+    pendingOpenings.set(root, { enteredFrom, resolveOpener, open });
     openingFrame ??= requestAnimationFrame(focusTopOpening);
     // Retry failed stops on each visit in case their focus handlers have changed.
     const focusInOrder = (list: FocusTarget[], reverse: boolean, start?: FocusTarget) => {
