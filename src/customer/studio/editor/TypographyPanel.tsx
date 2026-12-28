@@ -278,7 +278,7 @@ function PointSizeInput({ id, label, value, bounds, dims, readOnly, onCommit }: 
               step(e.key === "ArrowUp" ? 1 : -1, draftSize ?? value);
             }
             if (e.key === "Enter") { e.preventDefault(); commit(); }
-            if (e.key === "Escape") { e.preventDefault(); setDraft(null); }
+            if (e.key === "Escape" && currentDraft) { e.preventDefault(); setDraft(null); }
           }} />
         <button type="button" className={styles.stepBtn} aria-label={`Increase ${label} font size`}
           disabled={readOnly || value >= bounds.maxPt} onMouseDown={(e) => e.preventDefault()} onClick={() => step(1)}>+</button>

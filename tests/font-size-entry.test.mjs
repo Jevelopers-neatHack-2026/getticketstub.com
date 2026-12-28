@@ -103,6 +103,29 @@ test("drafts commit on Enter or blur, cancel on Escape and clear on field change
   assert.equal(input().value, "9");
 });
 
+test("Escape cancels a draft before an unhandled Escape reaches the sheet", async (t) => {
+  const { input, edit, changes } = await renderPanel(t);
+  let closes = 0;
+  const sheetKey = (event) => {
+    if (event.key === "Escape" && !event.defaultPrevented) closes++;
+  };
+  window.addEventListener("keydown", sheetKey);
+  t.after(() => window.removeEventListener("keydown", sheetKey));
+  const escape = () => act(() => {
+    input().dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  input().focus();
+  await escape();
+  assert.equal(closes, 1);
+  await edit("99");
+  await escape();
+  assert.equal(input().value, "18");
+  assert.deepEqual(changes, []);
+  assert.equal(closes, 1);
+  await escape();
+  assert.equal(closes, 2);
+});
+
 test("project, bounds and lock changes discard drafts even at the same saved size", async (t) => {
   const { input, edit, update } = await renderPanel(t);
   const typography = { fields: { title: { sizePt: 18 } } };
