@@ -6,7 +6,7 @@ const object = (value: unknown): value is Record<string, unknown> =>
 const string = (value: unknown): value is string => typeof value === "string" && value.length > 0;
 const timestamp = (value: unknown): value is string => string(value) && Number.isFinite(Date.parse(value));
 const validServerTime = (value: unknown): value is number =>
-  typeof value === "number" && Number.isSafeInteger(value) && Number.isFinite(new Date(value).getTime());
+  typeof value === "number" && value > 0 && Number.isSafeInteger(value) && Number.isFinite(new Date(value).getTime());
 const MAX_CLOCK_SKEW_MS = 60_000;
 const statuses = ["active", "revoked", "expired", "stale"];
 const purposes = ["print.compose", "artifact.download"];

@@ -12,6 +12,7 @@ const at = offset => new Date(Date.now() + offset).toISOString();
 const row = () => ({ approval: { id: "apr_123", purpose: "print.compose", issuedAt: at(-60_000), expiresAt: at(60_000), project: { kind: "stub", id: "s1" }, binding: { versionId: "v1", composition } }, status: "active", revokedAt: null, summary: null, drift: null });
 const respond = (body, status = 200) => { globalThis.fetch = async () => new Response(JSON.stringify({ serverTimeMs: Date.now(), ...body }), { status, headers: { "content-type": "application/json" } }); };
 const safeFailure = async (action, code = "unavailable") => assert.rejects(action, e => e instanceof ApiError && e.code === code && !JSON.stringify(e).includes("secret-token") && !e.message.includes("secret-token"));
+const expectUnconfirmed = () => safeFailure(() => api.approve("s1", "v1", composition), "approval_unconfirmed");
 
 test("history and new or reused approvals require bounded base64url approval IDs", async () => {
   for (const id of ["", "apr_", "123", "APR_123", "apr_a+b", "apr_a/b", "apr_a=", "apr_a\n", `apr_${"a".repeat(61)}`]) {
@@ -21,7 +22,7 @@ test("history and new or reused approvals require bounded base64url approval IDs
     await safeFailure(() => api.approvals("s1"));
     for (const created of [true, false]) {
       respond({ ...record, created });
-      await safeFailure(() => api.approve("s1", "v1", composition));
+      await expectUnconfirmed();
     }
   }
   for (const id of ["apr_a", `apr_${"a".repeat(58)}-_`]) {
@@ -56,7 +57,7 @@ test("approval requires the selected active print record for this project, wheth
   }
   for (const bad of [{}, { ...row(), created: "yes" }, { ...row(), created: true, status: "stale" }, { ...row(), created: true, approval: { ...row().approval, purpose: "artifact.download" } }, { ...row(), created: true, approval: { ...row().approval, project: { kind: "stub", id: "other" } } }, { ...row(), created: true, approval: { ...row().approval, binding: { versionId: "other", composition } } }]) {
     respond({ ...bad, token: "secret-token" });
-    await safeFailure(() => api.approve("s1", "v1", composition));
+    await expectUnconfirmed();
   }
 });
 
@@ -75,9 +76,34 @@ test("new and reused approvals must match the composition shown at review", asyn
       const record = row();
       record.approval.binding.composition = { ...composition, ...change };
       respond({ ...record, created });
-      await safeFailure(() => api.approve("s1", "v1", composition));
+      await expectUnconfirmed();
     }
   }
+});
+
+test("a 200 approval for a different material directs the owner to check the saved version", async () => {
+  const record = row();
+  record.approval.binding.composition = { ...composition, material: "framed" };
+  respond({ ...record, created: true });
+  await assert.rejects(() => api.approve("s1", "v1", composition), e => {
+    assert.ok(e instanceof ApiError);
+    assert.equal(messageFor(e.code).message, "We couldn't confirm your print approval. Check the saved version before approving again.");
+    assert.equal(e.code, "approval_unconfirmed");
+    assert.equal(e.status, 200);
+    return true;
+  });
+});
+
+test("unreadable successful approval replies also leave approval unconfirmed", async () => {
+  for (const body of ["", "null", "false", "secret-token"]) {
+    globalThis.fetch = async () => new Response(body, { status: 200 });
+    await expectUnconfirmed();
+  }
+});
+
+test("a failed approval connection keeps the network code", async () => {
+  globalThis.fetch = async () => { throw new Error("secret-token"); };
+  await safeFailure(() => api.approve("s1", "v1", composition), "network");
 });
 
 test("history and new or reused approvals use server time even on slow or fast devices", async t => {
@@ -102,9 +128,23 @@ test("approval replies require a valid server timestamp", async () => {
     respond({ serverTimeMs, approvals: [row()] });
     await safeFailure(() => api.approvals("s1"));
     respond({ serverTimeMs, ...row(), created: true });
-    await safeFailure(() => api.approve("s1", "v1", composition));
+    await expectUnconfirmed();
   }
 });
+
+for (const serverTimeMs of [0, -1]) {
+  test(`history and new or reused approvals reject server time ${serverTimeMs} within the approval period`, async () => {
+    const record = row();
+    record.approval.issuedAt = new Date(serverTimeMs).toISOString();
+    record.approval.expiresAt = new Date(serverTimeMs + 7 * 86_400_000).toISOString();
+    respond({ serverTimeMs, approvals: [record] });
+    await safeFailure(() => api.approvals("s1"));
+    for (const created of [true, false]) {
+      respond({ serverTimeMs, ...record, created });
+      await expectUnconfirmed();
+    }
+  });
+}
 
 test("active approvals allow only one minute of issuance skew relative to server time", async t => {
   const serverTimeMs = Date.now();
@@ -120,7 +160,7 @@ test("active approvals allow only one minute of issuance skew relative to server
     for (const created of [true, false]) {
       respond({ serverTimeMs, ...record, created });
       if (issued === 60_000) assert.equal((await api.approve("s1", "v1", composition)).created, created);
-      else await safeFailure(() => api.approve("s1", "v1", composition));
+      else await expectUnconfirmed();
     }
   }
 });
@@ -164,7 +204,7 @@ test("history and issue reject active approvals that are revoked or drifting", a
     respond({ approvals: [bad] });
     await safeFailure(() => api.approvals("s1"));
     respond({ ...bad, created: true });
-    await safeFailure(() => api.approve("s1", "v1", composition));
+    await expectUnconfirmed();
   }
   respond({ approvals: [{ ...row(), drift: noDrift }, { ...row(), status: "revoked", revokedAt: at(-1_000) }] });
   assert.equal((await api.approvals("s1")).length, 2);
@@ -186,7 +226,7 @@ for (const endpoint of ["history", "issue"]) {
       } else {
         for (const created of [true, false]) {
           respond({ serverTimeMs, ...record, created });
-          await safeFailure(() => api.approve("s1", "v1", composition));
+          await expectUnconfirmed();
         }
       }
     }
@@ -211,7 +251,7 @@ test("history and issue reject unreadable approval timestamps", async () => {
       respond({ approvals: [bad] });
       await safeFailure(() => api.approvals("s1"));
       respond({ ...bad, created: true });
-      await safeFailure(() => api.approve("s1", "v1", composition));
+      await expectUnconfirmed();
     }
   }
   respond({ approvals: [{ ...row(), status: "revoked", revokedAt: "not-a-date" }] });

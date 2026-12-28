@@ -69,6 +69,7 @@ export const MESSAGES = {
   context_unavailable: { message: "Signed context isn't set up on this server yet, so nothing can use it. Your stubs are unaffected.", action: RETRY, retryable: true },
   signing_unavailable: { message: "Signing isn't set up on this server yet, so this can't be approved right now. Your stub is unaffected.", action: RETRY, retryable: true },
   approval_conflict: { message: "This stub changed while you were approving it. Look it over once more, then approve it again.", action: RELOAD },
+  approval_unconfirmed: { message: "We couldn't confirm your print approval. Check the saved version before approving again.", action: WALL },
   approval_unavailable: { message: "We can't read this stub's art right now, so it can't be approved yet. Try again in a moment.", action: RETRY, retryable: true },
   approval_invalid: { message: "That approval doesn't cover this use. Approve the stub again from your wall.", action: WALL },
   approval_required: { message: "Approve this version in the studio before making a wallet pass. Your stub is waiting on your wall.", action: WALL },
