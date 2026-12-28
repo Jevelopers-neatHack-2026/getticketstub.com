@@ -232,3 +232,54 @@ test("compatible country aliases, reliable country fallback and explicit zones s
     assert.equal(fact(event, "date").alternatives, undefined);
   }
 });
+
+test("Perth needs a region to distinguish Western Australia from Tasmania", () => {
+  for (const [region, day, confidence] of [
+    [undefined, "2026-07-18", 0.5],
+    ["WA", "2026-07-18", 0.9],
+    ["TAS", "2026-07-19", 0.9],
+    ["Tasmania", "2026-07-19", 0.9],
+  ]) {
+    const event = eventFor({
+      startDate: "2026-07-18T14:30:00Z",
+      location: venue({ addressLocality: "Perth", addressRegion: region, addressCountry: "AU" }),
+    });
+    dateIs(event, day);
+    const date = fact(event, "date");
+    assert.equal(date.confidence, confidence);
+    if (!region) {
+      assert.notEqual(date.kept, true);
+      assert.ok(date.alternatives.includes("2026-07-19"));
+    }
+  }
+  assert.equal(resolveEventTimeZone({ postalCity: "Perth", country: "AU" }), undefined);
+});
+
+test("a festival keeps its written start but withholds an unresolved UTC end", () => {
+  const festival = {
+    "@type": "Festival", startDate: "2026-07-17",
+    location: venue({ addressLocality: "Miami", addressCountry: "US" }),
+  };
+  for (const suffix of ["Z", "+00:00", "-0000"]) {
+    const event = eventFor({ ...festival, endDate: `2026-07-20T02:00:00${suffix}` });
+    dateIs(event, "2026-07-17");
+    assert.equal(fact(event, "date").confidence, 0.9);
+    assert.equal(fact(event, "date").kept, true);
+    assert.equal(fact(event, "date_range"), undefined);
+  }
+  for (const endDate of ["2026-07-20", "2026-07-20T02:00:00+03:00"]) {
+    const event = eventFor({ ...festival, endDate });
+    assert.equal(fact(event, "date_range")?.value, "2026-07-17 – 2026-07-20");
+  }
+});
+
+test("Miami in Florida resolves a UTC festival end independently of its written start", () => {
+  for (const region of ["FL", "Florida"]) {
+    const event = eventFor({
+      "@type": "Festival", startDate: "2026-07-17", endDate: "2026-07-20T02:00:00Z",
+      location: venue({ addressLocality: "Miami", addressRegion: region, addressCountry: "US" }),
+    });
+    dateIs(event, "2026-07-17");
+    assert.equal(fact(event, "date_range")?.value, "2026-07-17 – 2026-07-19");
+  }
+});

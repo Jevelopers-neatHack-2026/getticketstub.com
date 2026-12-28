@@ -40,6 +40,7 @@ const AU_REGION_TZ: Record<string, string> = {
   QUEENSLAND: "Australia/Brisbane",
   SA: "Australia/Adelaide",
   TAS: "Australia/Hobart",
+  TASMANIA: "Australia/Hobart",
 };
 
 const NSW_CITY_TZ: Record<string, string> = {
@@ -54,8 +55,11 @@ const WESTERN_AUSTRALIA_CITY_TZ: Record<string, string> = {
 };
 
 const AU_CITY_TZ: Record<string, string> = {
-  ...NSW_CITY_TZ,
-  ...WESTERN_AUSTRALIA_CITY_TZ,
+  // Only list localities that identify a zone without a state. Perth is in both WA and TAS.
+  SYDNEY: NSW_CITY_TZ.SYDNEY,
+  "BROKEN HILL": NSW_CITY_TZ["BROKEN HILL"],
+  "LORD HOWE ISLAND": NSW_CITY_TZ["LORD HOWE ISLAND"],
+  EUCLA: WESTERN_AUSTRALIA_CITY_TZ.EUCLA,
   MELBOURNE: "Australia/Melbourne",
   BRISBANE: "Australia/Brisbane",
 };
@@ -161,6 +165,7 @@ export function resolveEventTimeZone(opts: {
     // A city in a split or unknown state needs a match within that state.
     if (region === "TN" || region === "TENNESSEE") return city ? TENNESSEE_CITY_TZ[city] : undefined;
     if ((region === "TX" || region === "TEXAS") && city === "AUSTIN") return "America/Chicago";
+    if ((region === "FL" || region === "FLORIDA") && city === "MIAMI") return "America/New_York";
     return US_REGION_TZ[region];
   }
   if (country === "AU" || country === "AUS" || country === "AUSTRALIA") {

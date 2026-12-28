@@ -333,8 +333,9 @@ export function mapSchemaOrgEvent(node: Json, opts: SchemaOrgMapOptions): EventD
 
   const dateISO = localCalendarDate(node.startDate, opts.timeZone);
   const endISO = localCalendarDate(node.endDate, opts.timeZone);
-  const rawStartStr = typeof node.startDate === "string" ? node.startDate.trim() : "";
-  const needsUtcConfirm = !!(opts.uncertainUtcDateAlternatives && dateISO && !opts.timeZone && UTC_SUFFIX_RE.test(rawStartStr));
+  const unresolvedUtc = (value: unknown) =>
+    opts.uncertainUtcDateAlternatives && !opts.timeZone && typeof value === "string" && UTC_SUFFIX_RE.test(value.trim());
+  const needsUtcConfirm = unresolvedUtc(node.startDate);
 
   const locs = Array.isArray(node.location) ? node.location : node.location ? [node.location] : [];
   const physicalLoc = locs.find((l) => typeof l === "string" || (l && typeof l === "object" && !schemaTypesOf(l as Json).includes("VirtualLocation")));
@@ -394,7 +395,7 @@ export function mapSchemaOrgEvent(node: Json, opts: SchemaOrgMapOptions): EventD
       ...makeFact("date", shortDate(dateISO), dateISO, dateConf, !needsUtcConfirm),
       ...(needsUtcConfirm ? { alternatives: [shiftCalendarDay(dateISO, -1), dateISO, shiftCalendarDay(dateISO, 1)] } : {}),
     });
-    if (endISO && endISO > dateISO) {
+    if (endISO && endISO > dateISO && !unresolvedUtc(node.endDate)) {
       facts.push(makeFact("date_range", `${shortDate(dateISO)} – ${shortDate(endISO)}`, `${dateISO} – ${endISO}`, dateConf));
     }
   }

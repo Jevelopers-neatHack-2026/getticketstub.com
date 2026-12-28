@@ -169,7 +169,7 @@ for (const [provider, url] of [
       "@type": "MusicEvent", name: "Miami Show", startDate: `${today}T02:00:00Z`,
       location: {
         "@type": "Place", name: "Example Hall",
-        address: { addressLocality: "Miami", addressRegion: "FL", addressCountry: "US" },
+        address: { addressLocality: "Miami", addressCountry: "US" },
       },
     };
     setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(node)}</script>`));
