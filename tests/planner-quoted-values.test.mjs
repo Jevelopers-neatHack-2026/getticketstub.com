@@ -486,3 +486,61 @@ test("long successful follow-ups still report what happened", () => {
   assert.match(result.reply, /labelled simulated/);
   assert.ok(result.reply.length <= LIMITS.reply);
 });
+
+test("possessive venue edits interrupt a pending answer but passive mentions do not", () => {
+  const pending = { field: "title", question: "What title?" };
+  for (const message of ["fix my venue", "change our venue"]) {
+    assert.deepEqual(planDemo({ state, pending, message }).actions, [venueQuestion]);
+    assert.deepEqual(plan('title: "Encore" and ' + message).actions, [encore, venueQuestion]);
+  }
+  assert.deepEqual(plan('title: "Encore" and keep my venue').actions, [encore]);
+});
+
+test("a quoted ordinal with an article answers or competes for a date", () => {
+  assert.deepEqual(dateReply('"the 12th"'), [october12]);
+  assert.deepEqual(plan('date: "the 12th of October"').actions, [october12]);
+  assert.deepEqual(dateReply('"October 12" and set title to "Encore" and date: "the 13th"'),
+    [encore, { type: "ask_user", ...pendingDate }]);
+  assert.deepEqual(dateReply('October 12 and set title to Encore and date: "the 13th"'),
+    [{ type: "ask_user", ...pendingDate }]);
+});
+
+test("an unresolved explicit quoted date stays masked and keeps independent edits", () => {
+  for (const clause of ['set date to "tomorrow"', 'the date of the stub should be "tomorrow"', 'date: "foil and remix"', 'change the date to "October 12 and show back"']) {
+    for (const message of ['set title to "Encore" and ' + clause, clause + ' and title: "Encore"']) {
+      const [edit, question, ...extra] = plan(message).actions;
+      assert.deepEqual(edit, encore, message);
+      assert.equal(question.type, "ask_user");
+      assert.equal(question.field, "date");
+      assert.deepEqual(extra, []);
+      assert.deepEqual(planDemo({ state, pending: question, message: "October 12" }).actions, [october12]);
+    }
+  }
+});
+
+test("later choices override earlier choices across quote boundaries", () => {
+  assert.deepEqual(plan('switch to "digital" then switch to card').actions, []);
+  assert.deepEqual(plan('use "framed" then use print').actions, [{ type: "set_material", material: "print" }]);
+  for (const [field, key, first, last, original] of [
+    ["finish", "finish", "foil", "holo", "matte"],
+    ["style", "edition", "letterpress", "minimal", "classic"],
+    ["material", "material", "framed", "print", "card"],
+  ]) {
+    for (const value of [last, original]) {
+      const expected = value === original ? [] : [{ type: "set_" + field, [key]: value }];
+      for (const [a, b] of [[`"${first}"`, value], [first, `"${value}"`]]) {
+        const message = `set the ${field} to ${a} then change the ${field} to ${b}`;
+        assert.deepEqual(plan(message).actions, expected, message);
+      }
+    }
+  }
+});
+
+test("the only question shown for missing venue and date accepts the next venue answer", () => {
+  for (const message of ["change the venue and fix date", "fix date and change the venue"]) {
+    const { actions } = plan(message);
+    assert.deepEqual(actions, [venueQuestion]);
+    assert.deepEqual(planDemo({ state, pending: actions[0], message: "Hall" }).actions,
+      [{ type: "set_fact", field: "venue", value: "Hall" }]);
+  }
+});

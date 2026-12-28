@@ -126,6 +126,8 @@ const afterValue = new RegExp(String.raw`^\s*${answerSeparator}`, "i");
 const namedChoice = String.raw`(?:(?:set|change|update|switch|make)\s+)?(?:the\s+)?${fieldIntro(`(${CHOICE})`)}`;
 const directChoice = String.raw`(?:switch\s+to|change\s+to|go\s+(?:with|for)|try|use|make\s+it)\s+(?:(?:a|the)\s+)?`;
 const choiceIntro = new RegExp(String.raw`(?:^|${SEPARATOR})${LEAD}(?:${namedChoice}|${directChoice})$`, "i");
+const quotedDateIntro = new RegExp(`${fieldIntro("date")}"$`, "i");
+const materialPattern = new RegExp(String.raw`\b(?:framed|digital|frame\s+it)\b|\b(?:as a|material\b[^.?!]*?|${directChoice})\s*\b(card|print)\b|\b(card|print)\s+(?:stock|material)\b`, "g");
 const choiceLabel = new RegExp(String.raw`^\s+(${CHOICE})\b`, "i");
 type Choices = Partial<Pick<StateSummary, "edition" | "finish" | "material">>;
 
@@ -143,6 +145,23 @@ function quotedChoice(value: string, label?: string): Choices | undefined {
   if (!label || label.toLowerCase() === "material") {
     const material = MATERIALS.find((m) => m.id === word);
     if (material) return { material: material.id };
+  }
+}
+
+// Process the plain text between quoted choices in message order. Compare with
+// the stub only after all corrections, including changes back to the original.
+function readPlainChoices(text: string, choices: Choices) {
+  const t = text.toLowerCase();
+  if (/\b(style|edition|look|switch|use|change|make it|go|try)\b/.test(t)) {
+    for (const [word] of t.matchAll(/\b[a-z]+\b/g)) {
+      if (Object.hasOwn(EDITION_WORDS, word)) choices.edition = EDITION_WORDS[word];
+    }
+  }
+  for (const m of t.matchAll(materialPattern)) {
+    choices.material = (m[1] ?? m[2] ?? (m[0] === "digital" ? "digital" : "framed")) as Material;
+  }
+  for (const [word] of t.matchAll(/\b(?:matte|foil|holo(?:graphic)?)\b/g)) {
+    choices.finish = word === "matte" || word === "foil" ? word : "holo";
   }
 }
 
@@ -180,6 +199,8 @@ function quotedValues(raw: string, state: StateSummary, pendingDate = false, inc
   let hasQuotedAssignment = false;
   let standaloneQuotedDate = false;
   const choices: Choices = {};
+  let choiceStart = 0;
+  let unresolvedDate = false;
   const boundaries = new Map<string, { field: QuotedField; index: number }>();
   const fields = includeNote || pendingDate ? "(title|subtitle|venue|note)" : "(title|subtitle|venue)";
   // Match assignments or any leftover quote. A replacement consumes the old marker too.
@@ -189,7 +210,9 @@ function quotedValues(raw: string, state: StateSummary, pendingDate = false, inc
     const span = spans.get(index);
     if (!span || span.end === raw.length) return;
     const date = locateDate(span.value, stateYear(state), stubMonth(state));
-    if (date && !span.value.slice(0, date.span.start).trim() && !span.value.slice(date.span.end).trim()) return span.value;
+    if (!date || span.value.slice(date.span.end).trim()) return;
+    const before = span.value.slice(0, date.span.start).trim();
+    if (!before || (/^the$/i.test(before) && /^\d{1,2}(?:st|nd|rd|th)\b/i.test(span.value.slice(date.span.start)))) return span.value;
   };
   const clearSuffix = (suffix: string) => {
     if (/^\s*[.!?]*\s*$/.test(suffix) || quotedSuffix.test(suffix)) return true;
@@ -224,7 +247,7 @@ function quotedValues(raw: string, state: StateSummary, pendingDate = false, inc
         seenDate = true;
       }
     }
-    return { commands: prefix, competingDates, values, choices, hasQuotedAssignment, standaloneQuotedDate, ambiguous };
+    return { commands: prefix, unresolvedDate, competingDates, values, choices, hasQuotedAssignment, standaloneQuotedDate, ambiguous };
   };
   let match: RegExpExecArray | null;
   while ((match = start.exec(masked))) {
@@ -240,15 +263,23 @@ function quotedValues(raw: string, state: StateSummary, pendingDate = false, inc
         const label = intro[1] ? null : choiceLabel.exec(suffix);
         const choice = quotedChoice(span.value, intro[1] || label?.[1]);
         if (span.end === raw.length || !choice || !clearSuffix(suffix.slice(label?.[0].length))) return unclear(match.index, "unknown");
+        readPlainChoices(commands.slice(choiceStart, match.index), choices);
         Object.assign(choices, choice);
+        choiceStart = span.end + 1;
         continue;
       }
       // Only restore a date literal when the date parser accounts for the entire span.
-      if (pendingDate || /\bdate(?:\s*:\s*|\s+(?:to|is|was|should\s+be)\s+)$/i.test(prefix)) {
+      const explicitDate = quotedDateIntro.test(masked.slice(0, match.index + 1));
+      if (pendingDate || explicitDate) {
         const value = completeDate(match.index);
         if (value) {
           if (!prefix.trim() || (beforeAnswer.test(prefix) && (hasQuotedAssignment || commandStart.test(prefix)))) standaloneQuotedDate = true;
           commands = commands.slice(0, match.index + 1) + value + commands.slice(span.end);
+          continue;
+        }
+        // An explicit date owns its literal even when we cannot parse it.
+        if (explicitDate) {
+          unresolvedDate = true;
           continue;
         }
       }
@@ -276,7 +307,8 @@ function quotedValues(raw: string, state: StateSummary, pendingDate = false, inc
     values[field] = value;
     start.lastIndex = end + 1;
   }
-  return { commands, values, choices, hasQuotedAssignment, standaloneQuotedDate, competingDates: false, ambiguous: undefined };
+  readPlainChoices(commands.slice(choiceStart), choices);
+  return { commands, unresolvedDate, values, choices, hasQuotedAssignment, standaloneQuotedDate, competingDates: false, ambiguous: undefined };
 }
 
 const EDITION_WORDS: Record<string, Edition> = { letterpress: "letterpress", risograph: "risograph", riso: "risograph", minimal: "minimal", classic: "classic", researched: "researched" };
@@ -326,9 +358,9 @@ function planCommands(quoted: ReturnType<typeof quotedValues>, state: StateSumma
   }
 
   // date
-  if (t.split(nextCommand).some((clause) => /\bdate\s*:/.test(clause) || /\bdate\b/.test(clause) && /\b(fix|change|correct|set|update|wrong|should|was|is|to)\b/.test(clause))) {
+  if (quoted.unresolvedDate || t.split(nextCommand).some((clause) => /\bdate\s*:/.test(clause) || /\bdate\b/.test(clause) && /\b(fix|change|correct|set|update|wrong|should|was|is|to)\b/.test(clause))) {
     const intro = new RegExp(fieldIntro("date"), "i").exec(raw);
-    const found = findDate(intro ? raw.slice(intro.index + intro[0].length) : raw, year, stubMonth(state));
+    const found = quoted.unresolvedDate ? null : findDate(intro ? raw.slice(intro.index + intro[0].length) : raw, year, stubMonth(state));
     if (found?.real) actions.push({ type: "set_fact", field: "date", value: found.iso });
     else
       dateAsk = {
@@ -338,7 +370,7 @@ function planCommands(quoted: ReturnType<typeof quotedValues>, state: StateSumma
   }
   // A mention such as "keep the venue" needs no follow-up.
   const venue = quoted.values.venue;
-  const venueEdit = /\b(fix|change|correct|set|update|switch)\s+(?:the\s+)?venue\b/.test(t) || /^(?:the\s+)?venue[.?!]?$/.test(t);
+  const venueEdit = /\b(fix|change|correct|set|update|switch)\s+(?:(?:the|my|our|your|his|her|its|their)\s+)?venue\b/.test(t) || /^(?:the\s+)?venue[.?!]?$/.test(t);
   const usableVenue = venue && venue.trim() && venue.length <= LIMITS.value && !/[<>]/.test(venue) ? venue : undefined;
   if (usableVenue) actions.push({ type: "set_fact", field: "venue", value: usableVenue });
   // title and subtitle
@@ -360,14 +392,9 @@ function planCommands(quoted: ReturnType<typeof quotedValues>, state: StateSumma
   }
   for (const [value, field] of factRequests) actions.push({ type: "set_fact", field, value });
   // style, material, finish
-  const styleCue = /\b(style|edition|look|switch|use|change|make it|go|try)\b/.test(t);
-  const edWord = Object.keys(EDITION_WORDS).find((w) => new RegExp(`\\b${w}\\b`).test(t));
-  const edition = quoted.choices.edition ?? (edWord && styleCue ? EDITION_WORDS[edWord] : undefined);
+  const { edition, material, finish } = quoted.choices;
   if (edition && edition !== state.edition) actions.push({ type: "set_style", edition });
-  const materialWord = /\b(?:as a|material\b[^.?!]*?)\s*\b(card|print)\b|\b(card|print)\s+(?:stock|material)\b/.exec(t);
-  const material = quoted.choices.material ?? (/\bframed\b|\bframe\s+it\b/.test(t) ? "framed" : /\bdigital\b/.test(t) ? "digital" : ((materialWord?.[1] ?? materialWord?.[2]) as Material | undefined));
   if (material && material !== state.material) actions.push({ type: "set_material", material });
-  const finish = quoted.choices.finish ?? (/\bmatte\b/.test(t) ? "matte" : /\bfoil\b/.test(t) ? "foil" : /\bholo(graphic)?\b/.test(t) ? "holo" : undefined);
   if (finish && finish !== state.finish) actions.push({ type: "set_finish", finish });
 
   // art
@@ -382,15 +409,12 @@ function planCommands(quoted: ReturnType<typeof quotedValues>, state: StateSumma
   }
   if (/\b(show|flip|see|view|turn)\b.*\b(back|reverse)\b|\bback of\b/.test(t)) actions.push({ type: "show_back" });
 
-  // Leave room for questions after the concrete proposals.
-  const clarification = [];
-  if (dateAsk) {
-    clarification.push(dateAsk.reply + (actions.length ? " The date stays as it is until you give it." : ""));
-    actions.push(...dateAsk.actions);
-  }
+  // Chat stores one pending field. Ask for the venue first, as on a venue-only turn.
   if (!usableVenue && (venue !== undefined || venueEdit)) {
-    clarification.push("I need the venue's name to change it.");
-    actions.push(ask("Where was it?", undefined, "venue"));
+    return proposal([...actions, ask("Where was it?", undefined, "venue")], state, "I need the venue's name to change it.");
+  }
+  if (dateAsk) {
+    return proposal([...actions, ...dateAsk.actions], state, dateAsk.reply + (actions.length ? " The date stays as it is until you give it." : ""));
   }
   if (!actions.length) {
     const question = raw.endsWith("?");
@@ -401,7 +425,7 @@ function planCommands(quoted: ReturnType<typeof quotedValues>, state: StateSumma
       actions: [],
     };
   }
-  return proposal(actions, state, clarification.join(" "));
+  return proposal(actions, state);
 }
 
 const REASON_WORDS: Record<string, string> = {
@@ -480,7 +504,7 @@ export function resolvePending(message: string, pending: PendingQuestion, state:
   if (!isOption && raw.endsWith("?") && !dateInput?.standaloneQuotedDate) return undefined;
   if (dateInput?.competingDates) return again("I found more than one possible date.");
   const answer = isOption ? pending.options!.find((o) => o.toLowerCase() === raw.toLowerCase())! : tidy(dateInput?.commands ?? raw);
-  const found = pending.field === "date" ? locateDate(answer, stateYear(state), stubMonth(state)) : null;
+  const found = pending.field === "date" && !dateInput?.unresolvedDate ? locateDate(answer, stateYear(state), stubMonth(state)) : null;
   // Even an ambiguous date ("the 12th or 13th") is an answer, not a change of topic.
   const attempt = dateInput && (found || hasDateCandidate(answer));
   if (parsed && !attempt && isInstruction(raw, state, parsed, pending.field)) return undefined;
