@@ -32,7 +32,8 @@ jobs:
           name: runtime-build-${{ github.run_attempt }}
           path: ${{ runner.temp }}/runtime.tar.zst
           compression-level: 0
-          retention-days: 1
+          # Failed jobs can be rerun for 30 days and still need this build.
+          retention-days: 30
           if-no-files-found: error
 
   verify:
