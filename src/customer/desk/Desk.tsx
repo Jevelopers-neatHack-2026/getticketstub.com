@@ -396,6 +396,7 @@ type SheetEntry = { parent: SheetEntry | null };
 type OpenSheet = { entry: SheetEntry; sheet: HTMLElement; scrim: HTMLDivElement | null };
 const SheetContext = createContext<SheetEntry | null>(null);
 const openSheets: OpenSheet[] = [];
+const topSheet = () => openSheets.at(-1)?.sheet;
 const subscribeToMount = () => () => {};
 const clientMounted = () => true;
 const serverMounted = () => false;
@@ -425,7 +426,7 @@ export function PaperSheet({ open, onClose, title, wide, children }: { open: boo
   const titleId = useId();
   const closeRef = useRef(onClose);
   useEffect(() => { closeRef.current = onClose; }, [onClose]);
-  useDialogFocus(box, open && mounted);
+  useDialogFocus(box, open && mounted, undefined, topSheet);
   useEffect(() => {
     if (open && !opened.current) play("open");
     if (!open && opened.current) play("close");

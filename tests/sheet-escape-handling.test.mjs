@@ -124,7 +124,36 @@ class HostElement extends EventTarget {
 
   appendChild(child) { if (child.parentNode) child.parentNode.removeChild(child); child.parentNode = this; this.children.push(child); }
   insertBefore(child, before) { if (child.parentNode) child.parentNode.removeChild(child); child.parentNode = this; this.children.splice(this.children.indexOf(before), 0, child); }
-  removeChild(child) { this.children.splice(this.children.indexOf(child), 1); child.parentNode = null; }
+  removeChild(child) {
+    if (child.contains(this.ownerDocument.activeElement)) this.ownerDocument.activeElement = this.ownerDocument.body;
+    this.children.splice(this.children.indexOf(child), 1);
+    child.parentNode = null;
+  }
+  get isConnected() { return this.ownerDocument.body.contains(this); }
+  get parentElement() { return this.parentNode; }
+  get tabIndex() { return this.tagName === "BUTTON" ? 0 : -1; }
+  focus() {
+    this.ownerDocument.activeElement = this;
+    const event = new Event("focusin");
+    Object.defineProperty(event, "target", { value: this });
+    this.ownerDocument.dispatchEvent(event);
+  }
+  getClientRects() { return [{}]; }
+  getAttribute(name) { return this.attributes.get(name) ?? null; }
+  hasAttribute(name) { return this.attributes.has(name); }
+  matches(selector) {
+    if (selector === "*") return true;
+    if (selector === ":disabled") return false;
+    if (selector === "[inert]") return this.hasAttribute("inert");
+    if (selector === '[aria-hidden="true"]') return this.getAttribute("aria-hidden") === "true";
+    assert.equal(selector, '[aria-modal="true"]');
+    return this.getAttribute("aria-modal") === "true";
+  }
+  querySelectorAll(selector) {
+    return this.children.flatMap(child => [
+      ...(child.matches(selector) ? [child] : []), ...child.querySelectorAll(selector),
+    ]);
+  }
   setAttribute(name, value) { this.attributes.set(name, String(value)); }
   removeAttribute(name) { this.attributes.delete(name); }
   contains(node) {
@@ -134,14 +163,34 @@ class HostElement extends EventTarget {
     return false;
   }
   closest(selector) {
-    assert.equal(selector, '[aria-modal="true"]');
-    if (this.attributes.get("aria-modal") === "true") return this;
+    if (this.matches(selector)) return this;
     return this.parentNode?.closest(selector) ?? null;
   }
 }
 
-for (const portal of [false, true]) for (const together of [true, false]) {
-  test(`Escape closes only the ${portal ? "portaled" : "nested"} sheet when sheets open ${together ? "together" : "in sequence"}`, async (t) => {
+function loadFocus(document, window) {
+  const frames = new Set();
+  const source = ts.transpileModule(readFileSync(new URL("../src/customer/a11y/focus.ts", import.meta.url), "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const exports = {};
+  vm.runInNewContext(source, {
+    exports, document, window, require: () => React, setTimeout, clearTimeout, Event,
+    HTMLElement: HostElement, SVGElement: class {}, HTMLAreaElement: class {}, HTMLDetailsElement: class {},
+    HTMLInputElement: class {}, HTMLMediaElement: class {}, HTMLIFrameElement: window.HTMLIFrameElement,
+    MutationObserver: class { observe() {} disconnect() {} takeRecords() { return []; } },
+    getComputedStyle: () => ({ visibility: "visible" }),
+    requestAnimationFrame(fn) { frames.add(fn); return fn; },
+    cancelAnimationFrame(fn) { frames.delete(fn); },
+  });
+  return { useDialogFocus: exports.useDialogFocus, frame() {
+    for (const fn of [...frames]) if (frames.delete(fn)) fn();
+  } };
+}
+
+for (const portal of [false, true]) for (const mode of ["together", "together with autofocus", "in sequence"]) {
+  const together = mode !== "in sequence";
+  test(`Escape closes only the ${portal ? "portaled" : "nested"} sheet when sheets open ${mode}`, async (t) => {
     const document = Object.assign(new EventTarget(), {
       nodeType: 9, activeElement: null,
       createElement(tag) { return new HostElement(tag, this); },
@@ -157,7 +206,11 @@ for (const portal of [false, true]) for (const together of [true, false]) {
       try { await React.act(() => root.unmount()); }
       finally { delete globalThis.window; delete globalThis.IS_REACT_ACT_ENVIRONMENT; }
     });
-    const PaperSheet = loadPaperSheet(React, jsxRuntime, document, window, () => {});
+    const opener = document.createElement("button");
+    document.body.appendChild(opener);
+    opener.focus();
+    const focus = loadFocus(document, window);
+    const PaperSheet = loadPaperSheet(React, jsxRuntime, document, window, focus.useDialogFocus);
     const parentButton = React.createRef();
     const childButton = React.createRef();
     const closed = [];
@@ -171,7 +224,7 @@ for (const portal of [false, true]) for (const together of [true, false]) {
           closed.push("child");
           setChildOpen(false);
         },
-      }, React.createElement("button", { ref: childButton }));
+      }, React.createElement("button", { ref: childButton, autoFocus: mode === "together with autofocus" }));
       return React.createElement(PaperSheet, {
         open: parentOpen,
         title: "Parent",
@@ -187,18 +240,32 @@ for (const portal of [false, true]) for (const together of [true, false]) {
       window.dispatchEvent(Object.assign(new Event("keydown", { cancelable: true }), { key: "Escape" }));
     });
 
-    if (!together) await render(false);
+    if (!together) {
+      await render(false);
+      focus.frame();
+      assert.ok(document.activeElement === parentButton.current);
+      parentButton.current.parentNode.querySelectorAll("*").find(el => el.hasAttribute("data-close")).focus();
+    }
+    const parentOpener = together ? null : document.activeElement;
     await render(true);
     assert.ok(childButton.current);
-    document.activeElement = childButton.current;
+    focus.frame();
+    assert.ok(document.activeElement === childButton.current, "the child owns initial focus");
+    const tab = Object.assign(new Event("keydown", { cancelable: true }), { key: "Tab" });
+    window.dispatchEvent(tab);
+    assert.ok(tab.defaultPrevented);
+    assert.ok(document.activeElement.hasAttribute("data-close"));
+    assert.ok(childButton.current.parentNode.contains(document.activeElement));
     await escape();
     assert.deepEqual(closed, ["child"]);
     assert.equal(childButton.current, null);
     assert.ok(parentButton.current);
-    document.activeElement = parentButton.current;
+    focus.frame();
+    assert.ok(document.activeElement === (parentOpener ?? parentButton.current), "focus returns to the remaining sheet");
     await escape();
     assert.deepEqual(closed, ["child", "parent"]);
     assert.equal(parentButton.current, null);
+    assert.ok(document.activeElement === opener);
   });
 }
 
