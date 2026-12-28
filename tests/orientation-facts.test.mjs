@@ -2,11 +2,31 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { launchBrowser } from '../scripts/lib/cdp.mjs';
-import { factsSheetOpen, factsActionInSheet, factsDismissed, factsFocusReturned, continueAfterFacts } from '../scripts/lib/orientation-facts.mjs';
+import { sameEditorSurface, factsSheetOpen, factsActionInSheet, factsDismissed, factsFocusReturned, continueAfterFacts } from '../scripts/lib/orientation-facts.mjs';
 
 const browser = await launchBrowser();
 try {
   const page = await browser.newPage({ width: 1024, height: 480, mobile: true });
+  await test('orientation detects a remounted editor even when its style and window survive', async () => {
+    const result = await page.eval(`(() => {
+      document.body.innerHTML = '<div class="desk-surface"><div data-deck><figure data-edition="classic"></figure></div></div>';
+      window.__orientationJourney = {};
+      const surface = document.querySelector('[data-deck]').closest('.desk-surface');
+      const same = () => (${sameEditorSurface.toString()})(document, surface);
+      const original = same();
+      surface.replaceWith(surface.cloneNode(true));
+      const replaced = same();
+      const edition = document.querySelector('[data-deck] figure').dataset.edition;
+      const samePage = !!window.__orientationJourney;
+      document.body.append(surface);
+      const oldStillConnected = same();
+      document.querySelector('[data-deck]').remove();
+      const currentIsOriginal = same();
+      surface.querySelector('[data-deck]').remove();
+      return { original, replaced, edition, samePage, oldStillConnected, currentIsOriginal, noDeck: same() };
+    })()`);
+    assert.deepEqual(result, { original: true, replaced: false, edition: 'classic', samePage: true, oldStillConnected: false, currentIsOriginal: true, noDeck: false });
+  });
   await test('inspector controls fit their column at each desktop width', async () => {
     const css = readFileSync(new URL('../src/customer/studio/editor/Editor.module.css', import.meta.url), 'utf8');
     await page.eval(`(() => {

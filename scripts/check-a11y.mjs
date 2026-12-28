@@ -13,7 +13,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { launchBrowser, chromePath } from "./lib/cdp.mjs";
 import { contrastRows } from "./lib/contrast.mjs";
-import { factsSheetOpen, factsActionInSheet, factsDismissed, factsFocusReturned, continueAfterFacts } from "./lib/orientation-facts.mjs";
+import { sameEditorSurface, factsSheetOpen, factsActionInSheet, factsDismissed, factsFocusReturned, continueAfterFacts } from "./lib/orientation-facts.mjs";
 
 const base = (process.argv[2] ?? "http://127.0.0.1:3000").replace(/\/$/, "");
 const evidenceDir = process.argv[3] ? resolve(process.argv[3]) : null;
@@ -166,7 +166,7 @@ try {
   // Rotate one mounted editor through the responsive breakpoint. The CDP metrics swap
   // dimensions while retaining mobile/touch emulation; no navigation happens between sizes.
   await open(`/studio/${DEMO}`, 480, 1024);
-  await page.eval(`window.__orientationJourney = {}; document.body.focus(); 0`);
+  await page.eval(`window.__orientationJourney = {}; window.__orientationSurface = document.querySelector('[data-deck]')?.closest('.desk-surface'); document.body.focus(); 0`);
   const initialEdition = await page.eval(`document.querySelector("[data-deck] figure[data-edition]")?.dataset.edition`);
   const styleReached = await tabTo(`/Classic style/.test(e.getAttribute("aria-label") || "")`);
   if (styleReached) await page.key("Enter");
@@ -176,10 +176,10 @@ try {
     for (const [label, width, height] of [["portrait", 480, 1024], ["landscape", 1024, 480], ["portrait again", 480, 1024]]) {
       await page.resize(width, height, 1, true);
       await sleep(900);
-      const state = await page.eval(`({ width: innerWidth, height: innerHeight, samePage: !!window.__orientationJourney, edition: document.querySelector("[data-deck] figure[data-edition]")?.dataset.edition, desktop: matchMedia("(min-width: 960px)").matches })`);
+      const state = await page.eval(`({ width: innerWidth, height: innerHeight, samePage: !!window.__orientationJourney, sameEditor: (${sameEditorSurface.toString()})(document, window.__orientationSurface), edition: document.querySelector("[data-deck] figure[data-edition]")?.dataset.edition, desktop: matchMedia("(min-width: 960px)").matches })`);
       const layout = await page.eval(overflowJs);
       const cutOff = await page.eval(cutOffJs);
-      check(`orientation ${label}: same mounted page, dimensions and style survive`, state.samePage && state.width === width && state.height === height && state.edition === "classic", JSON.stringify(state));
+      check(`orientation ${label}: same mounted editor, page, dimensions and style survive`, state.samePage && state.sameEditor && state.width === width && state.height === height && state.edition === "classic", JSON.stringify(state));
       check(`orientation ${label}: no horizontal overflow`, layout.scroll <= layout.client + 1, JSON.stringify(layout));
       check(`orientation ${label}: no action cut off`, cutOff.length === 0, cutOff.join("; "));
       await page.eval(`document.body.focus(); 0`);

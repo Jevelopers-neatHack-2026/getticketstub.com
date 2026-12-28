@@ -1,4 +1,9 @@
 // These predicates run both in the browser journey and in its regression tests.
+export function sameEditorSurface(doc, surface) {
+  const deck = doc.querySelector('[data-deck]');
+  return !!surface && surface.isConnected && !!deck && deck.closest('.desk-surface') === surface;
+}
+
 export function factsSheetOpen(doc) {
   return [...doc.querySelectorAll('[role="dialog"]:not([inert]):not([aria-hidden="true"])')].some((dialog) => {
     if (dialog.closest('[inert], [hidden], [aria-hidden="true"]')) return false;
