@@ -53,6 +53,18 @@ function readPreference(): string | null | undefined {
 }
 
 let muted = readPreference() === "1";
+// A failed write leaves a readable but stale value behind. Keep the local
+// choice until a different stored value is observed.
+let failedWrite: { stored: string | null; local: string } | undefined;
+function readEffectivePreference(): string | null | undefined {
+  const stored = readPreference();
+  if (stored === undefined) return undefined;
+  if (failedWrite) {
+    if (stored === failedWrite.stored) return failedWrite.local;
+    failedWrite = undefined;
+  }
+  return stored;
+}
 const listeners = new Set<() => void>();
 // Keep "1" as the mute flag. Give each unmute a distinct value so a print
 // can tell whether a whole mute/unmute cycle happened since it started.
@@ -60,14 +72,17 @@ const listeners = new Set<() => void>();
 let printPreference: string | null | undefined;
 
 function setMutedState(m: boolean) {
+  const previous = readPreference();
+  const choice = m ? "1" : `0:${Date.now()}:${Math.random()}`;
   try {
     const storage = window.localStorage;
     if (m) storage.setItem(MUTE_KEY, "1");
-    else if (!readPreference()?.startsWith("0:")) {
-      storage.setItem(MUTE_KEY, `0:${Date.now()}:${Math.random()}`);
+    else if (!previous?.startsWith("0:")) {
+      storage.setItem(MUTE_KEY, choice);
     }
+    failedWrite = undefined;
   } catch {
-    /* storage unavailable */
+    failedWrite = previous === undefined ? undefined : { stored: previous, local: choice };
   }
   muted = m;
   if (m) stopPrint();
@@ -82,7 +97,8 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
       const storage = window.localStorage;
       if (event.storageArea !== storage || (event.key !== MUTE_KEY && event.key !== null)) return;
       const queuedMute = event.key === MUTE_KEY && event.newValue === "1";
-      const current = storage.getItem(MUTE_KEY);
+      const current = readEffectivePreference();
+      if (current === undefined) return;
       next = current === "1";
       // Only our revision values identify an unmute reliably. Legacy values can
       // be reused across a whole mute cycle, so equality cannot establish order.
@@ -738,7 +754,7 @@ export function play(cue: Cue, opts: PlayOptions = {}): void {
     // A print stopped (or replaced) while the context was still resuming must not start late.
     const gen = name === "print" ? ++printGen : 0;
     if (name === "print") {
-      printPreference = readPreference();
+      printPreference = readEffectivePreference();
       if (printPreference === "1") return stopPrint();
     }
     const running = c.state === "running";
@@ -748,8 +764,9 @@ export function play(cue: Cue, opts: PlayOptions = {}): void {
         if (gen !== printGen) return;
         // Storage writes can be visible before their events reach this tab.
         if (!running) {
-          const current = readPreference();
-          const cycled = printPreference !== undefined && current?.startsWith("0:") && current !== printPreference;
+          const current = readEffectivePreference();
+          const cycled = current !== undefined && current !== printPreference &&
+            (printPreference?.startsWith("0:") || (printPreference !== undefined && current?.startsWith("0:")));
           if (current === "1" || cycled) return stopPrint();
         }
       }

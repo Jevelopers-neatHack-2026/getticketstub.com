@@ -347,6 +347,7 @@ test("resume keeps sound on if storage becomes unavailable", async () => {
 
 test("storage failures keep the default and local controls working", async () => {
   const original = window.localStorage;
+  const originalHandler = handlers.get("storage");
   Object.defineProperty(window, "localStorage", { configurable: true, get() { throw new Error("blocked"); } });
   try {
     const blocked = await import("../src/customer/studio/feedback.ts?blocked");
@@ -359,5 +360,80 @@ test("storage failures keep the default and local controls working", async () =>
     unsubscribe();
   } finally {
     Object.defineProperty(window, "localStorage", { configurable: true, writable: true, value: original });
+    handlers.set("storage", originalHandler);
+  }
+});
+
+for (const pending of [false, true]) {
+  test(`failed unmute persistence preserves local sound and observes later changes (${pending ? "pending" : "running"})`, async () => {
+    event("ticketstub.muted", "1");
+    const [, setMuted] = feedback.useMuted();
+    const original = storage.setItem;
+    storage.setItem = () => { throw new Error("quota"); };
+    try {
+      setMuted(false);
+      assert.equal(feedback.isMuted(), false);
+      FakeAudioContext.last.state = pending ? "suspended" : "running";
+      sources = [];
+      feedback.play("print");
+      if (pending) await resume();
+      assert.equal(loops(), 1);
+      feedback.stopPrint();
+      // A genuinely new stored value ends the local override.
+      event("ticketstub.muted", "0:external");
+      const mute = queueChange("ticketstub.muted", "1");
+      sources = [];
+      feedback.play("print");
+      assert.equal(sources.some((s) => s.started), false);
+      mute();
+    } finally {
+      storage.setItem = original;
+      feedback.stopPrint();
+      unsubscribe();
+      event("ticketstub.muted", "0");
+    }
+  });
+}
+
+for (const value of [null, "0"]) {
+  test(`resume cancels when a known revision becomes ${value === null ? "absent" : "legacy sound-on"}`, async () => {
+    event("ticketstub.muted", "0:before");
+    FakeAudioContext.last.state = "suspended";
+    sources = [];
+    feedback.play("print");
+    const mute = queueChange("ticketstub.muted", "1");
+    const unmute = queueChange("ticketstub.muted", value);
+    try {
+      await resume();
+      assert.equal(sources.some((s) => s.started), false);
+    } finally {
+      mute();
+      unmute();
+      feedback.stopPrint();
+      event("ticketstub.muted", "0");
+    }
+  });
+}
+
+test("a changed snapshot cancels a pending print after a failed unmute write", async () => {
+  event("ticketstub.muted", "1");
+  const [, setMuted] = feedback.useMuted();
+  const original = storage.setItem;
+  storage.setItem = () => { throw new Error("quota"); };
+  try {
+    setMuted(false);
+    FakeAudioContext.last.state = "suspended";
+    sources = [];
+    feedback.play("print");
+    assert.equal(resumes.length, 1);
+    const changed = queueChange("ticketstub.muted", "0:external");
+    await resume();
+    assert.equal(sources.some((s) => s.started), false);
+    changed();
+  } finally {
+    storage.setItem = original;
+    feedback.stopPrint();
+    unsubscribe();
+    event("ticketstub.muted", "0");
   }
 });
