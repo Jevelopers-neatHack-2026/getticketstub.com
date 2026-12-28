@@ -38,6 +38,8 @@ export interface ReviewAsset {
 export interface Correction {
   /** Retained for audit only, including ambiguous targets and redundant peer undos. */
   unresolvedIdentity?: true;
+  /** A peer undo set aside during reconciliation can apply again when the winning facts change. */
+  deferredUndo?: true;
   id: string;
   factId: string; // original source identity
   clientEntityKey?: string; // local target, absent on legacy history

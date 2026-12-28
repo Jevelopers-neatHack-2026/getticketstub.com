@@ -679,7 +679,7 @@ test("first sync restores a clock-skewed undo before reconciling concurrent undo
   globalThis.fetch = async (_url, init) => POST_WALL_SYNC(syncReq(JSON.parse(init.body), cookie));
   assert.equal((await sync.syncNow()).ok, true);
   const saved = await (await POST_WALL_SYNC(syncReq({ stubs: [], deleted: [] }, cookie))).json();
-  assert.deepEqual(saved.stubs[0].corrections, [target, early, { ...later, unresolvedIdentity: true }]);
+  assert.deepEqual(saved.stubs[0].corrections, [target, early, { ...later, unresolvedIdentity: true, deferredUndo: true }]);
 });
 
 test("first sync keeps a losing peer's keyed undo of a legacy correction as audit only", async () => {
@@ -700,7 +700,7 @@ test("first sync keeps a losing peer's keyed undo of a legacy correction as audi
   assert.equal(saved.stubs.find((s) => s.id === "edited").wallAngle, 3);
   assert.ok(saved.deleted.includes("removed"));
   for (const id of ["legacy", "missing-row"]) {
-    assert.deepEqual(saved.stubs.find((s) => s.id === id).corrections, [target, { ...undo, unresolvedIdentity: true }]);
+    assert.deepEqual(saved.stubs.find((s) => s.id === id).corrections, [target, { ...undo, unresolvedIdentity: true, deferredUndo: true }]);
   }
 });
 

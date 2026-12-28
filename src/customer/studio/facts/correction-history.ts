@@ -27,6 +27,19 @@ export function acceptCorrection(outstanding: Correction[], c: Correction, facts
   return true;
 }
 
+function deferUndo(c: Correction): Correction {
+  return c.deferredUndo && c.unresolvedIdentity ? c : { ...c, unresolvedIdentity: true, deferredUndo: true };
+}
+
+/** Only reconciliation can set aside a replayable undo. Original audit entries stay inert. */
+function replayCandidate(c: Correction): Correction {
+  if (c.kind !== "undo" || c.deferredUndo !== true || c.unresolvedIdentity !== true) return c;
+  const candidate = { ...c };
+  delete candidate.unresolvedIdentity;
+  delete candidate.deferredUndo;
+  return candidate;
+}
+
 /** Combine immutable histories, retaining entries that cannot apply as audit records. */
 export function mergeCorrections(primary: Correction[] | undefined, secondary: Correction[] | undefined, facts: Fact[]): Correction[] | undefined {
   if (!primary?.length && !secondary?.length) return primary;
@@ -50,9 +63,10 @@ export function mergeCorrections(primary: Correction[] | undefined, secondary: C
   const outstanding: Correction[] = [];
   let changed = primary !== originalPrimary || extra.length > 0 || !primary?.length;
   const result = history.map((c) => {
-    if (acceptCorrection(outstanding, c, facts)) return c;
-    changed = true;
-    return { ...c, unresolvedIdentity: true as const };
+    const candidate = replayCandidate(c);
+    const entry = acceptCorrection(outstanding, candidate, facts) ? candidate : deferUndo(c);
+    if (entry !== c) changed = true;
+    return entry;
   });
   return changed ? result : primary;
 }
@@ -71,16 +85,16 @@ export function repairStoredUndos(history: Correction[] | undefined, facts: Fact
   const ordered: Correction[] = [];
   const deferred = new Map<Correction, Correction[]>();
   for (const c of history) {
-    const target = c.kind === "undo" && !c.unresolvedIdentity && c.undoes ? targets.get(c.undoes) : undefined;
+    const target = c.kind === "undo" && (!c.unresolvedIdentity || c.deferredUndo) && c.undoes ? targets.get(c.undoes) : undefined;
     if (target && target.factId === c.factId) {
       // A mixed legacy/keyed pair may refer to a key that no longer exists on this peer.
       const key = c.clientEntityKey ?? target.clientEntityKey;
       if (key && (!c.clientEntityKey || !target.clientEntityKey) &&
           !facts.some((f) => f.clientEntityKey === key)) {
-        ordered.push({ ...c, unresolvedIdentity: true });
+        ordered.push(deferUndo(c));
         continue;
       }
-      if (c.at <= target.at && !ordered.includes(target) && acceptCorrection([target], c, facts)) {
+      if (c.at <= target.at && !ordered.includes(target) && acceptCorrection([target], replayCandidate(c), facts)) {
         const pending = deferred.get(target) ?? [];
         pending.push(c);
         deferred.set(target, pending);
@@ -95,8 +109,11 @@ export function repairStoredUndos(history: Correction[] | undefined, facts: Fact
   const seen: Correction[] = [];
   const result = ordered.map((c) => {
     if (!c.unresolvedIdentity && c.kind !== "undo") seen.push(c);
-    if (!acceptCorrection(outstanding, c, facts) && seen.some((target) => acceptCorrection([target], c, facts))) {
-      return { ...c, unresolvedIdentity: true as const };
+    const candidate = replayCandidate(c);
+    if (acceptCorrection(outstanding, candidate, facts)) return candidate;
+    if (candidate !== c) return c;
+    if (seen.some((target) => acceptCorrection([target], c, facts))) {
+      return deferUndo(c);
     }
     return c;
   });

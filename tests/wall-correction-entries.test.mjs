@@ -146,6 +146,9 @@ test("validates undo targets in history order before saving any batch changes", 
   const undo = (patch = {}) => entry({ id: "u1", kind: "undo", undoes: "c1", ...patch });
   const cases = [
     [entry(), undo({ undoes: "missing" })],
+    [entry({ unresolvedIdentity: true, deferredUndo: true })],
+    [entry(), undo({ deferredUndo: true })],
+    [entry(), undo({ unresolvedIdentity: true, deferredUndo: "true" })],
     [entry(), undo({ factId: "date", clientEntityKey: "ce_date" })],
     [entry(), undo({ clientEntityKey: "ce_other" })],
     [entry(), undo(), undo({ id: "u2" })],
@@ -209,7 +212,7 @@ test("client and SQLite preserve concurrent undos and the merged wall syncs agai
   assert.ok(saved.deleted.includes("removed"));
   assert.equal(saved.stubs.find((s) => s.id === "edited").wallAngle, 3);
   assert.equal(second.corrections.at(-1).unresolvedIdentity, undefined);
-  const expected = JSON.parse(JSON.stringify([...first.corrections, { ...second.corrections.at(-1), unresolvedIdentity: true }]));
+  const expected = JSON.parse(JSON.stringify([...first.corrections, { ...second.corrections.at(-1), unresolvedIdentity: true, deferredUndo: true }]));
   for (const copy of [client, shared, saved.stubs.find((s) => s.id === "shared")]) {
     assert.deepEqual(JSON.parse(JSON.stringify(copy.corrections)), expected);
     assert.equal(entries(copy, "venue").length, 2);
@@ -231,4 +234,60 @@ test("a peer clock behind the correction cannot move its undo ahead of the targe
     { ...base, corrections: [target, { ...undo, id: "later", at: "2026-10-13" }] });
   assert.deepEqual(merged.corrections.filter((c) => !c.unresolvedIdentity), [target, undo]);
   assert.equal(merged.corrections.length, 4);
+});
+
+test("peer undos follow the winning legacy fact key across merges and SQLite sync", async () => {
+  const { mergePeerStub } = await import("../src/customer/studio/wall-merge.ts");
+  const cookie = await session();
+  const base = stub("switch");
+  const target = correction();
+  delete target.clientEntityKey;
+  const copy = (clientEntityKey, updatedAt) => ({
+    ...base, updatedAt, event: { ...base.event, facts: [
+      { id: "venue", clientEntityKey, label: "Venue", value: "Old", source: "ticket", provenance: "live" },
+    ] },
+  });
+  const undo = (clientEntityKey) => ({
+    ...target, kind: "undo", undoes: target.id, id: clientEntityKey, clientEntityKey, at: "2026-10-13",
+  });
+  const audit = { ...undo("ce_B"), id: "audit", unresolvedIdentity: true };
+  const first = mergePeerStub(
+    { ...copy("ce_A", 200), corrections: [target, undo("ce_A")] },
+    { ...copy("ce_B", 100), corrections: [target, audit, undo("ce_B")] },
+  );
+  const checkReplay = (wall, key) => {
+    assert.equal(activeCorrection(wall, key), undefined);
+    assert.deepEqual(entries(wall, key), [target, undo(key)]);
+    assert.deepEqual(wall.corrections.find((c) => c.id === "audit"), audit);
+    assert.equal(wall.corrections.length, 4);
+  };
+  checkReplay(first, "ce_A");
+  const seed = await request({ stubs: [first], deleted: [] }, cookie);
+  assert.equal(seed.status, 200);
+  const saved = await seed.json();
+  const edit = { ...copy("ce_B", 300), wallAngle: 3 };
+  checkReplay(mergePeerStub(edit, saved.stubs[0]), "ce_B");
+  const response = await request({ stubs: [edit], deleted: [], expectedRevision: saved.revision }, cookie);
+  assert.equal(response.status, 200);
+  const merged = await response.json();
+  checkReplay(merged.stubs[0], "ce_B");
+  const retry = await request({ stubs: merged.stubs, deleted: [], expectedRevision: merged.revision }, cookie);
+  assert.equal(retry.status, 200);
+  checkReplay((await retry.json()).stubs[0], "ce_B");
+  checkReplay(mergePeerStub(copy("ce_A", 400), merged.stubs[0]), "ce_A");
+});
+
+test("a redundant legacy undo takes over when a keyed undo loses its fact", async () => {
+  const { repairStoredUndos } = await import("../src/customer/studio/facts/correction-history.ts");
+  const target = correction();
+  delete target.clientEntityKey;
+  const legacy = { ...target, kind: "undo", id: "legacy", undoes: target.id };
+  const keyed = { ...legacy, id: "keyed", clientEntityKey: "ce_A" };
+  const facts = [{ id: "venue", clientEntityKey: "ce_A" }];
+  const original = repairStoredUndos([target, keyed, legacy], facts);
+  assert.deepEqual(original.filter((c) => !c.unresolvedIdentity), [target, keyed]);
+  const changed = repairStoredUndos(original, [{ id: "venue", clientEntityKey: "ce_B" }]);
+  assert.deepEqual(changed.filter((c) => !c.unresolvedIdentity), [target, legacy]);
+  assert.deepEqual(repairStoredUndos(changed, facts), original);
+  assert.equal(repairStoredUndos(original, facts), original);
 });
