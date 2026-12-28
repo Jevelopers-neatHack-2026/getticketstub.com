@@ -1,10 +1,12 @@
 "use client";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import type { ColumnMap, GuestList, OrganizerDesign } from "@/customer/pages/organizer";
 import type { PrintSize } from "@/customer/pages/commerce";
 import type { Finish, Material } from "@/customer/studio/types";
 import { storageFailure } from "@/customer/flows/events";
-import { openSignIn } from "./signin";
+import type { Account } from "./api";
+import { closeSignIn, openSignIn, useSignInRequest } from "./signin";
+import { refreshAccount } from "./useAccount";
 
 /** Signing in leaves the page, so the work in progress waits in the browser for the trip. It is used once. */
 const DRAFT_KEY = "ticketstub.organizer.draft.v2.";
@@ -113,6 +115,33 @@ export function useOrganizerSignIn(draft: CurrentDraft, pendingPublish: boolean)
   return () => signInToPublish(draft);
 }
 
+// Only this tab has the unsaved list. Keep watching if the sheet is dismissed to check email.
+export function useUnsavedPublishReturn(active: boolean, account: Account | null) {
+  const request = useSignInRequest();
+  const waiting = useRef<{ previous: Account | null } | null>(null);
+  useEffect(() => {
+    if (!active || (request && !(request.unsavedPublish && request.sent))) {
+      waiting.current = null;
+      return;
+    }
+    if (request) waiting.current ??= { previous: account };
+    if (!waiting.current) return;
+    // A failed publish can leave a stale account cached until the server answers again.
+    if (account && account !== waiting.current.previous) {
+      waiting.current = null;
+      if (request) closeSignIn();
+      return;
+    }
+    const checkAccount = () => { if (!document.hidden) void refreshAccount(); };
+    window.addEventListener("focus", checkAccount);
+    document.addEventListener("visibilitychange", checkAccount);
+    return () => {
+      window.removeEventListener("focus", checkAccount);
+      document.removeEventListener("visibilitychange", checkAccount);
+    };
+  }, [active, request, account]);
+}
+
 export function signInToPublish(draft = currentDraft) {
   let returnTo = "/organizer";
   let saveFailed = false;
@@ -137,6 +166,7 @@ export function signInToPublish(draft = currentDraft) {
     reason: "claim",
     returnTo,
     title: "Sign in to publish",
+    unsavedPublish: saveFailed,
     lede: saveFailed
       ? "We couldn't save this draft. Keep this tab open and return here after signing in to publish."
       : "Guest links live in your account, so you can find them again. We'll email you a link.",

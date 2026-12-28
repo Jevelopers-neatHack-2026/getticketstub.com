@@ -13,7 +13,7 @@ import { EDITIONS, MATERIALS, formatMoney, withGuestName, type Edition, type Fin
 import { api, type OrganizerEventReply } from "@/customer/account/api";
 import { goToCheckout, placeOrder, resendOrder, type Placed } from "@/customer/account/orders";
 import { FeedbackNote, ProgressNote, useProgress } from "@/customer/feedback-messages/progress";
-import { discardPublishDraft, takeDraft, useOrganizerSignIn } from "@/customer/account/organizerSignIn";
+import { discardPublishDraft, takeDraft, useOrganizerSignIn, useUnsavedPublishReturn } from "@/customer/account/organizerSignIn";
 import { useAccount } from "@/customer/account/useAccount";
 import { absoluteUrl, copyLink } from "@/customer/pages/share";
 import { errorCode, flow } from "@/customer/flows/events";
@@ -166,6 +166,7 @@ export default function OrganizerClient() {
   const [heldOrder, setHeldOrder] = useState<Placed | null>(null);
   const [pendingPublish, setPendingPublish] = useState(false);
   const signInToPublish = useOrganizerSignIn({ design, list, fileName, map, material, finish, sizePick, publish }, pendingPublish);
+  useUnsavedPublishReturn(publish === "claim" && !published, account);
   const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>("shared");
   const [sharedAddress, setSharedAddress] = useState<ShippingAddress>(() => ({ ...SANDBOX_SHARED_ADDRESS }));
   const [participants, setParticipants] = useState<RosterParticipant[]>([]);

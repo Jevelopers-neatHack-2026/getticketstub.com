@@ -14,6 +14,8 @@ export interface SignInRequest {
   lede?: string;
   /** Set when the sheet stands in front of a step that can go on without an account: shows "Continue as guest", which closes the sheet and runs this. */
   onGuest?: () => void;
+  /** Only the original organizer tab has this draft and can publish it after sign-in. */
+  unsavedPublish?: boolean;
   /** Set once the link is sent: the sheet then shows where it went. */
   sent?: { email: string; devLink?: string };
 }

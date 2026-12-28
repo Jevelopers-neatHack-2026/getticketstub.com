@@ -94,10 +94,13 @@ function Form({ request }: { request: SignInRequest }) {
   }
 
   if (sent) {
+    const instructions = request.unsavedPublish
+      ? "Keep this tab open. Open the link in another tab in this browser, then return here to publish."
+      : isPaySignIn(request) ? "Open it on this device to come back here and finish paying." : "Open it on this device to save your wall.";
     return (
       <div className={s.body}>
         <p className={s.lede} data-announce>
-          We sent a link to <strong className={s.addr}>{sent.email}</strong>. {isPaySignIn(request) ? "Open it on this device to come back here and finish paying." : "Open it on this device to save your wall."} It works once and lasts 15 minutes.
+          We sent a link to <strong className={s.addr}>{sent.email}</strong>. {instructions} It works once and lasts 15 minutes.
         </p>
         {sent.devLink ? (
           <div className={s.sandbox}>
@@ -107,7 +110,7 @@ function Form({ request }: { request: SignInRequest }) {
             </p>
             <p className={s.small}>No mail service is connected here, so nothing was emailed. Use this button instead of the inbox.</p>
             {/* a full navigation: the link signs you in on the server, then sends you on */}
-            <a href={sent.devLink} className={`${d.paper} ${s.open}`} onClick={() => play("tap", { emphasis: "subtle" })}>
+            <a href={sent.devLink} target={request.unsavedPublish ? "_blank" : undefined} rel="noopener" className={`${d.paper} ${s.open}`} onClick={() => play("tap", { emphasis: "subtle" })}>
               Open the link
               <LeavesMark />
             </a>

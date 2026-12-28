@@ -18,6 +18,7 @@ const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve();
 function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock = Date) {
   const cells = [], effects = [], events = [], opens = [], listeners = new Map();
   let refreshCalls = 0, resumes = 0, index = 0, state = { status: "loading" }, savingOff = false, syncCalls = 0;
+  let session;
   const refresh = deferred(), sync = deferred(), exports = {};
   const jsx = (type, props) => ({ type, props: props ?? {} });
   const react = {
@@ -32,11 +33,19 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock
   const modules = {
     react, "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "fragment" },
     "@/customer/desk/Desk": { Stamped: "stamp", TearLink: "button" },
-    "@/customer/studio/feedback": { haptic() {} },
+    "@/customer/studio/feedback": { haptic() {}, play() {} },
     "@/customer/feedback-messages/messages": { messageFor: () => ({ message: "Link expired.", action: { label: "Send a fresh link" } }) },
     "./SignInSheet": { SignInSheet: "sheet" }, "./WallRecovery": { WallRecovery: "recovery" },
     "./sync": { syncNow: () => { syncCalls++; const accountId = state.status === "in" ? state.account.id : null; return sync.promise.then(result => ({ ...result, accountId: result.accountId ?? accountId })); }, startSync: () => () => {}, WALL_SYNC_RESULT: "sync" },
-    "./useAccount": { useAccount: () => ({ status: state.status, savingOff }), getAccountState: () => state, refreshAccount: () => { refreshCalls++; return refresh.promise; } },
+    "./useAccount": {
+      useAccount: () => ({ status: state.status, account: state.account ?? null, savingOff }),
+      getAccountState: () => state,
+      refreshAccount: () => {
+        refreshCalls++;
+        if (session) return Promise.resolve().then(() => { state = session; });
+        return refresh.promise;
+      },
+    },
     "./saving": { isSavingOff: () => savingOff, SAVING_OFF_LINE: "Saving is off on this preview. Your stubs stay on this device." },
     "@/customer/flows/events": { storageFailure() {}, flow: (name, data) => name === "sign_in_return" && events.push([name, data.result]) }, "./account.module.css": { default: {} },
   };
@@ -49,7 +58,7 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock
   };
   const sheet = {};
   modules["./saving"].useSavingOff = () => savingOff;
-  modules["@/customer/feedback-messages/progress"] = { useProgress: () => ({ run: fn => fn() }) };
+  modules["@/customer/feedback-messages/progress"] = { useProgress: () => ({ run: fn => fn(), reset() {} }) };
   vm.runInNewContext(sheetCode, { exports: sheet, require: name => modules[name] ?? { default: {} } });
   const sheetText = () => {
     let body = sheet.SignInSheet({ request: signin.useSignInRequest() }).props.children;
@@ -64,7 +73,8 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock
     setItem: (key, value) => storage.set(key, value),
     removeItem: key => storage.delete(key),
   };
-  vm.runInNewContext(organizerCode, { exports: organizer, require: name => modules[name], localStorage, window, URL, Date: clock, crypto: { randomUUID } });
+  const document = { addEventListener: window.addEventListener, removeEventListener: window.removeEventListener };
+  vm.runInNewContext(organizerCode, { exports: organizer, document, require: name => modules[name], localStorage, window, URL, Date: clock, crypto: { randomUUID } });
   modules["./organizerSignIn"] = organizer;
   const client = {}, publications = [];
   if (clientStorage) {
@@ -72,22 +82,26 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock
     Object.assign(modules, {
       "@/customer/account/organizerSignIn": organizer,
       "@/customer/account/useAccount": modules["./useAccount"],
-      "@/customer/account/api": { api: { async publishEvent(...args) { publications.push(args); } } },
+      "@/customer/account/api": { api: { async publishEvent(...args) { publications.push(args); return { claims: args[2] }; } } },
       "@/customer/pages/useMounted": { useMounted: () => true },
       "@/customer/pages/ui": { ui: {} },
-      "@/customer/pages/organizer": { defaultDesign: defaults, reportOpeningStep() {}, designStub: defaults, encodeDesign: () => "", buildBulkOrderQuote: defaults },
-      "@/customer/pages/commerce": { FINISHES: [], sizesFor: () => [], defaultSize: () => "", quote: defaults, gateFor: defaults },
-      "@/customer/pages/capabilities": { statusMark: () => null },
+      "@/customer/pages/organizer": {
+        defaultDesign: defaults, reportOpeningStep() {}, reportStepMove() {}, designStub: defaults, encodeDesign: () => "",
+        buildBulkOrderQuote: () => ({ shipments: [] }), parseCsv: () => claimDraft.list, autoMatch: () => claimDraft.map,
+        autoMatchBulkColumns: defaults, extractRosterParticipants: () => [], csvSummary: defaults, mappedCounts: defaults,
+      },
+      "@/customer/pages/commerce": { FINISHES: [], finishPrices: defaults, finishMarks: defaults, sizesFor: () => [], defaultSize: () => "", quote: defaults, gateFor: defaults },
+      "@/customer/pages/capabilities": { statusMark: () => null, SIZE_COPY: { "": {} } },
       "@/customer/pages/ticket-stickers": { evaluateTicketStickerAvailability: defaults, estimateUnverifiedStickerUnits: defaults, comparePaperVsStickerQuotes: defaults },
       "@/customer/studio/types": { MATERIALS: [], EDITIONS: [], formatMoney: String, withGuestName: stub => stub },
-      "@/customer/studio/stub/fonts": { checkBatchTypography: defaults },
-      "@/customer/studio/assets/assets": { validateBatchOwnAssets: defaults },
+      "@/customer/studio/stub/fonts": { checkBatchTypography: () => ({ ok: true }) },
+      "@/customer/studio/assets/assets": { validateBatchOwnAssets: () => ({ ok: true, warnings: [] }) },
     });
     modules["@/customer/desk/Desk"].Stamp = "button";
     vm.runInNewContext(clientCode, { exports: client, require: name => modules[name] ?? { default: {} } });
   }
   let draft, pendingPublish = false;
-  vm.runInNewContext(code, { exports, require: name => modules[name], window, document: { addEventListener() {}, removeEventListener() {} }, URLSearchParams, setTimeout: () => 1, clearTimeout() {}, setInterval: fn => listeners.set("poll", fn), clearInterval: () => listeners.delete("poll") });
+  vm.runInNewContext(code, { exports, require: name => modules[name], window, document, URLSearchParams, setTimeout: () => 1, clearTimeout() {}, setInterval: fn => listeners.set("poll", fn), clearInterval: () => listeners.delete("poll") });
   const render = () => {
     index = 0;
     const tree = exports.AccountRoot();
@@ -99,6 +113,7 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock
   const all = node => node == null || typeof node !== "object" ? [] : [node, ...[].concat(node.props?.children ?? []).flatMap(all)];
   const text = () => JSON.stringify(render());
   return {
+    setSession(value) { session = value; },
     sheetText, signin, listeners, publications, controls: () => all(render()), get refreshCalls() { return refreshCalls; }, get resumes() { return resumes; },
     organizer, storage, goReturn: (url = opens.at(-1).returnTo) => { location.href = new URL(url, location.href).href; }, setDraft: (value, pending = false) => { draft = value; pendingPublish = pending; }, render, text, refresh, sync, events, opens, get syncCalls() { return syncCalls; }, setState: v => { state = v; }, setOff: v => { savingOff = v; }, cleanup: () => cells.forEach(c => c?.cleanup?.()), buttons: () => all(render()).filter(n => n.type === "button") };
 }
@@ -312,6 +327,115 @@ test("a full draft store preserves active links and lets an existing tab replace
     assert.ok(tab.organizer.takeDraft());
   }
   assert.equal(storage.size, 0);
+});
+
+function startPublish(storage) {
+  const f = fixture("", "/organizer", storage);
+  f.setState({ status: "out" });
+  const click = label => f.buttons().find(b => b.props.children === label).props.onClick();
+  f.controls().find(c => c.props.id === "org-title").props.onChange({ target: { value: "In memory" } });
+  click("Add your guest list");
+  click("Use a sample list");
+  click("Check the stubs");
+  click("Publish");
+  f.controls().find(c => c.props.label === "How to publish").props.onChange("claim");
+  click("Sign in to publish");
+  f.render();
+  return f;
+}
+
+for (const failure of ["draft limit", "write error"]) {
+  test(`original tab can publish its unsaved list after sign-in in another tab (${failure})`, async () => {
+    const storage = new Map();
+    if (failure === "draft limit") {
+      for (let i = 0; i < 8; i++) fixture("", "/organizer", storage).organizer.signInToPublish(namedDraft);
+    } else {
+      storage.set = () => { throw new Error("quota"); };
+    }
+    const f = startPublish(storage);
+    assert.equal(f.opens[0].returnTo, "/organizer");
+    assert.match(f.opens[0].lede, /couldn't save/i);
+    assert.equal(f.listeners.has("focus"), false);
+    f.signin.updateSignIn({ sent: { email: "guest@example.test" } });
+    f.render();
+    assert.ok(f.listeners.has("focus"));
+    f.listeners.get("focus")();
+    f.refresh.resolve(); await flush(); f.render();
+    assert.equal(f.refreshCalls, 1);
+    assert.ok(f.signin.useSignInRequest());
+    assert.equal(f.publications.length, 0);
+    if (failure === "write error") {
+      f.signin.closeSignIn(); f.render();
+    }
+    const other = fixture("?signedIn=1", "/organizer", storage);
+    other.render(); other.setState(account("a")); other.refresh.resolve(); await flush(); other.render();
+    assert.equal(other.publications.length, 0);
+    f.setSession(account("a"));
+    f.listeners.get("focus")();
+    assert.equal(f.refreshCalls, 2);
+    await flush(); f.render();
+    assert.equal(f.signin.useSignInRequest(), null);
+    assert.equal(f.listeners.has("focus"), false);
+    assert.equal(f.listeners.has("visibilitychange"), false);
+    assert.equal(f.resumes, 0);
+    assert.equal(f.publications.length, 0);
+    f.buttons().find(b => b.props.children === "Publish 1 guest link").props.onClick();
+    await flush();
+    assert.equal(f.opens.length, 1);
+    assert.equal(f.publications.length, 1);
+    assert.equal(f.publications[0][0], "In memory");
+    assert.deepEqual(JSON.parse(JSON.stringify(f.publications[0][2])), [{ name: "Guest", seat: "A1" }]);
+    assert.match(f.text(), /Published/);
+  });
+}
+
+test("only an unsaved publish asks the organizer to return and opens sandbox sign-in in another tab", () => {
+  for (const unsaved of [true, false]) {
+    const storage = new Map();
+    if (unsaved) storage.set = () => { throw new Error("quota"); };
+    const f = startPublish(storage);
+    f.signin.updateSignIn({ sent: { email: "guest@example.test", devLink: "/sandbox-link" } });
+    f.render();
+    const sheet = f.sheetText();
+    assert.equal(sheet.includes("return here to publish"), unsaved);
+    assert.equal(sheet.includes('"target":"_blank"'), unsaved);
+    assert.equal(f.listeners.has("focus"), unsaved);
+    f.cleanup();
+    assert.equal(f.listeners.has("focus"), false);
+    assert.equal(f.listeners.has("visibilitychange"), false);
+  }
+});
+
+test("a stale account from a failed publish cannot close the unsaved sign-in sheet", async () => {
+  const storage = new Map();
+  storage.set = () => { throw new Error("quota"); };
+  const f = startPublish(storage);
+  f.signin.closeSignIn();
+  f.setState(account("old"));
+  f.controls().find(c => c.props.onSignIn).props.onSignIn();
+  f.signin.updateSignIn({ sent: { email: "guest@example.test" } });
+  f.render();
+  assert.ok(f.signin.useSignInRequest());
+  f.setSession(account("new"));
+  f.listeners.get("focus")();
+  await flush(); f.render();
+  assert.equal(f.signin.useSignInRequest(), null);
+  assert.equal(f.publications.length, 0);
+});
+
+test("switching to print after closing the sheet stops unsaved publish recovery", () => {
+  const storage = new Map();
+  storage.set = () => { throw new Error("quota"); };
+  const f = startPublish(storage);
+  f.signin.updateSignIn({ sent: { email: "guest@example.test" } });
+  f.render();
+  f.signin.closeSignIn(); f.render();
+  f.listeners.get("visibilitychange")();
+  assert.equal(f.refreshCalls, 1);
+  f.controls().find(c => c.props.label === "How to publish").props.onChange("print");
+  f.render();
+  assert.equal(f.listeners.has("focus"), false);
+  assert.equal(f.listeners.has("visibilitychange"), false);
 });
 
 test("switching to print drops the saved guest link retry only for the same set", () => {
