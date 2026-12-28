@@ -46,6 +46,20 @@ test("refuses every contradictory active Weezevent page declaration", () => {
   ]) assert.equal(check(hints), "not_event", hints);
 });
 
+test("refuses unsupported Weezevent identities even when the URL cannot be fetched", () => {
+  for (const hints of [
+    '<link rel="canonical" href="https://weezevent.com:8443/fr/">',
+    '<base href="https://my.weezevent.com:8443/"><meta property="og:url" content="/other-event">',
+    '<meta property="og:url" content="http://guest@my.weezevent.com/REIMS2026">',
+    '<base href="https://guest@app.weezevent.com/"><link rel="canonical" href="login">',
+  ]) assert.equal(check(hints), "not_event", hints);
+
+  assert.equal(parseWeezeventUrl("https://my.weezevent.com:8443/REIMS2026"), undefined);
+  assert.equal(parseWeezeventUrl("https://guest@my.weezevent.com/REIMS2026"), undefined);
+  assert.equal(check('<link rel="canonical" href="https://my.weezevent.com.example.org:8443/other">'), "ok");
+  assert.equal(check('<meta property="og:url" content="ftp://my.weezevent.com/other">'), "ok");
+});
+
 test("recognizes a DNS root dot in resolved Weezevent page identities", () => {
   for (const hints of [
     '<link rel="canonical" href="https://my.weezevent.com./other-event">',

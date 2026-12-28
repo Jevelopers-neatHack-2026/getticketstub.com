@@ -110,15 +110,19 @@ function hasContradictoryPageIdentity(html: string, link: WeezeventLink, documen
   for (const value of declarations) {
     try {
       const resolved = new URL(value, baseUrl);
+      if (resolved.protocol !== "http:" && resolved.protocol !== "https:") continue;
       // Match providerForUrl's handling of the DNS root dot.
       if (resolved.hostname.endsWith(".")) resolved.hostname = resolved.hostname.slice(0, -1);
+      // Identify the provider before the fetch parser rejects user info or unsupported ports.
+      if (CORPORATE_HOSTS.has(resolved.hostname)) return true;
+      if (resolved.hostname !== MINISITE_HOST) continue;
       // Decode only slug characters; encoded separators and invalid escapes stay invalid.
       resolved.pathname = resolved.pathname.replace(/%[0-9a-f]{2}/gi, (escape) => {
         const char = String.fromCharCode(parseInt(escape.slice(1), 16));
         return /^[a-z0-9_-]$/i.test(char) ? char : escape;
       });
       const declared = parseWeezeventUrl(resolved);
-      if (declared && (declared.kind !== "event" || declared.canonicalId !== link.canonicalId)) return true;
+      if (declared?.kind !== "event" || declared.canonicalId !== link.canonicalId) return true;
     } catch {
       // An invalid URL does not declare a recognizable Weezevent destination.
     }
