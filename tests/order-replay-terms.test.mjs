@@ -40,8 +40,8 @@ const { POST } = await import("../src/app/api/orders/route.ts");
 const { getStorage } = await import("../src/server/index.ts");
 const store = getStorage();
 const digital = (attemptId) => ({ attemptId, order: { stubIds: ["stub_1"], lines: [{ title: "Show", material: "digital", finish: "matte", size: "file", totalMinor: 900 }], totalMinor: 900, method: "card", email: "buyer@example.test" } });
-async function post(body) {
-  const res = await POST(new Request("https://getticketstub.test/api/orders", { method: "POST", headers: { origin: "https://getticketstub.test", "content-type": "application/json" }, body: JSON.stringify(body) }));
+async function post(body, headers = {}) {
+  const res = await POST(new Request("https://getticketstub.test/api/orders", { method: "POST", headers: { ...headers, origin: "https://getticketstub.test", "content-type": "application/json" }, body: JSON.stringify(body) }));
   return { status: res.status, body: await res.json() };
 }
 const conflict = (r) => { assert.equal(r.status, 409); assert.equal(r.body.error.code, "checkout_closed"); };
@@ -112,4 +112,38 @@ test("create collision returns only matching stored terms without a second recei
   conflict(await collide(changed));
   assert.equal(globalThis.receipts, receiptCount);
   assert.equal(providerCalls, 1);
+});
+
+test("signed-in retries keep the original checkout email after an account email change", async () => {
+  const { hashToken } = await import("../src/server/crypto.ts");
+  const now = Date.now();
+  const account = await store.findOrCreateAccount("original@example.test", now);
+  const token = crypto.randomUUID();
+  await store.createSession(hashToken(token), account.id, now, now + 3600_000);
+  const headers = { cookie: `ts_session=${token}` };
+  const input = digital("attempt-account-replay-01");
+  const first = await post(input, headers);
+  assert.equal(first.status, 200);
+  assert.equal(first.body.order.email, account.email);
+  assert.ok(first.body.checkoutUrl);
+  const calls = providerCalls;
+  const receipts = globalThis.receipts;
+
+  assert.equal(await store.changeEmail(account.id, "changed@example.test"), "changed");
+  const pending = await post(input, headers);
+  assert.equal(pending.status, 200);
+  assert.deepEqual(pending.body, first.body);
+
+  const { id } = first.body.order;
+  await store.updateOrderPayment(id, (o) => ({ ...o.payment, status: "paid", updatedAt: "later" }));
+  const paid = await post(input, headers);
+  assert.equal(paid.status, 200);
+  assert.equal(paid.body.order.id, id);
+  assert.equal(paid.body.order.email, account.email);
+  assert.equal(paid.body.order.payment.status, "paid");
+  assert.equal(paid.body.checkoutUrl, undefined);
+  input.order.lines[0].finish = "foil";
+  conflict(await post(input, headers));
+  assert.equal(providerCalls, calls);
+  assert.equal(globalThis.receipts, receipts);
 });

@@ -349,7 +349,9 @@ export const POST = route(async (req: Request) => {
   const replay = async () => {
     const found = attemptId ? await getStorage().getOrder(id) : null;
     if (!found || found.accountId !== (account?.id ?? null)) return null;
-    if (replayTerms(found.order) !== replayTerms({ ...parsed, email })) throw new HttpError(409, "checkout_closed", "That checkout has closed. Nothing more was charged. Start again.");
+    // The account email can change independently of the original checkout.
+    const replayEmail = account ? found.order.email : email;
+    if (replayTerms(found.order) !== replayTerms({ ...parsed, email: replayEmail })) throw new HttpError(409, "checkout_closed", "That checkout has closed. Nothing more was charged. Start again.");
     const status = found.order.payment?.status;
     // A checkout that failed, was cancelled or is held for review can't be paid any more: the client starts a new attempt.
     if (status === "failed" || status === "cancelled" || status === "needs_review") throw new HttpError(409, "checkout_closed", "That checkout has closed. Nothing more was charged. Start again.");
