@@ -183,3 +183,42 @@ test("a matching ID links supplemental and listed declarations without selecting
     assert.equal(ticketSpiceEvent(html, link).kind, "not_event");
   }
 });
+
+for (const provider of providers) {
+  test(`${provider.name}: checks JSON-LD sets before mapping or preview`, () => {
+    const link = provider.parse(provider.requested);
+    for (const name of ["Structured Event", ""]) {
+      for (const url of [
+        { "@set": [provider.matching, provider.otherEvent] },
+        { "@set": [{ "@value": provider.matching }, { "@id": provider.otherTenant }] },
+      ]) {
+        assert.equal(provider.extract(page({ url, name }), link).kind, "not_event");
+      }
+      const result = provider.extract(page({ url: { "@set": [provider.matching, { "@id": provider.alias }] }, name }), link);
+      assert.equal(result.kind, "ok");
+      assert.equal(result.event.title, name || "Summer Festival");
+    }
+  });
+
+  test(`${provider.name}: validates nested declarations sharing the selected ID without selecting them`, () => {
+    const link = provider.parse(provider.requested);
+    for (const name of ["Structured Event", ""]) {
+      const selected = page({ url: provider.requested, "@id": "#festival", name });
+      const nested = (id) => `<script type="application/ld+json">${JSON.stringify({
+        "@type": "WebPage", mainEntity: { "@type": "Event", "@id": id, url: provider.otherEvent },
+      })}</script>`;
+      assert.equal(provider.extract(selected + nested("#festival"), link).kind, "not_event");
+      const result = provider.extract(selected + nested("#other"), link);
+      assert.equal(result.kind, "ok");
+      assert.equal(result.event.title, name || "Summer Festival");
+    }
+  });
+}
+
+test("nested events alone are not eligible for selection", async () => {
+  const { analyzeJsonLdEvents } = await import("../src/customer/studio/research/jsonLd.ts");
+  const html = `<script type="application/ld+json">${JSON.stringify({
+    "@type": "WebPage", mainEntity: { "@type": "Event", "@id": "#festival", url: "/summer" },
+  })}</script>`;
+  assert.equal(analyzeJsonLdEvents(html, "https://example.org/summer").kind, "none");
+});

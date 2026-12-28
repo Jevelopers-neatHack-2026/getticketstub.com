@@ -168,7 +168,27 @@ export type JsonLdAnalysis =
 export function analyzeJsonLdEvents(html: string, pageUrl: string, requestedUrl = pageUrl): JsonLdAnalysis {
   const standalone: Json[] = [];
   const itemListEvents: Json[] = [];
-  for (const block of parseJsonLdBlocks(html)) collectNodes(block, standalone, itemListEvents);
+  const byResolvedId = new Map<string, Json[]>();
+  const blocks = parseJsonLdBlocks(html);
+  for (const block of blocks) collectNodes(block, standalone, itemListEvents);
+  // Index every declaration separately from selection, including nested entities.
+  const pending = [...blocks];
+  while (pending.length) {
+    const value = pending.pop();
+    if (!value || typeof value !== "object") continue;
+    if (Array.isArray(value)) {
+      pending.push(...value);
+      continue;
+    }
+    const node = value as Json;
+    const id = resolvedId(node, pageUrl);
+    if (id) {
+      const entries = byResolvedId.get(id) ?? [];
+      entries.push(node);
+      byResolvedId.set(id, entries);
+    }
+    pending.push(...Object.values(node));
+  }
 
   const distinct = new Map<string, Json[]>();
   for (const node of standalone) {
@@ -199,10 +219,8 @@ export function analyzeJsonLdEvents(html: string, pageUrl: string, requestedUrl 
   const declarations = new Set(selected);
   const ids = new Set(selected.map((node) => resolvedId(node, pageUrl)));
   ids.delete(undefined);
-  if (ids.size) {
-    for (const node of [...standalone, ...itemListEvents]) {
-      if (ids.has(resolvedId(node, pageUrl))) declarations.add(node);
-    }
+  for (const id of ids) {
+    if (id) for (const node of byResolvedId.get(id) ?? []) declarations.add(node);
   }
   return { kind: "event", node: selected[0], declarations: [...declarations] };
 }
