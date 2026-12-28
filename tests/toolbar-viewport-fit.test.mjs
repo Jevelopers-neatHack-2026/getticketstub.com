@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -8,7 +9,7 @@ const source = ts.transpileModule(readFileSync(new URL('../src/customer/studio/e
   compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
 }).outputText;
 
-function setup({ clip = false } = {}) {
+function setup({ clip = false, headerBottom = 0 } = {}) {
   let state = null, effect, observer, mutations, raf = 0, cancelled = 0;
   const listeners = new Map();
   const viewportListeners = new Map();
@@ -22,14 +23,15 @@ function setup({ clip = false } = {}) {
   let target = { left: 120, top: 20, bottom: 50, width: 80 };
   let boxRect = { left: 0, top: 0, width: 320, height: 600, right: 320, bottom: 600 };
   const box = { getBoundingClientRect: () => boxRect, querySelector: () => target && { getBoundingClientRect: () => target } };
+  const header = { current: { getBoundingClientRect: () => ({ bottom: headerBottom }) } };
   const container = { current: box };
   const react = { useRef: () => ({ current: dock }), useState: () => [state, fn => { state = typeof fn === 'function' ? fn(state) : fn; }], useLayoutEffect: fn => { effect = fn; } };
   const exports = {};
-  vm.runInNewContext(source, { exports, require: name => name === 'react' ? react : { jsx: (type, props) => ({ type, props }) }, window: win,
+  vm.runInNewContext(source, { exports, require: name => name === 'react' ? react : name.endsWith('.css') ? { default: { dock: 'dock' } } : { jsx: (type, props) => ({ type, props }) }, window: win,
     ResizeObserver: class { constructor(fn) { observer = { fn, nodes: [], observe(node) { this.nodes.push(node); }, disconnect() { this.disconnected = true; } }; return observer; } },
     MutationObserver: class { constructor(fn) { mutations = { fn, observe() {}, disconnect() { this.disconnected = true; } }; return mutations; } },
     performance: { now: () => 0 }, requestAnimationFrame: () => ++raf, cancelAnimationFrame: id => { cancelled = id; } });
-  const render = () => exports.DockedToolbar({ container, active: true, track: 'a', clip, children: null });
+  const render = () => exports.DockedToolbar({ container, header, active: true, track: 'a', clip, children: null });
   render();
   const cleanup = effect();
   return { render, cleanup, listeners, viewportListeners, viewport, dock, get observer() { return observer; }, get mutations() { return mutations; }, get cancelled() { return cancelled; }, setTarget: value => { target = value; }, setBox: value => { boxRect = value; } };
@@ -69,14 +71,11 @@ test('constrains to visible viewport and clipped stage, preserving arrow alignme
   assert.equal(p['data-dock'], 'below');
   assert.equal(p.style.left, 98);
   assert.equal(p.style['--arrow'], '18px');
-  assert.equal(p.style.overflow, 'visible');
   assert.deepEqual(edges(p, 100), [60, 160]);
   h.dock.offsetHeight = 500;
-  h.dock.firstElementChild = { offsetHeight: 500, offsetWidth: 180 };
   h.observer.fn();
   p = position(h);
   assert.equal(p.style.maxHeight, 284);
-  assert.equal(p.style.overflow, 'auto');
   h.cleanup();
 });
 
@@ -86,15 +85,9 @@ test('keeps a phone toolbar inside the offset stage while using viewport height'
   h.setBox({ left: 56, top: 200, right: 390, bottom: 400, width: 334, height: 200 });
   h.setTarget({ left: 170, top: 210, bottom: 240, width: 20 });
   h.dock.offsetWidth = 318;
-  // Six title controls extend beyond the CSS width cap, through Back to stub.
-  h.dock.firstElementChild = { offsetWidth: 318, offsetHeight: 100, scrollWidth: 6 * 58 + 5 * 4 + 4 };
   h.listeners.get('resize')();
   const p = position(h);
   assert.equal(p.style.maxWidth, 318);
-  assert.equal(p.style.overflow, 'auto');
-  h.dock.firstElementChild.scrollWidth = 318;
-  h.mutations.fn();
-  assert.equal(position(h).style.overflow, 'visible');
   assert.equal(p.style.left - 318 / 2 + 56, 64);
   assert.equal(p.style.maxHeight, 584);
   assert.equal(p['data-dock'], 'above');
@@ -122,10 +115,8 @@ test('hides a missing selection, recovers on mutation, and cleans up observers a
 
 test('wheel over a scrolling toolbar leaves native scrolling available and the camera at fit', () => {
   const h = setup({ clip: true });
-  h.dock.firstElementChild = { offsetWidth: 500, offsetHeight: 100 };
-  h.observer.fn();
   const dock = position(h);
-  assert.equal(dock.style.overflow, 'auto');
+  dock.firstElementChild = { clientWidth: 304, scrollWidth: 500, clientHeight: 100, scrollHeight: 100 };
 
   const camera = ts.transpileModule(readFileSync(new URL('../src/customer/studio/editor/useCamera.ts', import.meta.url), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -146,8 +137,84 @@ test('wheel over a scrolling toolbar leaves native scrolling available and the c
   wheel(event);
   assert.equal(prevented, false);
   assert.equal(api.read().away, false);
+  dock.firstElementChild.scrollWidth = 304;
+  dock.firstElementChild.scrollHeight = 200;
+  wheel(event);
+  assert.equal(prevented, false);
   wheel({ ...event, target: area });
   assert.equal(prevented, true);
   assert.equal(api.read().away, true);
   h.cleanup();
+});
+
+test('phone scroll reserves the sticky header and hides the dock until the stage returns', () => {
+  const h = setup({ headerBottom: 56 });
+  const scroll = top => {
+    h.setBox({ left: 0, right: 320, top, bottom: top + 200 });
+    h.setTarget({ left: 120, width: 80, top: top + 30, bottom: top + 60 });
+    h.listeners.get('scroll')();
+    return position(h);
+  };
+  assert.equal(scroll(-144).style.visibility, 'hidden');
+  const p = scroll(-80);
+  assert.equal(p.style.visibility, 'visible');
+  assert.equal(p.style.top - 80, 64);
+  assert.equal(p.style.maxHeight, 528);
+  assert.equal(scroll(600).style.visibility, 'hidden');
+  assert.equal(scroll(300).style.visibility, 'visible');
+  h.viewport.offsetTop = 120;
+  h.viewportListeners.get('scroll')();
+  assert.equal(position(h).style.maxHeight, 584);
+  assert.equal(scroll(-80).style.visibility, 'hidden');
+  h.cleanup();
+});
+
+test('the notch belongs to the stationary dock on both sides of the scrolling toolbar', () => {
+  const h = setup();
+  const css = readFileSync(new URL('../src/customer/studio/editor/overlays.module.css', import.meta.url), 'utf8');
+  for (const top of [20, 500]) {
+    h.setTarget({ left: 120, width: 80, top, bottom: top + 30 });
+    h.listeners.get('resize')();
+    const p = position(h);
+    assert.equal(p.className, 'dock');
+    assert.equal(p.style.overflow, undefined);
+    assert.equal(p.style['--arrow'], '90px');
+  }
+  assert.match(css, /\.dock::after\s*\{[^}]*left: var\(--arrow[^}]*bottom: -5px/);
+  assert.match(css, /\.dock\[data-dock="below"\]::after\s*\{[^}]*top: -5px/);
+  assert.match(css, /\.toolbar\s*\{[^}]*max-height: inherit[^}]*overflow: auto/);
+  h.cleanup();
+});
+
+// Set CHROME_BIN to run the layout check without adding a browser dependency.
+test('scrolling to Back to stub leaves the painted notch over the selected field', { skip: !process.env.CHROME_BIN }, () => {
+  const css = readFileSync(new URL('../src/customer/studio/editor/overlays.module.css', import.meta.url), 'utf8');
+  const html = `<!doctype html><style>
+    * { box-sizing: border-box; --desk-paper-raised: white; }
+    .dock { position: absolute; width: 318px; left: 64px; top: 160px; --arrow: 140px; }
+    [role=toolbar] { display: grid; grid-auto-flow: column; gap: 4px; height: 60px; }
+    ${css}
+  </style>
+  <div class="dock"><div class="toolbar"><div role="toolbar">
+    ${'<button></button>'.repeat(5)}<button>Back to stub</button>
+  </div></div></div>
+  <script>
+    const dock = document.querySelector('.dock');
+    const controls = dock.firstElementChild;
+    const last = document.querySelector('button:last-child');
+    const results = [];
+    for (const side of ['above', 'below']) {
+      dock.dataset.dock = side;
+      for (const end of [false, true]) {
+        controls.scrollLeft = end ? controls.scrollWidth : 0;
+        const box = dock.getBoundingClientRect();
+        const y = side === 'above' ? box.bottom + 4 : box.top - 4;
+        results.push(document.elementFromPoint(204, y) === dock &&
+          (last.getBoundingClientRect().right <= box.right) === end);
+      }
+    }
+    document.body.textContent = results.join(',');
+  </script>`;
+  const dom = execFileSync(process.env.CHROME_BIN, ['--headless', '--dump-dom', 'data:text/html,' + encodeURIComponent(html)], { encoding: 'utf8', timeout: 30000 });
+  assert.match(dom, /<body>true,true,true,true<\/body>/);
 });

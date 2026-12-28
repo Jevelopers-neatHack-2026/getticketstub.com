@@ -2,6 +2,7 @@
 // Docks the floating toolbar to the element that is selected on the stub. Positions come from its rectangle,
 // so it follows zoom, frames, the deal and the stub's own tilt.
 import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import styles from "./overlays.module.css";
 
 interface Spot {
   x: number;
@@ -10,13 +11,12 @@ interface Spot {
   arrow: number;
   maxWidth: number;
   maxHeight: number;
-  scroll: boolean;
 }
 
 const GAP = 10;
 const MARGIN = 8;
 
-export function DockedToolbar({ container, active, track, clip = false, children }: { container: RefObject<HTMLElement | null>; active: boolean; track: string; clip?: boolean; children: ReactNode }) {
+export function DockedToolbar({ container, header, active, track, clip = false, children }: { container: RefObject<HTMLElement | null>; header?: RefObject<HTMLElement | null>; active: boolean; track: string; clip?: boolean; children: ReactNode }) {
   const dock = useRef<HTMLDivElement>(null);
   const [spot, setSpot] = useState<Spot | null>(null);
 
@@ -34,17 +34,17 @@ export function DockedToolbar({ container, active, track, clip = false, children
       const r = el.getBoundingClientRect();
       const viewport = window.visualViewport;
       const left = Math.max(viewport?.offsetLeft ?? 0, b.left);
-      const top = Math.max(viewport?.offsetTop ?? 0, clip ? b.top : -Infinity);
+      const top = Math.max(viewport?.offsetTop ?? 0, clip ? b.top : header?.current?.getBoundingClientRect().bottom ?? -Infinity);
       const right = Math.min((viewport?.offsetLeft ?? 0) + (viewport?.width ?? window.innerWidth), b.right);
       const bottom = Math.min((viewport?.offsetTop ?? 0) + (viewport?.height ?? window.innerHeight), clip ? b.bottom : Infinity);
       const maxWidth = Math.max(0, right - left - 2 * MARGIN);
       const maxHeight = Math.max(0, bottom - top - 2 * MARGIN);
+      if (!maxWidth || !maxHeight || b.bottom <= top || b.top >= bottom) {
+        setSpot(null);
+        return;
+      }
       const w = Math.min(dock.current?.offsetWidth ?? 0, maxWidth);
       const h = Math.min(dock.current?.offsetHeight ?? 0, maxHeight);
-      const content = dock.current?.firstElementChild as HTMLElement | null;
-      // The grid can extend past the toolbar’s CSS width cap.
-      const contentWidth = Math.max(content?.offsetWidth ?? 0, content?.scrollWidth ?? 0);
-      const scroll = (content?.offsetHeight ?? h) > maxHeight || contentWidth > w;
       const centre = r.left + r.width / 2 - b.left;
       const half = w / 2;
       const x = Math.min(Math.max(centre, left - b.left + MARGIN + half), Math.max(left - b.left + MARGIN + half, right - b.left - MARGIN - half));
@@ -55,7 +55,7 @@ export function DockedToolbar({ container, active, track, clip = false, children
       const dockTop = Math.min(Math.max(desiredTop, top + MARGIN), Math.max(top + MARGIN, bottom - MARGIN - h));
       const y = dockTop - b.top + (place === "above" ? h : 0);
       const arrow = Math.min(Math.max(centre - x + half, 18), Math.max(18, w - 18));
-      setSpot((p) => (p && Math.abs(p.x - x) < 0.5 && Math.abs(p.y - y) < 0.5 && p.place === place && Math.abs(p.arrow - arrow) < 0.5 && p.maxWidth === maxWidth && p.maxHeight === maxHeight && p.scroll === scroll ? p : { x, y, place, arrow, maxWidth, maxHeight, scroll }));
+      setSpot((p) => (p && Math.abs(p.x - x) < 0.5 && Math.abs(p.y - y) < 0.5 && p.place === place && Math.abs(p.arrow - arrow) < 0.5 && p.maxWidth === maxWidth && p.maxHeight === maxHeight ? p : { x, y, place, arrow, maxWidth, maxHeight }));
     };
     measure();
     let raf = 0;
@@ -72,6 +72,7 @@ export function DockedToolbar({ container, active, track, clip = false, children
     window.visualViewport?.addEventListener("scroll", measure);
     const ro = new ResizeObserver(measure);
     if (container.current) ro.observe(container.current);
+    if (header?.current) ro.observe(header.current);
     if (dock.current) ro.observe(dock.current);
     if (dock.current?.firstElementChild) ro.observe(dock.current.firstElementChild);
     const mo = new MutationObserver(measure);
@@ -86,12 +87,13 @@ export function DockedToolbar({ container, active, track, clip = false, children
       ro.disconnect();
       mo.disconnect();
     };
-  }, [active, track, container, clip]);
+  }, [active, track, container, header, clip]);
 
   if (!active) return null;
   return (
     <div
       ref={dock}
+      className={styles.dock}
       data-stub-area
       data-dock={spot?.place ?? "above"}
       style={{
@@ -102,7 +104,6 @@ export function DockedToolbar({ container, active, track, clip = false, children
         visibility: spot ? "visible" : "hidden",
         maxWidth: spot?.maxWidth,
         maxHeight: spot?.maxHeight,
-        overflow: spot?.scroll ? "auto" : "visible",
         zIndex: 30,
         ["--arrow" as string]: `${spot?.arrow ?? 0}px`,
       }}
