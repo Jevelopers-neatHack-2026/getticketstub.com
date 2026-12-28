@@ -236,6 +236,9 @@ function fromResults(results: ActionResult[], state: StateSummary): AgentPlan {
       actions: [{ type: "remix_art", procedural: true, ...(a.vibe ? { vibe: a.vibe } : {}) }, retry],
     };
   }
+  if (first.code === "not_found" && ((a.type === "set_fact" && (a.field === "date" || a.field === "venue")) || (a.type === "set_text" && a.field === "title"))) {
+    return { reply: `I could not identify a unique ${a.field} fact to change. Please review the conflicting ${a.field} rows on your stub.${applied}`, actions: [] };
+  }
   if (a.type === "set_fact" || a.type === "set_text") {
     return { reply: `I could not apply that: ${reason}. Your stub is unchanged.${applied}`, actions: [a.type === "set_fact" ? (a.field === "date" || a.field === "venue" ? ask(a.field === "date" ? "Which date was it? Give a day, month and year." : "Where was it?", undefined, a.field) : ask("What should it say instead?")) : ask("What should it say instead?", undefined, a.field)] };
   }

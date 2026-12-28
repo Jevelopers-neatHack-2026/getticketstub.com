@@ -25,6 +25,7 @@ registerHooks({
 });
 
 const { applyToStub } = await import("../src/customer/studio/agent/apply.ts");
+const { planDemo } = await import("../src/customer/studio/agent/planner.ts");
 const cases = [
   { field: "date", prop: "dateISO", old: "2026-03-14", other: "2026-03-15", value: "2026-03-16" },
   { field: "venue", prop: "venue", old: "Hall", other: "Theatre", value: "Arena" },
@@ -56,4 +57,17 @@ for (const c of cases) {
       assert.deepEqual(applyToStub(out.stub, action(c)), { ok: false, code: "unchanged" });
     });
   }
+}
+
+for (const c of cases) {
+  test(`${c.field}: duplicate correction follow-up directs the user to review rows`, () => {
+    const s = stub(c, [fact(c.field, c.old, "ce_one"), fact(c.field, c.other, "ce_two")]);
+    const attempted = action(c);
+    const result = applyToStub(s, attempted);
+    assert.deepEqual(result, { ok: false, code: "not_found" });
+    const plan = planDemo({ state: { edition: "classic", material: "card", finish: "matte", versions: 1 }, results: [{ action: attempted, status: "rejected", code: result.code }] });
+    assert.match(plan.reply, new RegExp(`could not identify a unique ${c.field}`, "i"));
+    assert.match(plan.reply, /review.*conflicting.*rows/i);
+    assert.deepEqual(plan.actions, []);
+  });
 }
