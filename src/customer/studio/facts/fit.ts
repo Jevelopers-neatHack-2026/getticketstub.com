@@ -11,6 +11,7 @@ export type FactExclusionReason =
   | "back_overflow"
   | "back_capacity"
   | "back_occupied"
+  | "weather_credit_overflow"
   | "open_meteo_credit";
 
 export interface BackFactExclusion {
@@ -32,7 +33,7 @@ export interface BackFactPlan {
 }
 
 export interface ContentClip {
-  field: "title" | "subtitle" | "meta" | "note" | "back_item";
+  field: "title" | "subtitle" | "meta" | "note" | "back_item" | "weather_credit";
   text: string;
 }
 
@@ -147,10 +148,14 @@ export function measureFactFit(
   const copies = Array.from(root.querySelectorAll<HTMLElement>("[data-fact-id]"));
   const face = opts?.face ?? "front";
   const excludedById = new Map((opts?.backPlan?.excluded ?? []).map((e) => [e.id, e]));
+  const creditClipped = measureContentClipping(root).some((clip) => clip.field === "weather_credit");
 
   return requested.map((fact) => {
     const id = factKey(fact);
     const visible = copies.some((el) => el.dataset.factId === id && isElementVisibleInAncestors(el, root));
+    if (fact.id === "weather" && creditClipped && copies.some((el) => el.dataset.factId === id)) {
+      return { id, label: fact.label, state: "blocked", visibleOn: "none", reasons: ["weather_credit_overflow"] };
+    }
     if (visible) {
       return { id, label: fact.label, state: "visible", visibleOn: face, reasons: [] };
     }
@@ -224,6 +229,8 @@ function formatExclusionReason(reason: FactExclusionReason, backPlan: BackFactPl
       return `back occupied by ${backPlan.occupiedBy ?? "event content"}`;
     case "open_meteo_credit":
       return "Open-Meteo credit takes the last back row";
+    case "weather_credit_overflow":
+      return "weather credit is clipped";
   }
 }
 
@@ -240,13 +247,15 @@ export function combineStubFactFit(
     const onBack = backFit[i]?.state === "visible";
     const visibleOn: FactPlacement = onFront && onBack ? "both" : onFront ? "front" : onBack ? "back" : "none";
     const reasons: FactExclusionReason[] = [];
-    if (!onFront) reasons.push("front_overflow");
+    const creditClipped = frontFit[i]?.reasons.includes("weather_credit_overflow") || backFit[i]?.reasons.includes("weather_credit_overflow");
+    if (creditClipped) reasons.push("weather_credit_overflow");
+    if (!onFront && !frontFit[i]?.reasons.includes("weather_credit_overflow")) reasons.push("front_overflow");
     if (!onBack) {
       const ex = excludedById.get(id);
-      reasons.push(ex ? ex.reason : "back_overflow");
+      if (!backFit[i]?.reasons.includes("weather_credit_overflow")) reasons.push(ex ? ex.reason : "back_overflow");
     }
     const state: FactFit["state"] =
-      visibleOn !== "none" ? "visible" : excludedById.has(id) ? "excluded" : "blocked";
+      creditClipped ? "blocked" : visibleOn !== "none" ? "visible" : excludedById.has(id) ? "excluded" : "blocked";
     const detail =
       reasons.length > 0 ? reasons.map((r) => formatExclusionReason(r, backPlan)).join(" and ") : undefined;
     return { id, label: fact.label, state, visibleOn, reasons, ...(detail ? { detail } : {}) };
@@ -259,6 +268,7 @@ const CLIP_FIELD_LABELS: Record<ContentClip["field"], string> = {
   meta: "venue/date line",
   note: "personal note",
   back_item: "back list item",
+  weather_credit: "weather credit",
 };
 
 export function summarizeFactFitWarnings(
@@ -267,8 +277,8 @@ export function summarizeFactFitWarnings(
   clipped: ContentClip[] = [],
 ): FactFitSummary {
   const blockedOrExcluded = fit.filter((f) => f.state !== "visible");
-  const movedToBack = fit.filter((f) => f.visibleOn === "back");
-  const frontVisibleIds = new Set(fit.filter((f) => f.visibleOn === "front" || f.visibleOn === "both").map((f) => f.id));
+  const movedToBack = fit.filter((f) => f.state === "visible" && f.visibleOn === "back");
+  const frontVisibleIds = new Set(fit.filter((f) => f.state === "visible" && (f.visibleOn === "front" || f.visibleOn === "both")).map((f) => f.id));
   const backExcludedOnly = backPlan.excluded.filter((e) => frontVisibleIds.has(e.id));
 
   const blockingMessage = blockedOrExcluded.length
