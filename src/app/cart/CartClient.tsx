@@ -116,6 +116,9 @@ export default function CartClient() {
     // a sandbox card: nothing is charged. placeOrder reports the order once the server answers.
     flow("add_payment_info", { payment_type: "card", capability: "sandbox" });
     const totals = cartTotals(items);
+    // Keep the submitted lines and wall state separate from subsequent storage changes.
+    const purchased = retained.map((item) => ({ item: JSON.stringify(item), stubId: item.stubId, material: item.material, finish: item.finish, wall: JSON.stringify(getStub(item.stubId)) }));
+    let completed = false;
     placeOrder({
       stubIds: retained.map((i) => i.stubId),
       lines: retained.map((i) => ({ title: i.title, material: i.material, finish: i.finish, size: i.size, totalMinor: i.unitMinor * billableSeats(i), variantStatus: variantFor(i.material, i.size, i.finish)?.status })),
@@ -127,11 +130,18 @@ export default function CartClient() {
       method: "card",
       email: receipt.email || undefined,
     }, () => {
-      for (const i of retained) {
-        const st = stubs[i.stubId];
-        if (st) upsertStub({ ...st, material: i.material, finish: i.finish, torn: true });
+      if (completed) return;
+      completed = true;
+      for (const i of purchased) {
+        const current = getStub(i.stubId);
+        if (current) {
+          // Apply the purchased finish only when the wall record has not changed since submission.
+          const unchanged = JSON.stringify(current) === i.wall;
+          upsertStub({ ...current, ...(unchanged ? { material: i.material, finish: i.finish } : {}), torn: true });
+        }
       }
-      saveCart([]);
+      const remaining = loadCart().filter((line) => !purchased.some((i) => i.item === JSON.stringify(line)));
+      saveCart(remaining);
     });
     haptic([18, 40, 28]);
   }
