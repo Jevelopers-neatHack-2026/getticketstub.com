@@ -107,7 +107,7 @@ export type EplusExtractResult =
   | undefined;
 
 /** Extract eplus event performances with explicit multi-performance choice and Tokyo local dates. */
-export function eplusEvent(html: string, link: EplusEventLink): EplusExtractResult {
+export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.url): EplusExtractResult {
   const allNodes = findJsonLdEvents(html);
   if (allNodes.length === 0) return undefined;
 
@@ -116,7 +116,7 @@ export function eplusEvent(html: string, link: EplusEventLink): EplusExtractResu
     let parsed: EplusUrlMatch | undefined;
     if (rawUrl) {
       try {
-        parsed = parseEplusUrl(new URL(rawUrl, link.url));
+        parsed = parseEplusUrl(new URL(rawUrl, pageUrl));
       } catch {
         // An invalid advertised URL cannot identify this event.
       }

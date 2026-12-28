@@ -787,13 +787,13 @@ const eplusAdapter: ResearchAdapter = {
           const next = parseEplusUrl(destination);
           // A changed path, including a trailing slash, changes the base for relative URLs.
           return next?.kind === "event" && next.code === parsed.code &&
-            (!parsed.perf || (next.perf === parsed.perf && destination.pathname === url.pathname));
+            (!parsed.perf || (next.perf === parsed.perf && destination.pathname === new URL(parsed.url).pathname));
         },
         redirectNotEventMessage: (destination) => {
           const next = parseEplusUrl(destination);
           return next?.kind === "not_event" ? next.message : undefined;
         },
-        extract: (html) => eplusEvent(html, parsed),
+        extract: (html, pageUrl) => eplusEvent(html, parsed, pageUrl),
       },
     };
   },

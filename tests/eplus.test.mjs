@@ -172,6 +172,40 @@ test("sanitized live -P0030001 capture maps Tokyo local dates and Chiba city", a
   assert.deepEqual(event.facts.find((f) => f.id === "date")?.alternatives, ["2027-01-10", "2027-01-11"]);
 });
 
+test("slash-ended performance input fetches the canonical Arknights page", async () => {
+  setTransport(async (u) => {
+    pageCalls.push(u.href);
+    return new Response(fixture("arknights-4635300001.html"));
+  });
+  const res = await POST(request("https://eplus.jp/sf/detail/4635300001-P0030001/"));
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).dateISO, "2027-01-10");
+  assert.deepEqual(pageCalls, ["https://eplus.jp/sf/detail/4635300001-P0030001"]);
+});
+
+test("show redirects resolve parent-relative event URLs against the final page", async () => {
+  const base = "https://eplus.jp/sf/detail/1234567890";
+  const page = (url) => `<script type="application/ld+json">${JSON.stringify({
+    "@type": "Event", name: "Redirected show", startDate: "2028-03-01", url,
+  })}</script>`;
+  for (const [target, advertised, expected] of [
+    [base + "/", "../1234567890-P0030001", 200],
+    [base + "/", "1234567890-P0030001", 422],
+  ]) {
+    pageCalls = [];
+    setTransport(async (u) => {
+      pageCalls.push(u.href);
+      return pageCalls.length === 1
+        ? new Response(null, { status: 302, headers: { location: target } })
+        : new Response(page(advertised));
+    });
+    const res = await POST(request(base));
+    assert.equal(res.status, expected, advertised);
+    if (expected === 200) assert.equal((await res.json()).dateISO, "2028-03-01");
+    assert.equal(pageCalls.length, 2);
+  }
+});
+
 test("performance redirects cannot make a query-only URL identify the requested performance", async () => {
   const requested = "https://eplus.jp/sf/detail/1234567890-P0030001";
   const page = `<script type="application/ld+json">${JSON.stringify({
