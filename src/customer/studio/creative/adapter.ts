@@ -1,4 +1,5 @@
-import { requireSourceIdentity, sourceReference, sourceHiddenFields } from "../facts/identity";
+import { factKey, requireSourceIdentity, sourceReference, sourceHiddenFields } from "../facts/identity";
+import { activeCorrection, factGroup, originalOf } from "../facts/corrections";
 // Pure mapping between the studio's types/edits and creative-engine v1.0 contracts. No I/O, no runtime calls.
 // Swapping /api/art to creative-engine later means /api/art/route.ts calls toArtEditRequest() and fromDesignVersion().
 // Anything the engine needs that we cannot supply yet is a PENDING_ placeholder (see contracts.ts), never a fake value.
@@ -101,34 +102,50 @@ function sourcesOf(stub: Stub): { rows: SourceRow[]; factIds: string[] } {
 
 const sourceRefsOf = (stub: Stub) => sourcesOf(stub).rows.map((s) => `source:${s.source_id}`);
 
-/** A fact is verified when we are 80%+ sure (the same line the studio uses for the pulsing chip) and it is not marked pending. */
-const isVerified = (f: Stub["event"]["facts"][number]) => f.confidence >= 0.8 && f.provenance !== "pending";
-
 export function toCreativeBrief(stub: Stub, scope: CreativeScope): CreativeBrief {
   requireSourceIdentity(stub);
   const verified: CreativeBrief["facts"]["verified"] = [];
   const unresolved: CreativeBrief["facts"]["unresolved"] = [];
-  const core: [string, string | undefined][] = [
-    ["event_name", stub.event.title],
-    ["event_date", stub.event.dateISO],
-    ["venue", stub.event.venue],
-    ["city", stub.event.city],
-  ];
-  for (const [key, value] of core) {
-    if (value) verified.push({ fact_id: key, key, value, provenance_refs: [EVENT_SOURCE] });
-  }
   const sources = sourcesOf(stub);
+
+  // A correction changes the displayed fact, not the research behind it. Use the
+  // original research for unresolved candidates, never the customer's replacement.
+  const research = (f: Stub["event"]["facts"][number], index: number) => {
+    const corrected = !!activeCorrection(stub, factKey(f));
+    const original = corrected ? originalOf(stub, f) : f;
+    const customer = original.provenance === "customer" || original.provenance === "pending";
+    const supported = !customer && !corrected && factGroup(stub, f) === "source";
+    const candidates = customer ? [] : [...new Set([...(corrected && original.value ? [original.value] : []), ...(f.alternatives ?? [])])];
+    return {
+      supported,
+      status: (candidates.length > 1 ? "conflicting" : "unknown") as "conflicting" | "unknown",
+      candidates,
+      refs: customer ? [] : [sources.factIds[index]],
+    };
+  };
+
+  const core: [string, string, string | undefined][] = [
+    ["event_name", "title", stub.event.title],
+    ["event_date", "date", stub.event.dateISO],
+    ["venue", "venue", stub.event.venue],
+    ["city", "city", stub.event.city],
+  ];
+  const manual = stub.event.facts.some((f) => f.provenance === "customer");
+  for (const [key, factId, value] of core) {
+    if (!value) continue;
+    const matches = stub.event.facts.flatMap((f, index) => f.id === factId ? [{ f, state: research(f, index) }] : []);
+    if (matches.length ? matches.every(({ f, state }) => state.supported && f.value === value) : !!stub.event.sourceUrl && !manual) {
+      verified.push({ fact_id: key, key, value, provenance_refs: [EVENT_SOURCE] });
+    } else {
+      const states = matches.map(({ state }) => state);
+      const candidates = [...new Set(states.flatMap((state) => state.candidates))];
+      unresolved.push({ fact_id: key, key, status: candidates.length > 1 ? "conflicting" : "unknown", ...(candidates.length ? { candidate_values: candidates } : {}), provenance_refs: [...new Set(states.flatMap((state) => state.refs))] });
+    }
+  }
   for (const [index, f] of stub.event.facts.entries()) {
-    const refs = [sources.factIds[index]];
-    if (isVerified(f)) verified.push({ fact_id: f.id, key: f.id, value: f.value, provenance_refs: refs });
-    else
-      unresolved.push({
-        fact_id: f.id,
-        key: f.id,
-        status: f.alternatives && f.alternatives.length > 1 ? "conflicting" : "unknown",
-        ...(f.alternatives ? { candidate_values: f.alternatives } : {}),
-        provenance_refs: refs,
-      });
+    const state = research(f, index);
+    if (state.supported) verified.push({ fact_id: f.id, key: f.id, value: f.value, provenance_refs: state.refs });
+    else unresolved.push({ fact_id: f.id, key: f.id, status: state.status, ...(state.candidates.length ? { candidate_values: state.candidates } : {}), provenance_refs: state.refs });
   }
 
   const { customer_preferences, locked_fields } = toBriefCreatePayload(stub);
