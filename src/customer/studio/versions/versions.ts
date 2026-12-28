@@ -37,8 +37,13 @@ export function contextOf(stub: Stub): VersionContext {
   };
 }
 
+function isUpload(a: ArtLayer): boolean {
+  return a.vibe === "own-asset" || a.provenance === "customer";
+}
+
 function artNotComparable(a: ArtLayer): boolean {
-  return artUnavailable(a) || (a.kind === "image" && !a.src);
+  // Share links replace inline uploads with procedural placeholders, retaining the upload metadata.
+  return artUnavailable(a) || (!a.src && (a.kind === "image" || isUpload(a)));
 }
 
 export function sameArt(a: ArtLayer, b: ArtLayer): boolean {
@@ -69,7 +74,7 @@ export function artLabel(
       : { text: "Generated art, couldn't verify server image (sample shown)", sample: true };
   }
   if (resolution?.status === "resolved") {
-    if (a.vibe === "own-asset" || a.provenance === "customer") return { text: "Your uploaded artwork (preserved)", sample: false };
+    if (isUpload(a)) return { text: "Your uploaded artwork (preserved)", sample: false };
     if (a.vibe === "photo") {
       return { text: artUnavailable(a) ? "Your photo (restored from server)" : "Your photo", sample: false };
     }
@@ -78,12 +83,15 @@ export function artLabel(
     }
     return { text: artUnavailable(a) ? "Saved artwork (restored from server)" : "Saved artwork", sample: false };
   }
+  if (isUpload(a) && artNotComparable(a)) {
+    return { text: "Your uploaded artwork, image not kept on this device (sample shown)", sample: true };
+  }
   if (artUnavailable(a)) {
     return a.vibe === "photo"
       ? { text: "Your photo, image not kept on this device (sample shown)", sample: true }
       : { text: "Generated art, image not kept on this device (sample shown)", sample: true };
   }
-  if (a.vibe === "own-asset" || a.provenance === "customer") return { text: "Your uploaded artwork (preserved)", sample: false };
+  if (isUpload(a)) return { text: "Your uploaded artwork (preserved)", sample: false };
   if (a.vibe === "photo") return { text: "Your photo", sample: false };
   if (a.kind === "procedural") return { text: "Procedural art (sample)", sample: true };
   if (a.provenance === "live") return { text: "Generated art", sample: false };

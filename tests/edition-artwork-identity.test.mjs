@@ -3,7 +3,8 @@ import { test } from "node:test";
 import "./analytics-hooks.mjs";
 
 const { setEdition, previewEdition } = await import("../src/customer/studio/editor/ops.ts");
-const { sameArt, howMade, compareVersions } = await import("../src/customer/studio/versions/versions.ts");
+const { encodeStub, decodeStub } = await import("../src/customer/studio/store.ts");
+const { artLabel, sameArt, howMade, compareVersions } = await import("../src/customer/studio/versions/versions.ts");
 
 const art = { kind: "image", src: "data:image/png;base64,AAAA", seed: 7, vibe: "own-asset", provenance: "customer", assetId: "asset-a", assetVersion: 1 };
 const version = (id, edition, layer, parentId) => ({ id, edition, art: layer, createdAt: "2026-01-01T00:00:00.000Z", ...(parentId ? { parentId } : {}) });
@@ -41,6 +42,8 @@ test("unavailable or missing pictures cannot establish identity", () => {
   for (const missing of [
     { kind: "procedural", seed: 7, vibe: "photo", unavailable: true },
     { ...art, kind: "procedural", src: undefined, unavailable: true },
+    { kind: "procedural", seed: 7, provenance: "customer" },
+    { kind: "procedural", seed: 7, vibe: "own-asset", provenance: "simulated" },
     { ...art, src: undefined },
     { ...art, src: "" },
     { ...art, unavailable: true },
@@ -58,6 +61,23 @@ test("unavailable or missing pictures cannot establish identity", () => {
     assert.match(compareVersions(selected, "current", selected.currentVersionId)[0].text, /cannot be compared/);
     assert.match(howMade(selected, { ...selected.versions.at(-1), edition: "classic" }).text, /cannot be compared/);
   }
+});
+
+test("sharing strips inline uploads so matching edition placeholders cannot be reused", () => {
+  const shared = decodeStub(encodeStub(stub(art, { ...art })));
+  const [candidate, current] = shared.versions;
+  assert.equal(current.art.kind, "procedural");
+  assert.equal(current.art.src, undefined);
+  assert.deepEqual(candidate.art, current.art);
+  assert.equal(previewEdition(shared, "minimal").currentVersionId, "preview-minimal");
+  const selected = setEdition(shared, "minimal");
+  assert.equal(selected.versions.length, 3);
+  assert.deepEqual(selected.versions.slice(0, 2), shared.versions);
+  assert.equal(selected.versions[2].parentId, current.id);
+  assert.equal(selected.currentVersionId, selected.versions[2].id);
+  assert.match(howMade(shared, candidate).text, /New style: minimal.*cannot be compared/);
+  assert.match(compareVersions(shared, current.id, candidate.id)[0].text, /cannot be compared/);
+  assert.equal(artLabel(current.art).sample, true);
 });
 
 test("an exact available image reuses the existing edition", () => {
