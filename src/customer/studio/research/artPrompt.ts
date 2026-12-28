@@ -7,12 +7,22 @@ const ORANGE = "Ticket Orange #E4572E";
 
 const NEGATION = /\b(?:no|not|without|never|neither)\b/;
 const CLAUSE_BREAK = new RegExp(`,|(?=${NEGATION.source})`);
-const WEATHER_SUBJECT = /(?:(?:light|heavy|scattered|occasional|freezing|blowing|drifting|patchy|moderate|intermittent|persistent|torrential)\s+)*(?:snow\w*|rain\w*|showers?|drizzle|hail|sleet|dry|(?:clear|sun\w*)(?:\s+sk(?:y|ies))?)\b/.source;
-const WEATHER_LIST = `\\b(${WEATHER_SUBJECT}(?:(?:\\s*,\\s*(?:(?:and|or|nor)\\s+)?|\\s+(?:and|or|nor)\\s+)${WEATHER_SUBJECT})*)`;
+const RAIN = /(?:rain(?:s|y|ed|fall|ing|storms?)?|drizzl(?:e[ds]?|ing|y)|shower[sy]?)/.source;
+const RAIN_OBSERVATION = new RegExp(String.raw`\b${RAIN}\b`);
+const MODIFIERS = /(?:(?:light|heavy|scattered|occasional|freezing|blowing|drifting|patchy|moderate|intermittent|persistent|torrential)\s+)*/.source;
+const PRECIPITATION = String.raw`(?:snow\w*|${RAIN}|hail|sleet)`;
+const MEASURED_SUBJECT = String.raw`${MODIFIERS}${PRECIPITATION}\b`;
+const WEATHER_SUBJECT = String.raw`${MODIFIERS}(?:${PRECIPITATION}|dry|(?:clear|sun\w*)(?:\s+sk(?:y|ies))?)\b`;
+
+function subjectList(subject: string): string {
+  const join = /(?:\s*,\s*(?:(?:and|or|nor)\s+)?|\s+(?:and|or|nor)\s+)/.source;
+  return String.raw`\b(${subject}(?:${join}${subject})*)`;
+}
+
+const WEATHER_LIST = subjectList(WEATHER_SUBJECT);
 const NEGATIVE_ANSWER = new RegExp(WEATHER_LIST + /\s*:\s*(?:no|none)\b/.source, "g");
 const AFFIRMATIVE_ANSWER = new RegExp(`\\b(${WEATHER_SUBJECT})` + /\s*:\s*yes\b/.source, "g");
 const NEGATIVE_START = /(?:(?:is|are|was|were|has|have|had|will|would|can|could|do|does|did)\s+)?(?:not|never)\b/;
-const ANSWER = new RegExp("^(?:(?:no|none|yes)$|" + NEGATIVE_START.source + ")");
 const NEGATIVE_PREDICATE = new RegExp(
   WEATHER_LIST +
   /(?:\s*:\s*|\s+)/.source + NEGATIVE_START.source +
@@ -27,11 +37,21 @@ const AFFIRMATIVE_PREDICATE = new RegExp(
 
 // A new subject with a finite verb ends negation. Bare list items still share it.
 const INDEPENDENT_ASSERTION = new RegExp(String.raw`\band\s+(?=it\b|${WEATHER_SUBJECT}\s+${FINITE_VERB})`, "g");
-const ZERO_AMOUNT = /(?<![\w.])0+(?:\.0+)?\s*(?:mm|cm|inches|inch|in)\b/.source;
-const MEASURED_CONDITION = /\b((?:rain|snow)(?:fall)?)\b/.source;
-const ZERO_ANSWER = new RegExp("^" + ZERO_AMOUNT + "[.!?]*$");
-const ZERO_BEFORE = new RegExp(ZERO_AMOUNT + /\s+(?:of\s+)?/.source + MEASURED_CONDITION, "g");
-const ZERO_AFTER = new RegExp(MEASURED_CONDITION + /(?:\s*:\s*|\s+)/.source + ZERO_AMOUNT, "g");
+
+const UNIT = /\s*(?:mm|cm|inches|inch|in)\b/.source;
+const AMOUNT = /(?<![\w.])(?:\d+(?:\.\d+)?|\.\d+)/.source + UNIT;
+const ZERO_AMOUNT = /(?<![\w.])(?:0+(?:\.0+)?|\.0+)/.source + UNIT;
+const BEFORE_SUBJECT = /\s+(?:of\s+)?/.source;
+const AFTER_SUBJECT = /(?:\s*:\s*|\s+)/.source;
+// Bind a leading answer even with trailing details. "No snow" is its own observation.
+const SHORT_ANSWER = String.raw`(?:none|yes|no(?!\s+${WEATHER_SUBJECT}))\b`;
+const ANSWER = new RegExp(`^(?:${SHORT_ANSWER}|${NEGATIVE_START.source}|${AMOUNT})`);
+// A leading amount measures one item. A trailing zero denies the coordinated subject.
+const ZERO_BEFORE = new RegExp(`${ZERO_AMOUNT}${BEFORE_SUBJECT}(${MEASURED_SUBJECT})`, "g");
+const ZERO_AFTER = new RegExp(subjectList(MEASURED_SUBJECT) + AFTER_SUBJECT + ZERO_AMOUNT, "g");
+const INDEPENDENT_MEASUREMENT = new RegExp(
+  String.raw`(?:,|\band\b)\s*(?=${MEASURED_SUBJECT}${AFTER_SUBJECT}${AMOUNT}|${AMOUNT}${BEFORE_SUBJECT}${MEASURED_SUBJECT})`, "g",
+);
 
 function normalizeWeather(text: string): string {
   // Open-Meteo appends the place name and optional forecast tag after the measurement.
@@ -54,13 +74,14 @@ function weatherClause(event: EventData): { weather: string; negatives: string[]
     const value = typeof fact.value === "string" ? fact.value.trim() : "";
     if (!value || /^(?:not known yet|unknown|pending|n\/a)$/i.test(value)) continue;
     const label = normalizeWeather(typeof fact.label === "string" ? fact.label : "").replace(/[\s:;.!?…]+$/, "");
-    const answer = normalizeWeather(value).replace(/^(no|none|yes)\s*[.!?…]+$/, "$1");
-    const text = (ANSWER.test(answer) || ZERO_ANSWER.test(answer) ? `${label}: ${answer}` : `${label}; ${answer}`)
+    const answer = normalizeWeather(value);
+    const text = (ANSWER.test(answer) ? `${label}: ${answer}` : `${label}; ${answer}`)
       // Treat showers as part of their condition before moving denials ahead of it.
       .replace(/\b(snow|rain)\s+showers?\b/g, "$1")
       .replace(ZERO_BEFORE, "; no $1;")
       .replace(ZERO_AFTER, "; no $1;")
-      // A yes starts a new assertion even after a negated list item.
+      // Keep a positive reading independent before splitting at the colon.
+      .replace(INDEPENDENT_MEASUREMENT, "; ")
       .replace(AFFIRMATIVE_ANSWER, "; $1;")
       .replace(NEGATIVE_ANSWER, "no $1;")
       .replace(NEGATIVE_PREDICATE, "no $1;")
@@ -80,7 +101,7 @@ function weatherClause(event: EventData): { weather: string; negatives: string[]
         negatedList = negated;
         const target = negated ? denied : conditions;
         if (/\bsnow(?:s|y|ed|fall|ing|storms?)?\b/.test(clause)) target.add("snow");
-        if (/\b(?:rain(?:s|y|ed|fall|ing|storms?)?|drizzle[ds]?|showers?)\b/.test(clause)) target.add("rain");
+        if (RAIN_OBSERVATION.test(clause)) target.add("rain");
         if (/\b(?:dry|clear|sun(?:ny|shine)?)\b/.test(clause)) target.add("clear");
         if (!negated) {
           for (const match of clause.matchAll(/(-?\d+(?:\.\d+)?)\s*°\s*c\b/g)) {

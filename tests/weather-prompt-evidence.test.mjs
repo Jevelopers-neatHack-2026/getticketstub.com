@@ -354,3 +354,64 @@ test('zero precipitation amounts deny only the measured condition', () => {
   for (const text of ['0.5 mm rain', '10.0 mm rain', 'Rain: 1 mm']) assert.equal(prompt([fact(text)]), prompt([fact('rain')]), text);
   assert.equal(prompt([fact('0 mm rain and snow')]), prompt([fact('snow')]));
 });
+
+test('split answers bind the leading response and keep later observations', () => {
+  for (const [answer, remaining] of [
+    ['No, 12°C', []],
+    ['0 mm (forecast)', []],
+    ['None expected, 2°C', [fact('2°C')]],
+    ['None; 25°C', [fact('25°C')]],
+    ['0.00 mm, snow: 2 cm', [fact('snow')]],
+    ['No. Snow expected', [fact('snow')]],
+  ]) {
+    const inline = fact(`Rain: ${answer}`, { label: 'Weather' });
+    const split = fact(answer, { label: 'Rain?' });
+    for (const row of [inline, split]) {
+      assert.equal(prompt([row]), prompt(remaining), answer);
+      for (const rows of [[row, fact('rain')], [fact('rain'), row]]) {
+        assert.equal(prompt(rows), prompt([...remaining, fact('no rain'), fact('rain')]), answer);
+      }
+    }
+  }
+  assert.equal(prompt([fact('No snow', { label: 'Rain' })]), prompt([fact('rain')]));
+});
+
+test('a trailing zero amount denies the whole precipitation list', () => {
+  for (const label of ['Rain and snow', 'Snow or rain', 'Light rain, sleet, and heavy snow', 'Rainfall and snowfall']) {
+    for (const row of [fact(`${label}: 0 mm`), fact('0.0 inches (forecast)', { label })]) {
+      assert.equal(prompt([row]), prompt([]), label);
+      for (const other of [fact('snow'), fact('rain')]) {
+        for (const rows of [[row, other], [other, row]]) assert.equal(prompt(rows), prompt([]), label);
+      }
+    }
+  }
+  assert.equal(prompt([fact('0 mm snow and rain')]), prompt([fact('rain')]));
+  assert.equal(prompt([fact('Clear, rain: 0 mm')]), prompt([fact('clear')]));
+});
+
+test('a positive measurement starts an independent observation after a denial', () => {
+  for (const [text, condition] of [
+    ['No rain, snow: 2 cm', 'snow'],
+    ['No rain and heavy snow: 0.5 inches', 'snow'],
+    ['Without snow, rainfall 1.2 mm', 'rain'],
+    ['No snow and 2 mm of rain', 'rain'],
+  ]) {
+    const mixed = fact(text, { label: 'Weather' });
+    const clear = fact('clear');
+    assert.equal(prompt([mixed]), prompt([fact(condition)]), text);
+    for (const rows of [[mixed, clear], [clear, mixed]]) assert.equal(prompt(rows), prompt([]), text);
+  }
+});
+
+test('shower and drizzle forms count as rain in observations and denials', () => {
+  for (const form of ['Showery', 'Drizzling', 'Drizzly']) {
+    const observation = fact(form);
+    const sunny = fact('sunny');
+    assert.equal(prompt([observation]), prompt([fact('rain')]), form);
+    for (const rows of [[observation, sunny], [sunny, observation]]) assert.equal(prompt(rows), prompt([]), form);
+    for (const denial of [fact('No', { label: form }), fact(`${form} is not expected`), fact(`No snow, ${form}`)]) {
+      assert.equal(prompt([denial]), prompt([]), form);
+      for (const rows of [[denial, fact('rain')], [fact('rain'), denial]]) assert.equal(prompt(rows), prompt([]), form);
+    }
+  }
+});
