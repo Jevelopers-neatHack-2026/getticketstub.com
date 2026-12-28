@@ -33,16 +33,31 @@ const US_REGION_TZ: Record<string, string> = {
 };
 
 const AU_REGION_TZ: Record<string, string> = {
-  NSW: "Australia/Sydney",
-  "NEW SOUTH WALES": "Australia/Sydney",
   ACT: "Australia/Sydney",
   VIC: "Australia/Melbourne",
   VICTORIA: "Australia/Melbourne",
   QLD: "Australia/Brisbane",
   QUEENSLAND: "Australia/Brisbane",
   SA: "Australia/Adelaide",
-  WA: "Australia/Perth",
   TAS: "Australia/Hobart",
+};
+
+const NSW_CITY_TZ: Record<string, string> = {
+  SYDNEY: "Australia/Sydney",
+  "BROKEN HILL": "Australia/Broken_Hill",
+  "LORD HOWE ISLAND": "Australia/Lord_Howe",
+};
+
+const WESTERN_AUSTRALIA_CITY_TZ: Record<string, string> = {
+  PERTH: "Australia/Perth",
+  EUCLA: "Australia/Eucla",
+};
+
+const AU_CITY_TZ: Record<string, string> = {
+  ...NSW_CITY_TZ,
+  ...WESTERN_AUSTRALIA_CITY_TZ,
+  MELBOURNE: "Australia/Melbourne",
+  BRISBANE: "Australia/Brisbane",
 };
 
 const TENNESSEE_CITY_TZ: Record<string, string> = {
@@ -53,24 +68,12 @@ const TENNESSEE_CITY_TZ: Record<string, string> = {
 };
 
 const CITY_TZ: Record<string, string> = {
-  "LOS ANGELES": "America/Los_Angeles",
-  "SAN FRANCISCO": "America/Los_Angeles",
-  SEATTLE: "America/Los_Angeles",
-  "NEW YORK": "America/New_York",
-  BROOKLYN: "America/New_York",
-  CHICAGO: "America/Chicago",
-  AUSTIN: "America/Chicago",
-  MINNEAPOLIS: "America/Chicago",
-  DENVER: "America/Denver",
   TORONTO: "America/Toronto",
   MONTREAL: "America/Toronto",
   OTTAWA: "America/Toronto",
   VANCOUVER: "America/Vancouver",
   AUCKLAND: "Pacific/Auckland",
   WELLINGTON: "Pacific/Auckland",
-  SYDNEY: "Australia/Sydney",
-  MELBOURNE: "Australia/Melbourne",
-  BRISBANE: "Australia/Brisbane",
   LONDON: "Europe/London",
   MANCHESTER: "Europe/London",
   INVERNESS: "Europe/London",
@@ -122,16 +125,9 @@ const COUNTRY_TZ: Record<string, string> = {
 // City and region names are not globally unique. Only use these fallbacks
 // with a supplied country when the table's zone is known to belong there.
 const ZONE_COUNTRIES: Record<string, string[]> = {
-  "America/Los_Angeles": ["US", "USA", "UNITED STATES", "UNITED STATES OF AMERICA"],
-  "America/New_York": ["US", "USA", "UNITED STATES", "UNITED STATES OF AMERICA"],
-  "America/Chicago": ["US", "USA", "UNITED STATES", "UNITED STATES OF AMERICA"],
-  "America/Denver": ["US", "USA", "UNITED STATES", "UNITED STATES OF AMERICA"],
   "America/Toronto": ["CA", "CAN", "CANADA"],
   "America/Vancouver": ["CA", "CAN", "CANADA"],
   "Pacific/Auckland": ["NZ", "NZL", "NEW ZEALAND"],
-  "Australia/Sydney": ["AU", "AUS", "AUSTRALIA"],
-  "Australia/Melbourne": ["AU", "AUS", "AUSTRALIA"],
-  "Australia/Brisbane": ["AU", "AUS", "AUSTRALIA"],
   "Europe/London": ["GB", "GBR", "UK", "UNITED KINGDOM"],
   "Europe/Berlin": ["DE", "DEU", "GERMANY"],
   "Europe/Paris": ["FR", "FRA", "FRANCE"],
@@ -160,14 +156,18 @@ export function resolveEventTimeZone(opts: {
     return !region && !opts.city && city ? CITY_TZ[city] : undefined;
   }
 
-  if (region && (country === "US" || country === "USA" || country === "UNITED STATES" || country === "UNITED STATES OF AMERICA")) {
+  if (country === "US" || country === "USA" || country === "UNITED STATES" || country === "UNITED STATES OF AMERICA") {
+    if (!region) return undefined;
     // A city in a split or unknown state needs a match within that state.
     if (region === "TN" || region === "TENNESSEE") return city ? TENNESSEE_CITY_TZ[city] : undefined;
-    if ((region === "TX" || region === "TEXAS") && city === "AUSTIN") return CITY_TZ[city];
+    if ((region === "TX" || region === "TEXAS") && city === "AUSTIN") return "America/Chicago";
     return US_REGION_TZ[region];
   }
-  if (region && (country === "AU" || country === "AUSTRALIA")) {
-    if (AU_REGION_TZ[region]) return AU_REGION_TZ[region];
+  if (country === "AU" || country === "AUS" || country === "AUSTRALIA") {
+    if (!region) return city ? AU_CITY_TZ[city] : undefined;
+    if (region === "NSW" || region === "NEW SOUTH WALES") return city ? NSW_CITY_TZ[city] : undefined;
+    if (region === "WA" || region === "WESTERN AUSTRALIA") return city ? WESTERN_AUSTRALIA_CITY_TZ[city] : undefined;
+    return AU_REGION_TZ[region];
   }
   for (const place of [city, region]) {
     const zone = place && CITY_TZ[place];

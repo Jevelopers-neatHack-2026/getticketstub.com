@@ -115,7 +115,7 @@ test("US city names cannot override missing or conflicting state evidence", () =
   for (const [city, region] of [
     ["Nashville", "IN"], ["Nashville", "Indiana"], ["Nashville", undefined],
     ["Memphis", "MI"], ["Knoxville", "IA"], ["Chattanooga", "OK"],
-    ["Brooklyn", "MI"], ["Austin", "IN"],
+    ["Brooklyn", "MI"], ["Austin", "IN"], ["Brooklyn", undefined], ["Denver", undefined],
   ]) {
     const event = eventFor({
       startDate: "2026-07-18T04:30:00Z",
@@ -132,6 +132,48 @@ test("US city names cannot override missing or conflicting state evidence", () =
     ["Austin", "TX", "America/Chicago"],
   ]) {
     assert.equal(resolveEventTimeZone({ city, region, country: "USA" }), zone);
+  }
+});
+
+test("Austin needs state evidence across the midnight boundary", () => {
+  for (const [region, day, confidence] of [
+    [undefined, "2026-07-18", 0.5], ["TX", "2026-07-17", 0.9], ["IN", "2026-07-18", 0.5],
+  ]) {
+    const event = eventFor({
+      startDate: "2026-07-18T04:30:00Z",
+      location: venue({ addressLocality: "Austin", addressRegion: region, addressCountry: "United States" }),
+    });
+    dateIs(event, day);
+    assert.equal(fact(event, "date").confidence, confidence);
+  }
+});
+
+test("split Australian regions use known localities at the Sydney midnight boundary", () => {
+  for (const [city, day] of [["Broken Hill", "2026-07-18"], ["Sydney", "2026-07-19"]]) {
+    const event = eventFor({
+      startDate: "2026-07-18T14:15:00Z",
+      location: venue({ addressLocality: city, addressRegion: "NSW", addressCountry: "AU" }),
+    });
+    dateIs(event, day);
+    assert.equal(fact(event, "date").confidence, 0.9);
+  }
+  assert.equal(resolveEventTimeZone({ city: "Broken Hill", country: "AU" }), "Australia/Broken_Hill");
+  assert.equal(resolveEventTimeZone({ city: "Lord Howe Island", region: "New South Wales", country: "AUS" }), "Australia/Lord_Howe");
+  assert.equal(resolveEventTimeZone({ city: "Eucla", region: "WA", country: "AU" }), "Australia/Eucla");
+  assert.equal(resolveEventTimeZone({ city: "Perth", region: "WA", country: "AU" }), "Australia/Perth");
+});
+
+test("unresolved split Australian regions require date confirmation", () => {
+  for (const region of ["NSW", "New South Wales", "WA", "Western Australia"]) {
+    for (const city of [undefined, "Unknown"]) {
+      const event = eventFor({
+        startDate: "2026-07-18T14:15:00Z",
+        location: venue({ addressLocality: city, addressRegion: region, addressCountry: "Australia" }),
+      });
+      dateIs(event, "2026-07-18");
+      assert.equal(fact(event, "date").confidence, 0.5);
+      assert.notEqual(fact(event, "date").kept, true);
+    }
   }
 });
 

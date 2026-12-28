@@ -158,3 +158,35 @@ test("refuses artist/venue calendars pre-fetch and rejects multi-event Songkick 
   const body = await postRes.json();
   assert.equal(body.error.code, "unsupported_url");
 });
+
+for (const [provider, url] of [
+  ["Songkick", "https://www.songkick.com/concerts/88888-miami"],
+  ["Weezevent", "https://my.weezevent.com/miami-show"],
+]) {
+  test(`${provider} leaves successful weather unkept for an unresolved UTC day`, async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const node = {
+      "@type": "MusicEvent", name: "Miami Show", startDate: `${today}T02:00:00Z`,
+      location: {
+        "@type": "Place", name: "Example Hall",
+        address: { addressLocality: "Miami", addressRegion: "FL", addressCountry: "US" },
+      },
+    };
+    setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(node)}</script>`));
+    globalThis.fetch = async (url) => {
+      if (new URL(url).pathname === "/v1/search") {
+        return Response.json({ results: [{ name: "Miami", latitude: 25.76, longitude: -80.19 }] });
+      }
+      return Response.json({ daily: { temperature_2m_max: [28], precipitation_sum: [0] } });
+    };
+    const res = await POST(request(url));
+    assert.equal(res.status, 200);
+    const event = await res.json();
+    assert.equal(event.dateISO, today);
+    assert.equal(event.facts.find((f) => f.id === "date").confidence, 0.5);
+    const weather = event.facts.find((f) => f.id === "weather");
+    assert.equal(weather.provenance, "live");
+    assert.equal(weather.kept, false);
+    assert.equal(weather.confidence, 0.6);
+  });
+}
