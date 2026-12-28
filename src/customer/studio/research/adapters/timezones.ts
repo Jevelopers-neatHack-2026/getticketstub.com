@@ -238,10 +238,11 @@ export function resolveEventTimeZone(opts: {
   if (countryInput && !country) return undefined;
 
   if (!country || country === "US") {
-    // DE can also mean Germany. Preserve known foreign cities without US evidence.
-    if (!country && region === "DE") {
+    // DE and IN can be country codes instead of US state abbreviations.
+    if (!country && (region === "DE" || region === "IN")) {
       const match = lookup(CITY_TZ, city);
-      if (match && match.country !== "US") return match.zone;
+      if (region === "DE") return match?.zone;
+      if (match?.country === "IN") return match.zone;
     }
     if (isSplitUSState(region)) {
       return city ? lookup(QUALIFIED_US_CITIES, `${city}|${region}`) : undefined;
@@ -249,7 +250,9 @@ export function resolveEventTimeZone(opts: {
     const zone = lookup(US_REGION_TZ, region);
     if (zone) return zone;
   }
-  if (country === "NZ" && region === "CHATHAM ISLANDS") return "Pacific/Chatham";
+  if (country === "NZ" && (region === "CHATHAM ISLANDS" || city === "CHATHAM ISLANDS")) {
+    return "Pacific/Chatham";
+  }
   if (country === "AU") {
     const exception = australianException(region, city);
     if (exception) return exception;

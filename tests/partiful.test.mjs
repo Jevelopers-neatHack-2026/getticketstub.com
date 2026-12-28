@@ -200,6 +200,7 @@ test("Australian and Chatham Islands exceptions use the local date across midnig
   for (const [country, region, city, startDate, expected] of [
     ["AUS", "NSW", "Broken Hill", "2026-06-06T14:15:00Z", "2026-06-06"],
     ["AUS", "WA", "Eucla", "2026-06-06T15:30:00Z", "2026-06-07"],
+    ["NZL", undefined, "Chatham Islands", "2026-07-18T11:30:00Z", "2026-07-19"],
     ["NZL", "Chatham Islands", "Waitangi", "2026-07-18T11:30:00Z", "2026-07-19"],
   ]) {
     const html = `<script type="application/ld+json">${JSON.stringify({
@@ -259,3 +260,25 @@ for (const [city, state, code] of [
     }
   });
 }
+
+test("Mumbai with region IN resolves to India only without a conflicting US country", () => {
+  const link = parsePartifulUrl("https://partiful.com/e/sunset1234");
+  for (const addressCountry of [undefined, "US"]) {
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@type": "Event", name: "Synthetic event", startDate: "2026-07-18T20:00:00Z",
+      location: { "@type": "Place", address: {
+        "@type": "PostalAddress", addressCountry, addressRegion: "IN", addressLocality: "Mumbai",
+      } },
+    })}</script>`;
+    const result = partifulEvent(html, link);
+    assert.equal(result?.kind, "ok");
+    const date = result.event.facts.find((fact) => fact.id === "date");
+    if (addressCountry === "US") {
+      assert.equal(date.confidence, 0.5);
+      assert.deepEqual(date.alternatives, ["2026-07-17", "2026-07-18", "2026-07-19"]);
+    } else {
+      assert.equal(result.event.dateISO, "2026-07-19");
+      assert.equal(date.kept, true);
+    }
+  }
+});

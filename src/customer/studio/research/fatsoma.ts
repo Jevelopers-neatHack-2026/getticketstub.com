@@ -77,7 +77,8 @@ function inferFatsomaTimeZone(node: Json): string | undefined {
   if (resolved) return resolved;
   const countryCode = normalizeEventCountry(country);
 
-  // A title or currency cannot disambiguate a split state in the address.
+  // A title or currency cannot disambiguate an ambiguous region in the address.
+  if (!country && region?.toUpperCase() === "DE") return undefined;
   if ((!country || countryCode === "US") && isSplitUSState(region)) return undefined;
 
   const title = cleanStr(node.name) ?? "";

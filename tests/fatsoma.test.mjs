@@ -291,11 +291,13 @@ test("Newcastle uses a valid explicit zone and stays uncertain with an invalid z
   }
 });
 
-test("a split state cannot be overridden by a conflicting title or GBP offer", () => {
+test("an ambiguous region cannot be overridden by a conflicting title or GBP offer", () => {
   const link = parseFatsomaUrl("https://www.fatsoma.com/e/1234abcd/synthetic");
   for (const [addressCountry, addressRegion, name] of [
     ["US", "TX", "Concert, CA"],
     [undefined, "Florida", "Concert"],
+    [undefined, "DE", "Concert, NY"],
+    [undefined, "DE", "Concert"],
     [undefined, undefined, "Concert, TX"],
   ]) {
     const html = `<script type="application/ld+json">${JSON.stringify({

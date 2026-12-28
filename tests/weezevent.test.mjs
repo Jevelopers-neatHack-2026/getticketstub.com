@@ -389,3 +389,18 @@ test("Newcastle uses a valid explicit zone and stays uncertain with an invalid z
     }
   }
 });
+
+test("Hamburg with DE and no country leaves the date unconfirmed", () => {
+  const link = parseWeezeventUrl("https://my.weezevent.com/synthetic-hamburg");
+  const html = `<script type="application/ld+json">${JSON.stringify({
+    "@type": "Event", name: "Synthetic event", startDate: "2026-07-18T23:30:00Z",
+    location: { "@type": "Place", name: "Synthetic Hall", address: {
+      "@type": "PostalAddress", addressLocality: "Hamburg", addressRegion: "DE",
+    } },
+  })}</script>`;
+  const result = weezeventEvent(html, link);
+  assert.equal(result?.kind, "ok");
+  const date = result.event.facts.find((fact) => fact.id === "date");
+  assert.equal(date.confidence, 0.5);
+  assert.deepEqual(date.alternatives, ["2026-07-17", "2026-07-18", "2026-07-19"]);
+});
