@@ -696,3 +696,40 @@ test("subEvent maps expose candidates with the IDs supplied by their keys", () =
   assert.equal(fatsomaEvent(page("@id"), link)?.event?.title, "Show");
   assert.equal(fatsomaEvent(page("@index"), link)?.kind, "not_event");
 });
+
+test("redirect aliases group the same performance and retain every copy", () => {
+  const bare = parseFatsomaUrl(link.canonicalUrl);
+  const first = html({ url: bare.url });
+  const copy = (date, id) => html({ url: link.url, startDate: date, ...(id ? { "@id": id } : {}) });
+  for (const reverse of [false, true]) {
+    const page = (second) => reverse ? second + first : first + second;
+    assert.equal(fatsomaEvent(page(copy("2026-10-29")), bare, link.url)?.kind, "ok");
+    assert.equal(fatsomaEvent(page(copy("2026-10-30")), bare, link.url)?.kind, "not_event");
+    assert.equal(fatsomaEvent(page(copy("2026-10-29", "/e/b2he728o")), bare, link.url)?.kind, "not_event");
+  }
+});
+
+test("type-scoped contexts resolve event IDs and remain local to siblings", () => {
+  const context = { "@vocab": "https://schema.org/", Event: { "@id": "https://schema.org/Event", "@context": { fs: "https://www.fatsoma.com/e/" } } };
+  const show = (id) => html({ "@context": context, "@id": id });
+  assert.equal(fatsomaEvent(show("fs:b2he728o"), link)?.kind, "not_event");
+  assert.equal(fatsomaEvent(show("fs:7724m810"), link)?.kind, "ok");
+  const other = html({ "@type": "WebPage", "@context": context, "@graph": [
+    { "@type": "Event", name: "Show", "@id": "fs:7724m810" },
+    { "@id": "fs:7724m810", url: "/e/b2he728o" },
+  ] });
+  assert.equal(fatsomaEvent(other, link)?.kind, "ok");
+});
+
+test("type maps apply type contexts for selection and all URL entries", () => {
+  const other = html({ name: "Recommendation", url: "/e/b2he728o" });
+  for (const container of ["@type", ["@type", "@set"]]) {
+    const show = (url) => html({ "@context": {
+      "@vocab": "https://schema.org/", url: { "@container": container },
+      URL: { "@id": "https://schema.org/URL", "@context": { fs: "https://www.fatsoma.com/e/" } },
+    }, url });
+    assert.equal(fatsomaEvent(show({ URL: { "@id": "fs:b2he728o" } }), link)?.kind, "not_event");
+    assert.equal(fatsomaEvent(show({ URL: [{ "@id": "fs:7724m810" }, { "@id": "fs:b2he728o" }] }), link)?.kind, "not_event");
+    assert.equal(fatsomaEvent(other + show({ URL: { "@id": "fs:7724m810/original-slug" } }), link)?.event?.title, "Example Show");
+  }
+});

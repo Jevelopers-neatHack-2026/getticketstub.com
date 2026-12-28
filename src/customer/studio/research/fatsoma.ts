@@ -99,7 +99,10 @@ export function fatsomaEvent(html: string, link: FatsomaEventLink, pageUrl = lin
   const analysis = analyzeJsonLdEvents(html, pageUrl, {
     resolveLocalBases: true,
     requestedUrl: link.url,
-    isEventUrl: (url) => parseFatsomaUrl(url)?.kind === "event",
+    eventUrlIdentity: (url) => {
+      const match = parseFatsomaUrl(url);
+      return match?.kind === "event" ? match.canonicalId : undefined;
+    },
   });
   if (analysis.kind === "multi_event") {
     return { kind: "not_event", message: FATSOMA_NOT_EVENT_MESSAGE };

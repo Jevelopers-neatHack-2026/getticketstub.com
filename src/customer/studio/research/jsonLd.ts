@@ -76,7 +76,7 @@ export function jsonLdBase(context: unknown, inherited: string | undefined, docu
   return base;
 }
 
-type Term = { id: string; prefix: boolean; map?: "@index" | "@id"; context?: unknown };
+type Term = { id: string; prefix: boolean; map?: "@index" | "@id" | "@type"; context?: unknown };
 type Terms = Map<string, Term>;
 type Scope = { base: string | undefined; terms: Terms };
 type Description = Scope & { node: Json };
@@ -126,7 +126,7 @@ function jsonLdTerms(context: unknown, inherited: Terms): Terms {
         const prefix = typeof explicit === "boolean" ? explicit : /[:/?#@[\]]$/.test(expanded);
         const container = definition?.["@container"];
         const containers = Array.isArray(container) ? container : [container];
-        const map = containers.includes("@index") ? "@index" : containers.includes("@id") ? "@id" : undefined;
+        const map = containers.includes("@index") ? "@index" : containers.includes("@id") ? "@id" : containers.includes("@type") ? "@type" : undefined;
         terms.set(key, { id: expanded, prefix, map, context: definition?.["@context"] });
       }
     }
@@ -145,6 +145,20 @@ function localScope(parent: Scope, context: unknown, documentBase: string): Scop
   };
 }
 
+function typeScope(parent: Scope, types: unknown, documentBase: string): Scope {
+  let scope = parent;
+  const names = (Array.isArray(types) ? types : [types]).filter((type): type is string => typeof type === "string").sort();
+  // Type contexts are looked up in the original context and applied in lexical order.
+  for (const name of names) scope = localScope(scope, parent.terms.get(name)?.context, documentBase);
+  return scope;
+}
+
+function nodeScope(parent: Scope, node: Json, documentBase: string): Scope {
+  const scope = localScope(parent, node["@context"], documentBase);
+  const types = Object.entries(node).filter(([key]) => propertyName(key, scope.terms) === "@type").flatMap(([, value]) => Array.isArray(value) ? value : [value]);
+  return typeScope(scope, types, documentBase);
+}
+
 // Both walks enter the property's context before the value's own context.
 // Index labels are data. ID keys provide a default subject for each node.
 function* propertyValues(parent: Description, key: string, value: unknown, documentBase: string): Iterable<ScopedValue> {
@@ -153,7 +167,8 @@ function* propertyValues(parent: Description, key: string, value: unknown, docum
   if (term?.map && value && typeof value === "object" && !Array.isArray(value)) {
     for (const [label, item] of Object.entries(value)) {
       const mapId = term.map === "@id" && propertyName(label, scope.terms) !== "@none" ? label : undefined;
-      yield { ...scope, value: item, mapId };
+      const itemScope = term.map === "@type" ? typeScope(scope, label, documentBase) : scope;
+      yield { ...itemScope, value: item, mapId };
     }
   } else {
     yield { ...scope, value };
@@ -174,7 +189,7 @@ function descriptionId(parts: Description[]): { id: string | undefined } | undef
 // @nest groups properties of the same subject. Keep their contexts local and
 // leave ordinary child nodes (such as offers) for separate indexing.
 function descriptionParts(node: Json, entry: ScopedValue, documentBase: string): Description[] {
-  const parts = [{ node, ...localScope(entry, node["@context"], documentBase) }];
+  const parts = [{ node, ...nodeScope(entry, node, documentBase) }];
   for (const part of parts) {
     for (const [key, nest] of Object.entries(part.node)) {
       if (propertyName(key, part.terms) !== "@nest") continue;
@@ -182,7 +197,7 @@ function descriptionParts(node: Json, entry: ScopedValue, documentBase: string):
       for (const value of Array.isArray(nest) ? nest : [nest]) {
         if (!value || typeof value !== "object" || Array.isArray(value)) continue;
         const child = value as Json;
-        parts.push({ node: child, ...localScope(scope, child["@context"], documentBase) });
+        parts.push({ node: child, ...nodeScope(scope, child, documentBase) });
       }
     }
   }
@@ -399,20 +414,21 @@ export function* jsonLdIdentityReferences(parts: Description[], documentBase: st
 type AnalysisOptions = {
   resolveLocalBases: boolean;
   requestedUrl?: string;
-  isEventUrl?: (url: URL) => boolean;
+  eventUrlIdentity?: (url: URL) => string | undefined;
 };
 
-function eventIdentities(references: Iterable<IdentityReference>, isEventUrl?: AnalysisOptions["isEventUrl"]): string[] {
+function eventIdentities(references: Iterable<IdentityReference>, eventUrlIdentity?: AnalysisOptions["eventUrlIdentity"]): string[] {
   const eventUrls = new Set<string>();
   const otherUrls = new Set<string>();
   let subject: string | undefined;
   for (const { raw, base, kind } of references) {
     const u = URL.parse(raw, base);
     const identity = u ? `${u.origin.toLowerCase()}${u.pathname.replace(/\/+$/, "") || "/"}${u.hash}` : raw;
+    const eventIdentity = u && eventUrlIdentity?.(u);
+    if (eventIdentity) eventUrls.add(eventIdentity);
     if (kind === "id") subject ??= identity;
-    else if (u && isEventUrl?.(u)) eventUrls.add(identity);
-    else otherUrls.add(identity);
-    if (!isEventUrl) break; // Generic pages keep their first scalar reference.
+    else if (!eventIdentity) otherUrls.add(identity);
+    if (!eventUrlIdentity) break; // Generic pages keep their first scalar reference.
   }
   // Any shared provider event URL joins copies of this performance. A tour
   // URL alone must not merge different subjects at different venues.
@@ -424,7 +440,7 @@ function groupPerformances(
   nodes: Json[],
   descriptions: DescriptionIndex | undefined,
   documentBase: string,
-  isEventUrl?: AnalysisOptions["isEventUrl"],
+  eventUrlIdentity?: AnalysisOptions["eventUrlIdentity"],
 ): Json[][] {
   // Only compare identities within the same performance. A subject can supply
   // URLs in several blocks, including descriptions without an Event type.
@@ -462,7 +478,7 @@ function groupPerformances(
       let ids = parts && identities.get(parts);
       if (!ids) {
         const refs = parts ? jsonLdIdentityReferences(parts, documentBase) : pageReferences(nodes[i], documentBase);
-        ids = eventIdentities(refs, isEventUrl);
+        ids = eventIdentities(refs, eventUrlIdentity);
         if (parts) identities.set(parts, ids);
       }
       if (parts) seen.set(parts, i);
@@ -529,7 +545,7 @@ export function analyzeJsonLdEvents(
 
   const nodes = standalone.filter((node) => hasSchemaType(node, EVENT_TYPES));
 
-  const events = groupPerformances(nodes, descriptions, documentBase, options?.isEventUrl);
+  const events = groupPerformances(nodes, descriptions, documentBase, options?.eventUrlIdentity);
 
   if (events.length === 0) {
     return itemListEvents.length > 0 ? { kind: "multi_event" } : { kind: "none" };
