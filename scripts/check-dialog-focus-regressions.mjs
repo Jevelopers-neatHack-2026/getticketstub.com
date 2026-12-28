@@ -24,7 +24,7 @@ const report = {
   runId: process.env.GITHUB_RUN_ID ?? null, attempt: process.env.GITHUB_RUN_ATTEMPT ?? null,
   sourceSha256: createHash("sha256").update(source).digest("hex"),
   runnerSha256: createHash("sha256").update(readFileSync(new URL(import.meta.url))).digest("hex"),
-  expectedScenarios: 272, viewports: [{ width: 390, height: 844, mobile: true }, { width: 1280, height: 844, mobile: false }],
+  expectedScenarios: 296, viewports: [{ width: 390, height: 844, mobile: true }, { width: 1280, height: 844, mobile: false }],
   checks: [], errors: [], sequences: {},
 };
 function check(name, actual, expected) {
@@ -187,11 +187,11 @@ try {
         check(`${name}:trapped-native-parity-and-restoration`, trapped, { ...native, openerInert: null, outsideInert: null, outsideTabindex: "2" });
       });
     }
-    for (const childFirst of [true, false]) for (const order of [["parent", "child"], ["child", "parent"]]) {
+    for (const outsideFocus of [true, false]) for (const childFirst of [true, false]) for (const order of [["parent", "child"], ["child", "parent"]]) {
       const child = '<div id="child" role="dialog" aria-modal="true"><button id="auto">auto</button></div>';
       const parent = '<div id="parent" role="dialog" aria-modal="true"><button id="p2">parent opener</button></div>';
-      const name = `${width}:recorded-entry:child-first=${childFirst}:effect=${order[0]}`;
-      await withPage(width, `<button id="opener">open</button>${childFirst ? child + parent : parent + child}`, async page => {
+      const name = `${width}:recorded-entry:outside=${outsideFocus}:child-first=${childFirst}:effect=${order[0]}`;
+      await withPage(width, `${outsideFocus ? '<button id="opener">open</button>' : ""}${childFirst ? child + parent : parent + child}`, async page => {
         await page.eval(`(() => {
           document.getElementById('p2').focus();
           document.getElementById('auto').focus();
@@ -207,7 +207,7 @@ try {
         await page.eval("window.__byRoot.child(); true");
         check(`${name}:child-restores-parent`, await active(page), "p2");
         await page.eval("window.__byRoot.parent(); true");
-        check(`${name}:parent-restores-opener`, await active(page), "opener");
+        check(`${name}:parent-restores-opener`, await active(page), outsideFocus ? "opener" : "p2");
       });
     }
     await withPage(width, '<button id="opener">open</button><div id="child" role="dialog" aria-modal="true"><button id="auto">autofocus proxy</button><audio id="media" controls></audio></div><div id="parent" role="dialog" aria-modal="true"><button id="p1">parent one</button><button id="p2">parent two</button></div>', async page => {

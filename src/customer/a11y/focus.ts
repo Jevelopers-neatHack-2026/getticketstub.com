@@ -306,13 +306,19 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
         return parent ? [] : chain;
       };
       const chain = recordedChain(root);
-      const recordedParentHasEntry = chain[0] && pendingOpenings.get(chain[0])?.enteredFrom;
       const snapshotIsChild = opener && dialogs.some((other) =>
         other !== root && other.contains(opener!) && recordedChain(other).includes(root));
       if (enteredFrom?.isConnected && !ownsFocus(root, enteredFrom)
-        && (recordedParentHasEntry || snapshotIsChild)) {
+        && (chain.length || snapshotIsChild)) {
         opener = enteredFrom;
         modalOpeners.set(root, opener);
+        return;
+      }
+      if (snapshotIsChild) {
+        // The parent had no recorded outside entry; its effect saw the child's
+        // autofocus instead. Do not turn that inverse snapshot into an opener.
+        opener = undefined;
+        modalOpeners.delete(root);
         return;
       }
       // Both the effect snapshot and the recorded entry can be controls in
