@@ -78,22 +78,26 @@ function displaysResearchWeather(stub: Stub, f: Fact): boolean {
     // retyping a previously confirmed observation cannot borrow its credit.
     const candidates = active && active.corrected.value === f.value && active.corrected.label === f.label
       ? [active] : history;
-    return candidates.some(candidate => {
-      let edit: Correction | undefined = candidate;
-      let snapshot: Correction["original"] = f;
-      const seen = new Set<string>();
-      while (edit) {
-        if (seen.has(edit.id) || edit.kind !== "confirm" || edit.original.value !== f.value ||
-          snapshot.confidence !== 1 || edit.corrected.value !== snapshot.value ||
-          edit.corrected.label !== snapshot.label || edit.original.source !== snapshot.source ||
-          edit.original.provenance !== snapshot.provenance) return false;
-        seen.add(edit.id);
-        if (!edit.previousEditId) return matchesResearch(edit.original, original);
-        snapshot = edit.original;
-        edit = byId.get(edit.previousEditId);
+    const trace = (edit: Correction, snapshot: Correction["original"], seen: Set<string>): boolean => {
+      if (seen.has(edit.id) || edit.kind !== "confirm" || edit.original.value !== f.value ||
+        snapshot.confidence !== 1 || edit.corrected.value !== snapshot.value ||
+        edit.corrected.label !== snapshot.label || edit.original.source !== snapshot.source ||
+        edit.original.provenance !== snapshot.provenance) return false;
+      const visited = new Set(seen).add(edit.id);
+      if (edit.previousEditId) {
+        const previous = byId.get(edit.previousEditId);
+        return !!previous && trace(previous, edit.original, visited);
       }
-      return false;
-    });
+      if (matchesResearch(edit.original, original)) return true;
+      // A peer can keep displaying a confirmation after its undo. A later
+      // confirmation then has no predecessor, so find earlier producers of
+      // its complete input snapshot. Ambiguous replacement producers cannot
+      // establish research credit, even if they were subsequently undone.
+      const producers = history.slice(0, history.indexOf(edit)).filter(c => c.kind !== "undo" &&
+        matchesResearch({ ...c.original, ...c.corrected, confidence: 1 }, edit.original));
+      return producers.length > 0 && producers.every(c => trace(c, edit.original, visited));
+    };
+    return candidates.some(candidate => trace(candidate, f, new Set()));
   }
 
   let observation: Correction["original"] = f;

@@ -261,6 +261,23 @@ test("early peer undo credits only the displayed research weather", async () => 
   const confirmationUndone = undoCorrection(confirmed, "weather", new Date("2026-01-01"));
   assert.equal(count(show(confirmed)), 1);
   assert.equal(count(show(mergePeerStub({ ...confirmed, updatedAt: 2 }, { ...confirmationUndone, updatedAt: 1 }))), 1);
+  const lowConfidence = newStub(event([weather({ confidence: 0.75 })], { type: "generic", setlist: undefined }), "peer-reconfirm");
+  const first = applyCorrection(lowConfidence, { factId: "weather", value: weather().value, now: new Date("2026-01-02") });
+  const cancelled = undoCorrection(first, "weather", new Date("2026-01-01"));
+  const winning = mergePeerStub({ ...first, updatedAt: 2 }, { ...cancelled, updatedAt: 1 });
+  const reconfirmed = applyCorrection(winning, { factId: "weather", value: weather().value, now: new Date("2026-01-03") });
+  assert.equal(reconfirmed.corrections.at(-1).previousEditId, undefined);
+  assert.deepEqual(show(reconfirmed).split('class="face back"').map(count), [1, 1]);
+  const again = applyCorrection(reconfirmed, { factId: "weather", value: weather().value, now: new Date("2026-01-04") });
+  assert.deepEqual(show(again).split('class="face back"').map(count), [1, 1]);
+  const replacement = applyCorrection(first, { factId: "weather", value: "Sunny", now: new Date("2026-01-03") });
+  const retyped = applyCorrection(replacement, { factId: "weather", value: weather().value, now: new Date("2026-01-04") });
+  let allUndone = retyped;
+  for (let i = 0; i < 3; i++) allUndone = undoCorrection(allUndone, "weather", new Date(`2026-01-0${5 + i}`));
+  const staleReplacement = mergePeerStub({ ...retyped, updatedAt: 2 }, { ...allUndone, updatedAt: 1 });
+  const reconfirmedReplacement = applyCorrection(staleReplacement, { factId: "weather", value: weather().value, now: new Date("2026-01-08") });
+  assert.equal(reconfirmedReplacement.corrections.at(-1).previousEditId, undefined);
+  assert.deepEqual(show(reconfirmedReplacement).split('class="face back"').map(count), [0, 0]);
 });
 
 test("both faces credit live weather through repeated legacy confirmations", async () => {
