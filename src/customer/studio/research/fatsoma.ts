@@ -95,17 +95,20 @@ function inferFatsomaTimeZone(node: Json): string | undefined {
  * Live capture verification (2026-12-24): Fatsoma emits true UTC `Z` instants (`22:00Z` matching `22:00 GMT`),
  * so converting `Z` into UK (`Europe/London`) or US (`America/New_York`) prevents off-by-one UTC day bugs.
  */
-export function fatsomaEvent(html: string, link: FatsomaEventLink): FatsomaExtractResult {
-  const analysis = analyzeJsonLdEvents(html, link.url);
+export function fatsomaEvent(html: string, link: FatsomaEventLink, pageUrl = link.url): FatsomaExtractResult {
+  const analysis = analyzeJsonLdEvents(html, pageUrl);
   if (analysis.kind === "multi_event") {
     return { kind: "not_event", message: FATSOMA_NOT_EVENT_MESSAGE };
   }
   if (analysis.kind !== "event") return undefined;
 
-  for (const reference of [analysis.node.url, analysis.node["@id"]]) {
+  const { url } = analysis.node;
+  const urls = Array.isArray(url) ? url : [url];
+  for (const value of [...urls, analysis.node["@id"]]) {
+    const reference = value && typeof value === "object" ? (value as Json)["@id"] : value;
     if (typeof reference !== "string" || !reference.trim()) continue;
     try {
-      const identity = parseFatsomaUrl(new URL(reference.trim(), link.url));
+      const identity = parseFatsomaUrl(new URL(reference.trim(), pageUrl));
       if (identity?.kind === "event" && identity.code !== link.code) {
         return { kind: "not_event", message: FATSOMA_NOT_EVENT_MESSAGE };
       }

@@ -146,3 +146,19 @@ test("refuses Fatsoma home and /discover pre-fetch and rejects home HTML without
   assert.equal(cfBody.fallback.provider, "fatsoma");
   assert.equal(pageCalls.length, 1);
 });
+
+test("resolves relative event links against the final same-code redirect", async () => {
+  const bare = "https://www.fatsoma.com/e/7724m810";
+  const final = bare + "/festival";
+  setTransport(async (url) => {
+    pageCalls.push(url.href);
+    if (url.href === bare) return Response.redirect(final);
+    return new Response(`<script type="application/ld+json">
+      {"@type":"Event","name":"Festival Show","startDate":"2026-10-29","url":"festival"}
+    </script>`);
+  });
+  const response = await POST(request(bare));
+  assert.deepEqual(pageCalls, [bare, final]);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).title, "Festival Show");
+});

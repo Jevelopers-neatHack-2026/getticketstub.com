@@ -54,10 +54,21 @@ test("refuses every recognizable conflicting event identity", () => {
   }
 });
 
+test("refuses conflicting URL nodes and mixed URL arrays", () => {
+  for (const url of [
+    { "@id": "/e/b2he728o" },
+    ["/e/7724m810", "/e/b2he728o"],
+    ["/e/7724m810", { "@id": "/e/b2he728o" }],
+  ]) {
+    assert.equal(fatsomaEvent(html({ url }), link)?.kind, "not_event", JSON.stringify(url));
+  }
+});
+
 test("accepts same code across relative links, aliases, slugs and fragments", () => {
   for (const fields of [
     { url: "/e/7724m810/changed-slug#details", "@id": "https://fatsoma.com/e/7724M810#event" },
     { url: "../7724m810/changed" },
+    { url: ["/e/7724m810", { "@id": "/e/7724m810#event" }] },
     {},
     { url: "https://example.com/e/b2he728o", "@id": "urn:example:other" },
     { url: "https://fatsoma.com/discover", "@id": "not a url" },

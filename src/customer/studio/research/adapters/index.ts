@@ -553,7 +553,7 @@ const fatsomaAdapter: ResearchAdapter = {
           const next = parseFatsomaUrl(destination);
           return next && next.kind !== "event" ? next.message : undefined;
         },
-        extract: (html) => fatsomaEvent(html, parsed),
+        extract: (html, pageUrl) => fatsomaEvent(html, parsed, pageUrl),
       },
     };
   },
