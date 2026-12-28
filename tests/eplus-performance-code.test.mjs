@@ -122,3 +122,52 @@ test("when no event URL is advertised the existing URL-less fallback remains ava
   assert.equal(result?.kind, "ok");
   assert.equal(result.event.dateISO, "2028-05-01");
 });
+
+test("conflicting URL arrays and references block fallback and matching IDs", () => {
+  const wrong = path("P0030002");
+  const exact = path("P0030001");
+  for (const url of [[wrong], { "@id": wrong }, [exact, { "@id": wrong }], [wrong, exact], { unknown: wrong }]) {
+    for (const id of [undefined, exact]) {
+      const event = { ...node(url, "2028-07-01"), "@id": id };
+      assert.equal(eplusEvent(html(event), link()), undefined);
+      assert.equal(eplusEvent(html(event, node(undefined, "2028-07-02")), link()), undefined);
+    }
+  }
+});
+
+test("matching URL references beat grouped children and recommendations", () => {
+  for (const url of [[path("P0030001")], { "@id": "1234567890-P0030001" }, [{ "@value": path("P0030001") }]]) {
+    const result = eplusEvent(html(
+      node(path("P0030001P021001"), "2028-07-01", "Child"),
+      node(url, "2028-07-02"),
+      node(undefined, "2028-07-03", "Recommendation"),
+    ), link());
+    assert.equal(result?.event.dateISO, "2028-07-02");
+  }
+});
+
+test("show links exclude recommendations whenever a URL or ID is advertised", () => {
+  const recommendation = node(undefined, "2028-08-01", "Recommendation");
+  for (const field of ["url", "@id"]) {
+    for (const first of [true, false]) {
+      const extract = (value) => {
+        const show = { ...node(undefined, "2028-08-02"), [field]: value };
+        return eplusEvent(first ? html(show, recommendation) : html(recommendation, show), link(""));
+      };
+      assert.equal(extract("/sf/detail/999-P0030001"), undefined);
+      assert.equal(extract("#related"), undefined);
+      const result = extract(path("P0030001"));
+      assert.equal(result?.event.title, "Selected show");
+      assert.equal(result.event.venue, "Selected show venue");
+      assert.equal(result.event.facts.find((f) => f.id === "date").kept, true);
+    }
+  }
+  assert.equal(eplusEvent(html(recommendation), link(""))?.event.dateISO, "2028-08-01");
+});
+
+test("one event cannot advertise two different children of the same group", () => {
+  const children = [path("P0030001P021001"), path("P0030001P021002")];
+  for (const requested of [link(), link("")]) {
+    assert.equal(eplusEvent(html(node(children, "2028-09-01")), requested), undefined);
+  }
+});

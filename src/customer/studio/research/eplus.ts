@@ -128,33 +128,48 @@ export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.ur
       /^P003\d{4}$/.test(parent) && new RegExp(`^${parent}P021\\d{3}$`).test(child);
     return parentOf(a.perf, b.perf) || parentOf(b.perf, a.perf);
   };
-  const advertised = allNodes.map((node) => {
-    const rawUrl = typeof node.url === "string" ? node.url.trim() : "";
-    const rawId = typeof node["@id"] === "string" ? node["@id"].trim() : "";
-    const parsed = parseReference(rawUrl);
-    const id = parseReference(rawId);
-    const conflict = id?.kind === "event" &&
-      (!compatible(id, link) || (parsed?.kind === "event" && !compatible(id, parsed)));
-    const identifiers = [parsed, id].filter((value): value is EplusEventLink => value?.kind === "event");
-    return { node, rawUrl, parsed, identifiers, conflict };
-  });
-  const matchingCode = advertised.filter(({ identifiers, conflict }) => !conflict && identifiers.some((value) => value.code === link.code));
-  let nodes: Json[];
-  if (link.perf) {
-    const exact = matchingCode.filter(({ identifiers }) => identifiers.some((value) => value.code === link.code && value.perf === link.perf));
-    // The saved eplus capture uses P021 performance children beneath a P003 group.
-    const grouped = /^P003\d{4}$/.test(link.perf)
-      ? matchingCode.filter(({ identifiers }) => identifiers.some((value) => value.code === link.code &&
-          value.perf?.startsWith(`${link.perf}P021`) && /^P003\d{4}P021\d{3}$/.test(value.perf)))
-      : [];
-    const selected = exact.length ? exact : grouped;
-    if (selected.length) nodes = selected.map(({ node }) => node);
-    else if (advertised.every(({ rawUrl, identifiers }) => !rawUrl && identifiers.length === 0)) nodes = advertised.map(({ node }) => node);
-    else return undefined;
-  } else {
-    nodes = advertised.filter(({ rawUrl, parsed, conflict }) => !conflict && (!rawUrl || (parsed?.kind === "event" && parsed.code === link.code)))
-      .map(({ node }) => node);
+  const matches: Json[] = [];
+  const grouped: Json[] = [];
+  let hasReferences = false;
+  for (const node of allNodes) {
+    const refs: EplusEventLink[] = [];
+    const addReference = (ref: EplusEventLink) => {
+      if (!compatible(ref, link) || refs.some((other) => !compatible(ref, other))) return false;
+      if (!refs.some((other) => other.canonicalId === ref.canonicalId)) refs.push(ref);
+      return true;
+    };
+
+    const id = node["@id"];
+    if (id != null && (typeof id !== "string" || id.trim())) {
+      hasReferences = true;
+      if (typeof id !== "string") continue;
+      const parsed = parseReference(id.trim());
+      if (parsed?.kind === "event" && !addReference(parsed)) continue;
+    }
+
+    const urls = Array.isArray(node.url) ? node.url : [node.url];
+    const valid = urls.every((value: unknown) => {
+      if (value == null || (typeof value === "string" && !value.trim())) return true;
+      // Even an unsupported URL prevents fallback to unidentified events on this page.
+      hasReferences = true;
+      let raw: unknown = value;
+      if (typeof value === "object") {
+        const ref = value as Json;
+        if ("@id" in ref && "@value" in ref) return false;
+        raw = ref["@id"] ?? ref["@value"];
+      }
+      const parsed = typeof raw === "string" ? parseReference(raw.trim()) : undefined;
+      return parsed?.kind === "event" && addReference(parsed);
+    });
+    if (!valid || !refs.length) continue;
+    if (!link.perf || refs.some((ref) => ref.perf === link.perf)) {
+      matches.push(node);
+    } else if (/^P003\d{4}$/.test(link.perf) && refs.some((ref) => ref.perf)) {
+      // The only compatible non-exact performance under a P003 group is a P021 child.
+      grouped.push(node);
+    }
   }
+  const nodes = !hasReferences ? allNodes : matches.length ? matches : grouped;
 
   const datedPerformances: { node: Json; dateISO: string; label: string }[] = [];
   for (const node of nodes) {
