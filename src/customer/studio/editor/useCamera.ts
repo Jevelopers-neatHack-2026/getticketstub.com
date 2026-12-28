@@ -556,9 +556,11 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
     };
     const abandonDrag = () => {
       const ids = new Set(touches.keys());
+      // A single touch not owned by the camera may be an editor swipe that
+      // transferred capture to the area. Reset it before releasing capture.
+      if (touches.size && drag.id === -1 && !pinch) cancelRef.current();
       if (drag.id !== -1) ids.add(drag.id);
       drag.id = -1;
-      drag.moved = 0;
       touches.clear();
       pinch = null;
       stop();
@@ -660,10 +662,7 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
     };
     // a drag that moved is not a click; a plain click on the empty mat still deselects
     const onClickCap = (e: MouseEvent) => {
-      if (e.detail === 0) {
-        drag.moved = 0;
-        return;
-      }
+      if (e.detail === 0) return;
       if (drag.moved > 4) {
         drag.moved = 0;
         e.stopPropagation();

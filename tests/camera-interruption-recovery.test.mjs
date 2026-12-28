@@ -34,7 +34,7 @@ class Element {
   querySelectorAll() { return []; }
 }
 
-function setup() {
+function setup(onCancel = () => {}) {
   const area = new Element(), body = new Element(), world = new Element(), mini = new Element(), win = new Element();
   mini.parent = area;
   const fig = new Element(); fig.dataset.edition = 'test'; fig.getBoundingClientRect = () => ({ left: 200, top: 150, width: 400, height: 300 });
@@ -47,7 +47,7 @@ function setup() {
   const context = { exports: {}, require: () => react, window: win, document: { body: new Element(), querySelector: () => null }, navigator: { platform: '' }, performance: { now: () => 2000 }, Event: class {}, ResizeObserver: class { constructor(fn) { this.fn = fn; } observe() { this.fn(); } disconnect() {} }, requestAnimationFrame: fn => { frames.set(++nextFrame, fn); return nextFrame; }, cancelAnimationFrame: id => frames.delete(id) };
   vm.runInNewContext(source, context);
   let cancels = 0;
-  const api = context.exports.useCamera({ enabled: true, matRef: { current: mat }, areaRef: { current: area }, layoutKey: '', inchesWide: () => 2, numClass: '', onCancelGesture: () => cancels++ });
+  const api = context.exports.useCamera({ enabled: true, matRef: { current: mat }, areaRef: { current: area }, layoutKey: '', inchesWide: () => 2, numClass: '', onCancelGesture: () => { cancels++; onCancel(); } });
   const cleanups = effects.map(fn => fn()).filter(Boolean);
   const flush = () => { const work = [...frames.values()]; frames.clear(); work.forEach(fn => fn(2016)); };
   return { area, mini, win, world, api, flush, cancels: () => cancels, cleanup: () => cleanups.reverse().forEach(fn => fn()) };
@@ -157,5 +157,58 @@ test('nested minimap touch capture loss leaves the next mat touch free to pan', 
   h.flush();
   assert.notEqual(h.world.style.transform, before);
   assert.equal(h.api.read().s, 1);
+  h.cleanup();
+});
+
+test('blur cancels a transferred stub swipe before releasing its capture', () => {
+  let h;
+  const swipe = { dragging: true, transform: 'translateX(30px)' };
+  h = setup(() => {
+    assert.equal(h.area.hasPointerCapture(1), true);
+    swipe.dragging = false;
+    swipe.transform = '';
+  });
+  const stub = new Element(); stub.parent = h.area;
+  stub.closest = selector => selector === '[data-stub-area]' ? stub : null;
+  stub.emit('pointerdown', pointer(1, 100, 100, 'touch'));
+  h.area.setPointerCapture(1);
+  stub.emit('lostpointercapture', pointer(1, 130, 100, 'touch'));
+  h.win.emit('blur');
+  assert.deepEqual(swipe, { dragging: false, transform: '' });
+  assert.equal(h.area.hasPointerCapture(1), false);
+  new Element().emit('pointerup', pointer(1, 130, 100, 'touch'));
+  stub.emit('pointerdown', pointer(2, 100, 100, 'touch'));
+  assert.equal(swipe.transform, '');
+  stub.emit('pointerup', pointer(2, 100, 100, 'touch'));
+  h.cleanup();
+});
+
+test('capture loss preserves pan click suppression until a fresh press', () => {
+  const h = setup();
+  h.area.emit('pointerdown', pointer(1, 0, 0));
+  h.area.emit('pointermove', pointer(1, 20, 0));
+  h.area.emit('lostpointercapture', pointer(1, 20, 0));
+  assert.equal(h.area.emit('click', { detail: 0 }).prevented, undefined);
+  h.area.emit('pointerup', pointer(1, 20, 0));
+  assert.equal(h.area.emit('click').prevented, true);
+  h.area.emit('pointerdown', pointer(2, 0, 0));
+  h.area.emit('pointerup', pointer(2, 0, 0));
+  assert.equal(h.area.emit('click').prevented, undefined);
+  h.area.emit('pointerdown', pointer(3, 0, 0));
+  h.area.emit('pointermove', pointer(3, 20, 0));
+  h.area.emit('lostpointercapture', pointer(3, 20, 0));
+  h.area.emit('pointerdown', pointer(4, 0, 0));
+  h.area.emit('pointerup', pointer(4, 0, 0));
+  assert.equal(h.area.emit('click').prevented, undefined);
+  h.cleanup();
+});
+
+test('a keyboard click during a live pan does not consume pointer click suppression', () => {
+  const h = setup();
+  h.area.emit('pointerdown', pointer(1, 0, 0));
+  h.area.emit('pointermove', pointer(1, 20, 0));
+  assert.equal(h.area.emit('click', { detail: 0 }).prevented, undefined);
+  h.area.emit('pointerup', pointer(1, 20, 0));
+  assert.equal(h.area.emit('click').prevented, true);
   h.cleanup();
 });
