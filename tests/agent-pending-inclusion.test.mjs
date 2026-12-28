@@ -31,7 +31,7 @@ const answer = (stub) => applyCorrection(stub, { factId: factKey(stub.event.fact
 const render = (stub) => renderToStaticMarkup(createElement(AgentChat, { stub, onChange() {}, generation: {} }));
 const act = (stub, field, value = "teams") => applyToStub(stub, { type: "set_fact", field, value });
 const plan = (stub, message, pending) => {
-  const req = { schema: AGENT_SCHEMA, state: summarize(stub), message, pending };
+  const req = { schema: AGENT_SCHEMA, state: summarize(stub, message), message, pending };
   const parsed = parseRequest(req);
   assert.equal(parsed.ok, true);
   return planDemo(parsed.value);
@@ -225,4 +225,47 @@ test("ambiguous source IDs are bounded and cannot carry local keys or malformed 
   for (const ambiguousFactIds of ["teams", [null], ["ce_local"], ["bad.id"], ids.slice(2)]) {
     assert.equal(parseRequest({ schema: AGENT_SCHEMA, state: { ...state, ambiguousFactIds }, message }).ok, false);
   }
+});
+
+test("weather aliases select weather before matching answer labels in both directions", () => {
+  for (const alias of ["rain", "temperature"]) {
+    const teams = applyCorrection(makeStub(), { factId: "teams", value: alias });
+    const stub = applyCorrection(teams, { factId: "weather", value: "Clear skies" });
+    for (const [verb, field] of [["remove", "unkeep"], ["add", "keep"]]) {
+      for (const row of stub.event.facts) row.kept = verb === "remove";
+      assert.deepEqual(plan(stub, verb + " " + alias).actions, [{ type: "set_fact", field, value: "weather" }]);
+    }
+    stub.event.facts.push({ ...stub.event.facts[0], id: alias, clientEntityKey: "ce_alias", provenance: "live" });
+    assert.deepEqual(plan(stub, "add " + alias).actions, [{ type: "set_fact", field: "keep", value: alias }]);
+  }
+});
+
+test("explicit IDs and weather aliases beyond the summary limit outrank labels and pending prompts", () => {
+  for (const [id, target] of [["teams", "teams"], ["weather", "rain"]]) {
+    for (const label of [target, "Red"]) {
+      const stub = makeStub();
+      stub.event.facts[0].id = "winners";
+      stub.event.facts[1].id = id;
+      const first = applyCorrection(stub, { factId: "winners", value: label });
+      const answered = applyCorrection(first, { factId: id, value: "Blue" });
+      const rows = answered.event.facts;
+      rows.splice(1, 0, ...Array.from({ length: 11 }, (_, i) => ({ ...rows[0], label: "Extra", id: "extra-" + i, clientEntityKey: "ce_extra" + i })));
+      const message = "remove " + target.toUpperCase();
+      const pending = { field: "venue", question: "Where?" };
+      assert.deepEqual(plan(answered, message, pending).actions, [{ type: "set_fact", field: "unkeep", value: id }]);
+      assert.equal(summarize(answered, message).facts.length, 12);
+      rows.at(-1).kept = false;
+      assert.deepEqual(plan(answered, message, pending).actions, []);
+    }
+  }
+});
+
+test("IDs before a command cannot crowd its target out of the summary", () => {
+  const stub = answer(makeStub());
+  const rows = stub.event.facts;
+  const ids = Array.from({ length: 13 }, (_, i) => "extra-" + i);
+  rows.unshift(...ids.map(id => ({ ...rows[1], id, clientEntityKey: "ce_" + id })));
+  const message = ids.join(" ") + ", remove teams";
+  assert.deepEqual(plan(stub, message, { field: "venue", question: "Where?" }).actions,
+    [{ type: "set_fact", field: "unkeep", value: "teams" }]);
 });

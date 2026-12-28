@@ -3,7 +3,7 @@
 // It proposes; the owner applies. Every plan it returns passes parsePlan.
 import { EDITIONS } from "../types";
 import type { Edition, Material } from "../types";
-import { LIMITS, describeAction, describeDone, editionLabel, factIdTokens, isRealDate, parsePlan } from "./protocol";
+import { LIMITS, describeAction, describeDone, editionLabel, factInstruction, LEAD, isRealDate, parsePlan } from "./protocol";
 import type { Action, ActionResult, AgentPlan, AgentRequest, AskField, PendingQuestion, StateSummary } from "./protocol";
 
 const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
@@ -131,12 +131,10 @@ export function ambiguousFactCommand({ message, state }: AgentRequest): boolean 
 function factCommand(t: string, state: StateSummary) {
   // Only a verb opening an instruction can toggle a fact. In "from print"
   // print names the destination, and competing instructions need clarification.
-  const instruction = FACT_INSTRUCTION.exec(t);
+  const instruction = factInstruction(t);
   if (instruction) {
-    const keepWord = /^(keep|include|add|print)$/.test(instruction[1]) ? "keep" : "unkeep";
-    const target = t.slice(instruction.index + instruction[0].length)
-      .replace(/\b(?:from|to|on|in|for)\s+(?:(?:the|my|a)\s+)?print\b/g, "");
-    const tokens = factIdTokens(target);
+    const { target, tokens } = instruction;
+    const keepWord = /^(keep|include|add|print)$/.test(instruction.verb) ? "keep" : "unkeep";
     const ids = state.facts.filter(f => tokens.has(f.id.toLowerCase()));
     const weather = tokens.has("weather") || (!ids.length && (tokens.has("rain") || tokens.has("temperature")));
     // Repeated sources are absent from facts. Never match them to another row's label.
@@ -144,22 +142,21 @@ function factCommand(t: string, state: StateSummary) {
       return { field: keepWord, matches: [], ambiguous: true } as const;
     }
     if (/\b(date|venue|title|subtitle)\b/.test(t)) return;
-    if (FACT_VERB.test(t.slice(0, instruction.index)) || FACT_VERB.test(target)) {
+    if (instruction.competing) {
       return { field: keepWord, matches: [] } as const;
     }
-    // A named source takes precedence even if it cannot be toggled. Never guess between rows.
+    // Explicit sources and weather aliases outrank labels even if the row is ineligible.
+    if (ids.length) return { field: keepWord, matches: ids } as const;
+    if (weather) return { field: keepWord, matches: state.facts.filter(f => f.id.toLowerCase() === "weather") } as const;
     const mentions = (term: string) => {
       const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       return new RegExp(`(?:^|[^\\p{L}\\p{N}_-])${escaped}(?=$|[^\\p{L}\\p{N}_-])`, "u").test(target);
     };
-    if (weather && !state.facts.some(f => f.id.toLowerCase() === "weather")) {
-      return { field: keepWord, matches: [] } as const;
-    }
-    const matches = ids.length ? ids : state.facts.filter(f => {
+    const matches = state.facts.filter(f => {
       const prefix = f.label.toLowerCase().split(/[:(]/)[0].trim();
       return prefix.length > 2 && /[\p{L}\p{N}]/u.test(prefix) && mentions(prefix);
     });
-    if (matches.length || weather) return { field: keepWord, matches } as const;
+    if (matches.length) return { field: keepWord, matches } as const;
   }
 }
 
@@ -347,9 +344,6 @@ const FIELD_MAX: Record<AskField, number> = { date: LIMITS.value, venue: LIMITS.
  * A message that is a clear instruction: it names a fact command or parses to an action, and is phrased as one (opens with an instruction verb,
  * or says "the <field> is/to ..."). A bare field word is not enough: "The Venue" or "Title Bar" is a literal answer.
  */
-const LEAD = String.raw`(?:(?:hi|hey|hello|ok(?:ay)?|so|well|actually|oh|u+m+|uh+|sorry|also|and|then|but|please|pls|kindly|(?:can|could|would|will) you(?: please)?|i'd like you to|i want you to|i (?:want|need|would like) to|i'd like to|let's|lets)\b[\s,.:;!-]*)*`;
-const FACT_VERB = /\b(keep|include|add|print|unkeep|drop|remove|hide)\b/;
-const FACT_INSTRUCTION = new RegExp(String.raw`(?:^|[,:;]|\b(?:and|then|also)\b)[\s,.:;!-]*${LEAD}${FACT_VERB.source}`);
 const VERB = String.raw`(?:fix|set|change|correct|update|switch|make|remix|regenerate|redo|show|flip|view|turn|keep|include|add|print|unkeep|drop|remove|hide|use|try|go|simulate|force)\b`;
 // an instruction verb opens the message, or any clause after a comma, colon, semicolon, "and" or "then"
 export const INSTRUCTION = new RegExp(String.raw`(?:^|[,:;]|\b(?:and|then|also)\b)[\s,.:;!-]*${LEAD}${VERB}`, "i");

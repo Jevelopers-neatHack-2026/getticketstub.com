@@ -69,7 +69,9 @@ function printedAnswer(stub, fact) {
       if (index >= 0) active.splice(index, 1);
     } else active.push(entry);
   }
-  const answer = active.at(-1)?.corrected?.value;
+  const entry = active.at(-1);
+  if (entry?.kind !== "correct") return false;
+  const answer = entry.corrected?.value;
   return typeof answer === "string" && answer.trim() === value;
 }
 

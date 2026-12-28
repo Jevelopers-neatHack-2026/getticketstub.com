@@ -68,6 +68,20 @@ export interface ActionResult {
   ms?: number;
 }
 
+export const LEAD = String.raw`(?:(?:hi|hey|hello|ok(?:ay)?|so|well|actually|oh|u+m+|uh+|sorry|also|and|then|but|please|pls|kindly|(?:can|could|would|will) you(?: please)?|i'd like you to|i want you to|i (?:want|need|would like) to|i'd like to|let's|lets)\b[\s,.:;!-]*)*`;
+const FACT_VERB = /\b(keep|include|add|print|unkeep|drop|remove|hide)\b/;
+const FACT_INSTRUCTION = new RegExp(String.raw`(?:^|[,:;]|\b(?:and|then|also)\b)[\s,.:;!-]*${LEAD}${FACT_VERB.source}`);
+
+/** Use the same target for summary selection and command resolution. */
+export function factInstruction(t: string) {
+  const instruction = FACT_INSTRUCTION.exec(t);
+  if (!instruction) return;
+  const target = t.slice(instruction.index + instruction[0].length)
+    .replace(/\b(?:from|to|on|in|for)\s+(?:(?:the|my|a)\s+)?print\b/g, "");
+  const competing = FACT_VERB.test(t.slice(0, instruction.index)) || FACT_VERB.test(target);
+  return { verb: instruction[1], target, tokens: factIdTokens(target), competing };
+}
+
 /** The stub as the agent may see it: facts, style and settings. No guest names, friends, photos, seat or notes. */
 export interface StateSummary {
   title: string;
@@ -401,16 +415,21 @@ export const factIdTokens = (text: string) => new Set(text.toLowerCase().match(/
 export function summarize(stub: Stub, message?: string): StateSummary {
   const ev = stub.event;
   const sources = agentSources(ev.facts);
-  // Filter before the cap so a command can address a duplicate late in the list.
-  const tokens = message === undefined ? undefined : factIdTokens(message);
+  // Reserve summary space for named sources before applying either limit.
+  const tokens = message === undefined ? undefined : factInstruction(message.trim().toLowerCase())?.tokens ?? factIdTokens(message);
   if (tokens?.has("rain") || tokens?.has("temperature")) tokens.add("weather");
-  const ambiguousFactIds = [...sources].filter(([id, row]) => !row && (!tokens || tokens.has(id.toLowerCase())))
+  const mentioned = (id: string) => tokens?.has(id.toLowerCase()) ?? false;
+  const unique = ev.facts.filter(f => sources.get(f.id) === f);
+  if (tokens && unique.length > LIMITS.facts) {
+    unique.sort((a, b) => Number(mentioned(b.id)) - Number(mentioned(a.id)));
+  }
+  const ambiguousFactIds = [...sources].filter(([id, row]) => !row && (!tokens || mentioned(id)))
     .slice(0, LIMITS.facts).map(([id]) => id);
   const v = currentVersion(stub);
   const out: StateSummary = {
     title: clip(ev.title || "Untitled", LIMITS.title),
     ...(ambiguousFactIds.length ? { ambiguousFactIds } : {}),
-    facts: ev.facts.filter(f => sources.get(f.id) === f).slice(0, LIMITS.facts).map((f) => ({
+    facts: unique.slice(0, LIMITS.facts).map((f) => ({
       id: f.id,
       label: clip(f.label || "fact", LIMITS.label),
       value: typeof f.value === "string" ? clip(f.value, LIMITS.value) : "",

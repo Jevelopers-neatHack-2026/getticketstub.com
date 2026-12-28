@@ -342,3 +342,22 @@ test("a valid local key still identifies an answer with an empty source ID", asy
   await expectPrintHashes(answered);
   expectSelected(undoCorrection(answered, key), []);
 });
+
+test("only a correct entry can print or earn customer credit for a pending answer", async () => {
+  const { publicStub } = await import("../src/server/project.ts");
+  const { printedLines } = await import("../src/customer/studio/approval/printed.ts");
+  const { factSource } = await import("../src/customer/studio/agent/factSource.ts");
+  for (const kind of [undefined, "unknown", "confirm", "correct"]) {
+    const stub = applyCorrection(makeStub([{ ...pending(), id: "weather" }]), { factId: "weather", value: "Sunny" });
+    if (kind === undefined) delete stub.corrections[0].kind;
+    else stub.corrections[0].kind = kind;
+    const [row] = stub.event.facts;
+    const valid = kind === "correct";
+    const selected = valid ? [factKey(row)] : [];
+    expectSelected(stub, selected);
+    expectSelected(publicStub(stub), selected);
+    assert.equal(factSource(stub, row).provenance, valid ? "customer" : "pending");
+    assert.equal(printedLines(stub).find(line => line.key === "fact:weather")?.provenance, valid ? "customer" : undefined);
+    await expectPrintHashes(stub);
+  }
+});

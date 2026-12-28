@@ -15,7 +15,9 @@ export function isFactEligible(stub: Pick<Stub, "event" | "corrections">, f: Fac
   if (!value) return false;
   if (f.provenance !== "pending") return true;
   if (["pending", "not known yet"].includes(value.toLowerCase())) return false;
-  const answer = activeCorrection(stub, factKey(f))?.corrected?.value;
+  const entry = activeCorrection(stub, factKey(f));
+  if (entry?.kind !== "correct") return false;
+  const answer = entry.corrected?.value;
   return typeof answer === "string" && answer.trim() === value;
 }
 
