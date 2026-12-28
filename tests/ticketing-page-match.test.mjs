@@ -747,3 +747,56 @@ test("nested URL values select and deduplicate the requested event with their ow
     }
   }
 });
+
+for (const provider of providers) {
+  test(`${provider.name}: checks nested event identities for mapping and preview`, () => {
+    const link = provider.parse(provider.requested);
+    for (const name of ["Structured Event", ""]) {
+      for (const nested of [
+        { "@nest": { url: provider.otherTenant } },
+        { groups: [{ target: provider.matching }, { target: provider.otherEvent }] },
+        { groups: { "@context": { target: "https://schema.org/url" }, target: provider.otherTenant } },
+      ]) {
+        const context = { "@vocab": "https://schema.org/", groups: "@nest", target: "https://schema.org/url" };
+        assert.equal(provider.extract(page({ "@context": context, name, ...nested }), link).kind, "not_event");
+      }
+      const result = provider.extract(page({ "@context": { "@vocab": "https://schema.org/", groups: "@nest" }, name, groups: { url: provider.matching } }), link);
+      assert.equal(result.kind, "ok");
+      assert.equal(result.event.title, name || "Summer Festival");
+    }
+  });
+
+  test(`${provider.name}: prefers a unique canonical listing match after redirect`, () => {
+    const link = provider.parse(provider.requested);
+    const result = provider.extract(listing([
+      { url: provider.alias, name: "Summer" },
+      { url: provider.otherTenant, name: "Winter" },
+    ]), link, new URL(provider.otherTenant, provider.requested).href);
+    assert.equal(result.kind, "ok");
+    assert.equal(result.event.title, "Summer");
+    const ambiguous = provider.extract(listing([
+      { url: provider.alias, name: "Summer" },
+      { url: new URL(provider.matching, provider.requested).href, name: "Another summer" },
+      { url: provider.otherTenant, name: "Winter" },
+    ]), link, new URL(provider.otherTenant, provider.requested).href);
+    assert.equal(ambiguous.kind, "not_event");
+    const linkedConflict = provider.extract(listing([
+      { url: provider.alias, "@id": "urn:example:summer", name: "Summer" },
+      { url: provider.otherTenant, "@id": "urn:example:summer", name: "Supplement" },
+      { url: provider.otherTenant, name: "Winter" },
+    ]), link, new URL(provider.otherTenant, provider.requested).href);
+    assert.equal(linkedConflict.kind, "not_event");
+  });
+}
+
+test("expanded and aliased ItemList properties refuse dated listing previews", () => {
+  const link = parseSimpleTixUrl("https://alpha.simpletix.com/e/summer");
+  const event = { "@type": "Event", url: "/e/winter" };
+  for (const property of ["https://schema.org/itemListElement", "entries"]) {
+    for (const item of [event, { "@type": "ListItem", "http://schema.org/item": event }, { "@type": "ListItem", entry: event }]) {
+      const list = { "@context": { entries: "https://schema.org/itemListElement", entry: "http://schema.org/item" }, "@type": "ItemList", [property]: [item] };
+      const html = preview + `<script type="application/ld+json">${JSON.stringify(list)}</script>`;
+      assert.equal(simpleTixEvent(html, link).kind, "not_event");
+    }
+  }
+});

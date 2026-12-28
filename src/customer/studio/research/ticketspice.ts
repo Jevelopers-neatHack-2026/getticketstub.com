@@ -83,7 +83,10 @@ export function ticketSpiceEvent(html: string, link: TicketSpiceEventLink, docum
     return { kind: "not_event", message: TICKETSPICE_NOT_EVENT_MESSAGE };
   }
 
-  const analysis = analyzeTailHtml(html, documentUrl, link.url);
+  const analysis = analyzeTailHtml(html, documentUrl, link.url, (url) => {
+    const match = parseTicketSpiceUrl(url);
+    return match?.kind === "event" ? match.canonicalId === link.canonicalId : undefined;
+  });
   if (analysis.kind === "multi_event" ||
       analysis.declarations.some((node) => hasMismatchedTailIdentity(node, link, parseTicketSpiceUrl, documentUrl))) {
     return { kind: "not_event", message: TICKETSPICE_NOT_EVENT_MESSAGE };

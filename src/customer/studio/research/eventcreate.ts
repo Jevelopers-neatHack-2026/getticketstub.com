@@ -70,7 +70,10 @@ export function eventCreateEvent(html: string, link: EventCreateLink, documentUr
     return { kind: "not_event", message: EVENTCREATE_NOT_EVENT_MESSAGE };
   }
 
-  const analysis = analyzeTailHtml(html, documentUrl, link.url);
+  const analysis = analyzeTailHtml(html, documentUrl, link.url, (url) => {
+    const match = parseEventCreateUrl(url);
+    return match?.kind === "event" ? match.canonicalId === link.canonicalId : undefined;
+  });
   if (analysis.kind === "multi_event" ||
       analysis.declarations.some((node) => hasMismatchedTailIdentity(node, link, parseEventCreateUrl, documentUrl))) {
     return { kind: "not_event", message: EVENTCREATE_NOT_EVENT_MESSAGE };

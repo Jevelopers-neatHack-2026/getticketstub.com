@@ -111,7 +111,7 @@ function applyContext(context: Json, result: LocalContext): void {
   }
 }
 
-function schemaProperties(node: Json, property: "url" | "mainEntity"): [unknown, boolean][] {
+function schemaProperties(node: Json, property: "url" | "mainEntity" | "itemListElement" | "item"): [unknown, boolean][] {
   const context = nodeContexts.get(node);
   const values: [unknown, boolean][] = [];
   // Keep the established selection order when equivalent keys coexist.
@@ -149,9 +149,21 @@ export function jsonLdKeywordValues(node: Json, keyword: string): unknown[] {
 // Preserve property and array order for the distinct key. Each nested reference
 // uses its own context, while list and set entries inherit the property's coercion.
 export function* jsonLdEventIdentities(node: Json, pageUrl: string) {
-  const identities = schemaProperties(node, "url");
-  for (const id of jsonLdKeywordValues(node, "@id")) identities.push([id, true]);
-  const pending = identities.map(([value, isId]) => ({ value, owner: node, isId })).reverse();
+  const pending: { value: unknown; owner: Json; isId: boolean }[] = [];
+  const nested: unknown[] = [node];
+  while (nested.length) {
+    const value = nested.pop();
+    if (Array.isArray(value)) {
+      for (let i = value.length - 1; i >= 0; i--) nested.push(value[i]);
+    } else if (value && typeof value === "object") {
+      const owner = value as Json;
+      for (const [identity, isId] of schemaProperties(owner, "url")) pending.push({ value: identity, owner, isId });
+      for (const id of jsonLdKeywordValues(owner, "@id")) pending.push({ value: id, owner, isId: true });
+      const groups = jsonLdKeywordValues(owner, "@nest");
+      for (let i = groups.length - 1; i >= 0; i--) nested.push(groups[i]);
+    }
+  }
+  pending.reverse();
   while (pending.length) {
     const { value, owner, isId } = pending.pop()!;
     if (typeof value === "string") {
@@ -207,7 +219,7 @@ function collectNodes(value: unknown, out: Json[], itemListOut?: Json[]): void {
   if (!value || typeof value !== "object") return;
   const node = value as Json;
   if (itemListOut && hasSchemaType(node, ITEM_LIST_TYPE)) {
-    collectItemListEvents(node.itemListElement, itemListOut);
+    for (const [elements] of schemaProperties(node, "itemListElement")) collectItemListEvents(elements, itemListOut);
     return;
   }
   out.push(node);
@@ -226,9 +238,7 @@ function collectItemListEvents(value: unknown, out: Json[]): void {
     out.push(obj);
     return;
   }
-  if (obj.item && typeof obj.item === "object") {
-    collectItemListEvents(obj.item, out);
-  }
+  for (const [item] of schemaProperties(obj, "item")) collectItemListEvents(item, out);
 }
 
 function parseJsonLdBlocks(html: string): unknown[] {
@@ -435,7 +445,7 @@ export type JsonLdAnalysis =
  * - Rejects multi-event pages and ItemList event listings unless exactly one standalone
  *   Event matches the page URL / canonical URL / @id.
  */
-export function analyzeJsonLdEvents(html: string, pageUrl: string, requestedUrl = pageUrl): JsonLdAnalysis {
+export function analyzeJsonLdEvents(html: string, pageUrl: string, requestedUrl = pageUrl, matchesRequested?: (url: string) => boolean | undefined): JsonLdAnalysis {
   const standalone: Json[] = [];
   const itemListEvents: Json[] = [];
   const byResolvedId = new Map<string, Json[]>();
@@ -484,9 +494,18 @@ export function analyzeJsonLdEvents(html: string, pageUrl: string, requestedUrl 
   let selected = events[0];
   if (events.length > 1) {
     const requestedTarget = normalizePathUrl(requestedUrl, pageUrl);
-    // Only a redirect to a different page gives the original request priority.
+    // Provider identities take priority; generic selection prioritizes a redirected request.
     let matches: Json[][] = [];
-    if (requestedTarget && requestedTarget !== normalizePathUrl(pageUrl, pageUrl)) {
+    if (matchesRequested) {
+      matches = events.filter(([node]) => {
+        for (const { raw, owner, isId, resolved } of jsonLdEventIdentities(node, pageUrl)) {
+          if (!resolved || (raw.startsWith("#") && resolveJsonLdUrl("", owner, pageUrl, isId) === pageUrl)) continue;
+          const match = matchesRequested(resolved);
+          if (match !== undefined) return match;
+        }
+        return false;
+      });
+    } else if (requestedTarget && requestedTarget !== normalizePathUrl(pageUrl, pageUrl)) {
       const requestedTargets = new Set([requestedTarget]);
       matches = events.filter(([node]) => nodeMatchesTargets(node, pageUrl, requestedTargets));
     }

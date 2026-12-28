@@ -84,7 +84,10 @@ export function simpleTixEvent(html: string, link: SimpleTixEventLink, documentU
     return { kind: "not_event", message: SIMPLETIX_NOT_EVENT_MESSAGE };
   }
 
-  const analysis = analyzeTailHtml(html, documentUrl, link.url);
+  const analysis = analyzeTailHtml(html, documentUrl, link.url, (url) => {
+    const match = parseSimpleTixUrl(url);
+    return match?.kind === "event" ? match.canonicalId === link.canonicalId : undefined;
+  });
   if (analysis.kind === "multi_event" ||
       analysis.declarations.some((node) => hasMismatchedTailIdentity(node, link, parseSimpleTixUrl, documentUrl))) {
     return { kind: "not_event", message: SIMPLETIX_NOT_EVENT_MESSAGE };
