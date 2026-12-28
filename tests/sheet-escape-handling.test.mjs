@@ -6,6 +6,7 @@ import ts from "typescript";
 import * as React from "react";
 import * as jsxRuntime from "react/jsx-runtime";
 import { createRoot } from "react-dom/client";
+import { createPortal } from "react-dom";
 
 function loadPaperSheet(react, runtime, document, window, useDialogFocus) {
   const source = ts.transpileModule(readFileSync(new URL("../src/customer/desk/Desk.tsx", import.meta.url), "utf8"), {
@@ -14,6 +15,7 @@ function loadPaperSheet(react, runtime, document, window, useDialogFocus) {
   const exports = {};
   vm.runInNewContext(source, { exports, document, window, require(name) {
     if (name === "react") return react;
+    if (name === "react-dom") return react === React ? { createPortal } : { createPortal: (tree) => tree };
     if (name === "@/customer/studio/feedback") return { play() {} };
     if (name === "react/jsx-runtime") return runtime;
     if (name === "@/customer/a11y/focus") return { useDialogFocus };
@@ -27,10 +29,14 @@ function loadPaperSheet(react, runtime, document, window, useDialogFocus) {
 // Execute the real component with a small effect/DOM fixture; this is not a browser or React lifecycle test.
 function fixture() {
   const listeners = new Set(), focusCalls = [];
-  const document = { activeElement: null, modals: [], querySelectorAll: () => document.modals };
+  const document = { body: {}, activeElement: null, modals: [], querySelectorAll: () => document.modals };
   const window = { addEventListener: (_name, fn) => listeners.add(fn), removeEventListener: (_name, fn) => listeners.delete(fn) };
   let current;
   const react = {
+    createContext: () => ({ Provider: "provider" }),
+    useContext: () => null,
+    useSyncExternalStore: () => true,
+    useMemo(fn) { const i = current.index++; return current.hooks[i] ??= fn(); },
     useRef(value) { const i = current.index++; return current.hooks[i] ??= { current: value }; },
     useId() { current.index++; return "title"; },
     useEffect(fn, deps) {
@@ -40,17 +46,18 @@ function fixture() {
       });
     },
   };
+  react.useLayoutEffect = react.useEffect;
   const jsx = (type, props) => ({ type, props });
   const PaperSheet = loadPaperSheet(react, { jsx, jsxs: jsx, Fragment: "fragment" }, document, window,
     (ref, open) => focusCalls.push({ ref, open }));
   function sheet(name) {
-    const state = { hooks: [], index: 0, pending: [] }, node = { name, closest: () => node, contains: (other) => other === node };
+    const state = { hooks: [], index: 0, pending: [] }, node = { style: {}, name, closest: () => node, contains: (other) => other === node };
     let closes = 0;
     const onClose = () => { closes++; };
     function render(open = true, close = onClose) {
       current = state; state.index = 0; state.pending = [];
       const tree = PaperSheet({ open, onClose: close, title: name, children: null });
-      if (tree) tree.props.children[1].props.ref.current = node;
+      if (tree) { tree.props.children[0].props.ref.current = { style: {} }; tree.props.children[1].props.ref.current = node; }
       for (const effect of state.pending) { current = state; effect(); }
       return tree;
     }
@@ -111,10 +118,13 @@ class HostElement extends EventTarget {
     this.ownerDocument = document;
     this.parentNode = null;
     this.attributes = new Map();
+    this.style = {};
+    this.children = [];
   }
 
-  appendChild(child) { child.parentNode = this; }
-  removeChild(child) { child.parentNode = null; }
+  appendChild(child) { if (child.parentNode) child.parentNode.removeChild(child); child.parentNode = this; this.children.push(child); }
+  insertBefore(child, before) { if (child.parentNode) child.parentNode.removeChild(child); child.parentNode = this; this.children.splice(this.children.indexOf(before), 0, child); }
+  removeChild(child) { this.children.splice(this.children.indexOf(child), 1); child.parentNode = null; }
   setAttribute(name, value) { this.attributes.set(name, String(value)); }
   removeAttribute(name) { this.attributes.delete(name); }
   contains(node) {
@@ -130,12 +140,15 @@ class HostElement extends EventTarget {
   }
 }
 
-for (const together of [true, false]) {
-  test(`Escape closes only the nested sheet when sheets open ${together ? "together" : "in sequence"}`, async (t) => {
+for (const portal of [false, true]) for (const together of [true, false]) {
+  test(`Escape closes only the ${portal ? "portaled" : "nested"} sheet when sheets open ${together ? "together" : "in sequence"}`, async (t) => {
     const document = Object.assign(new EventTarget(), {
       nodeType: 9, activeElement: null,
       createElement(tag) { return new HostElement(tag, this); },
     });
+    document.body = document.createElement("body");
+    const portalTarget = document.createElement("div");
+    document.body.appendChild(portalTarget);
     const window = Object.assign(new EventTarget(), { document, HTMLIFrameElement: class {} });
     globalThis.window = window;
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -166,7 +179,7 @@ for (const together of [true, false]) {
           closed.push("parent");
           setParentOpen(false);
         },
-      }, React.createElement("button", { ref: parentButton }), child);
+      }, React.createElement("button", { ref: parentButton }), portal ? createPortal(child, portalTarget) : child);
     }
 
     const render = (showChild) => React.act(() => root.render(React.createElement(NestedSheets, { showChild })));
@@ -188,3 +201,39 @@ for (const together of [true, false]) {
     assert.equal(parentButton.current, null);
   });
 }
+
+
+test("opening an earlier sibling last puts its sheet and scrim above the other", async (t) => {
+  const document = Object.assign(new EventTarget(), {
+    nodeType: 9, activeElement: null,
+    createElement(tag) { return new HostElement(tag, this); },
+  });
+  document.body = document.createElement("body");
+  const window = Object.assign(new EventTarget(), { document, HTMLIFrameElement: class {} });
+  globalThis.window = window;
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const root = createRoot(document.createElement("div"));
+  t.after(async () => {
+    try { await React.act(() => root.unmount()); }
+    finally { delete globalThis.window; delete globalThis.IS_REACT_ACT_ENVIRONMENT; }
+  });
+  const PaperSheet = loadPaperSheet(React, jsxRuntime, document, window, () => {});
+  const closed = [];
+  const first = React.createRef(), second = React.createRef();
+  function Siblings({ showFirst }) {
+    return React.createElement(React.Fragment, null,
+      React.createElement(PaperSheet, { open: showFirst, title: "First", onClose: () => closed.push("first") }, React.createElement("button", { ref: first })),
+      React.createElement(PaperSheet, { open: true, title: "Second", onClose: () => closed.push("second") }, React.createElement("button", { ref: second })));
+  }
+  await React.act(() => root.render(React.createElement(Siblings, { showFirst: false })));
+  await React.act(() => root.render(React.createElement(Siblings, { showFirst: true })));
+  const firstSheet = first.current.parentNode, secondSheet = second.current.parentNode;
+  const firstScrim = document.body.children[document.body.children.indexOf(firstSheet) - 1];
+  const secondScrim = document.body.children[document.body.children.indexOf(secondSheet) - 1];
+  assert.ok(Number(firstSheet.style.zIndex) > Number(firstScrim.style.zIndex));
+  assert.ok(Number(firstScrim.style.zIndex) > Number(secondSheet.style.zIndex));
+  assert.ok(Number(secondSheet.style.zIndex) > Number(secondScrim.style.zIndex));
+  document.activeElement = second.current;
+  await React.act(() => window.dispatchEvent(Object.assign(new Event("keydown", { cancelable: true }), { key: "Escape" })));
+  assert.deepEqual(closed, ["first"]);
+});
