@@ -20,32 +20,43 @@ interface Draft {
   sizePick: PrintSize | null;
   publish: "print" | "claim";
 }
+
+type CurrentDraft = Omit<Draft, "at">;
+
+// Only a guest-link request can start sign-in. Older retries also stored ordinary forms.
+function canResumePublish({ publish, list, map }: CurrentDraft): boolean {
+  if (publish !== "claim" || !Array.isArray(list?.rows) || !Number.isInteger(map?.name) || map.name < 0) return false;
+  return list.rows.every(Array.isArray) && list.rows.some(row => {
+    const name = row[map.name];
+    return typeof name === "string" && name.trim().length > 0;
+  });
+}
+
 export function takeDraft(): Draft | null {
   try {
     const raw = localStorage.getItem(DRAFT_KEY);
     localStorage.removeItem(DRAFT_KEY);
     const d = raw ? (JSON.parse(raw) as Draft) : null;
-    return d && Date.now() - d.at < DRAFT_MAX_AGE && d.design ? d : null;
+    return d && Date.now() - d.at < DRAFT_MAX_AGE && d.design && canResumePublish(d) ? d : null;
   } catch {
     return null;
   }
 }
 
-type CurrentDraft = Omit<Draft, "at">;
-
 // AccountRoot owns the retry button. Only the mounted organizer knows the latest edits.
 let currentDraft: CurrentDraft | undefined;
 
-export function useOrganizerSignIn(draft: CurrentDraft) {
+export function useOrganizerSignIn(draft: CurrentDraft, pendingPublish: boolean) {
   useEffect(() => {
+    if (!pendingPublish) return;
     currentDraft = draft;
     return () => { if (currentDraft === draft) currentDraft = undefined; };
-  }, [draft]);
+  }, [draft, pendingPublish]);
   return () => signInToPublish(draft);
 }
 
 export function signInToPublish(draft = currentDraft) {
-  if (draft) {
+  if (draft && canResumePublish(draft)) {
     try {
       localStorage.setItem(DRAFT_KEY, JSON.stringify({ ...draft, at: Date.now() }));
     } catch (e) {

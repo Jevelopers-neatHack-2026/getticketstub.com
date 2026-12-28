@@ -161,11 +161,11 @@ export default function OrganizerClient() {
   const [sizePick, setSizePick] = useState<PrintSize | null>(null);
   const { status: acct, account, savingOff } = useAccount();
   const [events, setEvents] = useState<OrganizerEventReply | null>(null);
-  const signInToPublish = useOrganizerSignIn({ design, list, fileName, map, material, finish, sizePick, publish });
   const publishProgress = useProgress();
   const orderProgress = useProgress();
   const [heldOrder, setHeldOrder] = useState<Placed | null>(null);
-  const [resumed, setResumed] = useState(false);
+  const [pendingPublish, setPendingPublish] = useState(false);
+  const signInToPublish = useOrganizerSignIn({ design, list, fileName, map, material, finish, sizePick, publish }, pendingPublish);
   const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>("shared");
   const [sharedAddress, setSharedAddress] = useState<ShippingAddress>(() => ({ ...SANDBOX_SHARED_ADDRESS }));
   const [participants, setParticipants] = useState<RosterParticipant[]>([]);
@@ -191,7 +191,7 @@ export default function OrganizerClient() {
     setSizePick(d.sizePick);
     setPublish(d.publish);
     setStep(3);
-    setResumed(true);
+    setPendingPublish(true);
     /* eslint-enable react-hooks/set-state-in-effect */
   }, []);
 
@@ -452,14 +452,13 @@ export default function OrganizerClient() {
   }
 
   // Back from sign-in with the draft restored: publish without asking twice.
-  const [autoDone, setAutoDone] = useState(false);
   useEffect(() => {
-    if (!resumed || autoDone || acct !== "in" || publish !== "claim" || n === 0) return;
+    if (!pendingPublish || acct !== "in" || publish !== "claim" || n === 0) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setAutoDone(true);
+    setPendingPublish(false);
     void publishClaims();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resumed, autoDone, acct, publish, n]);
+  }, [pendingPublish, acct, publish, n]);
 
   const stepNav = (
     <nav aria-label="Steps" className={s.steps}>

@@ -43,18 +43,18 @@ function fixture(query = "?signedIn=1", pathname = "/wall") {
   };
   vm.runInNewContext(organizerCode, { exports: organizer, require: name => modules[name], localStorage });
   modules["./organizerSignIn"] = organizer;
-  let draft;
+  let draft, pendingPublish = false;
   vm.runInNewContext(code, { exports, require: name => modules[name], window, document: { addEventListener() {}, removeEventListener() {} }, URLSearchParams, setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {} });
   const render = () => {
     index = 0;
     const tree = exports.AccountRoot();
-    if (draft) organizer.useOrganizerSignIn(draft);
+    if (draft) organizer.useOrganizerSignIn(draft, pendingPublish);
     effects.splice(0).forEach(fn => fn());
     return tree;
   };
   const all = node => node == null || typeof node !== "object" ? [] : [node, ...[].concat(node.props?.children ?? []).flatMap(all)];
   const text = () => JSON.stringify(render());
-  return { organizer, setDraft: value => { draft = value; }, render, text, refresh, sync, events, opens, get syncCalls() { return syncCalls; }, setState: v => { state = v; }, setOff: v => { savingOff = v; }, cleanup: () => cells.forEach(c => c?.cleanup?.()), buttons: () => all(render()).filter(n => n.type === "button") };
+  return { organizer, storage, setDraft: (value, pending = false) => { draft = value; pendingPublish = pending; }, render, text, refresh, sync, events, opens, get syncCalls() { return syncCalls; }, setState: v => { state = v; }, setOff: v => { savingOff = v; }, cleanup: () => cells.forEach(c => c?.cleanup?.()), buttons: () => all(render()).filter(n => n.type === "button") };
 }
 const account = id => ({ status: "in", account: { id, email: "example@example.test" } });
 
@@ -79,15 +79,56 @@ test("account retry returns to the account page", async () => {
   assert.deepEqual({ ...f.opens[0] }, { reason: "save", returnTo: "/account" });
 });
 
+const claimDraft = {
+  design: { title: "Original" }, publish: "claim",
+  list: { headers: ["Guest", "Seat"], rows: [["Guest", "A1"]] },
+  map: { name: 0, seat: 1, extra: -1 },
+};
+
+test("organizer retry without a restored request leaves the wizard at Design", async () => {
+  const f = fixture("?signedIn=1", "/organizer");
+  assert.equal(f.organizer.takeDraft(), null);
+  f.setDraft({ ...claimDraft, publish: "print", list: null });
+  f.render(); f.setState({ status: "out" }); f.refresh.resolve(); await flush();
+  f.buttons()[0].props.onClick();
+  assert.equal(f.opens[0].returnTo, "/organizer");
+  assert.equal(f.storage.size, 0);
+  assert.equal(f.organizer.takeDraft(), null);
+});
+
+test("selecting guest links without requesting publication does not schedule a publish on retry", async () => {
+  const f = fixture("?signedIn=1", "/organizer/");
+  f.setDraft(claimDraft);
+  f.render(); f.setState({ status: "out" }); f.refresh.resolve(); await flush();
+  f.buttons()[0].props.onClick();
+  assert.equal(f.opens[0].returnTo, "/organizer");
+  assert.equal(f.organizer.takeDraft(), null);
+});
+
+test("only guest link requests with mapped names can be saved or restored", () => {
+  const f = fixture();
+  for (const change of [
+    { publish: "print" }, { list: null }, { list: { rows: [] } },
+    { map: { name: 2 } }, { list: { rows: [[" ", "A1"]] } },
+  ]) {
+    const draft = { ...claimDraft, ...change };
+    f.organizer.signInToPublish(draft);
+    assert.equal(f.storage.size, 0);
+    f.storage.set("ticketstub.organizer.draft.v1", JSON.stringify({ ...draft, at: Date.now() }));
+    assert.equal(f.organizer.takeDraft(), null);
+    assert.equal(f.storage.size, 0);
+  }
+});
+
 test("organizer retry saves the edited draft again for the next publish return", async () => {
   const f = fixture("?signedIn=1", "/organizer");
-  f.organizer.signInToPublish({ design: { title: "Original" }, publish: "claim" });
+  f.organizer.signInToPublish(claimDraft);
   const restored = f.organizer.takeDraft();
   assert.equal(f.organizer.takeDraft(), null);
-  f.setDraft(restored);
+  f.setDraft(restored, true);
   f.render(); f.setState({ status: "out" }); f.refresh.resolve(); await flush();
-  const edits = { design: { title: "Updated" }, list: { rows: [["Guest", "B2"]] } };
-  f.setDraft({ ...restored, ...edits });
+  const edits = { design: { title: "Updated" }, list: { ...claimDraft.list, rows: [["Guest", "B2"]] } };
+  f.setDraft({ ...restored, ...edits }, true);
   f.buttons()[0].props.onClick();
   assert.equal(f.opens[1].reason, "claim");
   assert.equal(f.opens[1].returnTo, "/organizer");
