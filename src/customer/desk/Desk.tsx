@@ -1,7 +1,8 @@
 "use client";
 // Desk parts: the print-shop controls every studio screen is built from (review page: /parts).
 // Each part owns its press, its motion and its sound, so screens never wire feedback by hand.
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { useDialogFocus } from "@/customer/a11y/focus";
 import { haptic, play, type Cue, type PlayOptions } from "@/customer/studio/feedback";
 import type { Provenance } from "@/customer/studio/types";
@@ -395,31 +396,83 @@ export function SandboxStrip({ children = "Sandbox prices. Nothing is charged." 
   );
 }
 
+// Track openings independently of DOM order and callback identity.
+type SheetEntry = { parent: SheetEntry | null };
+type OpenSheet = { entry: SheetEntry; sheet: HTMLElement; scrim: HTMLDivElement | null };
+const SheetContext = createContext<SheetEntry | null>(null);
+const openSheets: OpenSheet[] = [];
+// NavFrame toggles inert without reopening the sheet. Check it at input and focus time.
+function topSheet() {
+  // Removing the focused cart row can leave focus on body while the cart still owns input.
+  if (document.getElementById("mini-cart")?.getAttribute("aria-modal") === "true") return undefined;
+  const sheet = openSheets.at(-1)?.sheet;
+  return sheet?.closest("[inert]") ? undefined : sheet;
+}
+const subscribeToMount = () => () => {};
+const clientMounted = () => true;
+const serverMounted = () => false;
+
+function layerSheets() {
+  openSheets.forEach((entry, index) => {
+    if (entry.scrim) entry.scrim.style.zIndex = String(40 + index * 2);
+    if (entry.sheet) entry.sheet.style.zIndex = String(41 + index * 2);
+  });
+}
+
+function isDescendant(entry: SheetEntry, ancestor: SheetEntry) {
+  for (let parent = entry.parent; parent; parent = parent.parent) {
+    if (parent === ancestor) return true;
+  }
+  return false;
+}
+
 /** A sheet of paper that slides up (phone) or in from the side (desktop). */
 export function PaperSheet({ open, onClose, title, wide, children }: { open: boolean; onClose: () => void; title: string; /** A wider sheet on desktop, for two things side by side. */ wide?: boolean; children: ReactNode }) {
+  const parent = useContext(SheetContext);
+  const entry = useMemo<SheetEntry>(() => ({ parent }), [parent]);
+  const mounted = useSyncExternalStore(subscribeToMount, clientMounted, serverMounted);
   const opened = useRef(false);
+  const scrim = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLElement>(null);
   const titleId = useId();
-  useDialogFocus(box, open);
+  const closeRef = useRef(onClose);
+  useEffect(() => { closeRef.current = onClose; }, [onClose]);
+  useDialogFocus(box, open && mounted, undefined, topSheet);
   useEffect(() => {
     if (open && !opened.current) play("open");
     if (!open && opened.current) play("close");
     opened.current = open;
-    if (!open) return;
-    // Esc closes the sheet on top only: a sheet opened from inside another leaves the first one open.
+  }, [open]);
+  useLayoutEffect(() => {
+    if (!open || !mounted) return;
+    const sheet = box.current;
+    if (!sheet) return;
+    const registered = { entry, sheet, scrim: scrim.current };
+    // React children can register first, including children rendered through portals.
+    const descendant = openSheets.findIndex((other) => isDescendant(other.entry, entry));
+    if (descendant === -1) openSheets.push(registered);
+    else openSheets.splice(descendant, 0, registered);
+    layerSheets();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      const modals = document.querySelectorAll('[aria-modal="true"]');
-      if (box.current && modals[modals.length - 1] !== box.current) return;
-      onClose();
+      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.repeat) return;
+      if (topSheet() !== sheet) return;
+      const activeModal = document.activeElement?.closest('[aria-modal="true"]');
+      if (activeModal && activeModal !== sheet && !openSheets.some((item) => item.sheet === activeModal)) return;
+      e.preventDefault();
+      closeRef.current();
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
-  if (!open) return null;
-  return (
-    <>
-      <div className={s.scrim} onClick={onClose} aria-hidden />
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      const index = openSheets.indexOf(registered);
+      if (index !== -1) openSheets.splice(index, 1);
+      layerSheets();
+    };
+  }, [open, mounted, entry]);
+  if (!open || !mounted) return null;
+  return createPortal(
+    <SheetContext.Provider value={entry}>
+      <div ref={scrim} className={s.scrim} onClick={onClose} aria-hidden />
       <section ref={box} role="dialog" aria-modal="true" aria-labelledby={titleId} className={cx(s.sheet, wide && s.sheetWide)}>
         <span className={s.sheetGrip} aria-hidden />
         <header className={s.sheetHead}>
@@ -432,7 +485,8 @@ export function PaperSheet({ open, onClose, title, wide, children }: { open: boo
         </header>
         {children}
       </section>
-    </>
+    </SheetContext.Provider>,
+    document.getElementById("content") ?? document.body,
   );
 }
 

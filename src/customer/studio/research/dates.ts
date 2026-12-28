@@ -53,17 +53,18 @@ const SCHEMA_DATE_RE =
  * Extract a local YYYY-MM-DD calendar date from a schema.org date/datetime string.
  * When `timeZone` is supplied and the timestamp is UTC (`Z` or `+00:00`/`+0000`),
  * convert the instant into that IANA time zone instead of slicing the UTC date.
+ * Set `convertOffsets` to also convert timestamps with nonzero offsets.
  */
-export function localCalendarDate(value: unknown, timeZone?: string): string | undefined {
+export function localCalendarDate(value: unknown, timeZone?: string, options?: { convertOffsets?: boolean }): string | undefined {
   if (typeof value !== "string") return undefined;
   const match = SCHEMA_DATE_RE.exec(value.trim());
   if (!match) return undefined;
   const [, y, m, d, offset] = match;
   const calendar = formatCalendarDate(Number(y), Number(m), Number(d));
   if (!calendar) return undefined;
-  if (timeZone && offset && (offset === "Z" || /^[+-]00:?00$/.test(offset))) {
-    // Normalize compact +0000 to +00:00 for Date.parse across runtimes.
-    const normalized = offset === "Z" ? value.trim() : `${value.trim().slice(0, -offset.length)}Z`;
+  if (timeZone && offset && (options?.convertOffsets || offset === "Z" || /^[+-]00:?00$/.test(offset))) {
+    // Normalize compact offsets for Date.parse across runtimes.
+    const normalized = value.trim().replace(/([+-]\d{2})(\d{2})$/, "$1:$2");
     return localDateInTimeZone(normalized, timeZone) ?? calendar;
   }
   return calendar;

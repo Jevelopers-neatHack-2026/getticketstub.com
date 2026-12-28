@@ -67,6 +67,22 @@ test("placeholder answers and pending rows without matching active history remai
   assert.equal(toggleKept(original, factKey(original.event.facts[0])), original);
 });
 
+test("malformed saved values are ineligible alongside valid pending answers", () => {
+  const original = makeStub([pending(), { ...pending(), id: "other", provenance: "verified" }]);
+  const key = factKey(original.event.facts[0]);
+  const answered = applyCorrection(original, { factId: key, value: "Balcony" });
+  for (const value of [null, 42, {}, undefined]) {
+    for (const index of [0, 1]) {
+      const facts = answered.event.facts.map((f, i) => i === index ? { ...f, value } : f);
+      const stub = { ...answered, event: { ...answered.event, facts } };
+      assert.equal(isFactIncluded(stub, facts[index]), false);
+      if (index === 1) assert.equal(isFactIncluded(stub, facts[0]), true);
+    }
+    const corrections = answered.corrections.map(c => ({ ...c, corrected: { ...c.corrected, value } }));
+    assert.equal(isFactIncluded({ ...answered, corrections }, answered.event.facts[0]), false);
+  }
+});
+
 test("correction belongs to one row even when source IDs match and rows reorder", () => {
   const original = makeStub([pending(), pending()]);
   const [a, b] = keys(original.event.facts);

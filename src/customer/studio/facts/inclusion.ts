@@ -10,12 +10,13 @@ export const isCoreFact = (f: Pick<Fact, "id">): boolean => Object.hasOwn(CORE_F
 
 /** Pending source data is usable only when this row has an active, meaningful customer answer. */
 export function isFactEligible(stub: Pick<Stub, "event" | "corrections">, f: Fact): boolean {
+  if (typeof f.value !== "string") return false;
   const value = f.value.trim();
   if (!value) return false;
   if (f.provenance !== "pending") return true;
   if (["pending", "not known yet"].includes(value.toLowerCase())) return false;
   const correction = activeCorrection(stub, factKey(f));
-  return !!correction && correction.corrected.value.trim() === value;
+  return !!correction && typeof correction.corrected.value === "string" && correction.corrected.value.trim() === value;
 }
 
 export type FactSelection = Pick<Stub, "event" | "corrections"> & { personal: Pick<Stub["personal"], "hiddenFields"> };

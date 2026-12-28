@@ -1,3 +1,4 @@
+import { parse, type DefaultTreeAdapterTypes } from "parse5";
 import type { EventData, EventType, Fact } from "../types";
 import { localCalendarDate } from "./dates";
 import { analyzeJsonLdEvents, decodeHtmlEntities } from "./jsonLd";
@@ -179,11 +180,23 @@ export type FientaExtractResult =
 
 /** Extract a single dated Fienta event from schema.org JSON-LD. Non-event pages never become title stubs. */
 export function fientaEvent(html: string, link: FientaEventLink): FientaExtractResult {
-  const canonicalMatch = /<link\b[^>]*\brel=["']canonical["'][^>]*\bhref=["']([^"']+)["']/i.exec(html);
-  if (canonicalMatch?.[1]) {
-    const parsedCanonical = parseFientaUrl(decodeHtmlEntities(canonicalMatch[1]));
-    if (parsedCanonical?.kind === "not_event") {
-      return { kind: "not_event", message: FIENTA_NOT_EVENT_MESSAGE };
+  // Template contents live in a separate fragment, and raw-text contents are
+  // parsed as text, so neither can contribute an active canonical link.
+  const pending: DefaultTreeAdapterTypes.Node[] = [parse(html)];
+  while (pending.length) {
+    const node = pending.pop()!;
+    if ("childNodes" in node) pending.push(...node.childNodes);
+    if (!("tagName" in node) || node.tagName !== "link" || node.namespaceURI !== "http://www.w3.org/1999/xhtml") continue;
+    const rel = node.attrs.find((attr) => attr.name === "rel")?.value ?? "";
+    const href = node.attrs.find((attr) => attr.name === "href")?.value;
+    if (!rel.split(/[\t\n\f\r ]+/).some((value) => value.toLowerCase() === "canonical") || href === undefined) continue;
+    try {
+      const parsedCanonical = parseFientaUrl(new URL(href, link.url));
+      if (parsedCanonical?.kind === "not_event") {
+        return { kind: "not_event", message: FIENTA_NOT_EVENT_MESSAGE };
+      }
+    } catch {
+      // Invalid canonical references do not affect event extraction.
     }
   }
 
