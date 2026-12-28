@@ -65,6 +65,28 @@ test('negative predicates deny the preceding weather condition in either report 
   assert.equal(prompt([fact('Rain, not snow')]), prompt([fact('rain')]));
 });
 
+test('shared negative predicates deny every condition in a coordinated subject', () => {
+  for (const text of ['Rain and snow are not expected', 'Snow and rain are not expected',
+    'Rain, snow, and sunshine are not forecast', 'Snow or rain will not fall']) {
+    const denial = fact(text, { label: 'Weather' });
+    assert.equal(prompt([denial]), prompt([]), text);
+    for (const condition of ['rain', 'snow']) {
+      const positive = fact(condition, { label: 'Weather' });
+      for (const rows of [[denial, positive], [positive, denial]]) assert.equal(prompt(rows), prompt([]), text);
+    }
+  }
+});
+
+test('independent affirmative predicates end comma-separated negation', () => {
+  for (const text of ['No rain, snow is expected', 'No rain, snow will fall', 'No rain, snow falls', 'Without rain, heavy snow was observed']) {
+    const mixed = fact(text, { label: 'Weather' });
+    const snow = fact('snow', { label: 'Weather' });
+    const clear = fact('clear', { label: 'Weather' });
+    assert.equal(prompt([mixed]), prompt([snow]), text);
+    for (const rows of [[mixed, clear], [clear, mixed]]) assert.equal(prompt(rows), prompt([]), text);
+  }
+});
+
 test('free suffix denies only its own condition', () => {
   for (const text of ['Snow-free with rain', 'snow-free and rain', 'rain-free with snow']) {
     const mixed = fact(text, { label: 'Weather' });

@@ -9,13 +9,15 @@ const NEGATION = /\b(?:no|not|without|never|neither)\b/;
 const CLAUSE_BREAK = new RegExp(`,|(?=${NEGATION.source})`);
 const WEATHER_TERM = /\b(snow\w*|rain\w*|showers?|drizzle|hail|sleet|dry|clear|sun\w*)\b/;
 const NEGATIVE_ANSWER = new RegExp(WEATHER_TERM.source + /\s*:\s*no\b/.source, "g");
+const WEATHER_SUBJECT = /(?:(?:light|heavy|scattered|occasional|freezing|blowing|drifting|patchy|moderate|intermittent|persistent|torrential)\s+)*(?:snow\w*|rain\w*|showers?|drizzle|hail|sleet|dry|clear|sun\w*)\b/.source;
 const NEGATIVE_PREDICATE = new RegExp(
-  WEATHER_TERM.source +
+  `\\b(${WEATHER_SUBJECT}(?:(?:\\s*,\\s*(?:(?:and|or|nor)\\s+)?|\\s+(?:and|or|nor)\\s+)${WEATHER_SUBJECT})*)` +
   /(?:\s*:\s*|\s+)(?:(?:is|are|was|were|has|have|had|will|would|can|could|do|does|did)\s+)?(?:not|never)\s+/.source +
   /(?:(?:be|been)\s+)?(?:expected|observed|forecast(?:ed)?|predicted|reported|recorded|detected|seen|present|likely|anticipated|possible|occurring|occur(?:red)?|fall(?:ing)?|fell)\b/.source,
   "g",
 );
 const WEATHER_LIST_ITEM = /^\s*(?:(?:and|or|nor)\s+)?(?:(?:light|heavy|scattered|occasional|freezing|blowing|drifting|patchy|moderate|intermittent|persistent|torrential)\s+)*(?:snow\w*|rain\w*|showers?\b|drizzle\b|hail\b|sleet\b|dry\b|clear\b|sun\w*)/;
+const AFFIRMATIVE_PREDICATE = /^\s+(?:is|are|was|were|has|have|had|will|would|can|could|do|does|did|falls|fell|occurs|occurred|expected|observed|forecast(?:ed)?|predicted|reported|recorded|detected|seen|present|likely|anticipated|possible)\b/;
 
 function weatherClause(event: EventData): { weather: string; negatives: string[] } {
   // Treat each recognizable condition as evidence, not a vote: duplicates cannot
@@ -48,8 +50,9 @@ function weatherClause(event: EventData): { weather: string; negatives: string[]
       let negatedList = false;
       for (const clause of phrase.split(CLAUSE_BREAK)) {
         const explicitNegation = NEGATION.test(clause);
-        const listItem = WEATHER_LIST_ITEM.test(clause);
-        const negated: boolean = explicitNegation || (negatedList && listItem);
+        const listItem = WEATHER_LIST_ITEM.exec(clause);
+        const independent = listItem && AFFIRMATIVE_PREDICATE.test(clause.slice(listItem[0].length));
+        const negated: boolean = explicitNegation || (negatedList && !!listItem && !independent);
         negatedList = negated;
         const target = negated ? denied : conditions;
         if (/\bsnow(?:y|fall|ing|storms?)?\b/.test(clause)) target.add("snow");
