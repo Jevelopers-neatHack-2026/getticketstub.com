@@ -345,17 +345,20 @@ test("both faces credit restored live weather after successive legacy undos", as
   assert.equal(credits(confirm(mismatched)), 0);
 });
 
-test("retyping the original weather in a legacy draft restores credit only after both undos", async () => {
+test("retyping the original weather restores credit only after both undos", async () => {
   const { applyCorrection, undoCorrection } = await import("../src/customer/studio/facts/corrections.ts");
+  const { mergePeerStub } = await import("../src/customer/studio/wall-merge.ts");
   const show = stub => renderToStaticMarkup(createElement(StubView, { stub }));
   // A retyped value may differ from the observation only in label or confidence.
-  for (const observation of [weather(), weather({ confidence: 1 }), weather({ label: weather().value })]) {
+  for (const legacy of [true, false]) for (const observation of [weather(), weather({ confidence: 1 }), weather({ label: weather().value })]) {
     const initial = newStub(event([observation], { type: "generic", setlist: undefined }), "legacy-round-trip");
     let edited = initial;
     for (const value of ["Sunny", observation.value]) {
       edited = applyCorrection(edited, { factId: "weather", value });
-      delete edited.corrections.at(-1).researchStart;
-      delete edited.corrections.at(-1).previousEditId;
+      if (legacy) {
+        delete edited.corrections.at(-1).researchStart;
+        delete edited.corrections.at(-1).previousEditId;
+      }
     }
     assert.equal(count(show(edited)), 0);
     const partial = undoCorrection(edited, "weather");
@@ -369,5 +372,24 @@ test("retyping the original weather in a legacy draft restores credit only after
     // A peer can retain either answer even when both undo records are present.
     assert.equal(count(show({ ...restored, event: partial.event })), 0);
     assert.equal(count(show({ ...restored, event: edited.event })), 0);
+    assert.equal(count(show(mergePeerStub({ ...edited, updatedAt: 2 }, { ...restored, updatedAt: 1 }))), 0);
+    if (!legacy) {
+      const confirmedReplacement = applyCorrection(edited, { factId: "weather", value: observation.value });
+      let undone = confirmedReplacement;
+      for (let i = 0; i < 3; i++) undone = undoCorrection(undone, "weather");
+      assert.equal(count(show({ ...undone, event: confirmedReplacement.event })), 0);
+      assert.equal(count(show(undone)), 2);
+    }
   }
+});
+
+test("a losing peer's confirmed replacement does not remove credit from the winning observation", async () => {
+  const { applyCorrection } = await import("../src/customer/studio/facts/corrections.ts");
+  const { mergePeerStub } = await import("../src/customer/studio/wall-merge.ts");
+  const initial = newStub(event([weather()], { type: "generic", setlist: undefined }), "peer-confirmed-replacement");
+  const replaced = applyCorrection(initial, { factId: "weather", value: "Sunny", now: new Date("2026-01-01") });
+  const confirmed = applyCorrection(replaced, { factId: "weather", value: "Sunny", now: new Date("2026-01-02") });
+  const merged = mergePeerStub({ ...initial, updatedAt: 2 }, { ...confirmed, updatedAt: 1 });
+  const faces = renderToStaticMarkup(createElement(StubView, { stub: merged })).split('class="face back"');
+  assert.deepEqual(faces.map(count), [1, 1]);
 });

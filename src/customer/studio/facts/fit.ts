@@ -64,6 +64,10 @@ export interface FactFitSummary {
 function displaysResearchWeather(stub: Stub, f: Fact): boolean {
   const history = entries(stub, factKey(f));
   if (!history.length) return true;
+  const original = researchOrigin(history)?.original;
+  // A peer's answer may be active even though this copy still displays the
+  // untouched research. Compare the complete snapshot before tracing edits.
+  if (matchesResearch(f, original)) return true;
   const active = activeCorrection(stub, factKey(f));
   let observation: Correction["original"] = f;
   // Confirmation rewrites the label and confidence. Trace consecutive confirmations
@@ -80,8 +84,25 @@ function displaysResearchWeather(stub: Stub, f: Fact): boolean {
       if (!edit) return false;
     }
   }
-  const original = researchOrigin(history)?.original;
-  if (original) return f.value === original.value;
+  if (original) {
+    if (active) return f.label === active.corrected.label && f.confidence === 1 &&
+      matchesResearch(observation, original);
+    // A peer may still display a confirmation after its undo was merged.
+    // Trace it back to research rather than accepting a retyped value.
+    const byId = new Map(history.map(c => [c.id, c]));
+    return f.confidence === 1 && history.some(candidate => {
+      if (candidate.kind !== "confirm" || candidate.corrected.value !== f.value || candidate.corrected.label !== f.label) return false;
+      let edit: Correction | undefined = candidate;
+      const seen = new Set<string>();
+      while (edit) {
+        if (seen.has(edit.id) || edit.kind !== "confirm" || edit.original.value !== f.value) return false;
+        seen.add(edit.id);
+        if (!edit.previousEditId) return matchesResearch(edit.original, original);
+        edit = byId.get(edit.previousEditId);
+      }
+      return false;
+    });
+  }
 
   // Legacy confirmations can disagree on label and confidence without ever
   // replacing the observation. Undoing a confirmation preserves it too.
