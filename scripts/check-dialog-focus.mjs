@@ -118,7 +118,8 @@ try {
     try {
       await page.send("Network.setBlockedURLs", { urls: ["http://*", "https://*"] });
       await page.send("Page.bringToFront");
-      const fixture = outside + '<button id="opener">open</button><div id="dialog" role="dialog" aria-modal="true">' + html + '</div><button id="outside">outside</button>';
+      const dialog = html === null ? "" : '<div id="dialog" role="dialog" aria-modal="true">' + html + '</div>';
+      const fixture = outside + '<button id="opener">open</button>' + dialog + '<button id="outside">outside</button>';
       await page.eval(`(() => {
         document.body.innerHTML = ${JSON.stringify(fixture)};
         const exports = {};
@@ -224,16 +225,22 @@ try {
     for (const placement of [
       "portal", "portal-autofocus", "portal-return", "portal-reentry",
       "portal-prepended-autofocus", "portal-prepended-return", "portal-prepended-reentry",
-      "nested", "nested-hidden", "nested-inert",
+      "portal-new-autofocus", "portal-prepended-new-autofocus",
+      "nested", "nested-empty-parent", "nested-hidden", "nested-inert",
       "owned-portal", "owned-portal-autofocus", "owned-portal-return",
     ]) {
       for (const order of [["dialog", "child"], ["child", "dialog"]]) {
         const name = `${width}:${placement}-simultaneous-${order[0]}-first`;
-        await withPage(width, '<button id="parent-first">parent</button>', async (page) => {
+        const contents = '<button id="parent-first">parent</button>';
+        await withPage(width, placement.includes("-new-") ? null : contents, async (page) => {
           await page.eval(`(() => {
-            const parent = document.getElementById("dialog");
-            const child = '<div id="child" role="dialog" aria-modal="true"><button id="child-first">first</button><button id="child-last">last</button></div>';
             const placement = ${JSON.stringify(placement)};
+            if (placement.includes("-new-")) {
+              document.body.insertAdjacentHTML("beforeend", '<div id="dialog" role="dialog" aria-modal="true">' + ${JSON.stringify(contents)} + '</div>');
+            }
+            const parent = document.getElementById("dialog");
+            if (placement === "nested-empty-parent") parent.replaceChildren();
+            const child = '<div id="child" role="dialog" aria-modal="true"><button id="child-first">first</button><button id="child-last">last</button></div>';
             if (placement.startsWith("owned-portal")) parent.setAttribute("aria-owns", "child");
             if (placement.startsWith("owned-portal") || placement.startsWith("portal-prepended")) {
               parent.insertAdjacentHTML("beforebegin", child);
@@ -246,12 +253,22 @@ try {
             if (placement.endsWith("-reentry")) document.getElementById("child-last").focus();
             const cleanups = {};
             for (const id of ${JSON.stringify(order)}) {
-              window.__focus.useDialogFocus({ current: document.getElementById(id) }, true);
+              // An actual opener in the parent still wins over its initial focus preference.
+              const initial = id === "dialog" && placement === "owned-portal-return" ? "self" : undefined;
+              window.__focus.useDialogFocus({ current: document.getElementById(id) }, true, initial);
               cleanups[id] = window.__cleanup;
             }
             if (placement === "nested-hidden") document.getElementById("child").style.display = "none";
             if (placement === "nested-inert") document.getElementById("child").inert = true;
-            window.__cleanup = () => { cleanups.child(); cleanups.dialog(); };
+            window.__closeChild = () => {
+              const closing = document.getElementById("child");
+              // Exercise unmount as well as deactivation with the child still connected.
+              if (placement === "nested" || placement === "owned-portal") closing.remove();
+              cleanups.child();
+              closing.remove();
+              window.__cleanup = cleanups.dialog;
+            };
+            window.__cleanup = () => { window.__closeChild(); cleanups.dialog(); };
             return true;
           })()`);
           await page.eval("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))");
@@ -263,10 +280,10 @@ try {
           check(`${name}-open`, await active(page), reentry ? "child-last" : "child-first");
           await page.key("Tab");
           check(`${name}-tab`, await active(page), reentry ? "child-first" : "child-last");
-          if (placement.startsWith("owned-portal") || placement.startsWith("portal-")) {
-            await page.eval('document.getElementById("parent-first").focus(); window.__cleanup(); window.__cleanup = null; true');
-            check(`${name}-restore`, await active(page), "opener");
-          }
+          await page.eval("window.__closeChild(); true");
+          check(`${name}-restore-parent`, await active(page), placement === "nested-empty-parent" ? "dialog" : "parent-first");
+          await page.eval("window.__cleanup(); window.__cleanup = null; true");
+          check(`${name}-restore`, await active(page), "opener");
         });
       }
     }
@@ -538,7 +555,7 @@ try {
       });
     }
   }
-  check("complete unique native matrix", [report.checks.length, new Set(report.checks.map((item) => item.name)).size], [486, 486]);
+  check("complete unique native matrix", [report.checks.length, new Set(report.checks.map((item) => item.name)).size], [586, 586]);
   check("no page HTTP requests", requests, 0);
   check("no page exceptions", exceptions, 0);
   check("source and runtime metadata present", /^[a-f0-9]{40}$/.test(report.revision ?? "") && /^[a-f0-9]{40}$/.test(report.tree ?? "") && report.worktreeStatus === "" && /^\d+\.\d+\.\d+$/.test(report.npm ?? ""), true);
