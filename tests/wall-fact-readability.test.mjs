@@ -21,11 +21,13 @@ beforeEach(() => {
 });
 
 const live = { ...fact, provenance: "live", value: "2026-01-01" };
+const extra = { ...live, id: "opener", label: "Opener", value: "The Waves" };
 const unsafeReviewFacts = [
   { ...live, retrievedAt: { toString: null } },
   { ...live, retrievedAt: null },
   { ...live, sourceUrl: ["https://example.org"] },
   { ...live, sourceUrl: null },
+  ...["false", null, 0, 1, {}, []].map(kept => ({ ...extra, kept })),
   ...[true, "0.9", { toString: null }, [1], -0.1, 1.1].map(confidence => ({ ...live, confidence })),
 ];
 const badFacts = [...unsafeReviewFacts, null, 1, [], {}, { ...fact, id: null }, { ...fact, clientEntityKey: 42 }, { ...fact, label: 42 }, { ...fact, value: null }, { ...fact, source: {} }, { ...fact, alternatives: "tomorrow" }, { ...fact, alternatives: ["tomorrow", null] }, { ...fact, alternatives: [42] }, ...["__proto__", "constructor", "unknown", null, 42, undefined].map(provenance => ({ ...fact, provenance }))];
@@ -70,6 +72,16 @@ test("non-finite confidence cannot be written as unknown confidence", () => {
     assert.equal(store.writeWall([invalid]), false);
   }
   assert.deepEqual(writes, []);
+});
+
+test("true, false and omitted kept flags survive saving and sync", async () => {
+  const valid = stub("valid");
+  const expected = [{ ...extra, kept: true }, { ...extra, kept: false }, extra];
+  valid.event.facts = structuredClone(expected);
+  assert.equal(store.upsertStub(valid), true);
+  assert.deepEqual(store.readWall().stubs[0].event.facts.map(withoutClientKey), expected);
+  assert.equal((await sync.syncNow()).ok, true);
+  assert.deepEqual(store.readWall().stubs[0].event.facts.map(withoutClientKey), expected);
 });
 
 test("unknown confidence, valid scores and optional source details survive sync", async () => {

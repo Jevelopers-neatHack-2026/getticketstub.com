@@ -118,6 +118,7 @@ const factProvenances: readonly Provenance[] = ["live", "sandbox", "simulated", 
 function readableFact(value: unknown): boolean {
   return record(value) && typeof value.id === "string" && typeof value.label === "string"
     && typeof value.value === "string" && typeof value.source === "string"
+    && (value.kept === undefined || typeof value.kept === "boolean")
     && (value.retrievedAt === undefined || typeof value.retrievedAt === "string")
     && (value.sourceUrl === undefined || typeof value.sourceUrl === "string")
     && (value.confidence == null || typeof value.confidence === "number"
