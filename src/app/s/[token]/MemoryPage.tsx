@@ -103,7 +103,7 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
   const [confirmStop, setConfirmStop] = useState(false);
   const [stopped, setStopped] = useState(false);
 
-  const [retryPhoto, setRetryPhoto] = useState<() => void>();
+  const [photoFailures, setPhotoFailures] = useState<{ operation: object; text: string; retry: () => void }[]>([]);
   const photoScope = useRef<ReturnType<typeof createPhotoActions<File>> | null>(null);
   const photoId = decoded && owned?.id === decoded.id && remote?.token === token && remote.stub ? owned.id : undefined;
   const photoIncarnation = ownedState?.incarnation;
@@ -124,9 +124,12 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
       },
       write: upsertStub,
       display: (next) => setOwnedState({ id: next.id, stub: next, incarnation: photoIncarnation }),
-      say: (text, ok = false, retry) => {
-        setRetryPhoto(() => retry);
-        setStatus({ text, ok });
+      say: (text, ok = false, retry, operation) => {
+        if (operation) setPhotoFailures((prev) => {
+          const others = prev.filter((failure) => failure.operation !== operation);
+          return retry ? [...others, { operation, text, retry }] : others;
+        });
+        setStatus(retry ? { text: "" } : { text, ok });
         setStampKey((k) => k + 1);
       },
       addedEvent: (result, photo_count) => flow("photo_add", { via: "memory_page", result, photo_count }),
@@ -134,7 +137,7 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
       added: () => play("drop"),
       decode: photoToDataUrl,
     });
-    return () => { active = false; photoScope.current = null; setRetryPhoto(undefined); };
+    return () => { active = false; photoScope.current = null; setPhotoFailures([]); };
   }, [token, photoId, photoIncarnation]);
 
   // The landing, once the link is read (server snapshot, encoded stub, or nothing): once per link, never its contents.
@@ -396,7 +399,13 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
                     <p className={ui.muted}>
                       {noPhotos ? "Add the photos from that night. They'll sit beside the stub." : "Photos stay on this device. They aren't in the share link."}
                     </p>
-                    {retryPhoto ? <PaperButton type="button" onClick={retryPhoto}>Try again</PaperButton> : null}
+                    {photoFailures.map(({ operation, text, retry }, index) => (
+                      <div key={index} className={ui.status} data-announce>
+                        <p>{text}</p>
+                        <PaperButton type="button" onClick={retry}>Try again</PaperButton>{" "}
+                        <PaperButton type="button" onClick={() => setPhotoFailures((prev) => prev.filter((failure) => failure.operation !== operation))}>Cancel</PaperButton>
+                      </div>
+                    ))}
                     <label className={`${d.paper} ${s.filePick}`}>
                       {noPhotos ? "Add photos" : "Add more photos"}
                       <input type="file" accept="image/*" multiple onChange={(ev) => { const files = Array.from(ev.currentTarget.files ?? []); ev.currentTarget.value = ""; void photoScope.current?.add(files); }} />

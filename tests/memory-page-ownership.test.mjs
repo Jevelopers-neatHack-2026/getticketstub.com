@@ -14,7 +14,7 @@ Object.assign(globalThis, {
 after(() => dom.window.close());
 
 const mocks = new Map([
-  ["@/customer/pages/storyImage", "export const photoToDataUrl=async file=>file.name, renderStoryPng=()=>{}, downloadBlob=()=>{}"],
+  ["@/customer/pages/storyImage", "export const photoToDataUrl=async file=>globalThis.decodePhoto ? globalThis.decodePhoto(file) : file.name, renderStoryPng=()=>{}, downloadBlob=()=>{}"],
   ["@/customer/account/api", 'export const api = { sharedStub: async () => ({ stub: { id: "a", event: {}, versions: [], personal: { friends: [] }, photos: [] } }) }'],
   ["@/customer/account/share", "export const sharePath = () => null"],
   ["@/customer/desk/Desk", 'export const MarkLegend=()=>null, PaperButton="button", Rule=()=>null, SourceMark=()=>null, Stamp=({children})=>children, Stamped="span", Tool=()=>null, Tools="div", TearLink="button"'],
@@ -134,4 +134,53 @@ test("owners can retry rejected photo additions and removals on a readable wall"
   assert.ok(retry());
   await render("another-token");
   assert.equal(retry(), undefined);
+});
+
+
+test("overlapping photo failures keep independent retries after other batches succeed", async t => {
+  localStorage.clear();
+  const stub = newStub(structuredClone(PALE_HOURS), "a");
+  stub.photos = [];
+  assert.ok(store.upsertStub(stub));
+  const root = createRoot(document.getElementById("root"));
+  t.after(async () => { delete globalThis.decodePhoto; await act(() => root.unmount()); });
+  await act(async () => root.render(createElement(MemoryPage, { token: "test", gift: false })));
+  const pending = new Map();
+  globalThis.decodePhoto = file => new Promise(resolve => pending.set(file.name, resolve));
+  const storage = dom.window.Storage.prototype, setItem = storage.setItem;
+  let full = true;
+  t.mock.method(storage, "setItem", function (key, value) {
+    if (full && key === store.WALL_STORAGE_KEY) throw new dom.window.DOMException("Full", "QuotaExceededError");
+    return setItem.call(this, key, value);
+  });
+  const picker = document.querySelector('input[type="file"]');
+  const select = async name => {
+    Object.defineProperty(picker, "files", { configurable: true, value: [new dom.window.File([], name)] });
+    await act(async () => picker.dispatchEvent(new dom.window.Event("change", { bubbles: true })));
+  };
+  const buttons = label => Array.from(document.querySelectorAll("button")).filter(b => b.textContent === label);
+  await select("large.jpg");
+  await select("small.jpg");
+  await act(async () => pending.get("large.jpg")("large.jpg"));
+  assert.equal(buttons("Try again").length, 1);
+  full = false;
+  await act(async () => pending.get("small.jpg")("small.jpg"));
+  assert.deepEqual(store.getStub("a").photos, ["small.jpg"]);
+  assert.equal(buttons("Try again").length, 1);
+  assert.match(document.body.textContent, /couldn't save your photos/i);
+  await act(() => buttons("Try again")[0].click());
+  assert.deepEqual(store.getStub("a").photos, ["small.jpg", "large.jpg"]);
+  assert.equal(buttons("Try again").length, 0);
+
+  full = true;
+  await select("first.jpg");
+  await select("second.jpg");
+  await act(async () => pending.get("first.jpg")("first.jpg"));
+  await act(async () => pending.get("second.jpg")("second.jpg"));
+  assert.equal(buttons("Try again").length, 2);
+  await act(() => buttons("Cancel")[0].click());
+  assert.equal(buttons("Try again").length, 1);
+  full = false;
+  await act(() => buttons("Try again")[0].click());
+  assert.deepEqual(store.getStub("a").photos, ["small.jpg", "large.jpg", "second.jpg"]);
 });
