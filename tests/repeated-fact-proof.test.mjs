@@ -32,17 +32,29 @@ function face(copies) {
     hasAttribute: () => false, getBoundingClientRect: () => bounds,
   }));
   root.querySelectorAll = (selector) => {
+    if (selector === "[data-clip-guard]") return [];
     assert.equal(selector, "[data-fact-id]");
     return elements;
+  };
+  root.querySelector = (selector) => {
+    assert.equal(selector, "[data-programme-overflow]");
+    return null;
   };
   return root;
 }
 
+test("the repeated-fact face exposes both copies and no clip guards", () => {
+  const root = face([["first", inside], ["first", clipped]]);
+  assert.deepEqual(root.querySelectorAll("[data-fact-id]").map((el) => el.fragments), [[inside], [clipped]]);
+  assert.deepEqual(root.querySelectorAll("[data-clip-guard]"), []);
+  assert.equal(root.querySelector("[data-programme-overflow]"), null);
+});
+
 function proof(stub, frontCopies, backCopies) {
   const requested = includedExtraFacts(stub);
   const plan = planBackFacts(stub);
-  const front = measureFactFit(face(frontCopies), requested, { face: "front", backPlan: plan });
-  const back = measureFactFit(face(backCopies), requested, { face: "back", backPlan: plan });
+  const front = measureFactFit(face(frontCopies), requested, { stub, face: "front", backPlan: plan });
+  const back = measureFactFit(face(backCopies), requested, { stub, face: "back", backPlan: plan });
   const combined = combineStubFactFit(requested, front, back, plan);
   return { requested, plan, front, back, combined, summary: summarizeFactFitWarnings(combined, plan) };
 }
