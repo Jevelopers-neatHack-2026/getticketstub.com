@@ -39,3 +39,15 @@ export function approvalFacts(stub: FactSelection): Fact[] {
     .filter(f => isCoreFact(f) ? f.kept : isFactIncluded(stub, f))
     .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
+
+/** Shared by the issuer and owner-only local comparisons. Keep the legacy
+ * source data, marking only pending answers that actually print. */
+export function boundApprovalFacts(stub: FactSelection) {
+  return (stub.event.facts ?? [])
+    .filter(f => f.kept)
+    .map(f => ({
+      id: f.id, label: f.label, value: f.value, source: f.source, provenance: f.provenance,
+      ...(f.provenance === "pending" && !isCoreFact(f) && isFactIncluded(stub, f) ? { printedAnswer: true } : {}),
+    }))
+    .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}

@@ -3,7 +3,7 @@
 // It proposes; the owner applies. Every plan it returns passes parsePlan.
 import { EDITIONS } from "../types";
 import type { Edition, Material } from "../types";
-import { LIMITS, describeAction, describeDone, editionLabel, factInstruction, LEAD, isRealDate, parsePlan } from "./protocol";
+import { LIMITS, describeAction, describeDone, editionLabel, factInstruction, matchesFactLabel, LEAD, isRealDate, parsePlan } from "./protocol";
 import type { Action, ActionResult, AgentPlan, AgentRequest, AskField, PendingQuestion, StateSummary } from "./protocol";
 
 const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
@@ -124,7 +124,7 @@ const ROW_GUIDANCE = "I can’t identify a single matching fact. Use the individ
 
 /** Guide both live and rules turns before a command can fill a pending field. */
 export function ambiguousFactCommand({ message, state }: AgentRequest): boolean {
-  return !!message && !!state.ambiguousFactIds?.length && !!factCommand(message.trim().toLowerCase(), state)?.ambiguous;
+  return !!message && (!!state.ambiguousFactIds?.length || !!state.ambiguousFactLabel) && !!factCommand(message.trim().toLowerCase(), state)?.ambiguous;
 }
 
 // Recognize the request even when no row needs changing or the choice is ambiguous.
@@ -148,14 +148,8 @@ function factCommand(t: string, state: StateSummary) {
     // Explicit sources and weather aliases outrank labels even if the row is ineligible.
     if (ids.length) return { field: keepWord, matches: ids } as const;
     if (weather) return { field: keepWord, matches: state.facts.filter(f => f.id.toLowerCase() === "weather") } as const;
-    const mentions = (term: string) => {
-      const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      return new RegExp(`(?:^|[^\\p{L}\\p{N}_-])${escaped}(?=$|[^\\p{L}\\p{N}_-])`, "u").test(target);
-    };
-    const matches = state.facts.filter(f => {
-      const prefix = f.label.toLowerCase().split(/[:(]/)[0].trim();
-      return prefix.length > 2 && /[\p{L}\p{N}]/u.test(prefix) && mentions(prefix);
-    });
+    if (state.ambiguousFactLabel) return { field: keepWord, matches: [], ambiguous: true } as const;
+    const matches = state.facts.filter(f => matchesFactLabel(f.label, target));
     if (matches.length) return { field: keepWord, matches } as const;
   }
 }

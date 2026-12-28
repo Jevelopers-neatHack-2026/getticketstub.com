@@ -103,15 +103,19 @@ for (const layout of ["side", "switch"]) test(`paging keeps focus usable in ${la
   } finally { await act(() => root.unmount()); }
 });
 
-test("legacy kept pending rows preserve Revoke and the active badge until a local edit", async () => {
-  const weather = { id: "weather", label: "Weather", value: "Sunny", provenance: "pending", kept: true };
-  const note = { id: "note", label: "Note", value: "Pending", provenance: "pending", kept: true };
+for (const legacy of [true, false]) test(`${legacy ? "legacy" : "current"} hidden kept rows preserve Revoke and the active badge until a local edit`, async () => {
+  const { printedSummary, parseSummary } = await import("../src/customer/studio/approval/printed.ts");
+  const weather = { id: "weather", label: "Weather", value: "Sunny", source: "fixture", provenance: "pending", kept: true };
+  const note = { id: "note", label: "Note", value: "Pending", source: "fixture", provenance: "pending", kept: true };
   const stub = { id: "stub", versions: [{ id: "v1", art: {}, edition: "a" }], currentVersionId: "v1",
     personal: { hiddenFields: ["weather"] }, event: { facts: [weather, note] },
     corrections: [{ kind: "correct", factId: "weather", corrected: { value: "Sunny" } }] };
   const composition = { edition: "a", material: "card", finish: "matte", size: "classic" };
   const printed = [note, weather].map(({ id, label, value, provenance }) => ({ key: "fact:" + id, label, value, provenance }));
-  globalThis.pagerApprovals = [{ status: "active", approval: { id: "app_123456", purpose: "print.compose", binding: { versionId: "v1", composition } }, summary: { printed } }];
+  const summary = parseSummary(JSON.stringify(legacy ? { printed } : printedSummary(stub)));
+  assert.ok(summary);
+  if (!legacy) assert.deepEqual(summary.printed, []);
+  globalThis.pagerApprovals = [{ status: "active", approval: { id: "app_123456", purpose: "print.compose", binding: { versionId: "v1", composition } }, summary }];
   let approval;
   function Probe({ current }) {
     const tree = VersionsPanel({ stub: current, onChange() {} });
@@ -123,10 +127,14 @@ test("legacy kept pending rows preserve Revoke and the active badge until a loca
   const root = createRoot(container);
   async function check(current, stale) {
     await act(() => root.render(h(Probe, { current })));
+    assert.equal(approval.props["data-approved"], stale ? undefined : "true");
     assert.equal(nodes(approval).some(n => n.props.children === "Revoke approval"), !stale);
     assert.equal(globalThis.pagerBadges[0].outOfDate, stale);
   }
   try {
+    await check(stub, false);
+    await check({ ...stub, event: { facts: [{ ...weather, kept: false }, note] } }, true);
+    await check({ ...stub, event: { facts: [weather, { ...note, value: "Edited" }] } }, true);
     await check(stub, false);
     await check({ ...stub, personal: { hiddenFields: [] } }, true);
     await check({ ...stub, event: { ...stub.event, title: "Edited" } }, true);

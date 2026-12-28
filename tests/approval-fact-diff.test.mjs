@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { changesSince } from "../src/customer/studio/approval/printed.ts";
+import { changesSince, printedSummary, matchesPrintedSummary, parseSummary } from "../src/customer/studio/approval/printed.ts";
 
 const composition = { edition: "classic", material: "print", finish: "matte", size: "classic" };
 const drift = { version: false, art: false, design: false, facts: false, composition: false };
@@ -49,4 +49,18 @@ test("review does not report a legacy unanswered row as removed when the binding
   const now = { stub, printed: [], composition };
   assert.equal(changesSince(prev, now).same, true);
   assert.equal(changesSince({ ...prev, drift: { ...drift, facts: true } }, now).same, false);
+});
+
+test("a local change to a hidden kept source needs fresh approval without naming it on the sheet", () => {
+  const fact = { id: "shared", label: "Balcony", source: "original", value: "B", provenance: "live", kept: true };
+  const stub = { event: { facts: [fact] }, personal: { hiddenFields: ["facts"] } };
+  const summary = parseSummary(JSON.stringify(printedSummary(stub)));
+  assert.deepEqual(summary.printed, []);
+  assert.equal(matchesPrintedSummary(stub, summary), true);
+  const edited = { ...stub, event: { facts: [{ ...fact, source: "updated" }] } };
+  assert.equal(matchesPrintedSummary(edited, summary), false);
+  const prev = { id: "apr_abcdef", status: "active", binding: { versionId: "v1", composition }, summary, drift };
+  const diff = changesSince(prev, { stub: edited, printed: [], composition });
+  assert.equal(diff.same, false);
+  assert.deepEqual(diff.items, ["Facts: a source or detail changed"]);
 });

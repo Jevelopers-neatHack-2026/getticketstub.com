@@ -222,6 +222,7 @@ test("ambiguous source IDs are bounded and cannot carry local keys or malformed 
   assert.deepEqual(state.ambiguousFactIds, ids.slice(2, 14));
   const message = "remove team-14";
   assert.deepEqual(summarize(stub, message).ambiguousFactIds, ["team-14"]);
+  assert.equal(parseRequest({ schema: AGENT_SCHEMA, state: { ...state, ambiguousFactLabel: "Teams" }, message }).ok, false);
   for (const ambiguousFactIds of ["teams", [null], ["ce_local"], ["bad.id"], ids.slice(2)]) {
     assert.equal(parseRequest({ schema: AGENT_SCHEMA, state: { ...state, ambiguousFactIds }, message }).ok, false);
   }
@@ -268,4 +269,54 @@ test("IDs before a command cannot crowd its target out of the summary", () => {
   const message = ids.join(" ") + ", remove teams";
   assert.deepEqual(plan(stub, message, { field: "venue", question: "Where?" }).actions,
     [{ type: "set_fact", field: "unkeep", value: "teams" }]);
+});
+
+for (const firstLabel of ["Blue", "Red"]) {
+  test(`row 13 label with ${firstLabel} first resolves before the summary limit and a pending venue`, () => {
+    const stub = makeStub();
+    stub.event.facts[0].id = "winners";
+    stub.event.facts[1].id = "teams";
+    const first = applyCorrection(stub, { factId: "winners", value: firstLabel });
+    const answered = applyCorrection(first, { factId: "teams", value: "Blue United (home)" });
+    const rows = answered.event.facts;
+    rows.splice(1, 0, ...Array.from({ length: 11 }, (_, i) => ({
+      ...rows[0], id: "extra-" + i, label: "Extra", clientEntityKey: "ce_extra" + i,
+    })));
+    const pending = { field: "venue", question: "Where?" };
+    for (const [verb, field] of [["Remove", "unkeep"], ["Add", "keep"]]) {
+      for (const row of rows) row.kept = field === "unkeep";
+      const message = verb + " Blue United";
+      assert.equal(summarize(answered, message).facts.length, 12);
+      for (const question of [pending, undefined]) {
+        const result = plan(answered, message, question);
+        if (firstLabel === "Blue") {
+          assert.deepEqual(result.actions, []);
+          assert.match(result.reply, /individual row controls/i);
+        } else {
+          assert.deepEqual(result.actions, [{ type: "set_fact", field, value: "teams" }]);
+        }
+      }
+    }
+  });
+}
+
+test("a label on a repeated source cannot target a shorter label or fill a venue", () => {
+  const stub = makeStub();
+  const rows = stub.event.facts;
+  rows[1].label = "Blue United";
+  rows.push({ ...rows[1], clientEntityKey: "ce_second", label: "Other" });
+  const message = "Remove Blue United";
+  for (const value of ["Blue", "Red"]) {
+    const current = applyCorrection(stub, { factId: "teams", value });
+    const result = plan(current, message, { field: "venue", question: "Where?" });
+    assert.deepEqual(result.actions, []);
+    assert.match(result.reply, /individual row controls/i);
+    assert.equal(JSON.stringify(summarize(current, message)).includes("Blue United"), false);
+  }
+});
+
+test("an unavailable row with a malformed label cannot block a valid label command", () => {
+  const stub = answer(makeStub());
+  stub.event.facts.push({ ...stub.event.facts[1], id: "ce_local", label: 42 });
+  assert.deepEqual(plan(stub, "Remove Red vs Blue").actions, [{ type: "set_fact", field: "unkeep", value: "teams" }]);
 });

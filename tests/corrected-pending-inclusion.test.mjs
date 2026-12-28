@@ -111,12 +111,14 @@ test("correction belongs to one row even when source IDs match and rows reorder"
   expectSelected(undone, []);
 });
 
-test("kept controls change a hidden answer without changing visibility", async () => {
+test("kept controls change approval of a hidden answer without changing visibility", async () => {
+  const { printedSummary, matchesPrintedSummary, parseSummary } = await import("../src/customer/studio/approval/printed.ts");
   const { localStudioControlSchema, buildDefaultControlDraft, applyControlDraftToStub } = await import("../src/customer/studio/creative/controls.ts");
   const original = makeStub([pending()]);
   const key = factKey(original.event.facts[0]);
   original.versions[0].art.seed = 42;
   let stub = setHidden(applyCorrection(original, { factId: key, value: "Balcony" }), key, true);
+  const approved = parseSummary(JSON.stringify(printedSummary(stub)));
   for (const kept of [false, true]) {
     const schema = localStudioControlSchema({ tenantId: "tenant", projectId: stub.id }, "brief",
       { brief: "v1", design: stub.currentVersionId, composition: "v1" }, stub);
@@ -126,6 +128,8 @@ test("kept controls change a hidden answer without changing visibility", async (
     assert.equal(result.ok, true, result.message);
     stub = result.stub;
     assert.equal(stub.event.facts[0].kept, kept);
+    assert.deepEqual(printedSummary(stub).printed, approved.printed);
+    assert.equal(matchesPrintedSummary(stub, approved), kept);
     assert.deepEqual(stub.personal.hiddenFields, [key]);
     expectSelected(stub, []);
   }
@@ -277,7 +281,7 @@ test("the approval sheet credits the customer for a printed weather answer and o
   expectSelected(stub, [weather]);
   assert.equal(stub.event.facts[0].kept, true);
   assert.deepEqual(stub.personal.hiddenFields, [note]);
-  const legacy = printedSummary(answered);
+  const legacy = { printed: printedSummary(answered).printed };
   legacy.printed.at(-1).provenance = "pending";
   assert.equal(matchesPrintedSummary(hidden, legacy), true);
   assert.equal(matchesPrintedSummary(stub, legacy), false);

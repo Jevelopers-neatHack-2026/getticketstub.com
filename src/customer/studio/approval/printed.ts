@@ -3,7 +3,7 @@
 // The binding retains every kept row for compatibility. Only a printedAnswer flag makes an optional pending row
 // visible here, with customer attribution. The signed research provenance stays unchanged.
 // @ts-expect-error Plain Node approval tools require the .ts extension.
-import { approvalFacts, isCoreFact, type FactSelection } from "../facts/inclusion.ts";
+import { approvalFacts, boundApprovalFacts, isCoreFact, type FactSelection } from "../facts/inclusion.ts";
 import type { Fact, Stub } from "../types";
 
 export interface PrintedLine {
@@ -15,6 +15,8 @@ export interface PrintedLine {
 }
 export interface ApprovalSummary {
   printed: PrintedLine[];
+  /** Owner-only comparison data. Never render hidden or unanswered rows. */
+  boundFacts?: ReturnType<typeof boundApprovalFacts>;
 }
 /** Which parts of the stub differ from an approval's binding right now, by comparing hashes. Owner-only, computed by the server. */
 export interface ApprovalDrift {
@@ -50,7 +52,7 @@ const EVENT_LINES: [keyof Stub["event"], string][] = [
   ["seat", "Seat"],
 ];
 
-function formatLines(stub: FactSelection, facts: Fact[], legacy = false): PrintedLine[] {
+function formatLines(stub: FactSelection, facts: Pick<Fact, "id" | "label" | "value" | "provenance">[], legacy = false): PrintedLine[] {
   const e = stub.event;
   const lines: PrintedLine[] = [];
   for (const [k, label] of EVENT_LINES) {
@@ -71,14 +73,13 @@ export function printedLines(stub: FactSelection): PrintedLine[] {
 /** Older summaries listed every kept row. Only accept that exact snapshot
  * while no optional pending answer adds a printedAnswer flag to the binding. */
 export function matchesPrintedSummary(stub: FactSelection, summary: ApprovalSummary): boolean {
-  const facts = approvalFacts(stub);
+  const bound = boundApprovalFacts(stub);
   const stored = JSON.stringify(summary.printed);
-  if (stored === JSON.stringify(formatLines(stub, facts))) return true;
-  if (facts.some(f => f.provenance === "pending" && !isCoreFact(f))) return false;
-  const kept = (stub.event.facts ?? []).filter(f => f.kept);
-  if (kept.length === facts.length) return false;
-  kept.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-  return stored === JSON.stringify(formatLines(stub, kept, true));
+  if (summary.boundFacts) {
+    return stored === JSON.stringify(printedLines(stub)) &&
+      JSON.stringify(summary.boundFacts) === JSON.stringify(bound);
+  }
+  return !bound.some(f => f.printedAnswer) && stored === JSON.stringify(formatLines(stub, bound, true));
 }
 
 /** UI-only row identity, deliberately separate from the source/content-only approval summary DTO. */
@@ -89,7 +90,10 @@ export function printedRowKeys(stub: FactSelection): string[] {
   return lines.map((line,i) => i < offset ? line.key : (facts[i-offset].clientEntityKey ?? facts[i-offset].id));
 }
 
-export const printedSummary = (stub: FactSelection): ApprovalSummary => ({ printed: printedLines(stub) });
+export const printedSummary = (stub: FactSelection): ApprovalSummary => ({
+  printed: printedLines(stub),
+  boundFacts: boundApprovalFacts(stub),
+});
 
 export function parseSummary(json: string | null): ApprovalSummary | null {
   if (!json) return null;
@@ -104,7 +108,18 @@ export function parseSummary(json: string | null): ApprovalSummary | null {
       const { key, label, value, provenance } = row;
       printed.push(provenance === undefined ? { key, label, value } : { key, label, value, provenance });
     }
-    return { printed };
+    if (!("boundFacts" in s)) return { printed };
+    if (!Array.isArray(s.boundFacts)) return null;
+    const boundFacts: ReturnType<typeof boundApprovalFacts> = [];
+    for (const row of s.boundFacts) {
+      if (!row || typeof row !== "object" || Array.isArray(row) ||
+          typeof row.id !== "string" || typeof row.label !== "string" || typeof row.value !== "string" ||
+          typeof row.source !== "string" || typeof row.provenance !== "string" ||
+          ("printedAnswer" in row && row.printedAnswer !== true)) return null;
+      const { id, label, value, source, provenance, printedAnswer } = row;
+      boundFacts.push({ id, label, value, source, provenance, ...(printedAnswer ? { printedAnswer: true } : {}) });
+    }
+    return { printed, boundFacts };
   } catch {
     return null;
   }
@@ -162,7 +177,8 @@ export function changesSince(prev: ChangeSource | undefined, now: { printed: Pri
   ] as const) {
     if (a !== b) items.push(`${label}: ${label === "Size" ? sizeWords(a) : cap(a)} → ${label === "Size" ? sizeWords(b) : cap(b)}`);
   }
-  if (prev.summary && !(now.stub && matchesPrintedSummary(now.stub, prev.summary))) {
+  const localDrift = !!(prev.summary && now.stub && !matchesPrintedSummary(now.stub, prev.summary));
+  if (prev.summary && (!now.stub || localDrift)) {
     const group = (lines: PrintedLine[]) => {
       const groups = new Map<string, PrintedLine[]>();
       for (const line of lines) groups.set(line.key, [...(groups.get(line.key) ?? []), line]);
@@ -197,7 +213,7 @@ export function changesSince(prev: ChangeSource | undefined, now: { printed: Pri
     for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
     for (const [name, count] of counts) items.push(`Facts: ${name}${count > 1 ? ` (${count} occurrences)` : ""}`);
   } else if (d?.facts) items.push("Facts changed");
-  if (d?.facts && !items.some((i) => i.startsWith("Facts"))) items.push("Facts: a source or detail changed");
+  if ((d?.facts || localDrift) && !items.some((i) => i.startsWith("Facts"))) items.push("Facts: a source or detail changed");
   // Something in the signed settings moved that the words above don't name (typography, size/dimensions, uploaded asset, hidden fields, note).
   if (d?.composition && !items.some((i) => /^(Style|Material|Finish|Size):/.test(i))) items.push("Typography, size/dimensions, uploaded asset, hidden fields or note changed");
   if (d?.design && !items.length) items.push("Design settings changed");

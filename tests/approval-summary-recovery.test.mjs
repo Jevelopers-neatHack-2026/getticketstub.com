@@ -57,3 +57,12 @@ test("an empty array is available and exposes additions and factual drift", () =
   assert.deepEqual(compare(json).items, ["Finish: Matte → Foil", "Facts: Title added"]);
   assert.deepEqual(compare(json, []).items, ["Finish: Matte → Foil", "Facts: a source or detail changed"]);
 });
+
+test("bound rows retain only binding fields and malformed snapshots cannot become legacy summaries", () => {
+  const fact = { id: "teams", label: "Teams", value: "Blue", source: "fixture", provenance: "pending", printedAnswer: true };
+  const read = boundFacts => parseSummary(JSON.stringify({ printed: [title], boundFacts }));
+  assert.deepEqual(read([{ ...fact, clientEntityKey: "ce_private" }]), { printed: [title], boundFacts: [fact] });
+  for (const bad of [null, {}, [null], [{ ...fact, source: 0 }], [{ ...fact, printedAnswer: "yes" }]]) {
+    assert.equal(read(bad), null);
+  }
+});

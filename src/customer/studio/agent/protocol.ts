@@ -82,6 +82,14 @@ export function factInstruction(t: string) {
   return { verb: instruction[1], target, tokens: factIdTokens(target), competing };
 }
 
+/** Match the same bounded label prefix before and after the summary limit. */
+export function matchesFactLabel(label: string, target: string): boolean {
+  const prefix = label.toLowerCase().split(/[:(]/)[0].trim();
+  if (prefix.length <= 2 || !/[\p{L}\p{N}]/u.test(prefix)) return false;
+  const escaped = prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?:^|[^\\p{L}\\p{N}_-])${escaped}(?=$|[^\\p{L}\\p{N}_-])`, "u").test(target);
+}
+
 /** The stub as the agent may see it: facts, style and settings. No guest names, friends, photos, seat or notes. */
 export interface StateSummary {
   title: string;
@@ -92,6 +100,8 @@ export interface StateSummary {
   facts: { id: string; label: string; value: string; kept: boolean; provenance: Provenance; eligible?: boolean }[];
   /** Repeated source IDs are only for disambiguation, never action targets. */
   ambiguousFactIds?: string[];
+  /** The command label did not resolve to one addressable row in the full list. */
+  ambiguousFactLabel?: boolean;
   edition: Edition;
   material: Material;
   finish: Finish;
@@ -288,7 +298,7 @@ export function parsePlan(raw: unknown, opts: { allowSimulate?: boolean } = {}):
 
 function parseState(raw: unknown): Parsed<StateSummary> {
   if (!isObject(raw)) return bad("state must be an object");
-  const extra = onlyKeys(raw, ["title", "subtitle", "dateISO", "venue", "city", "facts", "ambiguousFactIds", "edition", "material", "finish", "art", "versions"]);
+  const extra = onlyKeys(raw, ["title", "subtitle", "dateISO", "venue", "city", "facts", "ambiguousFactIds", "ambiguousFactLabel", "edition", "material", "finish", "art", "versions"]);
   if (extra) return bad(extra);
   const title = text(raw.title, LIMITS.title, "title");
   if (!title.ok) return title;
@@ -302,6 +312,10 @@ function parseState(raw: unknown): Parsed<StateSummary> {
   if (raw.dateISO !== undefined) {
     if (typeof raw.dateISO !== "string" || !isRealDate(raw.dateISO)) return bad("dateISO must be a real yyyy-mm-dd date");
     out.dateISO = raw.dateISO;
+  }
+  if (raw.ambiguousFactLabel !== undefined) {
+    if (typeof raw.ambiguousFactLabel !== "boolean") return bad("invalid fact label ambiguity");
+    out.ambiguousFactLabel = raw.ambiguousFactLabel;
   }
   if (raw.ambiguousFactIds !== undefined) {
     const ids = raw.ambiguousFactIds;
@@ -411,27 +425,41 @@ export function sourceFactForAgent(facts: readonly Fact[], id: unknown): Fact | 
 
 export const factIdTokens = (text: string) => new Set(text.toLowerCase().match(/[\p{L}\p{N}_-]+/gu));
 
+function agentLabel(f: Fact): string {
+  const label = typeof f.label === "string" ? f.label : "";
+  return clip(label, LIMITS.label).replace(/[<>]/g, "") || "fact";
+}
+
 /** The stub as the agent may see it. Excludes guest name, friends, photos, seat, notes and links (the Apply chip reads the local note itself); strings are clipped to the limits. */
 export function summarize(stub: Stub, message?: string): StateSummary {
   const ev = stub.event;
   const sources = agentSources(ev.facts);
-  // Reserve summary space for named sources before applying either limit.
-  const tokens = message === undefined ? undefined : factInstruction(message.trim().toLowerCase())?.tokens ?? factIdTokens(message);
+  const instruction = message === undefined ? undefined : factInstruction(message.trim().toLowerCase());
+  const tokens = message === undefined ? undefined : instruction?.tokens ?? factIdTokens(message);
   if (tokens?.has("rain") || tokens?.has("temperature")) tokens.add("weather");
   const mentioned = (id: string) => tokens?.has(id.toLowerCase()) ?? false;
+  // A discarded row can be the only match or make a shorter label ambiguous.
+  // Explicit sources and weather aliases take priority, as in the planner.
+  const labelMatches = instruction && ![...sources.keys()].some(mentioned)
+    ? ev.facts.filter(f => matchesFactLabel(agentLabel(f), instruction.target))
+    : [];
+  const [candidate] = labelMatches;
+  const labelTarget = labelMatches.length === 1 && sources.get(candidate.id) === candidate ? candidate : undefined;
   const unique = ev.facts.filter(f => sources.get(f.id) === f);
   if (tokens && unique.length > LIMITS.facts) {
-    unique.sort((a, b) => Number(mentioned(b.id)) - Number(mentioned(a.id)));
+    const priority = (f: Fact) => Number(f === labelTarget || mentioned(f.id));
+    unique.sort((a, b) => priority(b) - priority(a));
   }
   const ambiguousFactIds = [...sources].filter(([id, row]) => !row && (!tokens || mentioned(id)))
     .slice(0, LIMITS.facts).map(([id]) => id);
   const v = currentVersion(stub);
   const out: StateSummary = {
     title: clip(ev.title || "Untitled", LIMITS.title),
+    ...(labelMatches.length && !labelTarget ? { ambiguousFactLabel: true } : {}),
     ...(ambiguousFactIds.length ? { ambiguousFactIds } : {}),
     facts: unique.slice(0, LIMITS.facts).map((f) => ({
       id: f.id,
-      label: clip(f.label || "fact", LIMITS.label),
+      label: agentLabel(f),
       value: typeof f.value === "string" ? clip(f.value, LIMITS.value) : "",
       kept: isFactIncluded(stub, f),
       eligible: !isCoreFact(f) && isFactEligible(stub, f),
@@ -450,7 +478,6 @@ export function summarize(stub: Stub, message?: string): StateSummary {
   // angle brackets never pass validation; a title with one is sent without it
   for (const k of ["title", "subtitle", "venue", "city"] as const) if (out[k]) out[k] = out[k]!.replace(/[<>]/g, "");
   for (const f of out.facts) {
-    f.label = f.label.replace(/[<>]/g, "") || "fact";
     f.value = f.value.replace(/[<>]/g, "");
   }
   return out;
