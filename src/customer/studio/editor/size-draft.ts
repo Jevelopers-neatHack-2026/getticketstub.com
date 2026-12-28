@@ -21,6 +21,6 @@ export function displayAxis(axis: SizeDraftAxis, unit: SizeUnit): SizeDraftAxis 
   return axis.inches === null ? axis : axisFromInches(axis.inches, unit);
 }
 
-export function validateSizeDraft(width: SizeDraftAxis, height: SizeDraftAxis, orientation: StubOrientation, perforation: StubPerforation) {
-  return validateCustomSize({ width: width.inches ?? NaN, height: height.inches ?? NaN, unit: "in", orientation, perforation });
+export function validateSizeDraft(width: SizeDraftAxis, height: SizeDraftAxis, orientation: StubOrientation, perforation: StubPerforation, displayUnit: SizeUnit) {
+  return validateCustomSize({ width: width.inches ?? NaN, height: height.inches ?? NaN, unit: "in", displayUnit, orientation, perforation });
 }

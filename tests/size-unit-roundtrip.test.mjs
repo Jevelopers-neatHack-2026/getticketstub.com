@@ -33,7 +33,7 @@ registerHooks({
 
 const { axisFromInches, editAxis, displayAxis, validateSizeDraft } = await import("../src/customer/studio/editor/size-draft.ts");
 const { exportPixelSize, validateCustomSize } = await import("../src/customer/studio/stub/sizes.ts");
-const check = (width, height, orientation = "landscape") => validateSizeDraft(width, height, orientation, "none");
+const check = (width, height, orientation = "landscape") => validateSizeDraft(width, height, orientation, "none", "in");
 
 test("saved metric dimensions survive rounded inch display and repeated switches", () => {
   const saved = validateCustomSize({ width: 140, height: 50.8, unit: "mm", orientation: "landscape" }).spec;
@@ -120,7 +120,19 @@ test("picker applies the previewed geometry and cancellation leaves the saved st
     const inputs = all(tree).filter((item) => item.type === "input");
     assert.equal(inputs[1].props.value, "50.8");
     assert.equal(inputs[1].props.step, "any");
-    inputs[0].props.onChange({ target: { value: "150" } });
+    inputs[0].props.onChange({ target: { value: "300" } });
+    tree = render();
+    const previewMessage = () => all(all(tree).find((item) => item.props?.id === "test-preview"))
+      .flatMap((item) => [item.props?.children].flat(Infinity)).filter((value) => typeof value === "string").join("");
+    assert.match(previewMessage(), /50\.8–279\.4 mm wide by 50\.8–215\.9 mm tall/);
+    tabs(tree, "Display units").props.onChange("in");
+    tree = render();
+    assert.match(previewMessage(), /2–11 in wide by 2–8\.5 in tall/);
+    tabs(tree, "Display units").props.onChange("mm");
+    tree = render();
+    assert.match(previewMessage(), /50\.8–279\.4 mm wide by 50\.8–215\.9 mm tall/);
+    assert.equal(all(tree).filter((item) => item.type === "input")[0].props.value, "300");
+    all(tree).filter((item) => item.type === "input")[0].props.onChange({ target: { value: "150" } });
     tree = render();
     assert.equal(changed, undefined);
     assert.deepEqual(stub, savedSnapshot);

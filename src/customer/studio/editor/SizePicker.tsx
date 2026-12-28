@@ -123,7 +123,7 @@ export function SizePicker({ stub, onChange }: Props) {
   };
 
   const draftCheck = customOpen
-    ? validateSizeDraft(draftWidth, draftHeight, draftOrientation, draftPerforation)
+    ? validateSizeDraft(draftWidth, draftHeight, draftOrientation, draftPerforation, unit)
     : null;
 
   const draftPreviewPixels = draftCheck?.ok ? exportPixelSize(draftCheck.spec.widthIn, draftCheck.spec.heightIn) : null;
