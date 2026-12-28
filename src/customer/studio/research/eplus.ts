@@ -169,18 +169,23 @@ export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.ur
       matches.push(node);
     }
   }
-  const dated = (nodes: Json[]) => nodes.flatMap((node) => {
-    const dateTime = performanceDateTime(node.startDate);
-    return dateTime ? [{ node, ...dateTime }] : [];
-  });
-  const exactDated = dated(matches);
-  const datedPerformances = !hasReferences ? dated(allNodes) : exactDated.length ? exactDated : dated(grouped);
-  if (datedPerformances.length === 0) return undefined;
-
-  const primary = datedPerformances[0];
-  const rawName = str(primary.node.name);
-  const title = rawName ? cleanEventName(rawName) : undefined;
-  if (!title) return undefined;
+  const selectPerformances = (nodes: Json[]) => {
+    const datedPerformances = nodes.flatMap((node) => {
+      const dateTime = performanceDateTime(node.startDate);
+      return dateTime ? [{ node, ...dateTime }] : [];
+    });
+    // Only the primary needs a title. Keep the other dates available as choices.
+    for (const primary of datedPerformances) {
+      const rawName = str(primary.node.name);
+      const title = rawName ? cleanEventName(rawName) : undefined;
+      if (title) return { primary, title, datedPerformances };
+    }
+  };
+  const selected = hasReferences
+    ? selectPerformances(matches) ?? selectPerformances(grouped)
+    : selectPerformances(allNodes);
+  if (!selected) return undefined;
+  const { primary, title, datedPerformances } = selected;
 
   const uniqueDates = [...new Set(datedPerformances.map((p) => p.dateISO))].sort();
   const uniquePerfLabels = [...new Set(datedPerformances.map((p) => p.label))].sort();

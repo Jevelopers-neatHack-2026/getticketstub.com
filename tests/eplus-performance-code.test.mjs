@@ -83,6 +83,31 @@ test("undated or invalid exact events do not hide dated group children", () => {
   }
 });
 
+test("a later named exact match takes priority over grouped children", () => {
+  const parent = path("P0030001");
+  const result = eplusEvent(html(
+    node(parent, "2028-02-01", "&nbsp;"),
+    node(path("P0030001P021001"), "2028-02-02", "Child"),
+    node(parent, "2028-02-03"),
+  ), link());
+  assert.equal(result?.event.title, "Selected show");
+  assert.equal(result.event.dateISO, "2028-02-03");
+  assert.equal(result.event.venue, "Selected show venue");
+  assert.deepEqual(result.event.facts.find((f) => f.id === "date").alternatives, ["2028-02-01", "2028-02-03"]);
+});
+
+test("a named child supplies the primary event while all compatible child dates remain choices", () => {
+  const result = eplusEvent(html(
+    node(path("P0030001"), "2028-02-03", " "),
+    node(path("P0030001P021001"), "2028-02-01", null),
+    node(path("P0030001P021002"), "2028-02-02"),
+    node(undefined, "2028-02-04", "Recommendation"),
+  ), link());
+  assert.equal(result?.event.title, "Selected show");
+  assert.equal(result.event.dateISO, "2028-02-02");
+  assert.deepEqual(result.event.facts.find((f) => f.id === "date").alternatives, ["2028-02-01", "2028-02-02"]);
+});
+
 test("bare eplus hostnames identify the advertised performance", () => {
   for (const host of ["eplus.jp", "www.eplus.jp"]) {
     const result = eplusEvent(html(node(`${host}${path("P0030001")}`, "2028-02-04")), link());

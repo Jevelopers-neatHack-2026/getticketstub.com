@@ -172,19 +172,23 @@ test("sanitized live -P0030001 capture maps Tokyo local dates and Chiba city", a
   assert.deepEqual(event.facts.find((f) => f.id === "date")?.alternatives, ["2027-01-10", "2027-01-11"]);
 });
 
-test("captured children remain choices with a parent reference or an undated parent", async () => {
+test("captured children remain choices with a parent reference or an incomplete parent", async () => {
   const capture = fixture("arknights-4635300001.html");
   const childWithParent = capture.replace(
     '"url": "https://eplus.jp/sf/detail/4635300001-P0030001P021001"',
     '"@id": "https://eplus.jp/sf/detail/4635300001-P0030001#first", "url": "https://eplus.jp/sf/detail/4635300001-P0030001P021001"',
   );
   assert.notEqual(childWithParent, capture);
-  const parent = { "@type": "Event", name: "Festival", url: "https://eplus.jp/sf/detail/4635300001-P0030001" };
-  for (const page of [childWithParent, `${capture}<script type="application/ld+json">${JSON.stringify(parent)}</script>`]) {
+  const withParent = (fields) => {
+    const parent = { "@type": "Event", url: "https://eplus.jp/sf/detail/4635300001-P0030001", ...fields };
+    return `${capture}<script type="application/ld+json">${JSON.stringify(parent)}</script>`;
+  };
+  for (const page of [childWithParent, withParent({ name: "Festival" }), withParent({ startDate: "2027-01-10" })]) {
     setTransport(async () => new Response(page));
     const res = await POST(request("https://eplus.jp/sf/detail/4635300001-P0030001"));
     assert.equal(res.status, 200);
     const event = await res.json();
+    assert.equal(event.title, "『アークナイツ:エンドフィールド』 1st Anniversary Festival");
     const date = event.facts.find((f) => f.id === "date");
     assert.deepEqual(date?.alternatives, ["2027-01-10", "2027-01-11"]);
     assert.equal(date.kept, undefined);
