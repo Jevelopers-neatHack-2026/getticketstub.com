@@ -102,7 +102,8 @@ export function EmailScanIntake(props: {
 }) {
   const { titleId, onExit } = props;
   const router = useRouter();
-  const { status: accountStatus } = useAccount();
+  const { status: accountStatus, account } = useAccount();
+  const accountId = account?.id;
   const rangeId = useId();
   const editionId = useId();
   const materialId = useId();
@@ -152,27 +153,29 @@ export function EmailScanIntake(props: {
     setAnnounceText("Connect the read-only demo mailbox to scan for ticket confirmations.");
   };
 
-  useLayoutEffect(() => {
-    if (accountStatus !== "in") {
-      clearSession();
-      setConn(null);
-      return;
-    }
-    let live = true;
-    const generation = sessionRef;
-    const session = generation.current;
-    fetch("/api/mail-intake", { credentials: "same-origin" })
+  const readConnection = (current: () => boolean) => {
+    void fetch("/api/mail-intake", { credentials: "same-origin" })
       .then(async (res) => {
         if (!res.ok) return;
         const data = (await res.json()) as ConnectionView;
-        if (live && activeRef.current && sessionRef.current === session) setConn(data);
+        if (current()) setConn(data);
       })
       .catch(() => {});
+  };
+
+  useLayoutEffect(() => {
+    clearSession();
+    setConn(null);
+    if (accountStatus !== "in") return;
+    let live = true;
+    const generation = sessionRef;
+    const session = generation.current;
+    readConnection(() => live && activeRef.current && sessionRef.current === session);
     return () => {
       live = false;
       generation.current++;
     };
-  }, [accountStatus]);
+  }, [accountStatus, accountId]);
 
   const callMailApi = async <T,>(method: "POST" | "DELETE", body?: unknown): Promise<T | null> => {
     const session = sessionRef.current;
@@ -214,7 +217,11 @@ export function EmailScanIntake(props: {
   const connect = async () => {
     const session = ++sessionRef.current;
     const res = await callMailApi<ConnectionView>("POST", { action: "connect", provider: "mock_gmail" });
-    if (!res || !activeRef.current || sessionRef.current !== session) return;
+    if (!activeRef.current || sessionRef.current !== session) return;
+    if (!res) {
+      readConnection(() => activeRef.current && sessionRef.current === session);
+      return;
+    }
     clearSession();
     setConn(res);
     setAnnounceText("Connected read-only demo mailbox. Choose a scan range and scan for tickets.");

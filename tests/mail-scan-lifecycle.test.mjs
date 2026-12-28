@@ -14,7 +14,7 @@ registerHooks({
     if (spec.endsWith(".module.css")) return stub(`export default new Proxy({}, {get:(_,k)=>k});`);
     if (spec === "@/customer/desk/Desk") return stub(`export const PaperButton="button", Stamp="button", TearLink="button";`);
     if (spec === "@/customer/account/signin") return stub(`export const openSignIn=()=>{};`);
-    if (spec === "@/customer/account/useAccount") return stub(`export const useAccount=()=>({status:globalThis.accountStatus});`);
+    if (spec === "@/customer/account/useAccount") return stub(`export const useAccount=()=>({status:globalThis.accountStatus,account:globalThis.accountStatus==='in'?{id:globalThis.accountId}:null});`);
     if (spec === "@/customer/studio/research/client") return stub(`export const researchEvent=(...a)=>globalThis.research(...a);`);
     if (spec === "@/customer/studio/store") return stub(`export const loadWall=()=>globalThis.wall;`);
     if (spec === "@/customer/studio/types") return stub(`export const EDITIONS=[], MATERIALS=[];`);
@@ -61,7 +61,7 @@ function text(node) { if (node == null || typeof node === "boolean") return ""; 
 function click(label) { const n = nodes(tree).find(n => n.type === "button" && text(n).includes(label)); assert.ok(n, `missing button ${label}: ${text(tree)}`); assert.ok(!n.props.disabled, `${label} disabled`); const result = n.props.onClick(); render(); return result; }
 async function settle() { for (let i=0; i<10; i++) await Promise.resolve(); render(); }
 function nextRequest() { const d = deferred(); requests.push(d); return d; }
-beforeEach(() => { globalThis.accountStatus = "in"; globalThis.wall = []; requests = []; globalThis.fetch = () => nextRequest().promise; globalThis.research = async r => r; });
+beforeEach(() => { globalThis.accountStatus = "in"; globalThis.accountId = "A"; globalThis.wall = []; requests = []; globalThis.fetch = () => nextRequest().promise; globalThis.research = async r => r; });
 
 async function connected() { mount(); requests[0].resolve(response(connection(true))); await settle(); }
 async function scanned(rows = [row("Old")]) { await connected(); click("Scan mailbox"); requests.at(-1).resolve(response(scanReply(rows))); await settle(); }
@@ -87,6 +87,27 @@ test("sign-out during creation preserves completed entries but never saves a lat
   await scanned([row("First"), row("Second")]); click("Create 2 stubs"); await settle(); assert.equal(wall.length, 1);
   globalThis.accountStatus = "out"; render(); globalThis.accountStatus = "in"; render(); requests.at(-1).resolve(response(connection(true))); await settle();
   slow.resolve(row("Second")); await settle(); assert.equal(wall.length, 1); assert.doesNotMatch(text(tree), /First|Second|Batch complete/);
+});
+
+test("switching signed-in accounts clears the review and invalidates pending research", async () => {
+  const slow = deferred(); globalThis.research = () => slow.promise;
+  await scanned(); click("Create 1 stub");
+  globalThis.accountId = "B"; render(); render();
+  assert.doesNotMatch(text(tree), /Old|Partial scan|Load more messages/);
+  assert.match(text(tree), /Disconnected/);
+  slow.resolve(row("Old")); await settle(); assert.equal(wall.length, 0);
+  requests.at(-1).resolve(response(connection(true))); await settle();
+  assert.ok(nodes(tree).some(n => n.type === "button" && text(n) === "Disconnect"));
+});
+
+test("failed connect refreshes status and ignores the original delayed read", async () => {
+  mount(); click("Connect demo mailbox");
+  requests[1].resolve(response({ error: { code: "unavailable", message: "Try again" } }, false)); await settle();
+  assert.equal(requests.length, 3);
+  requests[2].resolve(response(connection(true))); await settle();
+  requests[0].resolve(response(connection(false))); await settle();
+  assert.match(text(tree), /Try again/);
+  assert.ok(nodes(tree).some(n => n.type === "button" && text(n) === "Disconnect"));
 });
 
 test("unmount invalidates pending creation", async () => {
