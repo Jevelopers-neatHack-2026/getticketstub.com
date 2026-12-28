@@ -81,7 +81,7 @@ function publicArtSource(a: DesignVersion["art"]) {
     // Match the raw pathname so URL normalization cannot turn traversal into a valid reference.
     const [path] = src.split(/[?#]/, 1);
     if (SERVER_FILE_REF_RE.test(path)) return path;
-    return BRAND_IMAGES.has(path) && !/[^\S ]/.test(src) ? src : undefined;
+    return BRAND_IMAGES.has(path) && !/[\t\r\n]/.test(src) ? src : undefined;
   }
   // Require an explicit host because URL.parse("https:///art.png") treats the filename as a host.
   if (!/^https:\/\/[^/?#\\\s]+(?:[/?#]|$)/.test(src) || /[\\\t\r\n]/.test(src)) return undefined;
@@ -149,18 +149,20 @@ function publicOwnAsset(a: OwnAssetRecord): OwnAssetRecord | null {
 export function publicStub(s: Stub): Stub {
   const p = s.personal;
   const requestedId = versionId(s.currentVersionId);
-  const records = Array.isArray(s.versions)
-    ? s.versions.filter((v) => !!v && typeof v === "object" && !Array.isArray(v)
-        && !!v.art && typeof v.art === "object" && !Array.isArray(v.art))
-      // Keep the original ID and seed presence until selection, before defaults and truncation.
-      .map((v) => ({ id: v.id, hasSeed: num(v.art.seed) !== undefined, projected: version(v) }))
-    : [];
+  const source = Array.isArray(s.versions) ? s.versions : [];
+  const records = source
+    .filter((v) => !!v && typeof v === "object" && !Array.isArray(v)
+      && !!v.art && typeof v.art === "object" && !Array.isArray(v.art))
+    // Keep the original ID and seed presence until selection, before defaults and truncation.
+    .map((v) => ({ id: v.id, hasSeed: num(v.art.seed) !== undefined, projected: version(v) }));
   const available = records.filter((v) => !v.projected.art.unavailable);
   const withArt = available.filter((v) => v.projected.art.kind === "image" || v.hasSeed);
   const usableVersions = withArt.filter((v) => versionId(v.id) !== "");
-  // Legacy numbers and strings can name different images until projected.
-  const matching = usableVersions.find((v) => v.id === s.currentVersionId)
-    ?? usableVersions.find((v) => versionId(v.id) === requestedId);
+  // Only match across ID types when the source has no exact ID, even among unusable records.
+  const hasExactId = requestedId !== "" && source.some((v) => v?.id === s.currentVersionId);
+  const matching = hasExactId
+    ? usableVersions.find((v) => v.id === s.currentVersionId) ?? usableVersions[0]
+    : usableVersions.find((v) => versionId(v.id) === requestedId);
   // Preserve fallback if truncation would make a missing ID match a retained version.
   const selected = matching ?? (usableVersions.slice(0, 50).some((v) => v.projected.id === requestedId) ? usableVersions[0] : undefined);
   const projectedId = selected?.projected.id ?? requestedId;

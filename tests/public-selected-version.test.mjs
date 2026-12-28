@@ -291,7 +291,10 @@ async function renderShare(stub) {
   return renderToStaticMarkup(createElement(StubView, { stub, still: true }));
 }
 
-for (const src of ["https://example.com/Show Poster.png", "https://example.com/art.png?show=My Show#front cover", "/brand/wordmark.svg?v=My Show#front cover"]) {
+for (const src of [
+  "https://example.com/Show Poster.png", "https://example.com/art.png?show=My Show#front cover", "/brand/wordmark.svg?v=My Show#front cover",
+  "/brand/wordmark.svg?show=My\u00a0Show", "/brand/wordmark.svg#front\u00a0cover",
+]) {
   test(`preserves selected live art with spaces in ${src} through both projections`, () => {
     const stub = makeStub(50);
     Object.assign(stub.versions[50].art, { src, provenance: "live" });
@@ -337,6 +340,33 @@ test("empty legacy art renders with seed zero after share write and read", async
 });
 
 const { releaseArt } = await import("../src/customer/studio/versions/retention.ts");
+
+for (const [requested, other] of [["42", 42], [42, "42"]]) {
+  for (const [exactIndex, otherIndex] of [[1, 51], [51, 1]]) {
+    test(`released ${JSON.stringify(requested)} at index ${exactIndex} falls back despite a different ID type`, () => {
+      const stub = makeStub();
+      stub.currentVersionId = requested;
+      stub.versions[exactIndex] = releaseArt({ ...stub.versions[exactIndex], id: requested });
+      stub.versions[otherIndex].id = other;
+      const expected = stub.versions.filter((_, i) => i !== exactIndex).slice(0, 50);
+      const written = publicStub(stub);
+      assert.equal(written.currentVersionId, expected[0].id);
+      assert.equal(currentVersion(written).art.src, expected[0].art.src);
+      assert.deepEqual(written.versions.map((v) => v.art.src), expected.map((v) => v.art.src));
+      assert.deepEqual(publicStub(written), written);
+    });
+  }
+}
+
+test("an exact ID with missing art blocks selection of its numeric counterpart", () => {
+  const stub = makeStub();
+  stub.currentVersionId = "42";
+  stub.versions[1].id = 42;
+  stub.versions.push({ id: "42", art: null });
+  const written = publicStub(stub);
+  assert.equal(written.currentVersionId, stub.versions[0].id);
+  assert.deepEqual(publicStub(written), written);
+});
 
 for (const index of [1, 50]) {
   test(`released version at index ${index} cannot displace an intact image`, () => {
