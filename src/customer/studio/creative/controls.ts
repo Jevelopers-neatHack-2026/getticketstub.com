@@ -472,7 +472,8 @@ function validateControlDefinition(c: Control): ControlCheck {
       return fail("validation", `Range control "${c.id}" has invalid bounds.`);
     }
   }
-  if (c.kind === "select" || c.kind === "multi_select") {
+  const isSelect = c.kind === "select" || c.kind === "multi_select";
+  if (isSelect || c.options !== undefined) {
     if (!Array.isArray(c.options) || (c.kind === "select" && c.options.length === 0)) {
       return fail("validation", `Select control "${c.id}" must define options.`);
     }
@@ -482,9 +483,9 @@ function validateControlDefinition(c: Control): ControlCheck {
       const extra = hasOnlyKeys(o, ["value", "label"]);
       if (extra) return fail("validation", `Control "${c.id}" option has unknown field "${extra}".`);
       if (!isSafeControlText(o.label, 120) || !o.label.trim()) return fail("validation", `Control "${c.id}" has an unsafe option label.`);
-      if (c.value_type === "integer") {
+      if (isSelect && c.value_type === "integer") {
         if (typeof o.value !== "number" || !Number.isInteger(o.value)) return fail("validation", `Control "${c.id}" option value must be an integer.`);
-      } else if (!isSafeControlText(o.value, 120)) {
+      } else if (!(isSafeControlText(o.value, 120) || (!isSelect && typeof o.value === "number" && Number.isInteger(o.value)))) {
         return fail("validation", `Control "${c.id}" option value is unsafe.`);
       }
       if (seen.has(o.value as string | number)) return fail("validation", `Control "${c.id}" repeats option value "${String(o.value)}".`);
@@ -503,7 +504,7 @@ function validateControlDefinition(c: Control): ControlCheck {
 }
 
 function validateValueAgainstControl(c: Control, value: unknown): ControlCheck {
-  const optionValues = (c.options ?? []).map((o) => o.value);
+  const optionValues = c.kind === "select" || c.kind === "multi_select" ? (c.options ?? []).map((o) => o.value) : [];
   switch (c.value_type) {
     case "boolean":
       return typeof value === "boolean" ? { ok: true } : fail("invalid_value", `"${c.label}" is on or off.`);
@@ -662,7 +663,7 @@ export function validateControlSchema(
     }
     const dep = controlsById.get(rawQ.when.control_id);
     const whenVal = (rawQ.when as { value: string }).value;
-    if (!dep || !(dep.options ?? []).some((o) => String(o.value) === whenVal)) {
+    if (!dep || (dep.kind !== "select" && dep.kind !== "multi_select") || !(dep.options ?? []).some((o) => String(o.value) === whenVal)) {
       return { ok: false, code: "validation", message: `Follow-up question "${rawQ.id}" depends on unknown control or option.` };
     }
     if (!Array.isArray(rawQ.options) || rawQ.options.length === 0) {
