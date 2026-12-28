@@ -86,9 +86,15 @@ test('keeps a phone toolbar inside the offset stage while using viewport height'
   h.setBox({ left: 56, top: 200, right: 390, bottom: 400, width: 334, height: 200 });
   h.setTarget({ left: 170, top: 210, bottom: 240, width: 20 });
   h.dock.offsetWidth = 318;
+  // Six title controls extend beyond the CSS width cap, through Back to stub.
+  h.dock.firstElementChild = { offsetWidth: 318, offsetHeight: 100, scrollWidth: 6 * 58 + 5 * 4 + 4 };
   h.listeners.get('resize')();
   const p = position(h);
   assert.equal(p.style.maxWidth, 318);
+  assert.equal(p.style.overflow, 'auto');
+  h.dock.firstElementChild.scrollWidth = 318;
+  h.mutations.fn();
+  assert.equal(position(h).style.overflow, 'visible');
   assert.equal(p.style.left - 318 / 2 + 56, 64);
   assert.equal(p.style.maxHeight, 584);
   assert.equal(p['data-dock'], 'above');
@@ -112,4 +118,36 @@ test('hides a missing selection, recovers on mutation, and cleans up observers a
   assert.equal(h.listeners.size, 0);
   assert.equal(h.viewportListeners.size, 0);
   assert.ok(h.cancelled);
+});
+
+test('wheel over a scrolling toolbar leaves native scrolling available and the camera at fit', () => {
+  const h = setup({ clip: true });
+  h.dock.firstElementChild = { offsetWidth: 500, offsetHeight: 100 };
+  h.observer.fn();
+  const dock = position(h);
+  assert.equal(dock.style.overflow, 'auto');
+
+  const camera = ts.transpileModule(readFileSync(new URL('../src/customer/studio/editor/useCamera.ts', import.meta.url), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const exports = {};
+  const react = { useRef: current => ({ current }), useCallback: fn => fn, useEffect: fn => fn() };
+  vm.runInNewContext(camera, { exports, require: () => react, performance, requestAnimationFrame: () => 1, window: { addEventListener() {} } });
+  let wheel;
+  const area = {
+    clientWidth: 320, clientHeight: 600,
+    getBoundingClientRect: () => ({ left: 0, top: 0 }),
+    addEventListener(name, fn) { if (name === 'wheel') wheel = fn; },
+  };
+  const api = exports.useCamera({ enabled: true, areaRef: { current: area }, matRef: { current: null } });
+  const button = { closest: selector => selector === '[data-dock]' ? dock : null };
+  let prevented = false;
+  const event = { target: button, deltaMode: 0, deltaX: -80, deltaY: 0, preventDefault() { prevented = true; } };
+  wheel(event);
+  assert.equal(prevented, false);
+  assert.equal(api.read().away, false);
+  wheel({ ...event, target: area });
+  assert.equal(prevented, true);
+  assert.equal(api.read().away, true);
+  h.cleanup();
 });

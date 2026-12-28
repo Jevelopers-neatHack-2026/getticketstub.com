@@ -42,7 +42,9 @@ export function DockedToolbar({ container, active, track, clip = false, children
       const w = Math.min(dock.current?.offsetWidth ?? 0, maxWidth);
       const h = Math.min(dock.current?.offsetHeight ?? 0, maxHeight);
       const content = dock.current?.firstElementChild as HTMLElement | null;
-      const scroll = (content?.offsetHeight ?? h) > maxHeight || (content?.offsetWidth ?? w) > maxWidth;
+      // The grid can extend past the toolbar’s CSS width cap.
+      const contentWidth = Math.max(content?.offsetWidth ?? 0, content?.scrollWidth ?? 0);
+      const scroll = (content?.offsetHeight ?? h) > maxHeight || contentWidth > w;
       const centre = r.left + r.width / 2 - b.left;
       const half = w / 2;
       const x = Math.min(Math.max(centre, left - b.left + MARGIN + half), Math.max(left - b.left + MARGIN + half, right - b.left - MARGIN - half));
