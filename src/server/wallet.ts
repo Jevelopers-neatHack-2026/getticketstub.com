@@ -70,7 +70,7 @@ function hasComparableWalletFields(stub: Stub): boolean {
   ))) return false;
 
   return [stub.event.subtitle, stub.event.venue, stub.event.city, stub.event.dateISO, stub.event.seat,
-    stub.personal.guestName, stub.personal.titleColor].every(optionalText)
+    stub.personal.guestName ?? undefined, stub.personal.titleColor].every(optionalText)
     && (stub.event.assets == null || (Array.isArray(stub.event.assets)
       && stub.event.assets.every((asset) => asset !== null && typeof asset === "object")));
 }
