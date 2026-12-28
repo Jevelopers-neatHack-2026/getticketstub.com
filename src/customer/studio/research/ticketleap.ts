@@ -1,6 +1,7 @@
 import type { EventData } from "../types";
 import { analyzeJsonLdEvents } from "./jsonLd";
-import { coerceHttpUrl, formatSlugTitle, mapSchemaOrgEvent } from "./adapters/schemaOrg";
+import { cleanStr, coerceHttpUrl, formatSlugTitle, mapSchemaOrgEvent, schemaTypesOf, type Json } from "./adapters/schemaOrg";
+import { resolveEventTimeZone } from "./adapters/timezones";
 
 const EVENT_HOSTS = new Set(["events.ticketleap.com", "www.ticketleap.events"]);
 const BLOCKED_OR_ADMIN_HOSTS = new Set([
@@ -76,6 +77,19 @@ export type TicketLeapExtractResult =
   | { kind: "private_manual"; message: string }
   | undefined;
 
+function venueTimeZone(node: Json): string | undefined {
+  const locations = Array.isArray(node.location) ? node.location : node.location ? [node.location] : [];
+  const physical = locations.find((loc) => typeof loc === "string" || (loc && typeof loc === "object" && !schemaTypesOf(loc as Json).includes("VirtualLocation")));
+  const address = physical && typeof physical === "object" ? (physical as Json).address : undefined;
+  const addr = address && typeof address === "object" ? address as Json : undefined;
+  const country = addr?.addressCountry;
+  return resolveEventTimeZone({
+    city: cleanStr(addr?.addressLocality),
+    region: cleanStr(addr?.addressRegion),
+    country: cleanStr(country && typeof country === "object" ? (country as Json).name : country),
+  });
+}
+
 /**
  * Extracts Schema.org JSON-LD when present on a TicketLeap buyer page; otherwise rejects storefronts
  * ("... Events Home") and returns a manual fallback prefilled from the event URL slug.
@@ -93,6 +107,8 @@ export function ticketLeapEvent(html: string, link: TicketLeapEventLink): Ticket
     const event = mapSchemaOrgEvent(analysis.node, {
       sourceName: "TicketLeap",
       canonicalUrl: link.url,
+      timeZone: venueTimeZone(analysis.node),
+      uncertainUtcDateAlternatives: true,
       extractDoors: true,
       includeStatusFact: true,
     });
