@@ -104,6 +104,8 @@ export function usePinchLook({ enabled, areaRef, onStart }: Opts): { active: Ref
       if (e.pointerType !== "touch") return;
       // A new down with the same ID means the old release was missed.
       blurredContacts.delete(e.pointerId);
+      // Once the pinch fingers are up, a new touch starts an independent tap.
+      if (pinchContacts.size === 0) lastEnd = 0;
       touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
       begin();
     };

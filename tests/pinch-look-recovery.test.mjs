@@ -102,6 +102,26 @@ test('a delayed pinch contact release suppresses its click even with a third fin
   }
 });
 
+test('a fresh tap works immediately after the delayed final pinch release', () => {
+  for (const reduced of [false, true]) {
+    const h = harness(reduced);
+    h.pinch();
+    h.pointer('pointerup', 1);
+    h.tick();
+    restored(h);
+    h.pointer('pointerup', 2);
+    const release = h.click(1);
+    assert.equal(release.prevented, true);
+    assert.equal(release.stopped, true);
+
+    h.pointer('pointerdown', 3);
+    h.pointer('pointerup', 3);
+    const tap = h.click(1);
+    assert.equal(tap.prevented, false);
+    assert.equal(tap.stopped, false);
+  }
+});
+
 test('a cancelled pinch still suppresses the remaining contact until release', () => {
   const h = harness(); h.pinch(); h.pointer('pointercancel', 2); h.tick();
   assert.equal(h.click(1).prevented, true);
@@ -119,7 +139,6 @@ test('blur retains delayed releases without letting missed releases block fresh 
     h.pointer('pointerup', 1, 0, 0, h.window);
     assert.equal(h.click(1).prevented, true);
     assert.equal(h.click(0).prevented, false);
-    h.tick();
     // The other release was missed; a new contact must still be usable.
     h.pointer('pointerdown', 3); h.pointer('pointerup', 3);
     assert.equal(h.click(1).prevented, false);
