@@ -215,6 +215,15 @@ const REASON_WORDS: Record<string, string> = {
   unavailable: "that is not available from here",
 };
 
+/** Core corrections can only return not_found when the matching rows are ambiguous. */
+export function ambiguousCoreField(result: ActionResult): "date" | "venue" | "title" | undefined {
+  if (result.status === "applied" || result.code !== "not_found") return undefined;
+  const a = result.action;
+  if (a.type === "set_fact" && (a.field === "date" || a.field === "venue")) return a.field;
+  if (a.type === "set_text" && a.field === "title") return a.field;
+  return undefined;
+}
+
 function fromResults(results: ActionResult[], state: StateSummary): AgentPlan {
   const done = results.filter((r) => r.status === "applied");
   const failed = results.filter((r) => r.status !== "applied");
@@ -224,6 +233,13 @@ function fromResults(results: ActionResult[], state: StateSummary): AgentPlan {
     const summary = done.map((r) => describeDone(r.action, state)).join("; ");
     if (recovered) return { reply: `Recovered: ${summary}. It is procedural art, labelled simulated. ${where} Say “remix the art” to try generated art again.`, actions: [] };
     return { reply: `Done: ${summary}. ${where}`, actions: [] };
+  }
+  const conflicts = [...new Set(failed.map(ambiguousCoreField).filter((field) => field !== undefined))];
+  if (conflicts.length) {
+    const summary = done.map((r) => describeDone(r.action, state)).join("; ");
+    const applied = done.length ? (summary.length <= 220 ? ` ${summary} went through.` : " Other changes went through.") : "";
+    const otherFailures = failed.some((r) => !ambiguousCoreField(r)) ? " Other changes also could not be applied." : "";
+    return { reply: `I could not identify a unique ${conflicts.join(", ")} fact to change. Please review the conflicting ${conflicts.join(", ")} rows on your stub.${applied}${otherFailures}`, actions: [] };
   }
   const first = failed[0];
   const reason = REASON_WORDS[first.code ?? ""] ?? "something went wrong";
@@ -235,9 +251,6 @@ function fromResults(results: ActionResult[], state: StateSummary): AgentPlan {
       reply: `The art was not remixed: ${reason}. Your stub is unchanged.${applied} I can use procedural art instead, which needs no art service, or try the remix again.`,
       actions: [{ type: "remix_art", procedural: true, ...(a.vibe ? { vibe: a.vibe } : {}) }, retry],
     };
-  }
-  if (first.code === "not_found" && ((a.type === "set_fact" && (a.field === "date" || a.field === "venue")) || (a.type === "set_text" && a.field === "title"))) {
-    return { reply: `I could not identify a unique ${a.field} fact to change. Please review the conflicting ${a.field} rows on your stub.${applied}`, actions: [] };
   }
   if (a.type === "set_fact" || a.type === "set_text") {
     return { reply: `I could not apply that: ${reason}. Your stub is unchanged.${applied}`, actions: [a.type === "set_fact" ? (a.field === "date" || a.field === "venue" ? ask(a.field === "date" ? "Which date was it? Give a day, month and year." : "Where was it?", undefined, a.field) : ask("What should it say instead?")) : ask("What should it say instead?", undefined, a.field)] };

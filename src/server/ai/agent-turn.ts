@@ -3,7 +3,7 @@ import { generateText } from "@/server/ai/providers";
 import type { ProviderMetadata, ProviderObserver } from "@/server/ai/providers";
 import { AGENT_SCHEMA, LIMITS, parsePlan } from "@/customer/studio/agent/protocol";
 import type { AgentPlan, AgentRequest } from "@/customer/studio/agent/protocol";
-import { planDemo } from "@/customer/studio/agent/planner";
+import { ambiguousCoreField, planDemo } from "@/customer/studio/agent/planner";
 
 // One agent turn in live mode: the model returns strict JSON { reply, actions }, which is validated against the
 // closed action protocol. Invalid output gets one repair attempt; after that the turn is a safe plan with no actions
@@ -84,6 +84,9 @@ export interface TurnInput {
  * Provider errors are thrown for the caller to map to the error envelope.
  */
 export async function liveTurn({ req, signal, observe }: TurnInput): Promise<Turn | undefined> {
+  // A core not_found means duplicate rows, information omitted from the model's state summary.
+  // Give a reliable follow-up instead of asking for a different value that cannot resolve the conflict.
+  if (req.message === undefined && req.results?.some(ambiguousCoreField)) return rulesTurn(req);
   const first = await generateText({ capability: "agent", system: SYSTEM, prompt: userPrompt(req), maxTokens: 500, signal, observe });
   if (!first) return undefined;
   const a = check(first.value);

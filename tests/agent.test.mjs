@@ -821,3 +821,54 @@ test("validateAgentActionAgainstControls never throws FactIdentityMappingError o
     assert.equal(validateAgentActionAgainstControls(s, { type: "set_fact", field: "keep", value: "ce_spoof" }).ok, true);
   }
 });
+
+test("live follow-ups explain ambiguous core rows without asking for another value", async () => {
+  live();
+  globalThis.fetch = () => { assert.fail("ambiguous follow-up should use the rules planner"); };
+  for (const field of ["date", "venue", "title"]) {
+    const action = { type: field === "title" ? "set_text" : "set_fact", field, value: field === "date" ? "2024-10-11" : "New value" };
+    const result = { action, status: "rejected", code: "not_found" };
+    const res = await agent.POST(post(request({ results: [result] })));
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.provenance, "rules");
+    assert.match(body.reply, new RegExp(`unique ${field} fact`, "i"));
+    assert.match(body.reply, new RegExp(`review the conflicting ${field} rows`, "i"));
+    assert.deepEqual(body.actions, []);
+  }
+  const results = [
+    { action: { type: "set_fact", field: "keep", value: "missing" }, status: "rejected", code: "not_found" },
+    { action: { type: "set_fact", field: "venue", value: "Hall" }, status: "rejected", code: "not_found" },
+    { action: { type: "set_text", field: "title", value: "Show" }, status: "rejected", code: "not_found" },
+    { action: { type: "set_finish", finish: "foil" }, status: "applied" },
+  ];
+  const body = await (await agent.POST(post(request({ results })))).json();
+  assert.match(body.reply, /conflicting venue, title rows/i);
+  assert.match(body.reply, /foil.*went through/i);
+  assert.match(body.reply, /other changes also could not be applied/i);
+  assert.deepEqual(body.actions, []);
+  const longResults = [results[1], ...Array.from({ length: 5 }, () => ({
+    action: { type: "set_text", field: "title", value: "x".repeat(120) }, status: "applied",
+  }))];
+  const longBody = await (await agent.POST(post(request({ results: longResults })))).json();
+  assert.match(longBody.reply, /review the conflicting venue rows/i);
+  assert.match(longBody.reply, /other changes went through/i);
+  assert.deepEqual(longBody.actions, []);
+});
+
+test("live turns still use the model for new messages and non-conflict rejections", async () => {
+  live();
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; return chat(JSON.stringify({ reply: "What venue?", actions: [{ type: "ask_user", question: "What venue?", field: "venue" }] })); };
+  const conflict = { action: { type: "set_fact", field: "venue", value: "Hall" }, status: "rejected", code: "not_found" };
+  for (const extra of [
+    { message: "Change the finish", results: [conflict] },
+    { results: [{ ...conflict, code: "invalid_value" }] },
+    { results: [{ action: { type: "set_fact", field: "keep", value: "missing" }, status: "rejected", code: "not_found" }] },
+  ]) {
+    const body = await (await agent.POST(post(request(extra)))).json();
+    assert.equal(body.provenance, "live");
+    assert.equal(body.actions[0].type, "ask_user");
+  }
+  assert.equal(calls, 3);
+});
