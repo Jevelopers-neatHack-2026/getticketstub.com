@@ -131,7 +131,7 @@ const venueDeterminer = String.raw`(?:(?:the|my|our)\s+)?`;
 const venueReport = String.raw`(?:${venueError}\s+venue\b|${venueStatement})`;
 const reportedVenue = new RegExp(`^${venueStatement}`, "i");
 const venueRequest = new RegExp(String.raw`\b(?:(?<!\bkeep\s+${venueDeterminer})${venueReport}|(?:fix|change|correct|set|update|switch)\s+(?:${fieldModifier})*venue\b)`, "iu");
-const requestStart = String.raw`(?:${VERB}|${venueDeterminer}${venueReport})`;
+const requestStart = String.raw`(?:${VERB}|(?:new\s+art|another\s+version|wrong\s+date)\b|${venueDeterminer}${venueReport})`;
 const COMMAND = String.raw`${LEAD}(?:${requestStart}|(?:the\s+)?${assignment})`;
 const commandStart = new RegExp(String.raw`(?:^|${SEPARATOR})${COMMAND}`, "i");
 const nextCommand = new RegExp(String.raw`${SEPARATOR}(?=${COMMAND})`, "i");
@@ -334,6 +334,12 @@ function quotedValues(raw: string, pendingDate = false, includeNote = false) {
       // An unquoted value must finish the message. Keep it out of every command rule.
       const tail = masked.slice(start.lastIndex);
       if (match[0].includes('"') || tail.includes('"') || nextCommand.test(tail)) return unclear(match.index, field);
+      // A separate bare date after this value can compete with an earlier answer.
+      // Use the same masked clause scan as other unclear field boundaries.
+      if (pendingDate) {
+        const boundary = unclear(match.index, field);
+        if (boundary.competingDates) return boundary;
+      }
       values[field] = tidy(raw.slice(start.lastIndex));
       commands = commands.slice(0, start.lastIndex);
       break;

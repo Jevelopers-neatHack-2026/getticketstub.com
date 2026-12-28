@@ -739,3 +739,29 @@ test("a separate wrong venue report stays outside the preceding field", () => {
     assert.deepEqual(plan("title: Encore " + tail).actions.map((a) => [a.type, a.field]), [["ask_user", "title"]], tail);
   }
 });
+
+test("bare dates beyond an unquoted assignment compete for a pending date", () => {
+  for (const field of ["title", "subtitle", "venue"]) {
+    for (const date of ["2024-10-13", '"2024-10-13"', "October 13", "the 13th"]) {
+      const message = `2024-10-12 and set ${field} to Encore, then ${date}`;
+      assert.deepEqual(dateReply(message), [{ type: "ask_user", ...pendingDate }], message);
+    }
+    const type = field === "venue" ? "set_fact" : "set_text";
+    assert.deepEqual(dateReply(`2024-10-12 and set ${field} to "Encore, then 2024-10-13"`), [
+      october12, { type, field, value: "Encore, then 2024-10-13" },
+    ]);
+  }
+});
+
+test("standalone art and date requests have the same boundaries as other commands", () => {
+  for (const request of ["new art", "another version", "wrong date"]) {
+    for (const field of ["title", "subtitle", "venue"]) {
+      const type = field === "venue" ? "set_fact" : "set_text";
+      const standalone = plan(request).actions;
+      assert.ok(standalone.length, request);
+      assert.deepEqual(plan(`${field}: "Encore", then ${request}`).actions, [{ type, field, value: "Encore" }, ...standalone], request);
+      assert.deepEqual(plan(`${field}: Encore, then ${request}`).actions.map(({ type, field }) => [type, field]), [["ask_user", field]], request);
+      assert.deepEqual(plan(`${field}: "Encore, then ${request}"`).actions, [{ type, field, value: `Encore, then ${request}` }], request);
+    }
+  }
+});
