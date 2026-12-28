@@ -20,7 +20,7 @@ beforeEach(() => {
   globalThis.fetch = async (_url, init) => { const body = JSON.parse(init.body); requests.push(body); return Response.json(await reply(body)); };
 });
 
-const badFacts = [null, 1, [], {}, { ...fact, id: null }, { ...fact, clientEntityKey: 42 }, { ...fact, label: 42 }, { ...fact, value: null }, { ...fact, source: {} }, { ...fact, alternatives: "tomorrow" }, { ...fact, alternatives: ["tomorrow", null] }, { ...fact, alternatives: [42] }];
+const badFacts = [null, 1, [], {}, { ...fact, id: null }, { ...fact, clientEntityKey: 42 }, { ...fact, label: 42 }, { ...fact, value: null }, { ...fact, source: {} }, { ...fact, alternatives: "tomorrow" }, { ...fact, alternatives: ["tomorrow", null] }, { ...fact, alternatives: [42] }, ...["__proto__", "constructor", "unknown", null, 42, undefined].map(provenance => ({ ...fact, provenance }))];
 for (const [i, bad] of badFacts.entries()) test(`unsafe fact ${i} blocks reads and all local operations`, async () => {
   const invalid = stub("invalid"); invalid.event.facts = [fact, bad];
   bytes.set(WALL, JSON.stringify([stub("valid"), invalid]));
@@ -40,6 +40,22 @@ test("unsafe incoming facts cannot be upserted or written", () => {
   const invalid = stub("new"); invalid.event.facts = [null];
   assert.equal(store.upsertStub(invalid), false); assert.equal(store.writeWall([invalid]), false);
   assert.deepEqual(bytes, before); assert.deepEqual(writes, []); assert.deepEqual(events, []);
+});
+
+test("invalid provenance in incoming and synced facts leaves storage unchanged", async () => {
+  bytes.set(WALL, JSON.stringify([stub("valid")])); const before = new Map(bytes);
+  const invalid = stub("invalid"); invalid.event.facts = [{ ...fact, provenance: "__proto__" }];
+  assert.equal(store.upsertStub(invalid), false); assert.equal(store.writeWall([invalid]), false);
+  reply = body => ({ stubs: [...body.stubs, invalid], deleted: body.deleted, now: 1 });
+  assert.equal((await sync.syncNow()).ok, false);
+  assert.deepEqual(bytes, before); assert.deepEqual(writes, []);
+  assert.equal(events.some(e => e.type === store.WALL_CHANGED || e.type === sync.WALL_SYNCED || e.detail?.ok === true), false);
+});
+
+test("all supported fact provenance values remain readable", () => {
+  const valid = stub("valid");
+  valid.event.facts = ["live", "sandbox", "simulated", "estimated", "pending", "customer"].map(provenance => ({ ...fact, provenance }));
+  assert.equal(store.readableWall([valid]), true);
 });
 
 for (const field of ["alternatives", "facts"]) test(`sparse ${field} cannot be upserted or written`, () => {
