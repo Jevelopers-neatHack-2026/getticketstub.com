@@ -102,7 +102,7 @@ function selectMatchingEventNode(nodes: Json[], link: MoshtixEventLink): Json | 
       anyExplicitIdentity = true;
       let parsed: MoshtixUrlMatch | undefined;
       try {
-        parsed = parseMoshtixUrl(new URL(reference, link.url));
+        parsed = parseMoshtixUrl(reference) ?? parseMoshtixUrl(new URL(reference, link.url));
       } catch {
         continue;
       }

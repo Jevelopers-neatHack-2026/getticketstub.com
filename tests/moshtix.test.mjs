@@ -193,6 +193,11 @@ test("relative event identities select only the requested performance", async ()
   for (const field of ["url", "@id"]) {
     selected(extract(node("Requested", { [field]: "/v2/event/another-slug/123" })), "Requested");
     selected(extract(node("Other", { url: "/v2/event/other/456" }), node("Requested", { [field]: "/v2/event/requested/123#event" })), "Requested");
+    for (const host of ["www.moshtix.com.au", "moshtix.com.au", "WWW.MOSHTIX.COM.AU."]) {
+      selected(extract(node("Requested", { [field]: `${host}/v2/event/requested/123` })), "Requested");
+    }
+    assert.equal(extract(node("Wrong country", { [field]: "www.moshtix.co.nz/v2/event/requested/123" })), undefined);
+    assert.equal(extract(node("Conflict", { url: link.url, [field === "url" ? "@id" : "url"]: "moshtix.com.au/v2/event/other/456" })), undefined);
   }
   selected(extract(node("Requested", { url: "../requested/123", "@id": "#event" })), "Requested");
   selected(extract(node("Single fragment", { "@id": "#event" })), "Single fragment");
