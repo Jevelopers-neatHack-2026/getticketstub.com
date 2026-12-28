@@ -47,7 +47,13 @@ test("overview and handoff detect same-version content drift without exposing or
         ["unchanged", stub, {}, false],
         ["color changed", { ...stub, personal: { ...stub.personal, titleColor: "#FF8800" } }, {}, true],
         ...["venue", "city", "seat", "subtitle", "dateISO"].map((field) => [`invalid ${field}`, { ...stub, event: { ...stub.event, [field]: 42 } }, {}, true]),
+        ...[["venue", "venue"], ["city", "city"], ["seat", "seat"], ["dateISO", "date"], ["subtitle", "subtitle"]].map(([field, id]) => [
+          `null ${field} with matching fact`,
+          { ...stub, event: { ...stub.event, [field]: null, facts: [{ id, label: id, value: "Old Hall" }] } },
+          {}, true,
+        ]),
         ["invalid guest name", { ...stub, personal: { ...stub.personal, guestName: 42 } }, {}, true],
+        ...["guestName", "titleColor"].map((field) => [`null ${field}`, { ...stub, personal: { ...stub.personal, [field]: null } }, {}, true]),
         ["invalid assets", { ...stub, event: { ...stub.event, assets: 42 } }, {}, true],
         ["invalid asset entry", { ...stub, event: { ...stub.event, assets: [null] } }, {}, true],
         ["venue changed", { ...stub, event: { ...stub.event, venue: "New Hall" } }, {}, true],

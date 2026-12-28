@@ -55,7 +55,7 @@ export interface WalletOverview {
 // Wall sync permits optional fields with non-text values. Do not build a model
 // from those records: their issued content cannot be compared reliably.
 function hasComparableWalletFields(stub: Stub): boolean {
-  const optionalText = (value: unknown) => value == null || typeof value === "string";
+  const optionalText = (value: unknown) => value === undefined || typeof value === "string";
   return [stub.event.subtitle, stub.event.venue, stub.event.city, stub.event.dateISO, stub.event.seat,
     stub.personal.guestName, stub.personal.titleColor].every(optionalText)
     && (stub.event.assets == null || (Array.isArray(stub.event.assets)
