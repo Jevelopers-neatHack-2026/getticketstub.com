@@ -11,14 +11,36 @@ const WEATHER_SUBJECT = /(?:(?:light|heavy|scattered|occasional|freezing|blowing
 const WEATHER_LIST = `\\b(${WEATHER_SUBJECT}(?:(?:\\s*,\\s*(?:(?:and|or|nor)\\s+)?|\\s+(?:and|or|nor)\\s+)${WEATHER_SUBJECT})*)`;
 const NEGATIVE_ANSWER = new RegExp(WEATHER_LIST + /\s*:\s*(?:no|none)\b/.source, "g");
 const AFFIRMATIVE_ANSWER = new RegExp(`\\b(${WEATHER_SUBJECT})` + /\s*:\s*yes\b/.source, "g");
+const NEGATIVE_START = /(?:(?:is|are|was|were|has|have|had|will|would|can|could|do|does|did)\s+)?(?:not|never)\b/;
+const ANSWER = new RegExp("^(?:(?:no|none|yes)$|" + NEGATIVE_START.source + ")");
 const NEGATIVE_PREDICATE = new RegExp(
   WEATHER_LIST +
-  /(?:\s*:\s*|\s+)(?:(?:is|are|was|were|has|have|had|will|would|can|could|do|does|did)\s+)?(?:not|never)\s+/.source +
-  /(?:(?:be|been)\s+)?(?:in\s+(?:the\s+)?forecast|expected|observed|forecast(?:ed)?|predicted|reported|recorded|detected|seen|present|likely|anticipated|possible|occurring|occur(?:red)?|fall(?:ing|en)?|fell)\b/.source,
+  /(?:\s*:\s*|\s+)/.source + NEGATIVE_START.source +
+  /\s+(?:(?:be|been)\s+)?(?:in\s+(?:the\s+)?forecast|expected|observed|forecast(?:ed)?|predicted|reported|recorded|detected|seen|present|likely|anticipated|possible|occurring|occur(?:red)?|fall(?:ing|en)?|fell)\b/.source,
   "g",
 );
 const WEATHER_LIST_ITEM = new RegExp(/^\s*(?:(?:and|or|nor)\s+)?/.source + WEATHER_SUBJECT);
-const AFFIRMATIVE_PREDICATE = /^\s+(?:is|are|was|were|has|have|had|will|would|can|could|do|does|did|falls|fell|occurs|occurred|expected|observed|forecast(?:ed)?|predicted|reported|recorded|detected|seen|present|likely|anticipated|possible)\b/;
+const FINITE_VERB = /(?:is|are|was|were|has|have|had|will|would|can|could|do|does|did|falls|fell|occurs|occurred)\b/.source;
+const AFFIRMATIVE_PREDICATE = new RegExp(
+  String.raw`^\s+(?:${FINITE_VERB}|(?:expected|observed|forecast(?:ed)?|predicted|reported|recorded|detected|seen|present|likely|anticipated|possible)\b)`,
+);
+
+// A new subject with a finite verb ends negation. Bare list items still share it.
+const INDEPENDENT_ASSERTION = new RegExp(String.raw`\band\s+(?=it\b|${WEATHER_SUBJECT}\s+${FINITE_VERB})`, "g");
+const ZERO_AMOUNT = /(?<![\w.])0+(?:\.0+)?\s*(?:mm|cm|inches|inch|in)\b/.source;
+const MEASURED_CONDITION = /\b((?:rain|snow)(?:fall)?)\b/.source;
+const ZERO_ANSWER = new RegExp("^" + ZERO_AMOUNT + "[.!?]*$");
+const ZERO_BEFORE = new RegExp(ZERO_AMOUNT + /\s+(?:of\s+)?/.source + MEASURED_CONDITION, "g");
+const ZERO_AFTER = new RegExp(MEASURED_CONDITION + /(?:\s*:\s*|\s+)/.source + ZERO_AMOUNT, "g");
+
+function normalizeWeather(text: string): string {
+  // Open-Meteo appends the place name and optional forecast tag after the measurement.
+  return text.toLowerCase()
+    .replace(/^(-?\d+(?:\.\d+)?°c max, \d+(?:\.\d+)? mm (?:rain|precipitation)) in .+$/, "$1")
+    .replace(/\bwon['’]t\b/g, "will not")
+    .replace(/\bcan['’]t\b/g, "can not")
+    .replace(/n['’]t\b/g, " not");
+}
 
 function weatherClause(event: EventData): { weather: string; negatives: string[] } {
   // Treat each recognizable condition as evidence, not a vote: duplicates cannot
@@ -31,21 +53,18 @@ function weatherClause(event: EventData): { weather: string; negatives: string[]
     if (!fact || fact.id !== "weather" || fact.provenance === "pending") continue;
     const value = typeof fact.value === "string" ? fact.value.trim() : "";
     if (!value || /^(?:not known yet|unknown|pending|n\/a)$/i.test(value)) continue;
-    // Open-Meteo appends the place name and optional forecast tag after the measurement.
-    const stripPlace = (text: string) => text.replace(/^(-?\d+(?:\.\d+)?°C max, \d+(?:\.\d+)? mm (?:rain|precipitation)) in .+$/i, "$1");
-    const label = stripPlace(typeof fact.label === "string" ? fact.label : "");
-    const observation = stripPlace(value);
-    const answer = observation.replace(/^(no|none|yes)\s*[.!?…]+$/i, "$1");
-    const text = (/^(?:(?:no|none|yes)$|not\b|never\b)/i.test(answer) ? `${label}: ${answer}` : `${label}; ${observation}`).toLowerCase()
+    const label = normalizeWeather(typeof fact.label === "string" ? fact.label : "").replace(/[\s:;.!?…]+$/, "");
+    const answer = normalizeWeather(value).replace(/^(no|none|yes)\s*[.!?…]+$/, "$1");
+    const text = (ANSWER.test(answer) || ZERO_ANSWER.test(answer) ? `${label}: ${answer}` : `${label}; ${answer}`)
       // Treat showers as part of their condition before moving denials ahead of it.
       .replace(/\b(snow|rain)\s+showers?\b/g, "$1")
-      .replace(/\bwon['’]t\b/g, "will not")
-      .replace(/\bcan['’]t\b/g, "can not")
-      .replace(/n['’]t\b/g, " not")
+      .replace(ZERO_BEFORE, "; no $1;")
+      .replace(ZERO_AFTER, "; no $1;")
       // A yes starts a new assertion even after a negated list item.
       .replace(AFFIRMATIVE_ANSWER, "; $1;")
       .replace(NEGATIVE_ANSWER, "no $1;")
       .replace(NEGATIVE_PREDICATE, "no $1;")
+      .replace(INDEPENDENT_ASSERTION, "; ")
       // A suffix denies only its own word, not the rest of the phrase.
       .replace(/\b([a-z]+)-free\b/g, "; no $1;");
     // Contrast starts a new assertion. A denial also leaves earlier observations intact.
@@ -60,8 +79,8 @@ function weatherClause(event: EventData): { weather: string; negatives: string[]
         const negated: boolean = explicitNegation || (negatedList && !!listItem && !independent);
         negatedList = negated;
         const target = negated ? denied : conditions;
-        if (/\bsnow(?:y|ed|fall|ing|storms?)?\b/.test(clause)) target.add("snow");
-        if (/\b(?:rain(?:y|ed|fall|ing|storms?)?|drizzled?|showers?)\b/.test(clause)) target.add("rain");
+        if (/\bsnow(?:s|y|ed|fall|ing|storms?)?\b/.test(clause)) target.add("snow");
+        if (/\b(?:rain(?:s|y|ed|fall|ing|storms?)?|drizzle[ds]?|showers?)\b/.test(clause)) target.add("rain");
         if (/\b(?:dry|clear|sun(?:ny|shine)?)\b/.test(clause)) target.add("clear");
         if (!negated) {
           for (const match of clause.matchAll(/(-?\d+(?:\.\d+)?)\s*°\s*c\b/g)) {
