@@ -102,7 +102,10 @@ export function fatsomaEvent(html: string, link: FatsomaEventLink, pageUrl = lin
   }
   if (analysis.kind !== "event") return undefined;
 
-  const references = [analysis.node.url, analysis.node["@id"]].map((value) => ({ value, base: analysis.base }));
+  const references = analysis.copies.flatMap(({ node, base }) => [
+    { value: node.url, base },
+    { value: node["@id"], base },
+  ]);
   while (references.length) {
     const { value, base } = references.pop()!;
     if (Array.isArray(value)) {
@@ -111,7 +114,7 @@ export function fatsomaEvent(html: string, link: FatsomaEventLink, pageUrl = lin
     }
     if (value && typeof value === "object") {
       const node = value as Json;
-      const local = jsonLdBase(node["@context"], base, pageUrl);
+      const local = jsonLdBase(node["@context"], base, analysis.documentBase);
       for (const key of ["@set", "@list", "@id", "@value"]) {
         if (key in node) references.push({ value: node[key], base: local });
       }

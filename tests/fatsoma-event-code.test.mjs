@@ -173,3 +173,64 @@ test("distinguishes performances sharing a locally resolved Fatsoma URL", () => 
   assert.equal(fatsomaEvent(early + early, link)?.kind, "ok");
   assert.equal(fatsomaEvent(early + late, link)?.kind, "not_event");
 });
+
+test("checks every copy of the selected performance in either order", () => {
+  const url = "/e/7724m810/original-slug";
+  const matching = html({ url, "@id": "/e/7724m810#event" });
+  const conflicting = html({ url, "@id": "/e/b2he728o#event" });
+  const recommendation = html({ url: "/e/b2he728o", name: "Another Show" });
+  for (const copies of [matching + conflicting, conflicting + matching]) {
+    assert.equal(fatsomaEvent(copies + recommendation, link)?.kind, "not_event");
+  }
+  assert.equal(fatsomaEvent(recommendation + matching + matching, link)?.kind, "ok");
+});
+
+test("uses each duplicate's inherited base for nested references", () => {
+  const copy = (base) => html({
+    "@type": "WebPage", "@context": { "@base": base },
+    "@graph": [{
+      "@type": "Event", name: "Show", startDate: "2026-10-29",
+      "@id": link.url, url: { "@list": ["b2he728o"] },
+    }],
+  });
+  const external = copy("https://example.com/e/");
+  const local = copy("/e/");
+  assert.equal(fatsomaEvent(external + local, link)?.kind, "not_event");
+  assert.equal(fatsomaEvent(local + external, link)?.kind, "not_event");
+  assert.equal(fatsomaEvent(external + copy("/e/7724m810/"), link)?.kind, "ok");
+});
+
+test("relative references inherit the first HTML base with href, including context resets", () => {
+  const head = `<!-- <base href="/"> --><script>const tag = '<base href="/">';</script>
+    <base target="_blank"><BASE data-href="/" HREF=&#47;e/><base href="/">`;
+  const external = { "@base": "https://example.com/" };
+  for (const [code, expected] of [["b2he728o", "not_event"], ["7724m810", "ok"]]) {
+    for (const fields of [
+      { "@id": code }, { url: code },
+      { "@context": [external, null], "@id": code },
+      { "@context": external, url: { "@context": null, "@id": code } },
+    ]) {
+      assert.equal(fatsomaEvent(head + html(fields), link)?.kind, expected, JSON.stringify(fields));
+    }
+  }
+});
+
+test("resolves the HTML base against the final URL and still selects that page", () => {
+  const page = link.url + "/";
+  const head = '<base href="../../">';
+  const selected = html({ url: "7724m810/original-slug" });
+  const other = html({ url: "b2he728o/other", name: "Other Show" });
+  assert.equal(fatsomaEvent(head + other + selected, link, page)?.event?.title, "Example Show");
+  assert.equal(fatsomaEvent(head + html({ "@id": "b2he728o" }), link, page)?.kind, "not_event");
+});
+
+test("matches relative canonical links against the HTML base across copies", () => {
+  const head = '<base href="/e/"><link rel="canonical" href="7724m810">';
+  const url = "/e/7724m810/new-slug";
+  const first = html({ url });
+  const second = html({ url, "@id": "/e/7724m810#event" });
+  const other = html({ url: "/e/b2he728o", name: "Other Show" });
+  for (const copies of [first + second, second + first]) {
+    assert.equal(fatsomaEvent(head + other + copies, link)?.event?.title, "Example Show");
+  }
+});
