@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { launchBrowser } from '../scripts/lib/cdp.mjs';
-import { sameEditorSurface, factsSheetOpen, factsActionInRegion, factsDismissed, factsFocusReturned, continueAfterFacts } from '../scripts/lib/orientation-facts.mjs';
+import { sameEditorSurface, factsSheetOpen, factsActionInRegion, inspectOpenFacts, factsDismissed, factsFocusReturned, continueAfterFacts } from '../scripts/lib/orientation-facts.mjs';
 
 const browser = await launchBrowser();
 try {
@@ -80,6 +80,48 @@ try {
     assert.equal(await action(), false);
     await page.eval("document.activeElement.removeAttribute('aria-disabled')");
     assert.equal(await action(), true);
+  });
+  for (const [layout, width, height, attrs] of [
+    ['sheet', 480, 1024, 'role="dialog" aria-labelledby="title"'],
+    ['panel', 1024, 480, 'role="region" aria-label="Facts"'],
+  ]) {
+    await test(`Facts ${layout} rejects a clipped or transparent Fix even before a visible action`, async () => {
+      await page.resize(width, height, 1, true);
+      await page.eval(`
+        document.head.innerHTML = '<meta name="viewport" content="width=device-width, initial-scale=1">';
+        document.body.innerHTML = '<section ${attrs}><h2 id="title">Facts</h2><button>Start</button><div style="overflow:clip"><button aria-label="Fix Date">Fix</button></div><button aria-label="Add Venue">Add</button></section>';
+        window.__factsRegion = document.querySelector('section');
+      `);
+      for (const [clipHeight, opacity, expected] of [[0, 1, false], [30, 0, false], [10, 1, true]]) {
+        await page.eval(`
+          document.querySelector('div').style.height = '${clipHeight}px';
+          document.querySelector('div').style.opacity = ${opacity};
+          document.querySelector('button').focus();
+        `);
+        const { control } = await inspectOpenFacts(page);
+        assert.equal(await page.eval('document.activeElement.textContent'), 'Fix');
+        assert.equal(control, expected, `${clipHeight}px high, opacity ${opacity}`);
+      }
+    });
+  }
+  await test('open Facts sheet reports a control crossing the screen edge alongside a visible Fix', async () => {
+    await page.resize(480, 1024, 1, true);
+    await page.eval(`
+      document.head.innerHTML = '<meta name="viewport" content="width=device-width, initial-scale=1">';
+      document.body.innerHTML = '<section style="position:fixed;inset:0" role="dialog" aria-labelledby="title"><h2 id="title">Facts</h2><button>Close</button><button aria-label="Fix Date">Fix</button><button style="position:fixed;left:470px;width:60px">Add</button></section>';
+      window.__factsRegion = document.querySelector('section');
+      document.querySelector('button').focus();
+    `);
+    const { control, cutOff } = await inspectOpenFacts(page);
+    assert.equal(control, true);
+    assert.deepEqual(cutOff, ['button. 470..530 Add']);
+    await page.eval(`
+      document.querySelector('button:last-child').style.left = '420px';
+      document.querySelector('button').focus();
+      window.__factsRegion.animate([{ transform: 'translateY(100vh)' }, { transform: 'none' }], { duration: 420, easing: 'step-end' });
+      0;
+    `);
+    assert.deepEqual(await inspectOpenFacts(page), { control: true, cutOff: [] });
   });
   await test('continuation skips transparent trays and buttons', async () => {
     await page.eval(`

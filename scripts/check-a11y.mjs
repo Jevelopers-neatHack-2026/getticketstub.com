@@ -13,7 +13,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { launchBrowser, chromePath } from "./lib/cdp.mjs";
 import { contrastRows } from "./lib/contrast.mjs";
-import { sameEditorSurface, factsSheetOpen, factsActionInRegion, factsDismissed, factsFocusReturned, continueAfterFacts } from "./lib/orientation-facts.mjs";
+import { sameEditorSurface, factsSheetOpen, inspectOpenFacts, cutOffJs, factsDismissed, factsFocusReturned, continueAfterFacts } from "./lib/orientation-facts.mjs";
 
 const base = (process.argv[2] ?? "http://127.0.0.1:3000").replace(/\/$/, "");
 const evidenceDir = process.argv[3] ? resolve(process.argv[3]) : null;
@@ -89,7 +89,6 @@ try {
 
   // ---- 2. overflow ----
   // Controls cut off by the screen edge: clipping hides an action even when nothing scrolls sideways.
-  const cutOffJs = `(() => { const w = innerWidth; const out = []; for (const el of document.querySelectorAll("button, a[href], input, select, textarea, [role=button], [role=radio], [role=switch], [role=slider]")) { if (el.closest("[data-cam-world], [inert], [hidden], [aria-hidden=true]")) continue; const cs = getComputedStyle(el); if (cs.visibility === "hidden" || cs.display === "none" || cs.pointerEvents === "none") continue; const r = el.getBoundingClientRect(); if (r.width === 0 || r.height === 0) continue; if (el.closest("[data-skip-cutoff]")) continue; if (r.right > w + 1 || r.left < -1) out.push((el.tagName.toLowerCase() + "." + String(el.className).slice(0, 30)) + " " + Math.round(r.left) + ".." + Math.round(r.right) + " " + (el.getAttribute("aria-label") || el.textContent || "").trim().slice(0, 24)); } return out.slice(0, 6); })()`;
   const overflowJs = `(() => { const de = document.documentElement; const w = innerWidth; const bad = []; for (const el of document.querySelectorAll("body *")) { const r = el.getBoundingClientRect(); if (r.width === 0 || r.height === 0) continue; const cs = getComputedStyle(el); if (cs.position === "fixed" && r.right <= w + 1) continue; if (r.right > w + 1 || r.left < -1) { let p = el.parentElement, clipped = false; while (p && p !== document.body) { const o = getComputedStyle(p); if (/(hidden|auto|scroll|clip)/.test(o.overflowX) && p.getBoundingClientRect().right <= w + 1 && p.getBoundingClientRect().left >= -1) { clipped = true; break; } p = p.parentElement; } if (!clipped && bad.length < 4) bad.push((el.tagName + "." + String(el.className).slice(0, 40)) + " " + Math.round(r.left) + ".." + Math.round(r.right)); } } return { scroll: de.scrollWidth, client: de.clientWidth, w, bad }; })()`;
   const runOverflowFor = async (urls, labelPrefix = "") => {
     for (const [label, width, dpr, text] of [["320", 320, 1], ["375", 375, 1], ["640", 640, 1], ["768", 768, 1], ["200% zoom (640 @2x)", 640, 2], ["200% text (390)", 390, 1, true]]) {
@@ -185,35 +184,39 @@ try {
       await page.eval(`document.body.focus(); 0`);
       const facts = `(/^Facts/.test((e.textContent || "").trim()) && e.tagName === "BUTTON")`;
       const reached = await tabTo(facts);
-      let opened = false, control = false, dismissed = false, returned = false;
+      let opened = false, control = false, factsCutOff = null, dismissed = false, returned = false;
       if (reached) {
         await page.eval(`window.__factsTrigger = document.activeElement; window.__factsRegion = document.getElementById(window.__factsTrigger.getAttribute("aria-controls")); 0`);
-        const factAction = `(${factsActionInRegion.toString()})(document, window.__factsRegion, e)`;
         if (state.desktop) {
           const expanded = await page.eval(`document.activeElement.getAttribute("aria-expanded") === "true"`);
           if (!expanded) await page.key("Enter");
           opened = await page.waitFor(`document.activeElement === window.__factsTrigger && window.__factsTrigger.getAttribute("aria-expanded") === "true" && window.__factsRegion?.getAttribute("role") === "region" && window.__factsRegion?.getAttribute("aria-label") === "Facts"`, 3000);
-          control = opened && await tabTo(factAction);
+        } else {
+          await page.key("Enter");
+          opened = await page.waitFor(`(${factsSheetOpen.toString()})(document)`, 3000);
+          if (opened) await page.eval(`window.__factsRegion = document.activeElement.closest('[role="dialog"]'); 0`);
+        }
+        if (opened) {
+          ({ control, cutOff: factsCutOff } = await inspectOpenFacts(page));
+          check(`orientation ${label}: no action cut off with Facts open`, factsCutOff.length === 0, factsCutOff.join("; "));
+        }
+        if (state.desktop) {
           if (await tabTo(`e === window.__factsTrigger`)) {
             await page.key("Enter");
             dismissed = await page.waitFor(`(${factsDismissed.toString()})(document, window.__factsTrigger, window.__factsRegion, true)`, 3000);
             returned = await page.eval(`(${factsFocusReturned.toString()})(document, window.__factsTrigger)`);
           }
         } else {
-          await page.key("Enter");
-          opened = await page.waitFor(`(${factsSheetOpen.toString()})(document)`, 3000);
-          if (opened) await page.eval(`window.__factsRegion = document.activeElement.closest('[role="dialog"]'); 0`);
-          control = opened && await tabTo(factAction);
           await page.key("Escape");
           dismissed = await page.waitFor(`(${factsDismissed.toString()})(document, window.__factsTrigger, window.__factsRegion, false)`, 3000);
           returned = await page.eval(`(${factsFocusReturned.toString()})(document, window.__factsTrigger)`);
         }
       }
-      check(`orientation ${label}: Facts ${state.desktop ? "panel" : "sheet"} and a fact action are keyboard reachable`, reached && opened && control, JSON.stringify({ reached, opened, control }));
+      check(`orientation ${label}: Facts ${state.desktop ? "panel" : "sheet"} and a visible fact action are keyboard reachable`, reached && opened && control, JSON.stringify({ reached, opened, control }));
       check(`orientation ${label}: Facts can be dismissed and focus returns to its entry`, dismissed && returned, JSON.stringify({ dismissed, returned }));
       const continued = reached && await continueAfterFacts(page);
       check(`orientation ${label}: keyboard focus continues to a visible editor control`, continued);
-      evidence.orientation.push({ label, ...state, layout, cutOff, reached, opened, control, dismissed, returned, continued });
+      evidence.orientation.push({ label, ...state, layout, cutOff, reached, opened, factsCutOff, control, dismissed, returned, continued });
     }
   } finally {
     await page.resize(390, 844, 1, true);
