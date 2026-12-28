@@ -774,6 +774,7 @@ test("useOrderFlow executes /api/order-authorizations before /api/orders and ref
   };
   const authOpts = {
     requireAuthorization: true,
+    isCurrent: () => true,
     stubId: "stub-flow-1",
     approvalId: "apr_flow_1",
     expectedVersionId: "v1",
