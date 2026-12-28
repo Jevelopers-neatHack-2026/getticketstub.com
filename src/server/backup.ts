@@ -141,8 +141,16 @@ function isManifest(value: unknown, id: string): value is BackupManifest {
   const db = value.database;
   if (!isBackupFile(db) || db.name !== "ticketstub.sqlite" || !isRecord(db) || typeof db.integrity !== "string" ||
       !isRecord(db.tables) || !Object.values(db.tables).every(isCount)) return false;
-  if (!Array.isArray(value.files) || !value.files.every((file: unknown) => isBackupFile(file) && FILE_NAME.test(file.name) && file.sha256 === file.name.slice(0, 64)) ||
-      !Array.isArray(value.missing) || !value.missing.every((name: unknown) => typeof name === "string" && FILE_NAME.test(name))) return false;
+  if (!Array.isArray(value.files) || !Array.isArray(value.missing)) return false;
+  const names = new Set<string>();
+  for (const file of value.files) {
+    if (!isBackupFile(file) || !FILE_NAME.test(file.name) || file.sha256 !== file.name.slice(0, 64) || names.has(file.name)) return false;
+    names.add(file.name);
+  }
+  for (const name of value.missing) {
+    if (typeof name !== "string" || !FILE_NAME.test(name) || names.has(name)) return false;
+    names.add(name);
+  }
   if (value.ok && (db.integrity !== "ok" || value.missing.length > 0)) return false;
   if (value.downloadable && (db.bytes >= DOWNLOAD_LIMIT_BYTES || value.files.some((file: BackupFile) => file.bytes >= DOWNLOAD_LIMIT_BYTES))) return false;
   return true;

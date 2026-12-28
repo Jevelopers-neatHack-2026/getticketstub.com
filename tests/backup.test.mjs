@@ -227,8 +227,12 @@ test("backup ids require the writer's lowercase six-digit hex suffix", (t) => {
   assert.deepEqual(listBackups(dbFile).map((m) => m.id), [backup.id]);
 });
 
-test("contradictory positive flags cannot hide a due scheduled backup", (t) => {
+test("contradictory flags or repeated art names cannot hide a due scheduled backup", (t) => {
   const cases = [
+    ["conflicting file sizes", (m) => { m.files.push({ ...m.files[0], bytes: m.files[0].bytes + 1 }); }],
+    ["duplicate file", (m) => { m.files.push(m.files[0]); }],
+    ["copied and missing", (m) => { m.ok = false; m.missing = [m.files[0].name]; }],
+    ["duplicate missing art", (m) => { m.ok = false; m.missing = Array(2).fill(`${"0".repeat(64)}.png`); }],
     ["missing art", (m) => { m.missing = [`${"0".repeat(64)}.png`]; }],
     ["bad integrity", (m) => { m.database.integrity = "corrupt"; }],
     ...[DOWNLOAD_LIMIT_BYTES, DOWNLOAD_LIMIT_BYTES + 1].flatMap((bytes) => [
