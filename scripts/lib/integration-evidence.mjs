@@ -92,6 +92,41 @@ export class IntegrationEvidence {
   }
 }
 
+// Mirror the storage transformation for inline image strings, without retaining payloads.
+function storedContent(value, depth = 0) {
+  if (typeof value === "string") {
+    const image = /^data:image\/(png|jpe?g|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(value);
+    if (image) return `/api/files/${sha256(Buffer.from(image[2], "base64"))}.${image[1] === "jpeg" ? "jpg" : image[1]}`;
+    return value;
+  }
+  if (depth > 12 || !value || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map((item) => storedContent(item, depth + 1));
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, storedContent(item, depth + 1)]));
+}
+
+/** Independent, payload-free commitments captured before an authority boundary. */
+export function retentionSnapshot(stub) {
+  if (!stub || !ID.test(stub.id ?? "") || !ID.test(stub.currentVersionId ?? "")
+    || !Array.isArray(stub.versions) || !stub.versions.length || stub.versions.length > 100
+    || !stub.versions.every((v) => v && ID.test(v.id ?? "") && (!v.parentId || ID.test(v.parentId)))
+    || new Set(stub.versions.map((v) => v.id)).size !== stub.versions.length
+    || !stub.versions.some((v) => v.id === stub.currentVersionId)
+    || !stub.event || !Array.isArray(stub.event.facts) || !Array.isArray(stub.corrections ?? [])) throw new Error("invalid_project_snapshot");
+  const content = storedContent({ versions: stub.versions, corrections: stub.corrections ?? [], event: stub.event });
+  return { projectId: stub.id, selectedVersionId: stub.currentVersionId,
+    versionsCount: stub.versions.length, versionsSha256: objectHash(content.versions),
+    correctionsCount: content.corrections.length, correctionsSha256: objectHash(content.corrections),
+    eventSha256: objectHash(content.event) };
+}
+
+export function retentionComparison(expected, actual, requiredDateISO) {
+  let observed;
+  try { observed = retentionSnapshot(actual); } catch { return { ok: false, evidence: { code: "invalid_project_snapshot" } }; }
+  // Selection or another local action can undo an edit before the snapshot.
+  const dateMatches = requiredDateISO === undefined || actual.event.dateISO === requiredDateISO;
+  return { ok: dateMatches && canonical(expected) === canonical(observed), evidence: { expected, actual: observed, dateMatches } };
+}
+
 export function approvalBindsSnapshot(approval, snapshot, computedBinding) {
   return approval?.project?.kind === "stub" && approval.project.id === snapshot?.projectId
     && approval.binding?.versionId === snapshot.selectedVersionId && approval.purpose === "print.compose"
