@@ -52,17 +52,27 @@ export interface WalletOverview {
   passes: WalletPassSummary[];
 }
 
+// Wall sync permits optional fields with non-text values. Do not build a model
+// from those records: their issued content cannot be compared reliably.
+function hasComparableWalletFields(stub: Stub): boolean {
+  const optionalText = (value: unknown) => value == null || typeof value === "string";
+  return [stub.event.subtitle, stub.event.venue, stub.event.city, stub.event.dateISO, stub.event.seat,
+    stub.personal.guestName, stub.personal.titleColor].every(optionalText)
+    && (stub.event.assets == null || (Array.isArray(stub.event.assets)
+      && stub.event.assets.every((asset) => asset !== null && typeof asset === "object")));
+}
+
 function summarizePass(row: WalletPassRow, stub: Stub, req?: Request): WalletPassSummary {
   let needsReissue = false;
   if (row.status === "active") {
-    if (row.revisionId !== stub.currentVersionId) {
+    if (row.revisionId !== stub.currentVersionId || !hasComparableWalletFields(stub)) {
       needsReissue = true;
     } else {
       if (row.shareToken !== null && !req) {
         throw new HttpError(503, "origin_unavailable", "The public URL isn't configured on this server.");
       }
       const memoryUrl = row.shareToken !== null && req ? `${appOrigin(req)}/s/${row.shareToken}` : undefined;
-      needsReissue = row.bindingHash !== passBindingHash(buildKeepsakePassModel(stub, { memoryUrl }));
+      needsReissue = row.bindingHash !== passBindingHash(buildKeepsakePassModel(stub, { memoryUrl }), row.provider);
     }
   }
   return {
@@ -167,7 +177,7 @@ export async function issueWalletPass(
   }
 
   const model = buildKeepsakePassModel(stub, { memoryUrl });
-  const bindingHash = passBindingHash(model);
+  const bindingHash = passBindingHash(model, input.provider);
   const existing = (await storage.listWalletPasses(ctx.tenant.id, stub.id)).find((p) => p.provider === input.provider);
 
   if (input.provider === "apple" && appleCreds) {

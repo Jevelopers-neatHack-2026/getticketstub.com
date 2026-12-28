@@ -140,7 +140,7 @@ export function buildKeepsakePassModel(
 }
 
 /** Stable deterministic hash of the pass's issued content + revision, for reissue detection. */
-export function passBindingHash(model: KeepsakePassModel): string {
+export function passBindingHash(model: KeepsakePassModel, provider: "apple" | "google"): string {
   return createHash("sha256")
     .update(
       JSON.stringify({
@@ -156,6 +156,7 @@ export function passBindingHash(model: KeepsakePassModel): string {
         finish: model.finish,
         publicArtworkUrl: model.publicArtworkUrl ?? null,
         memoryUrl: model.memoryUrl ?? null,
+        ...(provider === "apple" ? { labelColor: model.labelColor } : {}),
       }),
     )
     .digest("hex");

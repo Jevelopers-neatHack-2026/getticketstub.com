@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { loadServerModule } from "./lib/load-server.mjs";
 
 const wallet = await loadServerModule("src/server/wallet.ts");
@@ -17,7 +18,7 @@ const row = (shareToken = null) => ({
   id: "pass1", tenant: "owner", stubId: stub.id, provider: "apple", passTypeId: "type", serialNumber: "serial",
   revisionId: "v1", bindingHash: passBindingHash(buildKeepsakePassModel(stub, {
     memoryUrl: shareToken ? `http://localhost:3000/s/${shareToken}` : undefined,
-  })), approvalId: "private-approval", shareToken, status: "active", reissueCount: 0,
+  }), "apple"), approvalId: "private-approval", shareToken, status: "active", reissueCount: 0,
   createdAt: 1, updatedAt: 1, revokedAt: null,
 });
 
@@ -43,6 +44,11 @@ test("overview and handoff detect same-version content drift without exposing or
       passes = [issued];
       for (const [description, next, override, expected] of [
         ["unchanged", stub, {}, false],
+        ["color changed", { ...stub, personal: { ...stub.personal, titleColor: "#FF8800" } }, {}, true],
+        ...["venue", "city", "seat", "subtitle", "dateISO"].map((field) => [`invalid ${field}`, { ...stub, event: { ...stub.event, [field]: 42 } }, {}, true]),
+        ["invalid guest name", { ...stub, personal: { ...stub.personal, guestName: 42 } }, {}, true],
+        ["invalid assets", { ...stub, event: { ...stub.event, assets: 42 } }, {}, true],
+        ["invalid asset entry", { ...stub, event: { ...stub.event, assets: [null] } }, {}, true],
         ["venue changed", { ...stub, event: { ...stub.event, venue: "New Hall" } }, {}, true],
         ["different version", stub, { revisionId: "v0" }, true],
         ["revoked", { ...stub, event: { ...stub.event, venue: "New Hall" } }, { status: "revoked" }, false],
@@ -65,6 +71,18 @@ test("overview and handoff detect same-version content drift without exposing or
       }
     }
     current = stub;
+    const model = buildKeepsakePassModel(stub);
+    const legacyHash = createHash("sha256").update(JSON.stringify({
+      stubId: model.stubId, revisionId: model.revisionId, title: model.title,
+      subtitle: model.subtitle ?? null, dateDisplay: model.dateDisplay, venueDisplay: model.venueDisplay,
+      seatDisplay: model.seatDisplay ?? null, guestName: model.guestName ?? null, edition: model.edition,
+      finish: model.finish, publicArtworkUrl: model.publicArtworkUrl ?? null, memoryUrl: model.memoryUrl ?? null,
+    })).digest("hex");
+    for (const [provider, expected] of [["apple", true], ["google", false]]) {
+      passes = [{ ...row(), provider, bindingHash: legacyHash }];
+      assert.equal((await wallet.getWalletOverview(ctx, stub.id, req)).passes[0].needsReissue, expected, `legacy ${provider} overview`);
+      assert.equal((await wallet.resolvePhoneHandoff("handoffToken123", req)).passes[0].needsReissue, expected, `legacy ${provider} handoff`);
+    }
     passes = [row("opaqueToken123")];
     const differentOrigin = new Request("http://localhost:3001/api/wallet");
     assert.equal((await wallet.getWalletOverview(ctx, stub.id, differentOrigin)).passes[0].needsReissue, true);
@@ -79,4 +97,14 @@ test("overview and handoff detect same-version content drift without exposing or
     globalThis.__ticketstubStorageV9 = saved;
     if (savedOrigin === undefined) delete process.env.APP_URL; else process.env.APP_URL = savedOrigin;
   }
+});
+
+test("bindings use the effective Apple color while preserving Google hashes", () => {
+  const model = buildKeepsakePassModel(stub);
+  const changed = buildKeepsakePassModel({ ...stub, personal: { ...stub.personal, titleColor: "#FF8800" } });
+  assert.notEqual(passBindingHash(model, "apple"), passBindingHash(changed, "apple"));
+  assert.equal(passBindingHash(model, "google"), passBindingHash(changed, "google"));
+  const fallback = buildKeepsakePassModel({ ...stub, personal: { ...stub.personal, titleColor: "invalid" } });
+  const explicit = buildKeepsakePassModel({ ...stub, personal: { ...stub.personal, titleColor: "#17140F" } });
+  assert.equal(passBindingHash(fallback, "apple"), passBindingHash(explicit, "apple"));
 });
