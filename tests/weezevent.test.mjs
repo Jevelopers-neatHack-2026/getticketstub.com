@@ -50,7 +50,8 @@ delete process.env.TICKETMASTER_API_KEY;
 const { parseWeezeventUrl, weezeventEvent } = await import("../src/customer/studio/research/weezevent.ts");
 const { parseBatchPaste } = await import("../src/customer/start/make.ts");
 const { POST } = await import("../src/app/api/research/route.ts");
-const { setTransport } = await import("../src/server/intake-url.ts");
+const { getStorage } = await import("../src/server/index.ts");
+const { INTAKE_LIMITS, setTransport } = await import("../src/server/intake-url.ts");
 
 const fixture = (name) => readFileSync(new URL(`../fixtures/research/weezevent/${name}`, import.meta.url), "utf8");
 const request = (url) =>
@@ -252,5 +253,71 @@ test("unknown location requires confirmation for UTC but preserves an explicit o
     assert.deepEqual(dateFact?.alternatives, alternatives);
     assert.equal(dateFact?.source, "Weezevent");
     assert.equal(dateFact?.sourceUrl, link.url);
+  }
+});
+
+test("resolves canonical identity against the final redirect URL", async () => {
+  setTransport(async (url) => {
+    pageCalls.push(url.href);
+    if (url.pathname === "/REIMS2026") {
+      return new Response(null, { status: 302, headers: { location: "/REIMS2026/" } });
+    }
+    return new Response(`<link rel="canonical" href="REIMS2026">${fixture("reims2026.capture.html")}`, { status: 200 });
+  });
+  const res = await POST(request("https://my.weezevent.com/REIMS2026"));
+  assert.equal(res.status, 422);
+  assert.equal((await res.json()).error.code, "unsupported_url");
+  assert.deepEqual(pageCalls, ["https://my.weezevent.com/REIMS2026", "https://my.weezevent.com/REIMS2026/"]);
+});
+
+test("rejects oversized Weezevent pages with a manual fallback", async () => {
+  setTransport(async (url) => {
+    pageCalls.push(url.href);
+    return new Response(`${fixture("reims2026.capture.html")}${" ".repeat(2_000_000)}<link rel="canonical" href="/other">`, {
+      status: 200, headers: { "content-type": "text/html" },
+    });
+  });
+  const url = "https://my.weezevent.com/REIMS2026";
+  const res = await POST(request(url));
+  assert.equal(res.status, 422);
+  const body = await res.json();
+  assert.equal(body.error.code, "too_large");
+  assert.equal(body.fallback?.kind, "manual_event");
+  assert.equal(body.fallback?.provider, "weezevent");
+  assert.equal(body.fallback?.url, url);
+  assert.equal(pageCalls.length, 1);
+});
+
+test("an oversized Weezevent HTTP 200 challenge is reported and recorded as access restricted", async () => {
+  const fixtures = JSON.parse(readFileSync(new URL("../fixtures/research/access-challenges.json", import.meta.url), "utf8"));
+  const challenge = fixtures.cases.find((item) => item.name === "challenge served as 200");
+  setTransport(async (url) => {
+    pageCalls.push(url.href);
+    return new Response(challenge.body + " ".repeat(INTAKE_LIMITS.pageBytes), {
+      status: challenge.status, headers: challenge.headers,
+    });
+  });
+  const url = "https://my.weezevent.com/REIMS2026";
+  const req = request(url);
+  const requestId = "weezevent-oversized-challenge";
+  req.headers.set("x-request-id", requestId);
+  const res = await POST(req);
+  assert.equal(res.status, 422);
+  const body = await res.json();
+  assert.equal(body.error.code, "access_restricted");
+  assert.equal(body.fallback.kind, "manual_event");
+  assert.equal(body.fallback.provider, "weezevent");
+  assert.deepEqual(pageCalls, [url]);
+  const events = await getStorage().listEvents({ limit: 20 });
+  const refusals = events.filter((event) => event.requestId === requestId && event.type === "intake_rejected");
+  assert.deepEqual(refusals.map((event) => event.fields.code), ["access_restricted"]);
+});
+
+test("preserves Weezevent error statuses for oversized bodies", async () => {
+  for (const [status, responseStatus, code] of [[404, 404, "not_found"], [403, 422, "access_restricted"], [429, 422, "access_restricted"]]) {
+    setTransport(async () => new Response("x".repeat(2_000_001), { status }));
+    const res = await POST(request("https://my.weezevent.com/REIMS2026"));
+    assert.equal(res.status, responseStatus, `HTTP ${status}`);
+    assert.equal((await res.json()).error.code, code, `HTTP ${status}`);
   }
 });
