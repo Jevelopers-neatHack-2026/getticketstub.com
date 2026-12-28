@@ -73,7 +73,7 @@ test("delivery failure reports bounded fields once and back retry succeeds", asy
   assert.equal(m.row()[1].props.disabled, false);
   assert.equal(m.sounds.length, 0);
   assert.equal(m.events.length, 2);
-  assert.deepEqual(m.events[0], ["stub_download", { side: "back", context: "editor", method: "none", result: "failed", error_code: "unknown" }]);
+  assert.deepEqual(m.events[0], ["stub_download", { side: "back", context: "editor", method: "none", result: "generated", error_code: "unknown" }]);
   assert.equal(m.events[1][0], "artifact_downloaded");
   assert.deepEqual({ ...m.events[1][1], durationMs: 0 }, { side: "back", context: "editor", method: "failed", code: "unknown", durationMs: 0 });
   assert.ok(m.events[1][1].durationMs >= 0);
@@ -92,7 +92,7 @@ for (const [name, options] of [["guest", { status: "out" }], ["unacknowledged st
   test(`${name} receives flow failure but no artifact report`, async () => {
     const m = mount(options); await m.render(); await m.click(0);
     await settle(() => m.deliveries[0].reject(new Error("private raw delivery detail")));
-    assert.deepEqual(m.events, [["stub_download", { side: "front", context: "editor", method: "none", result: "failed", error_code: "unknown" }]]);
+    assert.deepEqual(m.events, [["stub_download", { side: "front", context: "editor", method: "none", result: "generated", error_code: "unknown" }]]);
     assert.equal(m.sounds.length, 0);
   });
 }
@@ -109,4 +109,18 @@ test("cancelled delivery remains neutral", async () => {
   assert.equal(m.progress().state.phase, "idle");
   assert.deepEqual(m.events, [["stub_download", { side: "front", context: "editor", method: "cancelled", result: "generated" }]]);
   assert.deepEqual(m.sounds, []);
+});
+
+
+test("render failure reports failed generation without attempting delivery", async () => {
+  const m = mount();
+  globalThis.downloadTest.render = () => Promise.reject(new Error("private render detail"));
+  await m.render(); await m.click(0);
+  assert.equal(m.progress().state.phase, "failed");
+  assert.equal(m.deliveries.length, 0);
+  assert.deepEqual(m.events[0], ["stub_download", { side: "front", context: "editor", method: "none", result: "failed", error_code: "unknown" }]);
+  assert.equal(m.events[1][0], "artifact_downloaded");
+  assert.deepEqual({ ...m.events[1][1], durationMs: 0 }, { side: "front", context: "editor", method: "failed", code: "unknown", durationMs: 0 });
+  assert.equal(m.events[1][2], "stub");
+  assert.doesNotMatch(JSON.stringify(m.events), /private render detail/);
 });
