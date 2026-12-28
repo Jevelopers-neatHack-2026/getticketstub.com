@@ -134,22 +134,36 @@ function questionFor(f: Fact | undefined, id: string, event: Stub["event"]): Que
 }
 
 /** Only compare listed answers. A typed correction outside the source remains possible. */
-function performanceConflict(event: Stub["event"]) {
+function performanceConflict(stub: Stub) {
+  const event = stub.event;
   const { dateISO, venue } = event;
   const cards = resolveFact(event.facts, "date")?.performances;
   if (!cards || !dateISO || !venue) return;
   const dates = new Set<string>();
   const venues = new Set<string>();
   let listedDate = false;
+  let unknownVenue = false;
   for (const card of cards) {
     if (card.dateISO === dateISO) {
       if (card.venue === venue) return;
       listedDate = true;
+      if (!card.venue) unknownVenue = true;
       if (card.venue) venues.add(card.venue);
     }
     if (card.venue === venue) dates.add(card.dateISO);
   }
-  if (listedDate && dates.size) return { date: [...dates].sort(), venue: [...venues] };
+  if (listedDate && dates.size) {
+    // A venue answer made after an explicit date choice confirms an otherwise
+    // unknown pairing. An older answer cannot confirm a new or restored date.
+    const venueFact = resolveFact(event.facts, "venue");
+    const dateFact = resolveFact(event.facts, "date");
+    const answer = venueFact && activeCorrection(stub, factKey(venueFact));
+    const dateAnswer = dateFact && activeCorrection(stub, factKey(dateFact));
+    const history = stub.corrections ?? [];
+    const lastDateEntry = dateFact ? entries(stub, factKey(dateFact)).at(-1) : undefined;
+    if (unknownVenue && dateAnswer?.corrected.value === dateISO && answer?.corrected.value === venue && lastDateEntry && history.indexOf(answer) > history.indexOf(lastDateEntry)) return;
+    return { date: [...dates].sort(), venue: [...venues] };
+  }
 }
 
 /** Missing required facts and uncertain facts ask until answered. Incompatible performance
@@ -157,7 +171,7 @@ function performanceConflict(event: Stub["event"]) {
 export function openQuestions(stub: Stub): Question[] {
   const ev = stub.event;
   const out: Question[] = [];
-  const conflict = performanceConflict(ev);
+  const conflict = performanceConflict(stub);
   for (const id of REQUIRED_FACTS) {
     const matches = ev.facts.filter(f => f.id === id);
     const have = id === "date" ? ev.dateISO : ev.venue;

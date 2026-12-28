@@ -128,3 +128,29 @@ test("venue-first review preserves repeated stops, missing locations and manual 
     assert.deepEqual(requiredBlockers(applyCorrection(right, { factId: "venue", value })), []);
   }
 });
+
+test("a missing card venue needs a fresh customer confirmation for the selected date", () => {
+  const event = extract(page(card("2027-01-30", "Hall A"), card("2027-01-24"), card("2027-02-01", "Hall B")));
+  const venueFirst = applyCorrection({ event }, { factId: "venue", value: "Hall A" });
+  assert.deepEqual(requiredBlockers(venueFirst), []);
+  const dated = applyCorrection(venueFirst, { factId: "date", value: "2027-01-24" });
+  assert.equal(requiredBlockers(dated).length, 2);
+  const confirmed = applyCorrection(dated, { factId: "venue", value: "Hall A" });
+  assert.deepEqual(requiredBlockers(confirmed), []);
+  assert.equal(requiredBlockers(undoCorrection(confirmed, "venue")).length, 2);
+  const otherDate = applyCorrection(confirmed, { factId: "date", value: "2027-02-01" });
+  assert.equal(requiredBlockers(otherDate).length, 2);
+  const back = applyCorrection(otherDate, { factId: "date", value: "2027-01-24" });
+  assert.equal(requiredBlockers(back).length, 2);
+  assert.deepEqual(requiredBlockers(applyCorrection(back, { factId: "venue", value: "Hall A" })), []);
+  const fullySpecified = applyCorrection(otherDate, { factId: "venue", value: "Hall A" });
+  assert.equal(requiredBlockers(fullySpecified).length, 2);
+});
+
+test("a venue entered after selecting a date with no venue confirms that pairing", () => {
+  const event = extract(page(card("2027-01-24"), card("2027-01-30", "Hall A")));
+  const dated = applyCorrection({ event }, { factId: "date", value: "2027-01-24" });
+  const confirmed = applyCorrection(dated, { factId: "venue", value: "Hall A" });
+  assert.deepEqual(requiredBlockers(confirmed), []);
+  assert.equal(requiredBlockers(undoCorrection(confirmed, "venue")).length > 0, true);
+});
