@@ -1,3 +1,4 @@
+import { sanitizePath } from "@/customer/analytics/routes";
 import { messageFor } from "@/customer/feedback-messages/messages";
 import { URL_REFUSAL_REASONS, parseIntakeUrlClient } from "@/customer/start/intake-url-parse";
 import { getStub, loadWall } from "../store";
@@ -121,7 +122,7 @@ export function buildWebMcpTools(ctx: WebMcpRegistrationContext): ModelContextTo
       const activeProject = getActiveProject();
       return {
         ok: true,
-        route: ctx.pathname,
+        route: sanitizePath(ctx.pathname).template,
         runtimeMode: ctx.config.runtimeMode,
         accountStatus: ctx.accountStatus,
         wallCount: wall.length,
