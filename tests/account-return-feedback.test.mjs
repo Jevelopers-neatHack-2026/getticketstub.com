@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import vm from "node:vm";
+import { randomUUID } from "node:crypto";
 import ts from "typescript";
 
 const compile = file => ts.transpileModule(readFileSync(new URL(`../src/customer/account/${file}`, import.meta.url), "utf8"), {
@@ -34,7 +35,7 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage) {
     "@/customer/studio/feedback": { haptic() {} },
     "@/customer/feedback-messages/messages": { messageFor: () => ({ message: "Link expired.", action: { label: "Send a fresh link" } }) },
     "./SignInSheet": { SignInSheet: "sheet" }, "./WallRecovery": { WallRecovery: "recovery" },
-    "./sync": { syncNow: () => { syncCalls++; return sync.promise; }, startSync: () => () => {}, WALL_SYNC_RESULT: "sync" },
+    "./sync": { syncNow: () => { syncCalls++; const accountId = state.status === "in" ? state.account.id : null; return sync.promise.then(result => ({ ...result, accountId: result.accountId ?? accountId })); }, startSync: () => () => {}, WALL_SYNC_RESULT: "sync" },
     "./useAccount": { useAccount: () => ({ status: state.status, savingOff }), getAccountState: () => state, refreshAccount: () => { refreshCalls++; return refresh.promise; } },
     "./saving": { isSavingOff: () => savingOff, SAVING_OFF_LINE: "Saving is off on this preview. Your stubs stay on this device." },
     "@/customer/flows/events": { flow: (name, data) => name === "sign_in_return" && events.push([name, data.result]) }, "./account.module.css": { default: {} },
@@ -61,11 +62,11 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage) {
     setItem: (key, value) => storage.set(key, value),
     removeItem: key => storage.delete(key),
   };
-  vm.runInNewContext(organizerCode, { exports: organizer, require: name => modules[name], localStorage });
+  vm.runInNewContext(organizerCode, { exports: organizer, require: name => modules[name], localStorage, window, URL, crypto: { randomUUID } });
   modules["./organizerSignIn"] = organizer;
   const client = {}, publications = [];
   if (clientStorage) {
-    const defaults = () => ({ locks: {}, allowed: [] });
+    const defaults = () => ({ setId: "same", locks: {}, allowed: [] });
     Object.assign(modules, {
       "@/customer/account/organizerSignIn": organizer,
       "@/customer/account/useAccount": modules["./useAccount"],
@@ -97,7 +98,7 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage) {
   const text = () => JSON.stringify(render());
   return {
     sheetText, signin, listeners, publications, controls: () => all(render()), get refreshCalls() { return refreshCalls; }, get resumes() { return resumes; },
-    organizer, storage, setDraft: (value, pending = false) => { draft = value; pendingPublish = pending; }, render, text, refresh, sync, events, opens, get syncCalls() { return syncCalls; }, setState: v => { state = v; }, setOff: v => { savingOff = v; }, cleanup: () => cells.forEach(c => c?.cleanup?.()), buttons: () => all(render()).filter(n => n.type === "button") };
+    organizer, storage, goReturn: (url = opens.at(-1).returnTo) => { location.href = new URL(url, location.href).href; }, setDraft: (value, pending = false) => { draft = value; pendingPublish = pending; }, render, text, refresh, sync, events, opens, get syncCalls() { return syncCalls; }, setState: v => { state = v; }, setOff: v => { savingOff = v; }, cleanup: () => cells.forEach(c => c?.cleanup?.()), buttons: () => all(render()).filter(n => n.type === "button") };
 }
 const account = id => ({ status: "in", account: { id, email: "example@example.test" } });
 
@@ -157,7 +158,9 @@ test("only guest link requests with mapped names can be saved or restored", () =
     const draft = { ...claimDraft, ...change };
     f.organizer.signInToPublish(draft);
     assert.equal(f.storage.size, 0);
-    f.storage.set("ticketstub.organizer.draft.v1", JSON.stringify({ ...draft, at: Date.now() }));
+    const id = randomUUID();
+    f.storage.set(`ticketstub.organizer.draft.v2.${id}`, JSON.stringify({ ...draft, at: Date.now() }));
+    f.goReturn(`/organizer?publishDraft=${id}`);
     assert.equal(f.organizer.takeDraft(), null);
     assert.equal(f.storage.size, 0);
   }
@@ -166,6 +169,7 @@ test("only guest link requests with mapped names can be saved or restored", () =
 test("organizer retry saves the edited draft again for the next publish return", async () => {
   const f = fixture("?signedIn=1", "/organizer");
   f.organizer.signInToPublish(claimDraft);
+  f.goReturn(f.opens.at(-1).returnTo + "&signedIn=1");
   const restored = f.organizer.takeDraft();
   assert.equal(f.organizer.takeDraft(), null);
   f.setDraft(restored, true);
@@ -174,7 +178,8 @@ test("organizer retry saves the edited draft again for the next publish return",
   f.setDraft({ ...restored, ...edits }, true);
   f.buttons()[0].props.onClick();
   assert.equal(f.opens[1].reason, "claim");
-  assert.equal(f.opens[1].returnTo, "/organizer");
+  assert.match(f.opens[1].returnTo, /^\/organizer\?publishDraft=/);
+  f.goReturn();
   const next = f.organizer.takeDraft();
   assert.equal(next.publish, "claim");
   assert.deepEqual(JSON.parse(JSON.stringify(next.design)), edits.design);
@@ -188,6 +193,7 @@ test("anonymous sharing cancels named publication through banner retry and a sec
     const storage = new Map();
     const f = fixture("?signedIn=1", "/organizer", storage);
     f.organizer.signInToPublish({ ...claimDraft, design: { setId: "set", locks: {}, allowed: [] } });
+    f.goReturn(f.opens.at(-1).returnTo + "&signedIn=1");
     f.signin.closeSignIn();
     f.render(); f.setState({ status: "out" }); f.refresh.resolve(); await flush();
     const click = label => f.buttons().find(b => b.props.children === label).props.onClick();
@@ -197,11 +203,17 @@ test("anonymous sharing cancels named publication through banner retry and a sec
       assert.equal(storage.size, 1);
     }
     click("Share one link without guest names");
+    const other = fixture("", "/organizer", storage);
+    other.organizer.signInToPublish({ ...claimDraft, design: { setId: "other", locks: {}, allowed: [] } });
+    const otherReturn = other.opens.at(-1).returnTo;
     click("Sign in");
     assert.equal(f.opens.at(-1).returnTo, "/organizer");
     const next = fixture("?signedIn=1", "/organizer", storage);
     next.render(); next.setState(account("a")); next.refresh.resolve(); await flush(); next.render();
     assert.equal(next.publications.length, 0);
+    assert.equal(storage.size, 1);
+    other.goReturn(otherReturn);
+    assert.equal(other.organizer.takeDraft().design.setId, "other");
     f.setState(account("a")); f.render();
     assert.equal(f.publications.length, 0);
   }
@@ -212,10 +224,12 @@ test("switching to print drops the saved guest link retry only for the same set"
     const f = fixture("?signedIn=1", "/organizer", new Map());
     const draft = { ...claimDraft, design: { setId: "same", locks: {}, allowed: [] } };
     f.organizer.signInToPublish(draft);
+    f.goReturn();
     f.render();
     const tabs = f.controls().find(c => c.props.label === "How to publish");
     f.organizer.signInToPublish({ ...draft, design: { ...draft.design, setId: id } });
     tabs.props.onChange("print");
+    f.goReturn();
     assert.equal(f.organizer.takeDraft()?.design.setId, id === "same" ? undefined : id);
   }
 });
@@ -337,4 +351,74 @@ test("sync failure and local persistence failure retain distinct feedback", asyn
     const f = fixture(); f.render(); f.setState(account("a")); f.refresh.resolve(); await flush(); f.sync.resolve(result); await flush();
     assert.match(f.text(), pattern);
   }
+});
+
+
+test("a plain organizer retry leaves another tab's publication untouched through sign-in", async () => {
+  const storage = new Map();
+  const a = fixture("?signedIn=1", "/organizer", storage);
+  a.render(); a.setState({ status: "out" }); a.refresh.resolve(); await flush();
+  const b = fixture("", "/organizer", storage);
+  b.organizer.signInToPublish({ ...claimDraft, design: { setId: "other", locks: {}, allowed: [] } });
+  const bReturn = b.opens.at(-1).returnTo;
+  a.buttons().find(button => button.props.children === "Sign in").props.onClick();
+  assert.equal(a.opens.at(-1).returnTo, "/organizer");
+  const returned = fixture("?signedIn=1", "/organizer", storage);
+  returned.render(); returned.setState(account("a")); returned.refresh.resolve(); await flush(); returned.render();
+  assert.equal(returned.publications.length, 0);
+  assert.equal(storage.size, 1);
+  b.goReturn(bReturn);
+  assert.equal(b.organizer.takeDraft().design.setId, "other");
+});
+
+test("stale sync events cannot show or clear local feedback after an account switch", async () => {
+  const f = fixture(); f.render(); f.setState(account("a")); f.render(); f.refresh.resolve(); await flush();
+  f.setState(account("b")); f.render();
+  const emit = detail => f.listeners.get("sync")({ detail });
+  emit({ accountId: "a", ok: false, count: 1, localPersistenceFailed: true, remoteAcknowledged: true });
+  f.sync.resolve({ ok: false, count: 1, localPersistenceFailed: true, remoteAcknowledged: true }); await flush();
+  assert.doesNotMatch(f.text(), /server acknowledged/);
+  emit({ accountId: "b", ok: false, count: 1, localReadFailed: true });
+  assert.match(f.text(), /could not be read/);
+  emit({ accountId: "a", ok: true, count: 1 });
+  assert.match(f.text(), /could not be read/);
+  emit({ accountId: "b", ok: true, count: 1 });
+  assert.doesNotMatch(f.text(), /could not be read/);
+});
+
+test("sync event identifies the account that started an acknowledged local failure", async () => {
+  const response = deferred(), seen = [], syncExports = {};
+  let state = account("a");
+  const snapshot = { status: "known", stubs: [], deleted: [], meta: { localRevision: 0, incarnations: {} }, raw: {} };
+  const dependencies = {
+    "@/customer/studio/store": {
+      withCrossTabWallLock: fn => fn(), recoverWallMutation: () => true,
+      readWallSyncSnapshot: () => snapshot, readableWall: Array.isArray,
+      commitWallSync: () => ({ ok: false, casMismatch: false }),
+    },
+    "@/customer/studio/wall-merge": {},
+    "./api": { api: { sync: () => response.promise }, SyncConflictError: class extends Error {} },
+    "./saving": { isSavingOff: () => false },
+    "./useAccount": { getAccountState: () => state },
+    "@/customer/flows/events": { flow() {}, errorCode: () => "unavailable" },
+  };
+  const window = { dispatchEvent: event => seen.push(event) };
+  class CustomEvent { constructor(type, options) { this.type = type; this.detail = options.detail; } }
+  vm.runInNewContext(compile("sync.ts"), { exports: syncExports, require: name => dependencies[name], window, CustomEvent, setTimeout, clearTimeout });
+  const pending = syncExports.syncNow();
+  state = account("b");
+  response.resolve({ stubs: [], deleted: [] });
+  const result = await pending;
+  assert.equal(result.localPersistenceFailed, true);
+  assert.equal(result.remoteAcknowledged, true);
+  assert.equal(seen.at(-1).type, syncExports.WALL_SYNC_RESULT);
+  assert.equal(seen.at(-1).detail.accountId, "a");
+  assert.equal(seen.at(-1).detail.localPersistenceFailed, true);
+});
+
+
+test("a return sync cannot use an older account's overlapping result", async () => {
+  const f = fixture(); f.render(); f.setState(account("b")); f.refresh.resolve(); await flush();
+  f.sync.resolve({ ok: true, count: 3, accountId: "a" }); await flush();
+  assert.doesNotMatch(f.text(), /Saved|3 stubs/);
 });

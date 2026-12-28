@@ -8,7 +8,7 @@ import { messageFor } from "@/customer/feedback-messages/messages";
 import { signInToPublish } from "./organizerSignIn";
 import { SignInSheet } from "./SignInSheet";
 import { closeSignIn, isPaySignIn, markPayResumed, openSignIn, payReturnTo, useSignInRequest } from "./signin";
-import { startSync, syncNow, WALL_SYNC_RESULT, type SyncResult } from "./sync";
+import { startSync, syncNow, WALL_SYNC_RESULT, type SyncResult, type SyncResultEvent } from "./sync";
 import { getAccountState, refreshAccount, useAccount } from "./useAccount";
 import { isSavingOff, SAVING_OFF_LINE } from "./saving";
 import { flow } from "@/customer/flows/events";
@@ -89,7 +89,7 @@ export function AccountRoot() {
       const accountId = current.account.id;
       const r = await syncNow();
       const latest = getAccountState();
-      if (!live || latest.status !== "in" || latest.account.id !== accountId) return;
+      if (!live || latest.status !== "in" || latest.account.id !== accountId || r.accountId !== accountId) return;
       if (isSavingOff()) {
         setSlip({ id: Date.now(), kind: "savingOff" });
         return;
@@ -110,7 +110,9 @@ export function AccountRoot() {
       if (active) setSlip(previous => previous?.kind === "unconfirmed" ? null : previous);
     });
     const result = (event: Event) => {
-      const r = (event as CustomEvent<SyncResult>).detail;
+      const r = (event as CustomEvent<SyncResultEvent>).detail;
+      const current = getAccountState();
+      if (current.status !== "in" || !r.accountId || r.accountId !== current.account.id) return;
       if (localFailure(r)) setSlip({ id: Date.now(), kind: "local", text: localMessage(r) });
       else if (r.ok) setSlip(previous => previous?.kind === "local" ? null : previous);
     };

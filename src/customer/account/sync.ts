@@ -18,6 +18,7 @@ import { mergePeerStub } from "@/customer/studio/wall-merge";
 import { api, SyncConflictError, type SyncReply } from "./api";
 import { isSavingOff } from "./saving";
 import { errorCode, flow } from "@/customer/flows/events";
+import { getAccountState } from "./useAccount";
 
 export const WALL_SYNC_RESULT = "ticketstub:wall-sync-result";
 export const WALL_SYNCED = "ticketstub:wall-synced";
@@ -135,10 +136,12 @@ function validReply(reply: SyncReply): boolean {
 export interface SyncResult {
   ok: boolean;
   count: number;
+  accountId?: string | null;
   remoteAcknowledged?: true;
   localReadFailed?: true;
   localPersistenceFailed?: true;
 }
+export type SyncResultEvent = SyncResult & { accountId: string | null };
 
 /** Ids the server has acknowledged this visit: a stub is "on the server" once a sync that carried it has come back. */
 const onServer = new Set<string>();
@@ -151,9 +154,11 @@ let lastSynced: boolean | null = null;
 
 /** One merge round trip. Calls overlapping a running one are folded into a single follow-up. */
 export function syncNow(): Promise<SyncResult> {
+  const account = getAccountState();
+  const accountId = account.status === "in" ? account.account.id : null;
   if (isSavingOff()) {
     const read = readWall();
-    return Promise.resolve(read.status === "known" ? { ok: true, count: read.stubs.length } : { ok: false, count: 0, localReadFailed: true });
+    return Promise.resolve(read.status === "known" ? { ok: true, count: read.stubs.length, accountId } : { ok: false, count: 0, localReadFailed: true, accountId });
   }
   if (running) {
     again = true;
@@ -264,8 +269,9 @@ export function syncNow(): Promise<SyncResult> {
       return { ok: false, count: sendStubs.length, ...(remoteAcknowledged ? { remoteAcknowledged: true } : {}) };
     }
   }).then(result => {
-    window.dispatchEvent(new CustomEvent(WALL_SYNC_RESULT, { detail: result }));
-    return result;
+    const tagged: SyncResultEvent = { ...result, accountId };
+    window.dispatchEvent(new CustomEvent<SyncResultEvent>(WALL_SYNC_RESULT, { detail: tagged }));
+    return tagged;
   }).finally(() => {
     running = null;
     if (again) {
