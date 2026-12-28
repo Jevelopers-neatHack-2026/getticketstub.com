@@ -138,7 +138,7 @@ function mergeVenue(show: unknown, child: unknown): Json {
   return { ...base, ...override, address };
 }
 
-function resolvePerformances(candidates: Json[], parent?: Json) {
+function resolvePerformances(candidates: Json[], parent?: Json, unresolvedZone?: string) {
   const parentFields = parent?.location ? venueFields(parent.location) : undefined;
   const entries = candidates.map(node => {
     const fields = venueFields(node.location);
@@ -190,10 +190,15 @@ function resolvePerformances(candidates: Json[], parent?: Json) {
     const eventAttendanceMode = node.eventAttendanceMode ?? showAttendance;
     const venueZone = resolveTailNodeTimeZone({ location, eventAttendanceMode });
     const showZone = !parent?.location || !node.location || compatible ? explicitParentZone : undefined;
-    const conflict = !parent?.location && showZone && venueZone && showZone !== venueZone;
+    const childZone = resolveTailExplicitTimeZone(node);
+    // An inherited conflict remains unresolved unless a child supplies an explicit zone
+    // or a different venue whose zone agrees with the original show zone.
+    const newVenueResolves = unresolvedZone && node.location && !compatible && venueZone === unresolvedZone;
+    const conflictZone = childZone ? undefined : (unresolvedZone && !newVenueResolves ? unresolvedZone :
+      !parent?.location && showZone && venueZone && showZone !== venueZone ? showZone : undefined);
     // A borrowed sibling venue cannot bypass disagreement between sibling zones.
-    const explicitZone = resolveTailExplicitTimeZone(node) ?? (conflict ? undefined : showZone);
-    const timeZone = explicitZone ?? (conflict ? undefined :
+    const explicitZone = childZone ?? (conflictZone ? undefined : showZone ?? (newVenueResolves ? unresolvedZone : undefined));
+    const timeZone = explicitZone ?? (conflictZone ? undefined :
       (node.location || parent?.location ? venueZone : undefined) ??
       (!node.location ? group.agreedZone(eventAttendanceMode) : undefined));
     const effective: Json = {
@@ -208,7 +213,7 @@ function resolvePerformances(candidates: Json[], parent?: Json) {
       // Descendants must reassess venue evidence for their own attendance mode.
       timeZone: explicitZone,
     };
-    return { node: effective, timeZone, date: localCalendarDate(node.startDate, timeZone) };
+    return { node: effective, timeZone, conflictZone, date: localCalendarDate(node.startDate, timeZone) };
   });
 }
 
@@ -243,7 +248,7 @@ export function onTheStageEvent(html: string, link: OnTheStageShowLink): TailExt
     type Performance = ReturnType<typeof resolvePerformances>[number];
     const walk = (performance: Performance): Performance[] => {
       const { node, date } = performance;
-      const descendants = resolvePerformances(scheduleChildren(node), node).flatMap(walk);
+      const descendants = resolvePerformances(scheduleChildren(node), node, performance.conflictZone).flatMap(walk);
       return descendants.length ? descendants : date ? [performance] : [];
     };
     const performances = scheduleRoots.flatMap(root => walk(resolvePerformances([root])[0]));
@@ -262,6 +267,10 @@ export function onTheStageEvent(html: string, link: OnTheStageShowLink): TailExt
         kind: "not_event",
         message: `This On The Stage show has multiple performances (${dates.slice(0, 4).join(", ")}). Pick the performance you attended or enter that date manually.`,
       };
+    }
+    if (singleShow && !link.selectedDate && dates.length === 0) {
+      const event = mapTailSchemaEvent(scheduleRoots[0], opts);
+      if (event) return { kind: "ok", event };
     }
     if (multi || scheduleRoots.length) return { kind: "not_event", message: ONTHESTAGE_NOT_EVENT_MESSAGE };
     const event = mapTailSchemaEvent(analysis.node, opts);

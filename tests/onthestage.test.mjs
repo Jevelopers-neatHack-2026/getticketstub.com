@@ -345,6 +345,27 @@ test("an unlocated show zone conflicting with a child venue stays reviewable", a
   assert.equal(resolved.facts.find(f => f.id === "date").confidence, 0.9);
 });
 
+test("nested conflicts resolve with a new matching venue or an intermediate explicit zone", async () => {
+  const child = { "@type": "Event", startDate: "2026-07-02T05:00:00Z" };
+  const group = { "@type": "Event", location: civic, subEvent: { "@type": "Event", subEvent: child } };
+  const schedule = { "@type": "TheaterEvent", name: "Summer Show", timeZone: "America/New_York", subEvent: group };
+  child.location = { name: "East Theatre", address: { addressLocality: "New York", addressRegion: "NY", addressCountry: "US" } };
+  serveShow(schedule);
+  let response = await POST(request(civicUrl));
+  let event = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(event.dateISO, "2026-07-02");
+  assert.equal(event.facts.find(f => f.id === "date").confidence, 0.9);
+  delete child.location;
+  group.subEvent.timeZone = "America/Los_Angeles";
+  serveShow(schedule);
+  response = await POST(request(civicUrl));
+  event = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(event.dateISO, "2026-07-01");
+  assert.equal(event.facts.find(f => f.id === "date").confidence, 0.9);
+});
+
 test("does not inherit conflicting sibling venues or zones for a missing venue", async () => {
   const url = "https://www.onthestage.com/show/civic-theatre/summer-show";
   const venue = (name, city, region) => ({ name, address: { addressLocality: city, addressRegion: region, addressCountry: "US" } });
@@ -837,6 +858,41 @@ test("a dated show survives an unresolved subEvent reference", async () => {
   const event = await response.json();
   assert.equal(event.title, midnightShow.name);
   assert.equal(event.dateISO, "2026-07-01");
+});
+
+test("an undated show with an unresolved performance retains its pending date", async () => {
+  serveShow({ "@type": "TheaterEvent", name: "Summer Show", location: civic, subEvent: { "@id": "#performance" } });
+  const response = await POST(request(civicUrl));
+  assert.equal(response.status, 200);
+  const event = await response.json();
+  assert.equal(event.title, "Summer Show");
+  assert.equal(event.venue, "Civic");
+  assert.equal(event.dateISO, undefined);
+  assert.equal(event.facts.find(f => f.id === "date").provenance, "pending");
+  assert.equal((await POST(request(`${civicUrl}?date=2026-07-02`))).status, 422);
+});
+
+test("nested venue and show zone conflicts remain reviewable until explicitly resolved", async () => {
+  const schedule = { "@type": "TheaterEvent", name: "Summer Show", timeZone: "America/New_York",
+    subEvent: { "@type": "Event", location: civic, subEvent: { "@type": "Event", subEvent:
+      ["02", "04"].map(day => ({ "@type": "Event", startDate: `2026-07-${day}T05:00:00Z` })) } } };
+  serveShow(schedule);
+  const prompt = await POST(request(civicUrl));
+  assert.equal(prompt.status, 422);
+  assert.deepEqual((await prompt.json()).error.message.match(/\d{4}-\d{2}-\d{2}/g), ["2026-07-02", "2026-07-04"]);
+  const selected = await POST(request(`${civicUrl}?date=2026-07-02`));
+  assert.equal(selected.status, 200);
+  const event = await selected.json();
+  assert.equal(event.dateISO, "2026-07-02");
+  assert.equal(event.facts.find(f => f.id === "date").confidence, 0.5);
+  assert.notEqual(event.facts.find(f => f.id === "date").kept, true);
+  schedule.subEvent.subEvent.subEvent[0].timeZone = "America/Los_Angeles";
+  serveShow(schedule);
+  const explicit = await POST(request(`${civicUrl}?date=2026-07-01`));
+  assert.equal(explicit.status, 200);
+  const resolved = await explicit.json();
+  assert.equal(resolved.dateISO, "2026-07-01");
+  assert.equal(resolved.facts.find(f => f.id === "date").confidence, 0.9);
 });
 
 test("nested online performances inherit only an explicit show zone", async () => {
