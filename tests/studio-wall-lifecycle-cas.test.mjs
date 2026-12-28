@@ -682,6 +682,23 @@ test("first sync restores a clock-skewed undo before reconciling concurrent undo
   assert.deepEqual(saved.stubs[0].corrections, [target, early, { ...later, unresolvedIdentity: true, deferredUndo: true }]);
 });
 
+test("first sync orders clock-skewed deferred undos even while a peer key is missing", async () => {
+  const { cookie } = await makeAccountSession();
+  const target = makeCorrection("target", "New", "2026-10-12T12:00:00Z");
+  const undo = { ...target, id: "early", kind: "undo", undoes: target.id, clientEntityKey: "ce_peer", at: "2026-10-12T11:59:00Z" };
+  const deferred = { ...undo, unresolvedIdentity: true, deferredUndo: true };
+  const saved = makeStub("skew-peer", 200, { corrections: [deferred, target] });
+  saved.event.facts = [{ id: "venue", clientEntityKey: "ce_local", label: "Venue", value: "Old", source: "ticket", provenance: "live" }];
+  tabBytes.set(WALL, JSON.stringify([saved]));
+  globalThis.fetch = async (_url, init) => POST_WALL_SYNC(syncReq(JSON.parse(init.body), cookie));
+  assert.equal((await sync.syncNow()).ok, true);
+  const read = await (await POST_WALL_SYNC(syncReq({ stubs: [], deleted: [] }, cookie))).json();
+  assert.deepEqual(read.stubs[0].corrections, [target, deferred]);
+  saved.event.facts[0].clientEntityKey = "ce_peer";
+  tabBytes.set(WALL, JSON.stringify([saved]));
+  assert.deepEqual(store.readWallSyncSnapshot().stubs[0].corrections, [target, undo]);
+});
+
 test("first sync keeps a losing peer's keyed undo of a legacy correction as audit only", async () => {
   const { cookie } = await makeAccountSession();
   const target = makeCorrection("target", "New", "2026-10-12T12:00:00Z");

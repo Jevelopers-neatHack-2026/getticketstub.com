@@ -144,7 +144,18 @@ test("validates undo targets in history order before saving any batch changes", 
   ];
   const entry = (patch = {}) => ({ ...correction(), clientEntityKey: "ce_venue", ...patch });
   const undo = (patch = {}) => entry({ id: "u1", kind: "undo", undoes: "c1", ...patch });
+  const deferred = (patch = {}) => undo({ unresolvedIdentity: true, deferredUndo: true, ...patch });
   const cases = [
+    [deferred({ at: "2026-10-12T11:59:00Z" }), entry({ at: "2026-10-12T12:00:00Z" })],
+    [entry(), deferred()],
+    [entry(), deferred({ undoes: "missing" })],
+    [entry({ unresolvedIdentity: true }), deferred()],
+    [entry(), undo(), deferred({ id: "u2", undoes: "u1" })],
+    [entry(), undo(), deferred({ id: "u2", clientEntityKey: "ce_other" })],
+    [entry(), deferred({ factId: "date", clientEntityKey: "ce_date" })],
+    [entry(), deferred({ clientEntityKey: "ce_lost" })],
+    [entry({ clientEntityKey: undefined }), deferred({ clientEntityKey: "ce_date" })],
+    [deferred({ clientEntityKey: "ce_lost" }), entry({ clientEntityKey: undefined })],
     [entry(), undo({ undoes: "missing" })],
     [entry({ unresolvedIdentity: true, deferredUndo: true })],
     [entry(), undo({ deferredUndo: true })],
@@ -222,6 +233,33 @@ test("client and SQLite preserve concurrent undos and the merged wall syncs agai
     assert.equal(unresolvedHistory(editedAgain), false);
     assert.equal(activeCorrection(editedAgain, "venue").corrected.value, "Another venue");
   }
+});
+
+test("merging a peer cannot hide a missing deferred target from validation", async () => {
+  const { mergePeerStub } = await import("../src/customer/studio/wall-merge.ts");
+  const base = stub("missing-target");
+  const undo = { ...correction(), kind: "undo", id: "u", undoes: "missing", unresolvedIdentity: true, deferredUndo: true };
+  const merged = mergePeerStub(base, { ...base, corrections: [undo] });
+  const response = await request({ stubs: [merged], deleted: [] }, await session());
+  assert.equal(response.status, 400);
+});
+
+test("a peer undo whose target was discarded on an ID collision stays audit-only", async () => {
+  const { mergePeerStub } = await import("../src/customer/studio/wall-merge.ts");
+  const base = stub("collision");
+  const copy = (clientEntityKey, updatedAt) => ({
+    ...base, updatedAt, corrections: [{ ...correction(), clientEntityKey }],
+    event: { ...base.event, facts: [{ id: "venue", clientEntityKey, label: "Venue", value: "New", source: "ticket", provenance: "live" }] },
+  });
+  const winner = copy("ce_A", 200);
+  const peer = copy("ce_B", 100);
+  const undo = { ...peer.corrections[0], kind: "undo", id: "u", undoes: "c1" };
+  peer.corrections.push(undo);
+  const merged = mergePeerStub(winner, peer);
+  assert.deepEqual(merged.corrections, [...winner.corrections, { ...undo, unresolvedIdentity: true }]);
+  assert.equal(activeCorrection(merged, "ce_A").id, "c1");
+  const response = await request({ stubs: [merged], deleted: [] }, await session());
+  assert.equal(response.status, 200);
 });
 
 test("a peer clock behind the correction cannot move its undo ahead of the target", async () => {

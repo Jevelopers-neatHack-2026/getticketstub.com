@@ -1,4 +1,4 @@
-import { acceptCorrection, readableConfidence } from "@/customer/studio/facts/correction-history";
+import { CorrectionHistory, readableConfidence } from "@/customer/studio/facts/correction-history";
 import { readableGenerationHistory } from "@/customer/studio/generation/readable-history";
 import type { Stub } from "@/customer/studio/types";
 import { accountOf, getRequestContext, requireCapability } from "@/server/context";
@@ -85,7 +85,7 @@ function assertSyncStubValid(stub: Stub): Stub {
     if (!Array.isArray(stub.corrections) || stub.corrections.length > MAX_CORRECTIONS_PER_STUB) {
       throw new HttpError(400, "bad_request", "A stub correction history is not valid.");
     }
-    const outstanding: typeof stub.corrections = [];
+    const history = new CorrectionHistory(stub.event.facts);
     for (const c of stub.corrections) {
       if (
         !isObject(c) || typeof c.id !== "string" || c.id.length < 1 || typeof c.factId !== "string" || typeof c.at !== "string" ||
@@ -105,7 +105,7 @@ function assertSyncStubValid(stub: Stub): Stub {
       ) {
         throw new HttpError(400, "bad_request", "A stub correction entry is not valid.");
       }
-      if (!acceptCorrection(outstanding, c, stub.event.facts)) {
+      if (!history.accept(c)) {
         throw new HttpError(400, "bad_request", "A stub undo reference is not valid.");
       }
     }

@@ -5,26 +5,59 @@ export function readableConfidence(value: unknown): boolean {
   return value == null || (typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1);
 }
 
-/** Advance the history by one entry. An undo must consume an earlier, still outstanding target. */
-export function acceptCorrection(outstanding: Correction[], c: Correction, facts: Fact[]): boolean {
-  // Unresolved records are audit-only and cannot add or consume correction authority.
-  if (c.unresolvedIdentity) return true;
-  if (c.kind !== "undo") {
-    outstanding.push(c);
-    return true;
+/** Only a mixed legacy/keyed pair can lose its link when another peer's facts win. */
+function undoMatch(target: Correction, undo: Correction, facts: Fact[]): "match" | "lost" | "invalid" {
+  if (target.id !== undo.undoes || target.factId !== undo.factId) return "invalid";
+  if (target.clientEntityKey === undo.clientEntityKey) return "match";
+  if (target.clientEntityKey !== undefined && undo.clientEntityKey !== undefined) return "invalid";
+  const key = target.clientEntityKey ?? undo.clientEntityKey;
+  if (!key) return "invalid";
+  if (!facts.some((fact) => fact.clientEntityKey === key)) return "lost";
+  const matches = facts.filter((fact) => fact.id === undo.factId);
+  return matches.length === 1 && matches[0].clientEntityKey === key ? "match" : "invalid";
+}
+
+/** Replay in history order. Only a missing key or a prior effective undo justifies deferral. */
+export class CorrectionHistory {
+  private readonly outstanding: Correction[] = [];
+  private readonly targets = new Map<string, Correction | null>();
+  private readonly facts: Fact[];
+
+  constructor(facts: Fact[]) {
+    this.facts = facts;
   }
-  const index = outstanding.findIndex((target) => {
-    if (target.id !== c.undoes || target.factId !== c.factId) return false;
-    if (target.clientEntityKey === c.clientEntityKey) return true;
-    // A legacy source ID and a local key identify the same fact only when
-    // the source ID is unambiguous and the key belongs to that fact.
-    if (target.clientEntityKey && c.clientEntityKey) return false;
-    const matches = facts.filter((fact) => fact.id === c.factId);
-    return matches.length === 1 && matches[0].clientEntityKey === (target.clientEntityKey ?? c.clientEntityKey);
-  });
-  if (index < 0) return false;
-  outstanding.splice(index, 1);
-  return true;
+
+  private advance(c: Correction): "apply" | "defer" | "invalid" | "audit" {
+    if (c.unresolvedIdentity && !c.deferredUndo) return "audit";
+    if (c.kind !== "undo") {
+      this.targets.set(c.id, this.targets.has(c.id) ? null : c);
+      this.outstanding.push(c);
+      return "apply";
+    }
+    const index = this.outstanding.findIndex((target) => undoMatch(target, c, this.facts) === "match");
+    if (index >= 0) {
+      this.outstanding.splice(index, 1);
+      return "apply";
+    }
+    const target = c.undoes && this.targets.get(c.undoes);
+    return target && undoMatch(target, c, this.facts) !== "invalid" ? "defer" : "invalid";
+  }
+
+  /** Incoming histories must already be in replay order with the correct markers. */
+  accept(c: Correction): boolean {
+    const disposition = this.advance(c);
+    return disposition === "audit" || disposition === (c.deferredUndo ? "defer" : "apply");
+  }
+
+  /** Reclassify peer undos after a key change without reviving audit entries. */
+  reconcile(c: Correction): Correction | undefined {
+    switch (this.advance(c)) {
+      case "apply": return replayCandidate(c);
+      case "defer": return deferUndo(c);
+      case "audit": return c;
+      case "invalid": return undefined;
+    }
+  }
 }
 
 function deferUndo(c: Correction): Correction {
@@ -43,13 +76,13 @@ function replayCandidate(c: Correction): Correction {
 /** Combine immutable histories, retaining entries that cannot apply as audit records. */
 export function mergeCorrections(primary: Correction[] | undefined, secondary: Correction[] | undefined, facts: Fact[]): Correction[] | undefined {
   if (!primary?.length && !secondary?.length) return primary;
-  const originalPrimary = primary;
   primary = repairStoredUndos(primary, facts);
   secondary = repairStoredUndos(secondary, facts);
   const seen = new Set((primary ?? []).map((c) => c.id));
   const extra = (secondary ?? []).filter((c) => !seen.has(c.id));
+  if (!extra.length) return primary;
   const history = [...(primary ?? []), ...extra];
-  if (primary?.length && extra.length) {
+  if (primary?.length) {
     const times = new Map(history.filter((c) => c.kind !== "undo").map((c) => [c.id, c.at]));
     const sortTime = (c: Correction) => {
       const target = c.kind === "undo" && c.undoes ? times.get(c.undoes) : undefined;
@@ -60,15 +93,18 @@ export function mergeCorrections(primary: Correction[] | undefined, secondary: C
       return left !== right ? (left < right ? -1 : 1) : Number(a.kind === "undo") - Number(b.kind === "undo");
     });
   }
-  const outstanding: Correction[] = [];
-  let changed = primary !== originalPrimary || extra.length > 0 || !primary?.length;
-  const result = history.map((c) => {
-    const candidate = replayCandidate(c);
-    const entry = acceptCorrection(outstanding, candidate, facts) ? candidate : deferUndo(c);
-    if (entry !== c) changed = true;
-    return entry;
+  const replay = new CorrectionHistory(facts);
+  const discarded = (secondary ?? []).filter((c) => seen.has(c.id) && !c.unresolvedIdentity && c.kind !== "undo");
+  return history.map((c) => {
+    const entry = replay.reconcile(c);
+    if (entry) return entry;
+    // Only a peer undo that lost its target in this merge becomes an inert audit entry.
+    // Keep unrelated invalid references intact for server validation.
+    if (extra.includes(c) && discarded.some((target) => undoMatch(target, c, facts) !== "invalid")) {
+      return { ...replayCandidate(c), unresolvedIdentity: true };
+    }
+    return c;
   });
-  return changed ? result : primary;
 }
 
 /** Older peer merges sorted by device time and copied losing histories across local fact keys. */
@@ -86,36 +122,17 @@ export function repairStoredUndos(history: Correction[] | undefined, facts: Fact
   const deferred = new Map<Correction, Correction[]>();
   for (const c of history) {
     const target = c.kind === "undo" && (!c.unresolvedIdentity || c.deferredUndo) && c.undoes ? targets.get(c.undoes) : undefined;
-    if (target && target.factId === c.factId) {
-      // A mixed legacy/keyed pair may refer to a key that no longer exists on this peer.
-      const key = c.clientEntityKey ?? target.clientEntityKey;
-      if (key && (!c.clientEntityKey || !target.clientEntityKey) &&
-          !facts.some((f) => f.clientEntityKey === key)) {
-        ordered.push(deferUndo(c));
-        continue;
-      }
-      if (c.at <= target.at && !ordered.includes(target) && acceptCorrection([target], replayCandidate(c), facts)) {
-        const pending = deferred.get(target) ?? [];
-        pending.push(c);
-        deferred.set(target, pending);
-        continue;
-      }
+    if (target && c.at <= target.at && !ordered.includes(target) && undoMatch(target, c, facts) !== "invalid") {
+      const pending = deferred.get(target) ?? [];
+      pending.push(c);
+      deferred.set(target, pending);
+      continue;
     }
     ordered.push(c, ...(deferred.get(c) ?? []));
   }
 
-  // Only a previously applicable target can explain a redundant concurrent undo.
-  const outstanding: Correction[] = [];
-  const seen: Correction[] = [];
-  const result = ordered.map((c) => {
-    if (!c.unresolvedIdentity && c.kind !== "undo") seen.push(c);
-    const candidate = replayCandidate(c);
-    if (acceptCorrection(outstanding, candidate, facts)) return candidate;
-    if (candidate !== c) return c;
-    if (seen.some((target) => acceptCorrection([target], c, facts))) {
-      return deferUndo(c);
-    }
-    return c;
-  });
+  const replay = new CorrectionHistory(facts);
+  // Preserve invalid stored references for server validation.
+  const result = ordered.map((c) => replay.reconcile(c) ?? c);
   return result.every((c, i) => c === history[i]) ? history : result;
 }
