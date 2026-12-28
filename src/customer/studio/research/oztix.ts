@@ -1,4 +1,5 @@
 import type { EventData, EventType, Fact } from "../types";
+import { australianTimeZone } from "./australianZones";
 import { localCalendarDate } from "./dates";
 import { analyzeJsonLdEvents, decodeHtmlEntities } from "./jsonLd";
 import { cleanEventName } from "./names";
@@ -129,12 +130,13 @@ export function oztixEvent(html: string, link: OztixEventLink): OztixExtractResu
     const node = analysis.node;
     const rawName = str(node.name);
     const title = rawName ? cleanEventName(rawName) : undefined;
-    const dateISO = localCalendarDate(node.startDate, TIME_ZONE);
+    const loc = Array.isArray(node.location) ? node.location[0] : node.location;
+    const place = loc && typeof loc === "object" ? (loc as Json) : undefined;
+    const addr = place?.address && typeof place.address === "object" ? (place.address as Json) : undefined;
+    const timeZone = australianTimeZone(str(addr?.addressRegion)) ?? TIME_ZONE;
+    const dateISO = localCalendarDate(node.startDate, timeZone);
     if (title && dateISO) {
-      const loc = Array.isArray(node.location) ? node.location[0] : node.location;
-      const place = loc && typeof loc === "object" ? (loc as Json) : undefined;
       const venue = typeof loc === "string" ? str(loc) : str(place?.name);
-      const addr = place?.address && typeof place.address === "object" ? (place.address as Json) : undefined;
       const city = str(addr?.addressLocality);
       const country = str(
         typeof addr?.addressCountry === "object" && addr.addressCountry ? (addr.addressCountry as Json).name : addr?.addressCountry,
@@ -150,7 +152,7 @@ export function oztixEvent(html: string, link: OztixEventLink): OztixExtractResu
         ...(kept ? { kept: true } : {}),
       });
       const facts: Fact[] = [fact("date", shortDate(dateISO), dateISO, true)];
-      const endISO = localCalendarDate(node.endDate, TIME_ZONE);
+      const endISO = localCalendarDate(node.endDate, timeZone);
       if (endISO && endISO > dateISO) {
         facts.push(fact("date_range", `${shortDate(dateISO)} – ${shortDate(endISO)}`, `${dateISO} – ${endISO}`));
       }

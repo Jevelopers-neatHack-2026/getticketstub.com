@@ -167,3 +167,76 @@ test("normalizes trailing-dot Quicket FQDNs so organiser and listing URLs are re
     assert.deepEqual(pageCalls, []);
   }
 });
+
+test("post-fetch non-event og:url takes precedence over event data on both long domains", async () => {
+  const event = {
+    "@context": "https://schema.org",
+    "@type": "MusicEvent",
+    name: "Harbour Music Night",
+    startDate: "2027-11-20T20:00:00+02:00",
+    location: { "@type": "Place", name: "Harbour Hall", address: { "@type": "PostalAddress", addressLocality: "Cape Town", addressCountry: "ZA" } },
+  };
+  const preview = '<meta property="og:title" content="Harbour Music Night"><meta property="og:description" content="Join us on 20 November 2027 for live music.">';
+  const structured = `<script type="application/ld+json">${JSON.stringify(event)}</script>`;
+
+  for (const host of ["www.quicket.co.za", "www.quicket.com"]) {
+    const requested = `https://${host}/events/284910-harbour-music-night`;
+    for (const identity of ["https://www.quicket.co.za/organisers/7361-quicket", "https://www.quicket.com/events/"]) {
+      for (const body of [structured, preview]) {
+        pageCalls = [];
+        setTransport(async (url) => {
+          pageCalls.push(url.href);
+          return new Response(`<html><head><meta property="og:url" content="${identity}">${body}</head></html>`);
+        });
+        const res = await POST(request(requested));
+        assert.equal(res.status, 422, `${host} ${identity}`);
+        const result = await res.json();
+        assert.equal(result.error.code, "unsupported_url");
+        assert.equal(result.title, undefined);
+        assert.equal(result.facts, undefined);
+        assert.deepEqual(pageCalls, ["https://www.quicket.co.za/events/284910-harbour-music-night"]);
+      }
+    }
+
+    for (const body of [structured, preview]) {
+      pageCalls = [];
+      setTransport(async (url) => {
+        pageCalls.push(url.href);
+        return new Response(`<html><head><meta property="og:url" content="${requested}">${body}</head></html>`);
+      });
+      const res = await POST(request(requested));
+      assert.equal(res.status, 200, host);
+      const result = await res.json();
+      assert.equal(result.title, "Harbour Music Night");
+      assert.equal(result.dateISO, "2027-11-20");
+      assert.equal(result.sourceUrl, "https://www.quicket.co.za/events/284910");
+      const date = result.facts.find((fact) => fact.id === "date");
+      assert.equal(date?.source, "Quicket");
+      assert.equal(date?.sourceUrl, "https://www.quicket.co.za/events/284910");
+      assert.deepEqual(pageCalls, ["https://www.quicket.co.za/events/284910-harbour-music-night"]);
+    }
+  }
+});
+
+test("an ItemList of events remains a listing despite dated preview metadata", async () => {
+  const requested = "https://www.quicket.co.za/events/284910-harbour-music-night";
+  const listing = {
+    "@context": "https://schema.org",
+    "@type": "ItemList",
+    itemListElement: [
+      { "@type": "ListItem", position: 1, item: { "@type": "Event", name: "Harbour Music Night", startDate: "2027-11-20" } },
+      { "@type": "ListItem", position: 2, item: { "@type": "Event", name: "Garden Music Night", startDate: "2027-11-21" } },
+    ],
+  };
+  setTransport(async (url) => {
+    pageCalls.push(url.href);
+    return new Response(`<html><head><meta property="og:title" content="Harbour Music Night"><meta property="og:description" content="Join us on 20 November 2027 for live music."><script type="application/ld+json">${JSON.stringify(listing)}</script></head></html>`);
+  });
+  const res = await POST(request(requested));
+  assert.equal(res.status, 422);
+  const result = await res.json();
+  assert.equal(result.error.code, "unsupported_url");
+  assert.equal(result.title, undefined);
+  assert.equal(result.facts, undefined);
+  assert.deepEqual(pageCalls, [requested]);
+});

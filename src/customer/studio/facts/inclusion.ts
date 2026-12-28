@@ -9,7 +9,7 @@ export function isFactIncluded(stub: Stub, f: Fact): boolean {
   const hidden = stub.personal.hiddenFields;
   if (hidden.includes(factKey(f)) || hidden.includes(f.id)) return false;
   if (isCoreFact(f)) return !!stub.event[CORE_FACT_FIELDS[f.id as keyof typeof CORE_FACT_FIELDS]];
-  return !!f.kept && !hidden.includes("facts") && f.provenance !== "pending" && !!f.value.trim();
+  return !!f.kept && !hidden.includes("facts") && f.provenance !== "pending" && typeof f.value === "string" && !!f.value.trim();
 }
 
 export const includedExtraFacts = (stub: Stub): Fact[] => stub.event.facts.filter((f) => !isCoreFact(f) && isFactIncluded(stub, f));

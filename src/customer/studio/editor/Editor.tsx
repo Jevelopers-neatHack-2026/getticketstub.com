@@ -152,6 +152,7 @@ function EditorLoaded({ id }: { id: string }) {
   const [panels, setPanels] = useState<Panels>(readPanels);
   const desktop = useMediaQuery("(min-width: 960px)");
 
+  const phoneHeader = useRef<HTMLElement>(null);
   const areaRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<HTMLDivElement>(null);
   const matRef = useRef<HTMLDivElement>(null);
@@ -658,7 +659,7 @@ function EditorLoaded({ id }: { id: string }) {
   );
 
   const toolbar = (
-    <DockedToolbar container={areaRef} clip={desktop} active={!!selected && !flipped} track={`${version.id}|${selected}|${stub.material}|${desktop}`}>
+    <DockedToolbar container={areaRef} header={phoneHeader} clip={desktop} active={!!selected && !flipped} track={`${version.id}|${selected}|${stub.material}|${desktop}`}>
       {selected && <FloatingToolbar stub={stub} selected={selected} onChange={update} onDone={() => setSelected(null)} onRemix={() => openSheet("remix")} onZoom={desktop ? zoomToSelection : undefined} />}
     </DockedToolbar>
   );
@@ -961,7 +962,7 @@ function EditorLoaded({ id }: { id: string }) {
   return (
     <div className={`${styles.root} desk-surface`}>
       <main className={styles.phone}>
-        <header className={styles.topBar}>
+        <header ref={phoneHeader} className={styles.topBar}>
           <Breadcrumbs className={styles.crumbs} />
           <h1 className={styles.title}>{ev.title}</h1>
         </header>

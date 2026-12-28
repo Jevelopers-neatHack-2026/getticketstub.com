@@ -69,7 +69,8 @@ function normalizeProjectSelector(raw: string | null): string | null {
   return trimmed;
 }
 
-function eventTitle(type: string): string {
+function eventTitle({ type, fields }: ProjectEventRecord): string {
+  if (type === "artifact_downloaded" && fields.method === "failed") return "Stub download failed";
   return Object.hasOwn(EVENT_LABELS, type) ? EVENT_LABELS[type] : type.replaceAll("_", " ");
 }
 
@@ -261,7 +262,7 @@ export function ProjectHistory({ orders, initialProject }: { orders: Order[] | n
                   <li key={`${ev.requestId}-${ev.type}-${ev.at}-${i}`} className={s.historyItem}>
                     <div className={s.historyRow}>
                       <span className={s.historyType}>
-                        {eventTitle(ev.type)}
+                        {eventTitle(ev)}
                         <SourceMark p={ev.mode === "live" ? "live" : "sandbox"} />
                       </span>
                       <span className={`${s.muted} ${s.num}`}>{formatTime(ev.at)}</span>

@@ -138,6 +138,70 @@ test("maps Japanese JST, Singapore SGT, and US online Peatix fixtures cleanly (s
   assert.equal(weatherCalls, 0);
 });
 
+test("uses California venue dates ahead of USD fallback for ranges and single nights", async () => {
+  const canonical = "https://peatix.com/event/1234567";
+  const event = {
+    "@context": "https://schema.org",
+    "@type": "Event",
+    name: "California Night Market",
+    startDate: "2026-11-15T06:00:00Z",
+    endDate: "2026-11-16T06:00:00Z",
+    location: { "@type": "Place", name: "Market Hall", address: { "@type": "PostalAddress", addressLocality: "Los Angeles", addressRegion: "CA", addressCountry: "US" } },
+    offers: { "@type": "Offer", priceCurrency: "USD" },
+  };
+  const load = async (node) => {
+    setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(node)}</script>`, { status: 200 }));
+    const res = await POST(request(`${canonical}/view?lang=en`));
+    assert.equal(res.status, 200);
+    return res.json();
+  };
+  const range = await load(event);
+  assert.equal(range.dateISO, "2026-11-14", "06:00Z is still Nov 14 in Los Angeles, but Nov 15 in New York");
+  const date = range.facts.find((f) => f.id === "date");
+  const dates = range.facts.find((f) => f.id === "date_range");
+  assert.equal(date?.value, "2026-11-14");
+  assert.equal(dates?.value, "2026-11-14 – 2026-11-15");
+  for (const fact of [date, dates]) {
+    assert.equal(fact?.source, "Peatix");
+    assert.equal(fact?.sourceUrl, canonical);
+  }
+
+  const single = await load({ ...event, endDate: "2026-11-15T07:00:00Z", location: { ...event.location, address: { "@type": "PostalAddress", addressRegion: "CA", addressCountry: "US" } } });
+  assert.equal(single.dateISO, "2026-11-14");
+  assert.equal(single.facts.some((f) => f.id === "date_range"), false);
+
+  const offset = await load({ ...event, startDate: "2026-11-15T00:30:00+09:00", endDate: undefined });
+  assert.equal(offset.dateISO, "2026-11-15", "an explicit nonzero offset keeps the written calendar day");
+  assert.equal(offset.facts.find((f) => f.id === "date")?.sourceUrl, canonical);
+});
+
+test("uses Singapore venue before Japanese title and JPY, then falls back to JPY without location", async () => {
+  const canonical = "https://peatix.com/event/1234568";
+  const event = {
+    "@context": "https://schema.org",
+    "@type": "Event",
+    name: "シンガポール文化祭",
+    startDate: "2026-12-04T15:30:00Z",
+    location: { "@type": "Place", name: "Festival Hall", address: { "@type": "PostalAddress", addressLocality: "Singapore", addressCountry: "SG" } },
+    offers: { "@type": "Offer", priceCurrency: "JPY" },
+  };
+  const load = async (node) => {
+    setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(node)}</script>`, { status: 200 }));
+    const res = await POST(request(`${canonical}/view`));
+    assert.equal(res.status, 200);
+    return res.json();
+  };
+  const venue = await load(event);
+  assert.equal(venue.title, event.name);
+  assert.equal(venue.dateISO, "2026-12-04", "15:30Z is 23:30 in Singapore but 00:30 the next day in Tokyo");
+  assert.equal(venue.facts.find((f) => f.id === "date")?.source, "Peatix");
+  assert.equal(venue.facts.find((f) => f.id === "date")?.sourceUrl, canonical);
+
+  const fallback = await load({ ...event, name: "Singapore Festival", location: undefined });
+  assert.equal(fallback.dateISO, "2026-12-05", "JPY falls back to Tokyo without a location or Japanese title");
+  assert.equal(fallback.facts.find((f) => f.id === "date")?.sourceUrl, canonical);
+});
+
 test("handles CloudFront 403 block honestly without retries and refuses /us/ / /group/ pre-fetch", async () => {
   const pre = await POST(request("https://peatix.com/group/12345"));
   assert.equal(pre.status, 422);
