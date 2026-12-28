@@ -182,6 +182,14 @@ export function focusables(root: HTMLElement): FocusTarget[] {
     .filter((el) => (el.tabIndex >= 0 || isEditingHost(el)) && availableForFocus(el));
 }
 
+function openingControls(root: HTMLElement) {
+  const list = focusables(root);
+  return [
+    ...list.filter((el) => !el.hasAttribute("data-close")),
+    ...list.filter((el) => el.hasAttribute("data-close")),
+  ];
+}
+
 /** A scroll container with no sequentially focusable descendants is a native
  * tab stop in modern browsers even though its tabIndex property remains -1. */
 function implicitScrollStops(root: HTMLElement, sequential: FocusTarget[]): Set<HTMLElement> {
@@ -330,10 +338,16 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
       const recordedParent = (dialog: HTMLElement) => {
         const entry = pendingOpenings.get(dialog)?.enteredFrom;
         if (!entry) return undefined;
-        // Entry from a later portal is a return. On a mount-time tie, keep
-        // the recorded entry even if the portal precedes its parent in the DOM.
-        return dialogs.find((other) => other !== dialog && other.contains(entry)
-          && !ownsFocus(dialog, other) && mountedAt(other) <= mountedAt(dialog));
+        return dialogs.find((other) => {
+          if (other === dialog || !other.contains(entry) || ownsFocus(dialog, other)) return false;
+          if (mountedAt(other) <= mountedAt(dialog)) return true;
+          // Two new portals can mount in reverse order. Outside → a chosen
+          // parent control → child is stronger evidence than insertion order.
+          // A move from the default stop alone is indistinguishable from
+          // child autofocus returning to the parent, so keep mount order there.
+          return mountedAt(dialog) > 0 && outside && pendingOpenings.get(other)?.enteredFrom === outside
+            && entry !== other && entry !== openingControls(other)[0];
+        });
       };
       const recordedChain = (dialog: HTMLElement) => {
         const chain: HTMLElement[] = [];
@@ -409,12 +423,10 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
         && current !== root && availableForFocus(current)) return true;
       // Explicit initial targets may have tabindex=-1 (for example a heading), but must still be available.
       const requested = initial && initial !== "self" ? root.querySelector<FocusTarget>(initial) : null;
-      const list = initial === "self" ? [] : focusables(root);
       const candidates = [
         ...(preferred ? [preferred] : []),
         ...(requested ? [requested] : []),
-        ...list.filter((el) => !el.hasAttribute("data-close")),
-        ...list.filter((el) => el.hasAttribute("data-close")),
+        ...(initial === "self" ? [] : openingControls(root)),
         root,
       ];
       for (const target of new Set(candidates)) {

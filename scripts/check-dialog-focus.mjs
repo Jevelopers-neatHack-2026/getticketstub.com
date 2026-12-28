@@ -229,32 +229,43 @@ try {
       "portal-new-return", "portal-prepended-new-return",
       "portal-new-reentry", "portal-prepended-new-reentry",
       "portal-new-parent-focus", "portal-prepended-new-parent-focus",
+      "portal-new-child-first-entry", "portal-prepended-new-child-first-entry",
       "nested", "nested-empty-parent", "nested-hidden", "nested-inert",
       "owned-portal", "owned-portal-autofocus", "owned-portal-return",
     ]) {
       for (const order of [["dialog", "child"], ["child", "dialog"]]) {
         const name = `${width}:${placement}-simultaneous-${order[0]}-first`;
-        const parentFocus = placement.endsWith("-parent-focus");
+        const parentFocus = placement.endsWith("-parent-focus") || placement.endsWith("-entry");
         const contents = '<button id="parent-first">parent</button>'
           + (parentFocus ? '<button id="parent-opener">open child</button>' : "");
         await withPage(width, placement.includes("-new-") ? null : contents, async (page) => {
           await page.eval(`(() => {
             const placement = ${JSON.stringify(placement)};
+            const child = '<div id="child" role="dialog" aria-modal="true"><button id="child-first">first</button><button id="child-last">last</button></div>';
+            const childFirst = placement.endsWith("-entry");
+            const prepended = placement.startsWith("portal-prepended");
             if (placement.includes("-new-")) {
-              document.body.insertAdjacentHTML("beforeend", '<div id="dialog" role="dialog" aria-modal="true">' + ${JSON.stringify(contents)} + '</div>');
+              const dialog = '<div id="dialog" role="dialog" aria-modal="true">' + ${JSON.stringify(contents)} + '</div>';
+              if (childFirst) {
+                document.body.insertAdjacentHTML("beforeend", child);
+                document.getElementById("child").insertAdjacentHTML(prepended ? "afterend" : "beforebegin", dialog);
+              } else {
+                document.body.insertAdjacentHTML("beforeend", dialog);
+              }
             }
             const parent = document.getElementById("dialog");
             if (placement === "nested-empty-parent") parent.replaceChildren();
-            const child = '<div id="child" role="dialog" aria-modal="true"><button id="child-first">first</button><button id="child-last">last</button></div>';
             if (placement.startsWith("owned-portal")) parent.setAttribute("aria-owns", "child");
-            if (placement.startsWith("owned-portal") || placement.startsWith("portal-prepended")) {
-              parent.insertAdjacentHTML("beforebegin", child);
-            } else {
-              (placement.startsWith("nested") ? parent : document.body).insertAdjacentHTML("beforeend", child);
+            if (!childFirst) {
+              if (placement.startsWith("owned-portal") || prepended) {
+                parent.insertAdjacentHTML("beforebegin", child);
+              } else {
+                (placement.startsWith("nested") ? parent : document.body).insertAdjacentHTML("beforeend", child);
+              }
             }
-            if (placement.endsWith("-parent-focus")) document.getElementById("parent-opener").focus();
+            if (${parentFocus}) document.getElementById("parent-opener").focus();
             const returnsToParent = placement.endsWith("-return") || placement.endsWith("-reentry");
-            if (placement.endsWith("-autofocus") || returnsToParent) document.getElementById("child-first").focus();
+            if (childFirst || placement.endsWith("-autofocus") || returnsToParent) document.getElementById("child-first").focus();
             if (returnsToParent) document.getElementById("parent-first").focus();
             if (placement.endsWith("-reentry")) document.getElementById("child-last").focus();
             const cleanups = {};
@@ -594,7 +605,7 @@ try {
       });
     }
   }
-  check("complete unique native matrix", [report.checks.length, new Set(report.checks.map((item) => item.name)).size], [730, 730]);
+  check("complete unique native matrix", [report.checks.length, new Set(report.checks.map((item) => item.name)).size], [762, 762]);
   check("no page HTTP requests", requests, 0);
   check("no page exceptions", exceptions, 0);
   check("source and runtime metadata present", /^[a-f0-9]{40}$/.test(report.revision ?? "") && /^[a-f0-9]{40}$/.test(report.tree ?? "") && report.worktreeStatus === "" && /^\d+\.\d+\.\d+$/.test(report.npm ?? ""), true);
