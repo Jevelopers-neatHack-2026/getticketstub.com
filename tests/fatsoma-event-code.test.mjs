@@ -267,3 +267,63 @@ test("joins exact resolved IDs within a graph and checks each description's own 
     assert.equal(fatsomaEvent(graph("urn:a", show, { ...detail, "@id": id }), link)?.kind, "ok");
   }
 });
+
+test("empty IDs resolve to the effective base unless it was cleared", () => {
+  const other = '<base href="/e/b2he728o">';
+  for (const fields of [{ "@id": "" }, { url: { "@id": "" } }]) {
+    assert.equal(fatsomaEvent(other + html(fields), link)?.kind, "not_event");
+    assert.equal(fatsomaEvent(other + html({ "@context": { "@base": link.url }, ...fields }), link)?.kind, "ok");
+    assert.equal(fatsomaEvent(other + html({ "@context": { "@base": null }, ...fields }), link)?.kind, "ok");
+  }
+});
+
+test("empty IDs and nested URLs distinguish the page event from a recommendation", () => {
+  for (const fields of [
+    { "@id": "" },
+    { "@nest": { url: "original-slug" } },
+    { url: { "@nest": { "@id": "" } } },
+  ]) {
+    const other = html({ name: "Other Show", "@context": { "@base": "/e/b2he728o/other" }, ...fields });
+    const requested = html(fields);
+    for (const page of [other + requested, requested + other]) {
+      assert.equal(fatsomaEvent(page, link)?.event?.title, "Example Show");
+    }
+    const sameName = html({ "@context": { "@base": "/e/b2he728o/other" }, ...fields });
+    assert.equal(fatsomaEvent(sameName + requested, link)?.kind, "ok");
+    const later = html({ ...fields, startDate: "2026-10-30" });
+    assert.equal(fatsomaEvent(requested + later, link)?.kind, "not_event");
+  }
+});
+
+test("checks nested event properties with their own bases and keeps offers separate", () => {
+  const context = "https://schema.org";
+  const conflict = { url: "https://www.fatsoma.com/e/b2he728o" };
+  assert.equal(fatsomaEvent(html({ "@context": context, "@nest": conflict }), link)?.kind, "not_event");
+  for (const [code, expected] of [["b2he728o", "not_event"], ["7724m810", "ok"]]) {
+    const fields = {
+      "@context": [context, { "@base": "/e/" }],
+      "@nest": [
+        { offers: { "@nest": conflict }, url: link.url },
+        { "@context": { "@base": null }, url: "/e/b2he728o" },
+        { "@nest": { url: { "@list": [code] } } },
+      ],
+    };
+    assert.equal(fatsomaEvent(html(fields), link)?.kind, expected);
+    const nestedId = { "@nest": { "@context": { "@base": `/e/${code}` }, "@id": "" } };
+    assert.equal(fatsomaEvent(html(nestedId), link)?.kind, expected);
+    assert.equal(fatsomaEvent(html({ url: nestedId }), link)?.kind, expected);
+  }
+});
+
+test("nested IDs and URLs join the selected subject only in its own graph", () => {
+  const show = { "@type": "Event", name: "Show", "@nest": { "@id": "#show" } };
+  const detail = {
+    "@id": link.url + "#show",
+    "@nest": { "@context": { "@base": "/e/" }, url: "b2he728o" },
+  };
+  const graph = (id, ...nodes) => html({ "@type": "WebPage", "@id": id, "@graph": nodes });
+  for (const nodes of [[show, detail], [detail, show]]) {
+    assert.equal(fatsomaEvent(graph("urn:a", ...nodes), link)?.kind, "not_event");
+  }
+  assert.equal(fatsomaEvent(graph("urn:a", show) + graph("urn:b", detail), link)?.kind, "ok");
+});

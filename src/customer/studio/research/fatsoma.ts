@@ -1,5 +1,5 @@
 import type { EventData } from "../types";
-import { analyzeJsonLdEvents, jsonLdBase } from "./jsonLd";
+import { analyzeJsonLdEvents, jsonLdIdentityReferences } from "./jsonLd";
 import { cleanStr, coerceHttpUrl, firstItem, mapSchemaOrgEvent, type Json } from "./adapters/schemaOrg";
 import { resolveEventTimeZone } from "./adapters/timezones";
 
@@ -102,32 +102,11 @@ export function fatsomaEvent(html: string, link: FatsomaEventLink, pageUrl = lin
   }
   if (analysis.kind !== "event") return undefined;
 
-  const references = analysis.copies.flatMap(({ node, base }) => [
-    { value: node.url, base },
-    { value: node["@id"], base },
-  ]);
-  while (references.length) {
-    const { value, base } = references.pop()!;
-    if (Array.isArray(value)) {
-      for (const item of value) references.push({ value: item, base });
-      continue;
-    }
-    if (value && typeof value === "object") {
-      const node = value as Json;
-      const local = jsonLdBase(node["@context"], base, analysis.documentBase);
-      for (const key of ["@set", "@list", "@id", "@value"]) {
-        if (key in node) references.push({ value: node[key], base: local });
-      }
-      continue;
-    }
-    if (typeof value !== "string" || !value.trim()) continue;
-    try {
-      const identity = parseFatsomaUrl(new URL(value.trim(), base));
-      if (identity?.kind === "event" && identity.code !== link.code) {
-        return { kind: "not_event", message: FATSOMA_NOT_EVENT_MESSAGE };
-      }
-    } catch {
-      // An unparseable identifier does not establish a Fatsoma event identity.
+  for (const { raw, base } of jsonLdIdentityReferences(analysis.copies, analysis.documentBase)) {
+    const url = URL.parse(raw, base);
+    const identity = url && parseFatsomaUrl(url);
+    if (identity?.kind === "event" && identity.code !== link.code) {
+      return { kind: "not_event", message: FATSOMA_NOT_EVENT_MESSAGE };
     }
   }
 
