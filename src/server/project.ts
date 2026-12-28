@@ -2,6 +2,7 @@ import "server-only";
 import { validateTypographySettings } from "@/customer/studio/stub/fonts";
 import { artUnavailable, SERVER_FILE_REF_RE } from "@/customer/studio/versions/retention";
 import { EDITIONS, type DesignVersion, type EventData, type Fact, type OwnAssetRecord, type Provenance, type Stub } from "@/customer/studio/types";
+import { BRAND_IMAGES } from "./brand-images";
 
 // Public projections. A share link or a public wall is readable by anyone holding the URL, so what they
 // see is rebuilt from a whitelist of fields on the way in and again on the way out (old rows were stored
@@ -71,15 +72,21 @@ function event(e: EventData): EventData {
 }
 
 const ART_PROVENANCES: readonly Provenance[] = ["live", "sandbox", "simulated", "estimated", "pending", "customer"];
-const BRAND_IMAGE_RE = /^\/brand\/(?:[\w-]+\/)*[\w-]+(?:\.[\w-]+)*\.(?:avif|gif|jpe?g|png|svg|webp)(?:[?#]\S*)?$/;
 
 function publicArtSource(a: DesignVersion["art"]) {
   // Art is a stored file, a bundled image or a procedural seed. Never an inline data URL.
   const { src } = a;
   if (typeof src !== "string") return undefined;
-  if (SERVER_FILE_REF_RE.test(src) || BRAND_IMAGE_RE.test(src)) return src;
-  // Require an explicit host because URL.canParse("https:///art.png") treats the filename as a host.
-  return /^https:\/\/[^/\\\s][^\\\s]*$/.test(src) && URL.canParse(src) ? src : undefined;
+  if (src.startsWith("/")) {
+    // Match the raw pathname so URL normalization cannot turn traversal into a valid reference.
+    const [path] = src.split(/[?#]/, 1);
+    if (SERVER_FILE_REF_RE.test(path)) return path;
+    return BRAND_IMAGES.has(path) && !/\s/.test(src) ? src : undefined;
+  }
+  // Require an explicit host because URL.parse("https:///art.png") treats the filename as a host.
+  if (!/^https:\/\/[^/\\\s][^\\\s]*$/.test(src)) return undefined;
+  const url = URL.parse(src);
+  return url && !url.username && !url.password ? src : undefined;
 }
 
 function versionId(id: unknown): string {

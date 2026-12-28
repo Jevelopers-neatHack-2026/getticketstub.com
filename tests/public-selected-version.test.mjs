@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { globSync } from "node:fs";
 import { registerHooks } from "node:module";
+import { sep } from "node:path";
 import { test } from "node:test";
 import "./analytics-hooks.mjs";
 
@@ -315,7 +317,48 @@ for (const index of [1, 50]) {
   });
 }
 
-for (const src of ["/api/files/old.png", "https://", "/brand/"]) {
+test("the public brand image list matches the bundled assets", async () => {
+  const { BRAND_IMAGES } = await import("../src/server/brand-images.ts");
+  const files = globSync("brand/**/*.{avif,gif,jpg,jpeg,png,svg,webp}", { cwd: new URL("../public/", import.meta.url) });
+  assert.deepEqual(BRAND_IMAGES, new Set(files.map((file) => "/" + file.split(sep).join("/"))));
+});
+
+for (const suffix of ["?v=2", "#preview", "?v=2#preview"]) {
+  test(`stored live artwork with ${suffix} remains selected and publicly readable`, async (t) => {
+    const { openDatabase, SqliteStorage } = await import("../src/server/sqlite.ts");
+    const db = openDatabase(":memory:");
+    t.after(() => db.close());
+    const storage = new SqliteStorage(db);
+    const stub = makeStub(50);
+    const name = `${"ab".repeat(32)}.png`;
+    const path = `/api/files/${name}`;
+    Object.assign(stub.versions[50].art, { src: path + suffix, provenance: "live" });
+    // Existing shares may still contain the original URL.
+    await storage.upsertShare("owner", stub, "share-token", 1);
+    assert.equal(await storage.canReadFile(name, null), true);
+    const written = publicStub(stub);
+    assert.equal(currentVersion(written).art.src, path);
+    const read = publicStub(written);
+    assert.deepEqual(read, written);
+    assert.ok((await renderShare(read)).includes(`src="${path}"`));
+  });
+}
+
+for (const credentials of ["test-user:test-pass", "test-user", ":test-pass"]) {
+  test(`a selected HTTPS image with ${credentials} in its authority stays private`, () => {
+    const stub = makeStub(50);
+    stub.versions[50].art.src = `https://${credentials}@example.com/art.png`;
+    const written = publicStub(stub);
+    const read = publicStub(written);
+    for (const projection of [written, read]) {
+      assert.doesNotMatch(JSON.stringify(projection), /test-user|test-pass/);
+      assert.equal(currentVersion(projection).art.src, undefined);
+    }
+    assert.deepEqual(read, written);
+  });
+}
+
+for (const src of ["/api/files/old.png", "https://", "/brand/", "/brand/wordmark.png", "/brand/wordmark.png?v=2"]) {
   for (const index of [1, 50]) {
     test(`invalid image "${src}" at index ${index} leaves room for all 50 intact images`, async () => {
       const stub = makeStub(index);
@@ -337,10 +380,12 @@ test("public art keeps valid image sources and drops invalid sources even with a
   const hash = "ab".repeat(32);
   const valid = [
     ...["png", "jpg", "webp"].map((ext) => `/api/files/${hash}.${ext}`),
-    "https://example.com:8443/image?id=42", "/brand/mockup-art-glasgow.webp", "/brand/wordmark.svg",
+    "https://example.com:8443/image?id=42", "https://example.com/@art.png", "/brand/mockup-art-glasgow.webp",
+    "/brand/wordmark.svg", "/brand/wordmark.svg?v=2#preview",
   ];
   const invalid = [
     `/api/files/${hash}.gif`, `/api/files/${hash.toUpperCase()}.png`, `/api/files/sub/${hash}.jpg`,
+    `/api/files/sub/../${hash}.png?v=2`, "/brand/wordmark.png",
     "https://bad host/art.png", "https://example.com:bad/art.png", "https:///art.png",
     "/brand/?v=1", "/brand/folder/", "/brand/../art.png", "/brand/%2e%2e/art.png", "/brand/file.txt",
   ];
