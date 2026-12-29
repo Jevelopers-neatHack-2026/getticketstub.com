@@ -247,6 +247,7 @@ destination is GA4 for all of them.
 | `agent_action` | agent | custom | `action`: set_fact\|set_style\|set_material\|set_finish\|set_text\|remix_art\|show_back; `result`: applied\|failed\|rejected; `error_code`: enum(42); `duration_ms`: 0-600000 | — | `customer/studio/agent/AgentChat.tsx` | One proposed agent action the owner applied, and how it ended (never the value or the message) |
 | `tear_start` | tear | custom | — | — | `customer/studio/editor/Editor.tsx` | Tear gesture/flow began |
 | `tear_cancel` | tear | custom | — | — | `customer/studio/editor/Editor.tsx` | Tear abandoned |
+| `tear_save_failed` | tear | custom | `method`: drag\|keyboard\|auto; `reason`: storage\|conflict | — | `customer/studio/editor/TearFlow.tsx` | Tear could not be saved locally because storage failed or the draft changed |
 | `tear_complete` | tear | custom | `method`: drag\|keyboard\|auto; `storage`: ok\|failed | — | `customer/studio/editor/TearFlow.tsx` | Tear finished (drag, keyboard or auto) and the result persisted |
 | `wall_view` | wall | custom | `state`: empty\|loaded; `stub_count`: int 0–1000 | — | `app/wall/WallClient.tsx` | Wall loaded (empty or with N stubs) |
 | `wall_filter` | wall | custom | `filter`: all\|concert\|game\|show\|generic | — | `app/wall/WallClient.tsx` | Wall filter changed |
