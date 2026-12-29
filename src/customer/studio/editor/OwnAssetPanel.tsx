@@ -100,6 +100,7 @@ export function OwnAssetPanel({ stub, onChange, scope, lockedLogo }: Props) {
       const nowIso = new Date().toISOString();
 
       let uploaded: OwnAssetRecord | null = null;
+      let localDraft = false;
       setStatus("Uploading to owner-scoped storage…");
       try {
         const res = await fetch("/api/assets", {
@@ -115,22 +116,42 @@ export function OwnAssetPanel({ stub, onChange, scope, lockedLogo }: Props) {
             ...(stub.personal.stubSize ? { targetWidthIn: stub.personal.stubSize.widthIn } : {}),
           }),
         });
-        if (res.ok) {
-          const payload = (await res.json()) as { asset?: OwnAssetRecord };
-          if (payload.asset) uploaded = payload.asset;
-        } else if (res.status === 400 || res.status === 413) {
-          const errPayload = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
-          throw new Error(errPayload?.error?.message ?? "Server rejected uploaded asset.");
+        if (!res.ok) {
+          throw new Error(`The server refused this upload (HTTP ${res.status}). Check the file and try again.`);
         }
+        let payload: unknown;
+        try { payload = await res.json(); } catch { throw new Error("The server returned an unreadable upload result. Try again."); }
+        const asset = (payload as { asset?: unknown } | null)?.asset;
+        const candidate = asset as Partial<OwnAssetRecord> | null;
+        const permission = candidate?.usagePermission;
+        const validRecord = !!candidate && typeof candidate === "object" &&
+          typeof candidate.id === "string" && candidate.id.length > 0 &&
+          Number.isInteger(candidate.version) && (candidate.version ?? 0) >= 1 &&
+          typeof candidate.assetHash === "string" && /^[a-f\d]{64}$/i.test(candidate.assetHash) &&
+          typeof candidate.name === "string" && candidate.name.length > 0 &&
+          ASSET_POLICY.allowedMimes.includes(candidate.mime as (typeof ASSET_POLICY.allowedMimes)[number]) &&
+          Number.isInteger(candidate.width) && (candidate.width ?? 0) > 0 &&
+          Number.isInteger(candidate.height) && (candidate.height ?? 0) > 0 &&
+          Number.isFinite(candidate.bytes) && (candidate.bytes ?? 0) >= 0 &&
+          typeof candidate.hasTransparency === "boolean" && typeof candidate.src === "string" && candidate.src.length > 0 &&
+          candidate.origin === "user_provided" && typeof permission === "object" && permission !== null &&
+          permission.granted === true && permission.ownerDeclaredRights === true &&
+          permission.scope === scope &&
+          typeof permission.recordedAt === "string" && permission.generativeRefAllowed === false &&
+          typeof candidate.lowPrintRes === "boolean" && candidate.status === "active" &&
+          typeof candidate.createdAt === "string";
+        if (!validRecord || (replacingId && candidate.id !== replacingId)) {
+          throw new Error("The server returned an invalid upload record. Your asset was not saved; try again.");
+        }
+        uploaded = candidate as OwnAssetRecord;
       } catch (uploadErr) {
-        if (uploadErr instanceof Error && /rejected|limit|format|dimension|PNG/i.test(uploadErr.message)) {
-          throw uploadErr;
-        }
-        // Offline / local guest draft fallback retains client-validated data URL until synced.
+        if (!(uploadErr instanceof TypeError) && !(uploadErr instanceof DOMException && uploadErr.name === "NetworkError")) throw uploadErr;
+        if (replacingId) throw new Error("Could not reach owner storage. The replacement was not applied; reconnect and retry.");
+        localDraft = true;
       }
 
       const record: OwnAssetRecord = uploaded ?? {
-        id: replacingId ?? `ast_${Math.random().toString(36).slice(2, 10)}`,
+        id: `ast_${Math.random().toString(36).slice(2, 10)}`,
         version: 1,
         assetHash: hash,
         name: file.name.slice(0, 120) || "asset",
@@ -157,10 +178,9 @@ export function OwnAssetPanel({ stub, onChange, scope, lockedLogo }: Props) {
         ? replaceOwnAsset(stub, replacingId, record)
         : applyOwnAsset(stub, record, role);
       onChange(nextStub);
+      const saved = nextStub.ownAssets?.find((asset) => asset.id === record.id) ?? record;
       setStatus(
-        checked.lowPrintRes
-          ? `Saved ${record.name} v${record.version} (low print resolution: ${record.width}×${record.height} px).`
-          : `Saved ${record.name} v${record.version} (${record.width}×${record.height} px).`,
+        `${localDraft ? "Saved to this device as a local draft" : "Saved to owner storage"}: ${saved.name} v${saved.version}${checked.lowPrintRes ? ` (low print resolution: ${saved.width}×${saved.height} px)` : ` (${saved.width}×${saved.height} px)`}.`,
       );
       clearSelection();
     } catch (e) {
