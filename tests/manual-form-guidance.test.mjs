@@ -100,6 +100,30 @@ test('form gives linked field feedback, focuses first issue, retries and preserv
   } finally { globalThis.FormData = original; }
 });
 
+test('AXS form explains manual entry, suggests the slug and submits the customer’s edits', async () => {
+  const { manualFallback } = await import('../src/customer/studio/research/access.ts');
+  const h = harness('axs');
+  Object.assign(h.fallback, manualFallback(new URL('https://www.axs.com/uk/events/42/our-night?ref=test')));
+  const tree = h.render();
+  const message = "AXS doesn't let us read its event pages automatically. Check these details and we'll make your stub.";
+  assert.ok(h.walk(tree, n => n.type === 'p' && n.props.children === message));
+  assert.equal(h.walk(tree, n => n.props?.name === 'title').props.defaultValue, 'our night');
+
+  const { FormData, manualCreate } = globalThis;
+  globalThis.FormData = class { get(key) { return valid[key]; } };
+  globalThis.manualCreate = eventFromManual;
+  try {
+    await h.walk(tree, n => n.type === 'form').props.onSubmit({ preventDefault() {} });
+    const [event] = h.done;
+    assert.equal(event.title, valid.title);
+    assert.equal(event.sourceUrl, 'https://www.axs.com/uk/events/42/our-night');
+    assert.ok(event.facts.every(f => f.provenance === 'customer' && f.source === 'Entered by you'));
+  } finally {
+    globalThis.FormData = FormData;
+    globalThis.manualCreate = manualCreate;
+  }
+});
+
 test('KKday fallback asks for the event or visit date', () => {
   const h = harness('kkday');
   assert.match(JSON.stringify(h.render()), /event or visit date/i);

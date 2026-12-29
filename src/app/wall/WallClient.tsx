@@ -38,6 +38,7 @@ const FILTERS: { id: Filter; label: string }[] = [
 const PUBLIC_KEY = "ticketstub.wall.public.v1";
 const LAMP_MS = 600;
 const LAND_MS = 900;
+const MOVE_ERROR = "Couldn’t save that move. Check your browser storage and try again.";
 
 /** What printing this stub costs: its material plus the finish upcharge, both from the price tables. */
 function printPrice(st: Stub): number {
@@ -80,6 +81,7 @@ export default function WallClient({ emailSent, pinnedId, liftId }: { emailSent:
   const [filter, setFilter] = useState<Filter>("all");
   const [lift, setLift] = useState<Lift | null>(null);
   const [banner, setBanner] = useState(emailSent);
+  const [moveFailures, setMoveFailures] = useState(0);
   const [isPublic, setIsPublic] = useState(false);
   // the account's public page token, once the server has issued one; until then the encoded link stands in
   const [publicToken, setPublicToken] = useState<string | null>(null);
@@ -190,6 +192,11 @@ export default function WallClient({ emailSent, pinnedId, liftId }: { emailSent:
   useEffect(
     () => () => {
       if (timer.current) clearTimeout(timer.current);
+      if (keyMove.current) {
+        clearTimeout(keyMove.current.t);
+        flow("wall_reorder", { method: "keyboard", storage: keyMove.current.stored ? "ok" : "failed" });
+        keyMove.current = null;
+      }
     },
     [],
   );
@@ -325,6 +332,11 @@ export default function WallClient({ emailSent, pinnedId, liftId }: { emailSent:
     li.style.setProperty("--drag-y", `${d.y}px`);
   }
 
+  function reportMoveFailure() {
+    setMoveFailures((count) => count + 1);
+    announce(MOVE_ERROR);
+  }
+
   function stubUp(e: React.PointerEvent<HTMLButtonElement>, st: PlacedStub) {
     const d = drag.current;
     if (!d || d.pid !== e.pointerId) return;
@@ -340,11 +352,21 @@ export default function WallClient({ emailSent, pinnedId, liftId }: { emailSent:
     // pinned back down at a fresh small tilt
     const angle = freshAngle();
     const li = d.el.closest<HTMLElement>("[data-stub-area]");
-    li?.style.setProperty("--angle", `${angle}deg`);
     clearDragPreview(li);
     const next: PlacedStub = { ...st, wallX: Math.round(d.x), wallY: Math.round(d.y), wallAngle: angle };
+    const stored = upsertStub(next);
+    flow("wall_reorder", { method: "drag", storage: stored ? "ok" : "failed" });
+    const position = stored ? next : st;
+    li?.style.setProperty("--x", `${position.wallX ?? 0}px`);
+    li?.style.setProperty("--y", `${position.wallY ?? 0}px`);
+    li?.style.setProperty("--angle", `${position.wallAngle ?? 0}deg`);
+    if (!stored) {
+      reportMoveFailure();
+      d.el.focus();
+      return;
+    }
     setStubs((prev) => prev.map((x) => (x.id === next.id ? { ...next, updatedAt: Date.now() } : x)));
-    flow("wall_reorder", { method: "drag", storage: upsertStub(next) ? "ok" : "failed" });
+    setMoveFailures(0);
     play("pin");
     haptic([20]);
   }
@@ -358,8 +380,13 @@ export default function WallClient({ emailSent, pinnedId, liftId }: { emailSent:
     if (!move) return;
     e.preventDefault();
     const next: PlacedStub = { ...st, wallX: Math.round((st.wallX ?? 0) + move[0]), wallY: Math.round((st.wallY ?? 0) + move[1]) };
-    setStubs((prev) => prev.map((x) => (x.id === next.id ? { ...next, updatedAt: Date.now() } : x)));
     const stored = upsertStub(next);
+    if (stored) {
+      setStubs((prev) => prev.map((x) => (x.id === next.id ? { ...next, updatedAt: Date.now() } : x)));
+      setMoveFailures(0);
+    } else {
+      reportMoveFailure();
+    }
     // each arrow press moves and saves; the move is reported once the keys settle, not per press
     const ok = stored && (keyMove.current?.stored ?? true);
     if (keyMove.current) clearTimeout(keyMove.current.t);
@@ -370,8 +397,10 @@ export default function WallClient({ emailSent, pinnedId, liftId }: { emailSent:
         keyMove.current = null;
       }, 800),
     };
-    play("tap", { emphasis: "subtle" });
-    announce(`Moved ${move[2]}.`);
+    if (stored) {
+      play("tap", { emphasis: "subtle" });
+      announce(`Moved ${move[2]}.`);
+    }
   }
 
   function remove(id: string) {
@@ -382,6 +411,8 @@ export default function WallClient({ emailSent, pinnedId, liftId }: { emailSent:
     setLift(null);
     return true;
   }
+
+  const lamp = lift && liftedStub ? <Lamp key={liftedStub.id} stub={liftedStub} lift={lift} onPutBack={putBack} onDelete={remove} /> : null;
 
   return (
     <DeskPage>
@@ -493,7 +524,9 @@ export default function WallClient({ emailSent, pinnedId, liftId }: { emailSent:
             apiRef={canvasApi}
             stubDragRef={drag}
             onCancelGesture={cancelDrag}
-            overlay={lift && liftedStub ? <Lamp key={liftedStub.id} stub={liftedStub} lift={lift} onPutBack={putBack} onDelete={remove} /> : null}
+            notice={moveFailures > 0 && !lamp ? MOVE_ERROR : null}
+            noticeRevision={moveFailures}
+            overlay={lamp}
           >
             {onCanvas.map((st, i) => (
               <div

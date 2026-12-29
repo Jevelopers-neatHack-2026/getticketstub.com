@@ -64,3 +64,15 @@ test("missing or invalid time zone falls back to the UTC clock, and extraction c
   assert.equal(doors(map(fields, { timeZone: "Invalid/Zone" })), "23:00");
   assert.equal(doors(map(fields, { extractDoors: false, timeZone: "Europe/Paris" })), undefined);
 });
+
+test("UTC confirmation withholds unresolved door clocks even when the start date is local", () => {
+  const options = { uncertainUtcDateAlternatives: true };
+  for (const suffix of ["Z", "+00:00", "-0000"]) {
+    const utc = `2026-07-17T23:00:00${suffix}`;
+    const start = map({ startDate: utc }, { ...options, timeZone: "Invalid/Zone" });
+    assert.equal(doors(start), undefined);
+    assert.equal(start.facts.find((fact) => fact.id === "date").kept, undefined);
+    assert.equal(doors(map({ doorTime: utc, startDate: "2026-07-18T01:30" }, options)), undefined);
+    assert.equal(doors(map({ doorTime: "2026-07-18T01:30", startDate: utc }, options)), "01:30");
+  }
+});
