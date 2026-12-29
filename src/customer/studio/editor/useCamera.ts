@@ -103,6 +103,11 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
   const last = useRef(0);
   const idle = useRef(0);
   const panning = useRef(false);
+  // Keep resize history when the caller supplies a new callback on a panel render.
+  const widthRef = useRef(inchesWide);
+  useEffect(() => {
+    widthRef.current = inchesWide;
+  });
   const cancelRef = useRef(onCancelGesture);
   useEffect(() => {
     cancelRef.current = onCancelGesture;
@@ -442,7 +447,7 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
       if (!(fr.width > 0) || !Number.isFinite(fr.width)) return;
       const br = body.getBoundingClientRect();
       const next = {
-        inch: fr.width / s / (inchesWide(fig.dataset.edition ?? "") || 2),
+        inch: fr.width / s / (widthRef.current(fig.dataset.edition ?? "") || 2),
         ox: (fr.left - br.left - x) / s,
         oy: (fr.top - br.top - y) / s,
         fw: fr.width / s,
@@ -488,7 +493,7 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
       cancelAnimationFrame(r);
       ro.disconnect();
     };
-  }, [enabled, matRef, areaRef, layoutKey, inchesWide, paint]);
+  }, [enabled, matRef, areaRef, layoutKey, paint]);
 
   // Stop the loop on unmount.
   useEffect(() => {

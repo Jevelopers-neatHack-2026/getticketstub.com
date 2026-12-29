@@ -44,8 +44,9 @@ function setup({ edition = 'portrait', editionWidth = 2, selectedWidth, figureWi
     useCallback(fn, deps) { const i = hookIndex++; const prior = slots[i]; if (!prior || !sameDeps(prior.deps, deps)) slots[i] = { deps, fn }; return slots[i].fn; },
     useEffect(fn, deps) { const i = hookIndex++; const prior = slots[i]; if (deps === undefined || !prior || !sameDeps(prior.deps, deps)) { slots[i] = { deps, cleanup: prior?.cleanup }; pendingEffects.push({ i, fn }); } },
   };
+  const observers = new Set();
   const context = { exports: {}, require: () => react, window: win, document: doc, navigator: { platform: '' }, performance: { now: () => 2000 }, Event: class {},
-    ResizeObserver: class { constructor(fn) { this.fn = fn; } observe() { this.fn(); } disconnect() {} },
+    ResizeObserver: class { constructor(fn) { this.fn = fn; } observe() { observers.add(this); this.fn(); } disconnect() { observers.delete(this); } },
     requestAnimationFrame: fn => { frames.set(++nextFrame, fn); return nextFrame; }, cancelAnimationFrame: id => frames.delete(id) };
   vm.runInNewContext(source, context);
   const refs = { matRef: { current: mat }, areaRef: { current: area } };
@@ -62,7 +63,7 @@ function setup({ edition = 'portrait', editionWidth = 2, selectedWidth, figureWi
   const api = render(inputs('v1', selectedWidth));
   const flush = () => { const pending = [...frames.values()]; frames.clear(); pending.forEach(fn => fn(2016)); };
   flush();
-  return { area, body, fig, world, top, left, readout, api, render, inputs, flush, cleanup: () => slots.toReversed().forEach(slot => slot?.cleanup?.()) };
+  return { area, body, fig, world, top, left, readout, api, render, inputs, flush, resize: () => [...observers].forEach(observer => observer.fn()), cleanup: () => slots.toReversed().forEach(slot => slot?.cleanup?.()) };
 }
 
 function assertCalibration(h, expectedPixelsPerInch, xInches = 1, yInches = 0.5) {
@@ -98,6 +99,7 @@ test('same camera recalibrates selected sizes and same-aspect bounds changes wit
   // Keep the version and selected width, but resize the figure at the same aspect ratio.
   h.fig.rect = { ...h.fig.rect, width: 600, height: 900 };
   h.api = h.render(h.inputs('v1', 2.5));
+  h.resize();
   assertCalibration(h, 240);
 
   // Clearing the selection falls back to the selected edition's 2-inch measurement.
@@ -135,5 +137,33 @@ test('a temporary zero-width figure does not replace the last finite ruler calib
   h.flush();
   assert.equal(h.body.style.backgroundSize, prior);
   assert.doesNotMatch(h.body.style.backgroundSize, /NaN|Infinity/);
+  h.cleanup();
+});
+
+test('folding a panel away from fit preserves resize compensation across rerenders', () => {
+  const h = setup({ selectedWidth: 2.5 });
+  h.api.zoomBy(2); // reduced motion makes this immediate
+  h.flush();
+  const before = h.world.style.transform;
+  // The fold changes the available area before the new observer notification.
+  h.area.clientWidth = 1000;
+  h.api = h.render(h.inputs('v1', 2.5)); // editor creates a fresh width callback
+  h.resize();
+  const parse = transform => transform.match(/translate\((-?[\d.]+)px, (-?[\d.]+)px\) scale\(([\d.]+)\)/).slice(1).map(Number);
+  const [x, y, scale] = parse(before);
+  const [afterX, afterY, afterScale] = parse(h.world.style.transform);
+  assert.equal(afterX, x - 100 * scale);
+  assert.equal(afterY, y);
+  assert.equal(afterScale, scale);
+  h.cleanup();
+});
+
+test('measurements use the latest width callback without restarting the observer', () => {
+  const h = setup({ selectedWidth: 2 });
+  assertCalibration(h, 200);
+  const inputs = h.inputs('v1', 2);
+  h.api = h.render({ ...inputs, inchesWide: () => 4 });
+  h.resize();
+  assertCalibration(h, 100);
   h.cleanup();
 });
