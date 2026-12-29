@@ -142,6 +142,16 @@ test("maps multi-day Songkick festival fixture with both start and end dates", a
   assert.equal(event.title, "Pitchfork Music Festival 2026");
   assert.equal(event.dateISO, "2026-07-17");
   assert.equal(event.facts.find((f) => f.id === "date_range")?.value, "2026-07-17 – 2026-07-19");
+  assert.equal(event.venue, "Union Park");
+  assert.equal(event.city, "Chicago");
+  assert.equal(event.sourceUrl, "https://www.songkick.com/festivals/99-pitchfork-music-festival");
+  assert.equal(event.facts.find((f) => f.id === "lineup")?.value, "Jamie xx, Caribou");
+  for (const id of ["date", "date_range", "venue", "lineup"]) {
+    const fact = event.facts.find((f) => f.id === id);
+    assert.equal(fact?.source, "Songkick", `${id} source`);
+    assert.equal(fact?.provenance, "live", `${id} provenance`);
+  }
+  assert.deepEqual(pageCalls, ["https://www.songkick.com/festivals/99-pitchfork-music-festival"]);
 });
 
 test("refuses artist/venue calendars pre-fetch and rejects multi-event Songkick HTML post-fetch", async () => {
