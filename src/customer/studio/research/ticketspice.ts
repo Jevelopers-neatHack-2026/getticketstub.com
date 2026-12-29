@@ -6,6 +6,7 @@ import {
   titleFromSlug,
   type TailExtractOutcome,
 } from "./adapters/tail";
+import { hasMismatchedTailIdentity } from "./adapters/tailIdentity";
 
 const ROOT_AND_SERVICE_HOSTS = new Set([
   "ticketspice.com",
@@ -77,15 +78,25 @@ export function parseTicketSpiceUrl(input: string | URL): TicketSpiceUrlMatch | 
 }
 
 /** Extracts Schema.org or OpenGraph TicketSpice event data, rejecting marketing pages and falling back cleanly on JS shells. */
-export function ticketSpiceEvent(html: string, link: TicketSpiceEventLink): TailExtractOutcome {
+export function ticketSpiceEvent(html: string, link: TicketSpiceEventLink, documentUrl = link.url): TailExtractOutcome {
   if (/<title[^>]*>[^<]*TicketSpice\s*(?:\||—|-)?\s*Event Ticketing/i.test(html)) {
     return { kind: "not_event", message: TICKETSPICE_NOT_EVENT_MESSAGE };
   }
 
-  const analysis = analyzeTailHtml(html, link.url);
-  if (analysis.kind === "multi_event") {
+  const analysis = analyzeTailHtml(html, documentUrl, link.url, (url) => {
+    const match = parseTicketSpiceUrl(url);
+    return match?.kind === "event" ? match.canonicalId === link.canonicalId : undefined;
+  });
+  if (analysis.kind === "multi_event" ||
+      analysis.declarations.some((node) => hasMismatchedTailIdentity(node, link, parseTicketSpiceUrl, documentUrl))) {
     return { kind: "not_event", message: TICKETSPICE_NOT_EVENT_MESSAGE };
   }
+  if (analysis.kind === "event" && analysis.primaryDeclarations.some(
+    (node) => hasMismatchedTailIdentity(node, link, parseTicketSpiceUrl, documentUrl),
+  )) {
+    return { kind: "not_event", message: TICKETSPICE_NOT_EVENT_MESSAGE };
+  }
+
   if (analysis.kind === "event") {
     const event = mapTailSchemaEvent(analysis.node, {
       sourceName: "TicketSpice",

@@ -111,6 +111,35 @@ test('verified locale fallbacks preserve the event destination but drop tracking
   }
   assert.equal(calls,0);
 });
+test('Shotgun offers manual entry on every path of its two hosts without fetching', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch');
+  for (const [url, title] of [
+    ['https://shotgun.live/', ''],
+    ['https://shotgun.live/events', ''],
+    ['https://shotgun.live/artists/dj-x', ''],
+    ['https://shotgun.live/venues/club-y', ''],
+    ['https://www.shotgun.live/another/path/42', ''],
+    ['https://www.shotgun.live/events/night-show', 'night show'],
+  ]) {
+    const res = await POST(request({ url: `${url}?utm_source=test#details` }));
+    assert.equal(res.status, 422, url);
+    const body = await res.json();
+    assert.equal(body.error.code, 'access_restricted', url);
+    assert.match(body.error.message, /Shotgun.*Enter the event details/, url);
+    assert.deepEqual(body.fallback, { kind: 'manual_event', provider: 'shotgun', url, title });
+  }
+  assert.equal(calls, 0);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('Shotgun excludes other subdomains and lookalikes even with an apparent event slug', () => {
+  for (const host of ['tickets.shotgun.live', 'notshotgun.live', 'www.shotgun.live.example']) {
+    const url = new URL(`https://${host}/en/events/night-show`);
+    assert.equal(providerForUrl(url), undefined, host);
+    assert.equal(isRestrictedEvent(url), false, host);
+  }
+});
+
 for (const fixture of fixtures.cases) test(`${fixture.name} never reaches parsing or retry`, async () => {
   setTransport(async()=>{calls++;return new Response(fixture.body,{status:fixture.status,headers:fixture.headers});});
   const res=await POST(request({url:'https://www.skiddle.com/whats-on/London/The-Hall/our-night/42/?secret=value'}));
@@ -357,14 +386,57 @@ test('StubHub NA / viagogo and StubHub International are disjoint, short-circuit
   assert.equal(calls, 0);
 });
 
+test('AXS event links offer manual entry and keep confirmed facts customer-entered without requests', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch');
+  for (const url of [
+    'https://axs.com/events/42/our-night',
+    'https://WWW.AXS.COM/au/events/42/our-night',
+    'https://www.axs.com/uk/events/42/our-night',
+  ]) {
+    const res = await POST(request({ url: `${url}?utm_source=test#details` }));
+    assert.equal(res.status, 422);
+    const body = await res.json();
+    assert.equal(body.error.code, 'access_restricted');
+    assert.equal(body.error.message, "AXS doesn't let us read its event pages automatically. Check these details and we'll make your stub.");
+    const fallback = readManualFallback(body.fallback);
+    assert.deepEqual(fallback, { kind: 'manual_event', provider: 'axs', url: new URL(url).href, title: 'our night' });
+
+    const submitted = await POST(request({ url: fallback.url, manual }));
+    assert.equal(submitted.status, 200);
+    const event = await submitted.json();
+    assert.equal(event.title, manual.title);
+    assert.equal(event.sourceUrl, fallback.url);
+    for (const id of ['date', 'venue']) {
+      const fact = event.facts.find(f => f.id === id);
+      assert.equal(fact.provenance, 'customer');
+      assert.equal(fact.source, 'Entered by you');
+    }
+    assert.equal(event.facts.find(f => f.id === 'weather').provenance, 'pending');
+    assert.ok(!event.facts.some(f => f.provenance === 'live'));
+  }
+  assert.equal(calls, 0);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('AXS guidance excludes lookalikes and non-event links', async () => {
+  for (const host of ['axs.com.evil.example', 'notaxs.com']) {
+    const url = new URL(`https://${host}/events/42/our-night`);
+    assert.equal(providerForUrl(url), undefined);
+    assert.equal(isRestrictedEvent(url), false);
+  }
+  const res = await POST(request({ url: 'https://axs.com/search?q=night' }));
+  const body = await res.json();
+  assert.equal(body.error.code, 'unsupported_url');
+  assert.equal(body.fallback, undefined);
+  assert.equal(calls, 0);
+});
+
 test('AXS, Shotgun, Etix, and Tixr event links short-circuit before fetch and prefill slugs while non-events refuse', async () => {
   const cases = [
     ['axs', 'https://www.axs.com/uk/events/42/our-night?secret=x', 'our night', [
       'https://www.axs.com/', 'https://www.axs.com/venues/123', 'https://www.axs.com/artists/456',
     ]],
-    ['shotgun', 'https://shotgun.live/en/events/midnight-warehouse?utm=1', 'midnight warehouse', [
-      'https://shotgun.live/', 'https://shotgun.live/events', 'https://shotgun.live/artists/dj-x', 'https://shotgun.live/venues/club-y',
-    ]],
+    ['shotgun', 'https://shotgun.live/en/events/midnight-warehouse?utm=1', 'midnight warehouse', []],
     ['etix', 'https://www.etix.com/ticket/p/123456/summer-gala?cobrand=x', 'summer gala', [
       'https://www.etix.com/', 'https://www.etix.com/ticket/online/', 'https://www.etix.com/ticket/v/999/the-hall',
     ]],
@@ -394,19 +466,25 @@ test('AXS, Shotgun, Etix, and Tixr event links short-circuit before fetch and pr
   assert.equal(calls, 0);
 });
 
-test('Zeffy and TicketSource short-circuit before fetch, canonicalize TicketSource .us/.eu, and refuse non-events', async () => {
-  const zeffySlug = await POST(request({ url: 'https://www.zeffy.com/en-US/ticketing/charity-gala?utm=1' }));
-  assert.equal(zeffySlug.status, 422);
-  const zeffyBody = await zeffySlug.json();
-  assert.equal(zeffyBody.error.code, 'access_restricted');
-  assert.equal(zeffyBody.fallback.provider, 'zeffy');
-  assert.equal(zeffyBody.fallback.title, 'charity gala');
-  assert.ok(!zeffyBody.fallback.url.includes('utm'));
+test('Zeffy ticketing links in en-US, en-CA and fr-CA offer manual entry without fetching', async () => {
+  for (const [path, title] of [
+    ['/en-US/ticketing/charity-gala', 'charity gala'],
+    ['/en-CA/ticketing/winter-benefit', 'winter benefit'],
+    ['/fr-CA/ticketing/gala-solidaire', 'gala solidaire'],
+    ['/fr-CA/ticketing/123e4567-e89b-12d3-a456-426614174000', ''],
+  ]) {
+    const url = `https://www.zeffy.com${path}`;
+    const res = await POST(request({ url: `${url}?utm_source=test#details` }));
+    assert.equal(res.status, 422, path);
+    const body = await res.json();
+    assert.equal(body.error.code, 'access_restricted', path);
+    assert.equal(body.error.message, "Zeffy doesn't let us read this page automatically. Enter the event details to make your stub.", path);
+    assert.deepEqual(body.fallback, { kind: 'manual_event', provider: 'zeffy', url, title }, path);
+    assert.equal(calls, 0, path);
+  }
+});
 
-  const zeffyUuid = await POST(request({ url: 'https://www.zeffy.com/fr-CA/ticketing/123e4567-e89b-12d3-a456-426614174000' }));
-  assert.equal(zeffyUuid.status, 422);
-  assert.equal((await zeffyUuid.json()).fallback.title, '');
-
+test('TicketSource short-circuits before fetch and canonicalizes .us/.eu; both Zeffy and TicketSource refuse non-events', async () => {
   const tsUs = await POST(request({ url: 'https://www.ticketsource.us/the-org/indie-night/t-xyz123?ref=x' }));
   assert.equal(tsUs.status, 422);
   const tsUsBody = await tsUs.json();
