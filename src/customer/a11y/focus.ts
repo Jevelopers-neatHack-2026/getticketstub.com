@@ -401,8 +401,6 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
     if (!root.hasAttribute("tabindex")) root.setAttribute("tabindex", "-1");
     const canKeepFocus = (target: Element) => {
       if (!ownsFocus(root, target)) return true;
-      const modal = target.closest('[aria-modal="true"]');
-      if (modal && modal !== root && !modal.contains(root)) return true;
       return isFocusTarget(target) && availableForFocus(target);
     };
     const refused = new WeakSet<FocusTarget>();

@@ -359,6 +359,27 @@ try {
       await start(page);
       check(`${width}:owned-portal-autofocus-parent-only`, await active(page), "child-first");
     });
+    for (const placement of ["nested", "owned-portal"]) {
+      for (const hidden of [false, true]) {
+        await withPage(width, '<button id="parent-first">parent</button>', async (page) => {
+          await page.eval(`(() => {
+            const parent = document.getElementById("dialog");
+            const child = '<div id="child" role="dialog" aria-modal="true"><button id="child-first">child</button></div>';
+            if (${JSON.stringify(placement)} === "nested") parent.insertAdjacentHTML("beforeend", child);
+            else {
+              parent.setAttribute("aria-owns", "child");
+              parent.insertAdjacentHTML("afterend", child);
+            }
+            window.__focus.useDialogFocus({ current: parent }, true);
+            document.getElementById("child-first").focus();
+            if (${hidden}) document.getElementById("child").setAttribute("aria-hidden", "true");
+            return true;
+          })()`);
+          await page.eval("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))");
+          check(`${width}:${placement}-child-${hidden ? "hidden" : "available"}-before-frame`, await active(page), hidden ? "parent-first" : "child-first");
+        });
+      }
+    }
     for (const [intent, expected] of [
       ["outside-before-frame", "outside"],
       ["portal-before-frame", "portal"],
@@ -642,7 +663,7 @@ try {
       });
     }
   }
-  check("complete unique native matrix", [report.checks.length, new Set(report.checks.map((item) => item.name)).size], [872, 872]);
+  check("complete unique native matrix", [report.checks.length, new Set(report.checks.map((item) => item.name)).size], [880, 880]);
   check("no page HTTP requests", requests, 0);
   check("no page exceptions", exceptions, 0);
   check("source and runtime metadata present", /^[a-f0-9]{40}$/.test(report.revision ?? "") && /^[a-f0-9]{40}$/.test(report.tree ?? "") && report.worktreeStatus === "" && /^\d+\.\d+\.\d+$/.test(report.npm ?? ""), true);
