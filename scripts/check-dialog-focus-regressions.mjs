@@ -189,7 +189,9 @@ try {
     }
     for (const outsideFocus of [true, false]) for (const childFirst of [true, false]) for (const order of [["parent", "child"], ["child", "parent"]]) {
       const child = '<div id="child" role="dialog" aria-modal="true"><button id="auto">auto</button></div>';
-      const parent = '<div id="parent" role="dialog" aria-modal="true"><button id="p2">parent opener</button></div>';
+      // These roots were present together when the hook loaded. When the child
+      // comes first in document order, declare the intended relationship.
+      const parent = `<div id="parent" role="dialog" aria-modal="true"${childFirst ? ' aria-owns="child"' : ""}><button id="p2">parent opener</button></div>`;
       const name = `${width}:recorded-entry:outside=${outsideFocus}:child-first=${childFirst}:effect=${order[0]}`;
       await withPage(width, `${outsideFocus ? '<button id="opener">open</button>' : ""}${childFirst ? child + parent : parent + child}`, async page => {
         await page.eval(`(() => {
