@@ -52,6 +52,43 @@ const outcome = (data, selectedDate) => onTheStageEvent(html(data), {
   ...(selectedDate ? { selectedDate } : {}),
 });
 
+test("clock-bearing performance labels keep nested same-day starts", () => {
+  for (const label of ["Evening Performance (7:30 PM)", "Evening Show 7pm", "Matinee (2:00 p.m.)"]) {
+    const show = event(undefined, "Hadestown", {
+      url: link.canonicalUrl, location: place,
+      subEvent: [
+        event("2026-11-13T14:00", "Matinee", { "@id": "#matinee" }),
+        event("2026-11-13T19:30", label, { "@id": "#evening" }),
+      ],
+    });
+    for (const date of [undefined, "2026-11-13"]) {
+      assert.match(outcome(show, date).message, /multiple performances/);
+    }
+  }
+  const show = event(undefined, "Hadestown", {
+    url: link.canonicalUrl, location: place,
+    subEvent: [
+      event("2026-11-13T14:00", "Matinee", { "@id": "#matinee" }),
+      event("2026-11-13T19:30", "Hamlet - Evening Performance (7:30 PM)", { "@id": "#other" }),
+    ],
+  });
+  assert.equal(outcome(show, "2026-11-13").event?.title, "Hadestown");
+});
+
+test("generic standalone performances inherit the unqualified production title", () => {
+  const donor = event("2026-11-13T14:00", "HadesTown - Matinee", { url: link.canonicalUrl, location: place });
+  const selected = event("2026-11-14T19:30", "Evening Performance", { "@id": "#evening", location: place });
+  for (const shows of [[donor, selected], [selected, donor]]) {
+    assert.equal(outcome(shows, "2026-11-14").event?.title, "HadesTown");
+  }
+});
+
+test("a canonical child keeps its production title under an unlinked named container", () => {
+  const child = event("2026-11-13T19:30", "Hadestown", { url: link.canonicalUrl, location: place });
+  const container = { "@type": "TheaterEvent", name: "Civic Theatre 2026 Season", subEvent: [child] };
+  assert.equal(outcome(container).event?.title, "Hadestown");
+});
+
 test("production-qualified fragment labels preserve same-day performances", () => {
   for (const label of ["Hadestown - Evening Performance", "Hadestown: Friday Show", "Hadestown — Matinee"]) {
     const show = event(undefined, "Hadestown", {

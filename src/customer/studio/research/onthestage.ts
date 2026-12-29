@@ -146,16 +146,21 @@ function completeLocation(node: Json, fallback?: Json) {
 }
 
 function isPerformanceLabel(name: string) {
-  const label = name.replace(/^(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+/, "");
+  const label = name.replace(/\s+\(?\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)\)?$/, "")
+    .replace(/^(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+/, "");
   return label === "performance" || (label !== name && label === "show")
     || /^(?:morning|afternoon|evening|matin[ée]e|opening|closing)(?:\s+(?:night|show|performance|matin[ée]e))?$/.test(label);
 }
 
-function showTitle(node: Json) {
-  const name = normalized(node.name);
-  if (isPerformanceLabel(name)) return "";
+function productionTitle(node: Json) {
+  const name = typeof node.name === "string" ? node.name.trim() : "";
+  if (isPerformanceLabel(name.toLowerCase())) return "";
   const parts = name.match(/^(.+)[-–—:]\s*(.+)$/);
-  return parts && isPerformanceLabel(parts[2]) ? parts[1].trim() : name;
+  return parts && isPerformanceLabel(parts[2].toLowerCase()) ? parts[1].trim() : name;
+}
+
+function showTitle(node: Json) {
+  return normalized(productionTitle(node));
 }
 
 // A page-local reference can identify a performance without identifying
@@ -215,7 +220,7 @@ function performanceDetails({ node, id }: Start, donors: Iterable<Start>) {
   }
   return {
     ...node,
-    name: source.name,
+    name: source === node ? node.name : productionTitle(source),
     location: conflictingVenues || extractNodeLocation(node).online ? node.location : completeLocation(node, venue),
   };
 }
@@ -303,9 +308,11 @@ function showSchedule(html: string, link: OnTheStageShowLink) {
           || !evidence.some((match) => compatibleTitle(match, child) && compatibleVenue(match, child)))) continue;
       const sameShow = !childId || !id || childId === id;
       const parent = sameShow && compatibleVenue(node, child) ? node : undefined;
+      const childIsExplicitProduction = childId === link.canonicalId && !id
+        && !!showTitle(child) && !compatibleTitle(node, child);
       expand({
         ...child,
-        name: sameShow && showTitle(node) ? node.name : child.name ?? node.name,
+        name: sameShow && showTitle(node) && !childIsExplicitProduction ? node.name : child.name ?? node.name,
         location: completeLocation(child, parent),
         image: child.image ?? parent?.image,
         organizer: child.organizer ?? parent?.organizer,
