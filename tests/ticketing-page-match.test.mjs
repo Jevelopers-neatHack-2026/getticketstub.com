@@ -254,9 +254,7 @@ for (const provider of providers) {
         "@type": "WebPage", mainEntity: { "@type": "Event", "@id": id, url: provider.otherEvent },
       })}</script>`;
       assert.equal(provider.extract(selected + nested("#festival"), link).kind, "not_event");
-      const result = provider.extract(selected + nested("#other"), link);
-      assert.equal(result.kind, name ? "ok" : "not_event");
-      if (name) assert.equal(result.event.title, name);
+      assert.equal(provider.extract(selected + nested("#other"), link).kind, "not_event");
     }
   });
 }
@@ -318,6 +316,24 @@ test("a WebPage can declare its primary event separately under the same ID", () 
   assert.equal(extract("").kind, "not_event");
   assert.equal(extract("#other").kind, "ok");
 });
+
+for (const provider of providers) {
+  test(`${provider.name}: validates a primary event before returning a matching standalone event`, () => {
+    const link = provider.parse(provider.requested);
+    const extract = (url) => provider.extract(preview + `<script type="application/ld+json">${JSON.stringify([
+      { "@type": "Event", name: "Summer", startDate: "2026-10-03", url: provider.requested },
+      { "@type": "WebPage", mainEntity: { "@type": "Event", url } },
+    ])}</script>`, link);
+    for (const url of [provider.otherEvent, provider.otherTenant]) {
+      assert.equal(extract(url).kind, "not_event");
+    }
+    for (const url of [provider.matching, undefined]) {
+      const result = extract(url);
+      assert.equal(result.kind, "ok");
+      assert.equal(result.event.title, "Summer");
+    }
+  });
+}
 
 for (const provider of providers) {
   test(`${provider.name}: checks the primary event when an unnamed standalone event falls back`, () => {
