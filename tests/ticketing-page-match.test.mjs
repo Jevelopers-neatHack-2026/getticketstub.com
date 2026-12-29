@@ -1104,3 +1104,26 @@ test("indexed URL values participate in selection and deduplication", async () =
   assert.equal(analysis.kind, "event");
   assert.equal(analysis.declarations.length, 2);
 });
+
+test("shared JSON-LD selection preserves provider identities and linked declarations", async () => {
+  const { analyzeJsonLdEvents } = await import("../src/customer/studio/research/jsonLd.ts");
+  const requested = "https://example.org/events/summer";
+  const events = [
+    { "@type": "Event", "@id": "#summer", url: requested, name: "Summer", startDate: "2027-06-01" },
+    { "@type": "Event", "@id": "https://example.org/events/winter#event", url: "/events/winter", name: "Winter", startDate: "2027-12-01" },
+    { "@id": "#summer", description: "Additional event details" },
+  ];
+  const html = `<script type="application/ld+json">${JSON.stringify(events)}</script>`;
+  const generic = analyzeJsonLdEvents(html, requested);
+  assert.equal(generic.kind, "event");
+  assert.equal(generic.node.name, "Summer");
+  assert.equal(generic.declarations.length, 2);
+  const resolved = analyzeJsonLdEvents(html, requested, {
+    blocks: [events], documentBase: requested,
+    identify: (node) => ({ subject: node["@id"], urls: new Set([new URL(node.url, requested).href]) }),
+    matchesRequested: (url) => url === requested,
+  });
+  assert.equal(resolved.kind, "event");
+  assert.equal(resolved.node.name, "Summer");
+  assert.equal(resolved.declarations.length, 2);
+});
