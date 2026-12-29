@@ -4,10 +4,11 @@ import { test } from "node:test";
 import "./analytics-hooks.mjs";
 const { uniqueFacts, normalizeStubFacts, factKey, sourceEvent } = await import("../src/customer/studio/facts/identity.ts");
 const { newStub, PALE_HOURS } = await import("../src/customer/studio/fixtures.ts");
-const { toggleKept, toggleProjectFact, setHidden, setFactValue } = await import("../src/customer/studio/editor/ops.ts");
+const { toggleKept, toggleProjectFact, setHidden, setFactValue, hideSelection } = await import("../src/customer/studio/editor/ops.ts");
 const { activeCorrection, entries, applyCorrection, undoCorrection, openQuestions, unresolvedHistory, questionKey } = await import("../src/customer/studio/facts/corrections.ts");
 const { loadWall, writeWall, encodeStub, decodeStub } = await import("../src/customer/studio/store.ts");
 const { foldWall } = await import("../src/customer/account/sync.ts");
+const { planBackFacts } = await import("../src/customer/studio/facts/fit.ts");
 const { isCoreFact, isFactIncluded, includedExtraFacts } = await import("../src/customer/studio/facts/inclusion.ts");
 const { toCreativeBrief, toBriefCreatePayload, toEditPlan } = await import("../src/customer/studio/creative/adapter.ts");
 const { studioControls } = await import("../src/customer/studio/creative/controls.ts");
@@ -245,4 +246,39 @@ test("AgentChat and AgentNotes unify fact inclusion to Add/Remove from stub with
   assert.match(agentNotes, /!isFactIncluded\(stub,\s*f\)/);
   assert.doesNotMatch(agentNotes, /Keep it on the stub\?/);
   assert.doesNotMatch(agentNotes, /label:\s*"Keep it"/);
+});
+
+
+test("adding one hidden row preserves sibling visibility across shared overrides and reorder", () => {
+  for (const overrides of [["facts"], ["note"], ["facts", "note"]]) {
+    let s = stub([fact("note", "one", true), fact("note", "two", true), fact("other", "three", true)]);
+    s.event = { ...s.event, type: "generic", setlist: undefined, programme: undefined };
+    const [a, b, c] = s.event.facts.map(factKey);
+    s.personal.hiddenFields = [...overrides, "subtitle"];
+    s.corrections = [{ id: "history", factId: "note", clientEntityKey: b, kind: "confirm", original: { ...s.event.facts[1] }, corrected: { value: "two", label: "two" } }];
+    const history = structuredClone(s.corrections);
+    const check = (current, expected) => {
+      assert.deepEqual(includedExtraFacts(current).map(factKey), expected);
+      assert.deepEqual(planBackFacts(current).listed.map(factKey), expected);
+      assert.deepEqual(current.corrections, history);
+      assert.ok(current.personal.hiddenFields.includes("subtitle"));
+    };
+    if (overrides.includes("facts") && !overrides.includes("note")) {
+      const shown = setHidden(s, "facts", false);
+      check(shown, [a, b, c]);
+    }
+    const prior = overrides.includes("facts") ? [] : [c];
+    check(s, prior);
+    s = toggleKept(s, a);
+    check(s, [a, ...prior]);
+    s = { ...s, event: { ...s.event, facts: [...s.event.facts].reverse() } };
+    s = toggleKept(s, b);
+    check(s, overrides.includes("facts") ? [b, a] : [c, b, a]);
+    s = toggleKept(s, a);
+    check(s, overrides.includes("facts") ? [b] : [c, b]);
+    const groupHidden = hideSelection(s, "facts");
+    check(groupHidden, []);
+    const groupShown = groupHidden.event.facts.reduce((current, f) => setHidden(current, factKey(f), false), groupHidden);
+    check(groupShown, [c, b]);
+  }
 });
