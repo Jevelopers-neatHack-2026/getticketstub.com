@@ -375,7 +375,7 @@ export default function WalletClient({ id }: { id: string }) {
               <div className={s.metaList}>
                 <span>
                   Status: <strong>{status}</strong>
-                  {activePass.needsReissue ? " · Approved stub edited since last issue (reissue to update)" : ""}
+                  {activePass.needsReissue ? " · Reissue this pass to bring it up to date" : ""}
                 </span>
                 <span>
                   Serial / Object ID: <code>{activePass.serialNumber}</code>
