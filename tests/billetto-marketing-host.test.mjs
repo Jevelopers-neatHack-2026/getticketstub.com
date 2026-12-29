@@ -22,11 +22,11 @@ test("Billetto offers manual entry for an event path on the UK attendee host but
   t.after(() => { setTransport(); setOpsSink(undefined); });
 
   const path = "/e/example-workshop-tickets-1234567";
-  async function research(host) {
+  async function research(host, pathname = path) {
     const response = await POST(new Request("https://example.test/api/research", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ url: `https://${host}${path}` }),
+      body: JSON.stringify({ url: `https://${host}${pathname}` }),
     }));
     assert.equal(response.status, 422, host);
     assert.equal(fetchPage.mock.callCount(), 0, host);
@@ -45,4 +45,8 @@ test("Billetto offers manual entry for an event path on the UK attendee host but
   assert.equal(attendee.fallback.provider, "billetto");
   assert.equal(attendee.fallback.title, "example workshop");
   assert.equal(attendee.fallback.url, `https://billetto.co.uk${path}`);
+
+  const danishHomepage = await research("billetto.dk", "/");
+  assert.equal(danishHomepage.error.code, "unsupported_url");
+  assert.equal(danishHomepage.fallback, undefined);
 });

@@ -41,6 +41,13 @@ const QUALIFIED_US_CITIES: Record<string, string> = {
   "MORROW|GA": "America/New_York",
 };
 
+const US_REGION_ALIASES = new Map<string, string>();
+
+function addRegionAliases(aliases: Map<string, string>, names: string[]) {
+  const [code, fullName = code] = names;
+  for (const name of names) aliases.set(name, fullName);
+}
+
 // A split state alone cannot establish the local date. Register both spellings
 // for each supported city and keep states without known cities ambiguous.
 const SPLIT_US_STATES = new Set<string>();
@@ -79,12 +86,18 @@ for (const [regions, cities] of Object.entries({
     "SAN ANTONIO": "America/Chicago",
   },
 })) {
-  for (const region of regions.split("|")) {
+  const names = regions.split("|");
+  addRegionAliases(US_REGION_ALIASES, names);
+  for (const region of names) {
     SPLIT_US_STATES.add(region);
     for (const [city, zone] of Object.entries(cities)) {
       QUALIFIED_US_CITIES[`${city}|${region}`] = zone;
     }
   }
+}
+
+export function isSplitUSState(region: string | undefined): boolean {
+  return !!region && SPLIT_US_STATES.has(region.trim().toUpperCase());
 }
 
 const AU_REGION_TZ: Record<string, string> = {
@@ -168,6 +181,10 @@ const COUNTRY_ALIASES: Record<string, string> = {
   ARE: "AE",
   UAE: "AE",
   "UNITED ARAB EMIRATES": "AE",
+  SG: "SG",
+  SINGAPORE: "SG",
+  ZA: "ZA",
+  "SOUTH AFRICA": "ZA",
 };
 
 const COUNTRY_TZ: Record<string, string> = {
@@ -270,7 +287,7 @@ function lookup<T>(table: Record<string, T>, key: string | undefined): T | undef
   return key && Object.hasOwn(table, key) ? table[key] : undefined;
 }
 
-function normalizeEventCountry(country: string | undefined): string | undefined {
+export function normalizeEventCountry(country: string | undefined): string | undefined {
   return lookup(COUNTRY_ALIASES, country?.trim().toUpperCase());
 }
 
@@ -351,7 +368,42 @@ for (const [zone, states] of Object.entries({
   "America/New_York": ["CT|CONNECTICUT", "DE|DELAWARE", "DC|DISTRICT OF COLUMBIA", "GA|GEORGIA", "MA|MASSACHUSETTS", "MD|MARYLAND", "ME|MAINE", "NC|NORTH CAROLINA", "NH|NEW HAMPSHIRE", "NJ|NEW JERSEY", "NY|NEW YORK", "OH|OHIO", "PA|PENNSYLVANIA", "RI|RHODE ISLAND", "SC|SOUTH CAROLINA", "VA|VIRGINIA", "VT|VERMONT", "WV|WEST VIRGINIA"],
   "Pacific/Honolulu": ["HI|HAWAII"],
 })) {
-  for (const state of states) for (const name of state.split("|")) UNAMBIGUOUS_US_STATES[name] = zone;
+  for (const state of states) {
+    const names = state.split("|");
+    addRegionAliases(US_REGION_ALIASES, names);
+    for (const name of names) UNAMBIGUOUS_US_STATES[name] = zone;
+  }
+}
+
+const REGION_ALIASES = new Map([["US", US_REGION_ALIASES]]);
+for (const [country, regions] of Object.entries({
+  AU: ["ACT|AUSTRALIAN CAPITAL TERRITORY", "NSW|NEW SOUTH WALES", "QLD|QUEENSLAND", "SA|SOUTH AUSTRALIA",
+    "TAS|TASMANIA", "VIC|VICTORIA", "WA|WESTERN AUSTRALIA"],
+  CA: ["AB|ALBERTA", "BC|BRITISH COLUMBIA", "ON|ONTARIO", "QC|QUEBEC|QUÉBEC"],
+  NZ: ["AUK|AUCKLAND", "WGN|WELLINGTON"],
+})) {
+  const aliases = new Map<string, string>();
+  for (const region of regions) addRegionAliases(aliases, region.split("|"));
+  REGION_ALIASES.set(country, aliases);
+}
+
+/** Compare region identities, retaining unknown names and codes with multiple meanings. */
+export function normalizeEventRegion(region: string, country?: string): string {
+  const key = region.trim().toUpperCase();
+  if (country) return REGION_ALIASES.get(country)?.get(key) ?? key;
+  let match: string | undefined;
+  for (const aliases of REGION_ALIASES.values()) {
+    const name = aliases.get(key);
+    if (!name) continue;
+    if (match && match !== name) return key;
+    match = name;
+  }
+  return match ?? key;
+}
+
+export function isUsOrAustralianRegion(region: string): boolean {
+  return Object.hasOwn(US_REGION_TZ, region) || Object.hasOwn(UNAMBIGUOUS_US_STATES, region) ||
+    Object.hasOwn(AU_REGION_TZ, region) || isSplitUSState(region);
 }
 
 /** Resolve only locations whose supplied geography supports the zone. */

@@ -15,6 +15,7 @@ const commerce = await import("../src/customer/pages/commerce.ts");
 const capabilities = await import("../src/customer/pages/capabilities.ts");
 const { NEATHACK, PALE_HOURS, newStub } = await import("../src/customer/studio/fixtures.ts");
 const types = await import("../src/customer/studio/types.ts");
+const { mergePeerStub } = await import("../src/customer/studio/wall-merge.ts");
 
 test("requiredBlockers gates unresolved date/venue/title while allowing optional unknown facts", () => {
   const hack = newStub(structuredClone(NEATHACK), "nh-gate");
@@ -51,6 +52,39 @@ test("requiredBlockers gates unresolved date/venue/title while allowing optional
   const pale = newStub(structuredClone(PALE_HOURS), "pale-gate");
   assert.deepEqual(fx.requiredBlockers(pale), []);
   assert.deepEqual(fx.openQuestions(pale).map((q) => q.factId), ["date"]);
+});
+
+test("peer answers only resolve the displayed pending or unsure fact", () => {
+  for (const id of ["title", "date", "venue"]) {
+    const event = structuredClone(PALE_HOURS);
+    event.facts = event.facts.filter(f => f.id !== id);
+    const value = id === "title" ? "The Pale Hours Glasgow" : id === "date" ? "2026-10-10" : "The Hall";
+    if (id === "title") event.title = value;
+    if (id === "date") event.dateISO = value;
+    if (id === "venue") event.venue = value;
+    event.facts.push({ id, value, label: value, source: "URL guess", confidence: 0, provenance: "pending" });
+    const pending = newStub(event, `pending-${id}`);
+    const replacement = id === "date" ? "2026-10-11" : "Another answer";
+    const answered = fx.applyCorrection(pending, { factId: id, value: replacement, id: `answer-${id}` });
+    const merged = mergePeerStub({ ...pending, updatedAt: 2 }, { ...answered, updatedAt: 1 });
+    assert.ok(fx.openQuestions(merged).some(q => q.factId === id && q.required));
+    assert.ok(fx.requiredBlockers(merged).some(q => q.factId === id));
+    assert.match(fx.blockerMessage(fx.requiredBlockers(merged)), /remixing art or printing/);
+    const winningAnswer = mergePeerStub({ ...answered, updatedAt: 2 }, { ...pending, updatedAt: 1 });
+    assert.ok(!fx.requiredBlockers(winningAnswer).some(q => q.factId === id));
+    const resolved = fx.applyCorrection(merged, { factId: id, value, id: `confirm-${id}` });
+    assert.ok(!fx.requiredBlockers(resolved).some(q => q.factId === id));
+
+    // An answer with the same value but a different displayed label is stale too.
+    const row = answered.event.facts.find(f => f.id === id);
+    const differentLabel = { ...answered, event: { ...answered.event, facts: answered.event.facts.map(f => f === row ? { ...f, label: "stale label", provenance: "pending" } : f) } };
+    assert.notEqual(fx.factGroup(differentLabel, differentLabel.event.facts.find(f => f.id === id)), "corrected");
+    assert.ok(fx.requiredBlockers(differentLabel).some(q => q.factId === id));
+    const unsure = { ...pending, event: { ...pending.event, facts: pending.event.facts.map(f => f.id === id ? { ...f, provenance: "simulated", confidence: 0.4 } : f) } };
+    const unsureAnswer = fx.applyCorrection(unsure, { factId: id, value: replacement, id: `unsure-${id}` });
+    const unsureMerge = mergePeerStub({ ...unsure, updatedAt: 2 }, { ...unsureAnswer, updatedAt: 1 });
+    assert.ok(fx.openQuestions(unsureMerge).some(q => q.factId === id));
+  }
 });
 
 test("verify:product --suite research-review --mode fixture aliases review and passes", () => {

@@ -19,14 +19,17 @@ export function formatCalendarDate(year: number, month: number, day: number): st
   return isValidCalendarDate(year, month, day) ? `${year}-${pad2(month)}-${pad2(day)}` : undefined;
 }
 
-/** Validate an IANA time zone identifier. */
-export function isValidTimeZone(timeZone: string): boolean {
+/** Use the runtime's spelling so equivalent zone identifiers compare equally. */
+export function normalizeTimeZone(timeZone: string): string | undefined {
   try {
-    new Intl.DateTimeFormat("en-CA", { timeZone });
-    return true;
+    return new Intl.DateTimeFormat("en-CA", { timeZone }).resolvedOptions().timeZone;
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+export function isValidTimeZone(timeZone: string): boolean {
+  return normalizeTimeZone(timeZone) !== undefined;
 }
 
 /** Format an instant into YYYY-MM-DD in the given IANA time zone. */

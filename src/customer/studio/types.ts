@@ -49,6 +49,12 @@ export interface Correction {
   factId: string; // original source identity
   clientEntityKey?: string; // local target, absent on legacy history
   kind: "correct" | "confirm" | "undo";
+  /** True when original captures the initial research. Absent on legacy entries and undos. */
+  researchStart?: boolean;
+  /** Active answer replaced by this edit, independent of device time. */
+  previousEditId?: string;
+  /** This entry created a placeholder because no fact row existed. */
+  createdFact?: true;
   /** The fact as it was before this entry. */
   original: { value: string; label: string; source: string; provenance: Provenance; confidence: number; kept?: boolean };
   /** The fact after this entry. */
