@@ -1,6 +1,5 @@
 import { TYPOGRAPHY_FIELDS, type Stub } from "../types";
 import {
-  fieldTextFor,
   resolveFieldTypography,
   type CuratedFont,
   type FieldFontStates,
@@ -76,19 +75,35 @@ export async function loadFieldFonts(stub: Stub, figure: HTMLElement): Promise<F
   await Promise.all(TYPOGRAPHY_FIELDS.map(async (field) => {
     const { font, fallbackFont } = resolveFieldTypography(stub, field);
     if (!font) return;
-    const fieldText = fieldTextFor(stub, field).trim();
-    if (!fieldText) return;
     const elements = Array.from(figure.querySelectorAll<HTMLElement>(`[data-typo-field="${field}"]`));
-    if (!elements.length) elements.push(figure);
+    const runs: { element: HTMLElement; text: string }[] = [];
+    function collect(element: HTMLElement) {
+      const style = getComputedStyle(element);
+      if (style.display === "none") return;
+      for (const node of Array.from(element.childNodes)) {
+        if (node.nodeType === 3 && node.textContent?.trim() && style.visibility !== "hidden" && style.visibility !== "collapse") {
+          runs.push({ element, text: node.textContent });
+        } else if (node.nodeType === 1) {
+          collect(node as HTMLElement);
+        }
+      }
+    }
+    for (const element of elements) {
+      let ancestor = element.parentElement;
+      while (ancestor && ancestor !== figure && getComputedStyle(ancestor).display !== "none") {
+        ancestor = ancestor.parentElement;
+      }
+      if (ancestor === figure || !ancestor) collect(element);
+    }
+    if (!runs.length) return;
 
     async function load(candidate: CuratedFont): Promise<FontLoadState> {
-      const results = await Promise.all(elements.map(async (element) => {
+      const results = await Promise.all(runs.map(async ({ element, text }) => {
         const style = getComputedStyle(element);
         // The first family is the self-hosted face. Loading the entire variable
         // could succeed on a generated local system fallback alone.
         const family = style.getPropertyValue(candidate.cssVar).split(",")[0].trim();
         if (!family || /[_ ]fallback(?:[_ ]|$)/i.test(normalizeFamily(family))) return false;
-        const text = element === figure ? fieldText : element.textContent || fieldText;
         const descriptor = `${style.fontStyle} ${style.fontWeight} 16px ${family}`;
         try {
           const faces = await document.fonts.load(descriptor, text);

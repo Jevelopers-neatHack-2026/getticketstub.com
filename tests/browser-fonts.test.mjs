@@ -52,3 +52,64 @@ test("failed primary and failed approved fallback block through the real inspect
   assert.equal(report.recordedFallbacks.length, 0);
   assert.ok(report.findings.some((finding) => finding.field === "title" && finding.code === "font_missing"));
 });
+
+test("rendered mixed-weight text requires every primary and fallback face", async () => {
+  const { JSDOM } = await import("jsdom");
+  const { loadFieldFonts } = await loadServerModule("src/customer/studio/facts/browser-fonts.ts");
+  const stub = makeStub();
+  stub.personal.typography.fields = { meta: { familyId: "libre-baskerville", fallbackFamilyId: "fraunces" } };
+  const dom = new JSDOM('<figure><dl data-typo-field="meta"><div><dt>Venue</dt><dd>Harbour Hall</dd></div><div><dt>Date</dt><dd>October 12</dd></div></dl></figure>');
+  const figure = dom.window.document.querySelector("figure");
+  const requests = [];
+  let fallbackFails = false;
+  globalThis.getComputedStyle = (element) => ({
+    display: "block", visibility: "visible", fontStyle: "normal",
+    fontWeight: element.tagName === "DD" ? "700" : "400",
+    getPropertyValue: (key) => key === "--font-serif-book" ? "Primary" : "Fallback",
+  });
+  globalThis.document = { fonts: { async load(descriptor, text) {
+    requests.push([descriptor, text]);
+    if (descriptor.includes("700") && (descriptor.endsWith("Primary") || fallbackFails)) throw new Error("failed");
+    return [{ status: "loaded" }];
+  } } };
+  try {
+    const states = await loadFieldFonts(stub, figure);
+    assert.deepEqual(states.meta, { "libre-baskerville": "missing", fraunces: "ready" });
+    assert.ok(requests.some(([descriptor, text]) => descriptor === "normal 700 16px Primary" && text === "Harbour Hall"));
+    assert.equal(inspectStubTypography(stub, { fieldFontStates: states }).recordedFallbacks[0].field, "meta");
+    fallbackFails = true;
+    const failed = await loadFieldFonts(stub, figure);
+    assert.ok(inspectStubTypography(stub, { fieldFontStates: failed }).findings.some((f) => f.field === "meta" && f.code === "font_missing"));
+  } finally {
+    delete globalThis.document;
+    delete globalThis.getComputedStyle;
+    dom.window.close();
+  }
+});
+
+test("absent and CSS-hidden field text does not trigger font loads", async () => {
+  const { JSDOM } = await import("jsdom");
+  const { loadFieldFonts } = await loadServerModule("src/customer/studio/facts/browser-fonts.ts");
+  const stub = makeStub();
+  stub.personal.hiddenFields = ["venue", "date", "city"];
+  stub.personal.typography.fields = { meta: { familyId: "libre-baskerville", fallbackFamilyId: "fraunces" } };
+  const dom = new JSDOM('<figure><span>Other content</span></figure>');
+  const figure = dom.window.document.querySelector("figure");
+  let requests = 0;
+  globalThis.document = { fonts: { async load() { requests++; throw new Error("failed"); } } };
+  globalThis.getComputedStyle = (element) => ({ display: element.hidden ? "none" : "block", visibility: "visible", fontStyle: "normal", fontWeight: "400", getPropertyValue: () => "Unavailable" });
+  try {
+    assert.deepEqual(await loadFieldFonts(stub, figure), {});
+    figure.insertAdjacentHTML("beforeend", '<div data-typo-field="meta"><span hidden>Harbour Hall</span></div>');
+    const states = await loadFieldFonts(stub, figure);
+    assert.deepEqual(states, {});
+    figure.insertAdjacentHTML("beforeend", '<section hidden><div data-typo-field="meta">October 12</div></section>');
+    assert.deepEqual(await loadFieldFonts(stub, figure), {});
+    assert.equal(requests, 0);
+    assert.equal(inspectStubTypography(stub, { fieldFontStates: states }).findings.some((f) => f.code === "font_missing"), false);
+  } finally {
+    delete globalThis.document;
+    delete globalThis.getComputedStyle;
+    dom.window.close();
+  }
+});

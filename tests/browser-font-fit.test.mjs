@@ -36,15 +36,16 @@ function browser(initial) {
   });
   const box = () => ({ width: 360, height: 540, left: 0, top: 0, right: 360, bottom: 540 });
   const title = {
-    textContent: "Proof", clientWidth: 50, clientHeight: 20, scrollHeight: 20, getBoundingClientRect: box,
+    textContent: "Proof", childNodes: [{ nodeType: 3, textContent: "Proof" }], clientWidth: 50, clientHeight: 20, scrollHeight: 20, getBoundingClientRect: box,
     get scrollWidth() {
       measurements.push(figure.family);
       return figure.family.includes("--font-serif-editorial") ? 60 : 40;
     },
   };
+  const subtitle = { childNodes: [{ nodeType: 3, textContent: "Šum" }], getBoundingClientRect: box, clientWidth: 50, clientHeight: 20, scrollWidth: 50, scrollHeight: 20 };
   const figure = {
     getBoundingClientRect: box, querySelector: () => null,
-    querySelectorAll: (selector) => selector === '[data-typo-field="title"]' ? [title] : [],
+    querySelectorAll: (selector) => selector === '[data-typo-field="title"]' ? [title] : selector === '[data-typo-field="subtitle"]' && stub.event.subtitle ? [subtitle] : [],
     async capture() {
       captures.push(this.family);
       return new Blob([new Uint8Array(1001)]);
