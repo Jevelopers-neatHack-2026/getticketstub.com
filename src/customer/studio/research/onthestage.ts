@@ -153,6 +153,7 @@ function isPerformanceLabel(name: string, hasClock: boolean) {
 
 function productionTitle(node: Json) {
   const name = typeof node.name === "string" ? node.name.trim() : "";
+  if (/^(?:\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)|\(\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)\))$/i.test(name)) return "";
   // A clock's colon belongs to the performance label, not the production title.
   const withoutClock = name
     .replace(/\s+\(?\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)\)?$/i, "")

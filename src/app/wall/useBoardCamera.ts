@@ -56,6 +56,8 @@ export interface BoardCamera {
   fitNow: () => void;
   /** Re-read where the stubs are (after one moved, was added or filtered). */
   measure: () => void;
+  /** Move an area-relative point to a new position, reducing zoom when needed. */
+  reframe: (fromX: number, fromY: number, toX: number, toY: number, factor: number) => void;
   zoomBy: (factor: number) => void;
   scale: () => number;
   /** True while a drag-pan is running, so other pointer gestures on the board stand down. */
@@ -271,6 +273,17 @@ export function useBoardCamera({ areaRef, grabStubs, stubDragRef, onCancelGestur
       if (a) zoomAt(a.clientWidth / 2, a.clientHeight / 2, f);
     },
     [areaRef, zoomAt],
+  );
+  const reframe = useCallback(
+    (fromX: number, fromY: number, toX: number, toY: number, factor: number) => {
+      const { x, y, s } = cam.current;
+      const scale = Math.max(MIN_SCALE, s * factor);
+      const ratio = scale / s;
+      touched.current = true;
+      jump({ x: toX + (x - fromX) * ratio, y: toY + (y - fromY) * ratio, s: scale });
+      paint();
+    },
+    [jump, paint],
   );
   const scale = useCallback(() => cam.current.s, []);
 
@@ -621,5 +634,5 @@ export function useBoardCamera({ areaRef, grabStubs, stubDragRef, onCancelGestur
     };
   }, [areaRef, stubDragRef, zoomAt, jump, glide, zoomBy, fit]);
 
-  return useMemo(() => ({ fit, fitNow, measure, zoomBy, scale, panning, touched }), [fit, fitNow, measure, zoomBy, scale]);
+  return useMemo(() => ({ fit, fitNow, measure, reframe, zoomBy, scale, panning, touched }), [fit, fitNow, measure, reframe, zoomBy, scale]);
 }

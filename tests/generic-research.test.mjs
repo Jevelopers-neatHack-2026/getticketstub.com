@@ -264,3 +264,36 @@ test("Help/FAQ keeps generic wording and does not advertise regression platforms
     assert.ok(!faq.includes(name), `FAQ should not advertise ${name}`);
   }
 });
+
+test("generic event IDs resolve a relative HTML base against the final redirect URL", async () => {
+  const requested = "https://example.com/start";
+  setTransport(async (url) => {
+    if (url.href === requested) return new Response(null, { status: 302, headers: { location: "/2026/landing" } });
+    return new Response(`<base href="shows/"><link rel="canonical" href="https://example.com/2026/shows/summer">
+      <script type="application/ld+json">${JSON.stringify([
+        { "@type": "Event", "@id": "winter", name: "Winter", startDate: "2026-12-01" },
+        { "@type": "Event", "@id": "summer", name: "Summer", startDate: "2026-07-01" },
+      ])}</script>`);
+  });
+  const res = await POST(request(requested));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.title, "Summer");
+  assert.equal(event.sourceUrl, requested);
+});
+
+test("a nested requested URL wins over the redirect destination in a generic listing", async () => {
+  const requested = "https://example.com/summer";
+  setTransport(async (url) => {
+    if (url.href === requested) return new Response(null, { status: 302, headers: { location: "/winter" } });
+    return new Response(`<script type="application/ld+json">${JSON.stringify([
+      { "@type": "Event", url: [{ "@id": "/summer" }], name: "Summer", startDate: "2026-07-01" },
+      { "@type": "Event", url: "/winter", name: "Winter", startDate: "2026-12-01" },
+    ])}</script>`);
+  });
+  const res = await POST(request(requested));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.title, "Summer");
+  assert.equal(event.sourceUrl, requested);
+});

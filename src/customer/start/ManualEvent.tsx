@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { PaperButton, Stamp } from "@/customer/desk/Desk";
 import type { EventData } from "@/customer/studio/types";
-import type { ManualFallback } from "@/customer/studio/research/access";
+import { restrictedMessageFor, type ManualFallback } from "@/customer/studio/research/access";
 import { MANUAL_LIMITS, validateManualDetails, type ManualErrors, type ManualField } from "@/customer/studio/research/manual";
 import { createManualEvent, failureCopy } from "@/customer/studio/research/client";
 import styles from "./ManualEvent.module.css";
@@ -26,7 +26,9 @@ export function ManualEvent({ fallback, guidance: manualGuidance, onDone, onCanc
     <section className={styles.paper} aria-labelledby={`${id}-heading`}>
       <p className="desk-label">Make it from your memory</p>
       <h2 id={`${id}-heading`} ref={heading} tabIndex={-1}>Your night. Your details.</h2>
-      <p>{manualGuidance ?? "We couldn’t find all the event details. You can still make a stub by entering them here."}</p>
+      <p>{manualGuidance ?? (fallback.provider === "axs"
+        ? restrictedMessageFor(fallback.provider)
+        : "We couldn’t find all the event details. You can still make a stub by entering them here.")}</p>
       {fallback.provider === "kkday" && <p>Enter the event or visit date for your experience.</p>}
       <a className={styles.link} href={fallback.url} target="_blank" rel="noopener noreferrer">Open event in your browser <span className="visually-hidden">(new tab)</span></a>
       <p className={styles.note}>Details you enter are marked “Entered by you”.</p>

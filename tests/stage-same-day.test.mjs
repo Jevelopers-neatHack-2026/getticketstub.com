@@ -845,3 +845,26 @@ test("preview performance labels retain same-day children without admitting othe
     assert.equal(outcome(show, "2026-11-13").kind, "ok");
   }
 });
+
+test("standalone clock names retain performances but clock-bearing other titles do not", () => {
+  for (const label of ["7:30 PM", "7pm", "(7:30 p.m.)"]) {
+    const show = event(undefined, "Hadestown", { url: link.canonicalUrl, location: place, subEvent: [
+      event("2026-11-13T14:00", "Matinee", { "@id": "#matinee" }),
+      event("2026-11-13T19:30", label, { "@id": "#evening" }),
+    ] });
+    for (const date of [undefined, "2026-11-13"]) {
+      assert.equal(outcome(show, date).code, "multiple_performances", label);
+      show.subEvent[1].name = `Hamlet - ${label}`;
+      assert.equal(outcome(show, date).event?.title, "Hadestown");
+      show.subEvent[1].name = label;
+    }
+  }
+});
+
+test("page matching resolves canonical links against the HTML document base", async () => {
+  const { pageEventMatcher } = await import("../src/customer/studio/research/jsonLd.ts");
+  const page = '<base href="https://example.com/venues/"><link rel="canonical" href="show">';
+  const matches = pageEventMatcher(page, link.canonicalUrl);
+  assert.equal(matches({ url: "https://example.com/venues/show" }), true);
+  assert.equal(matches({ url: "https://example.com/show" }), false);
+});

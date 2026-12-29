@@ -2,7 +2,7 @@ import type { EventData, EventType, Fact, ReviewAsset } from "../../types";
 import { analyzeJsonLdEvents, decodeHtmlEntities, type JsonLdAnalysis } from "../jsonLd";
 import { guessDateRangeFromText, isValidTimeZone, localCalendarDate } from "../dates";
 import { cleanEventName } from "../names";
-import { normalizeEventCountry, normalizeEventRegion, resolveEventTimeZone } from "./timezones";
+import { normalizeEventCountry, normalizeEventRegion, resolveEventTimeZone, resolveTicketbudTimeZone } from "./timezones";
 
 export type Json = Record<string, unknown>;
 
@@ -217,7 +217,7 @@ function locationTimeZone(
     return TAIL_TIMEZONES[locality];
   }
   if (region) region = normalizeEventRegion(region, country);
-  return resolveEventTimeZone({ country, region, city });
+  return resolveEventTimeZone({ country, region, city }) ?? resolveTicketbudTimeZone({ country, region, city });
 }
 
 export function mapTailSchemaEvent(
@@ -346,6 +346,6 @@ export function extractTailOpenGraphEvent(
 }
 
 /** Checks JSON-LD on non-event marketing HTML (`WebSite`, `Organization`, `Corporation`, `ItemList`) cleanly. */
-export function analyzeTailHtml(html: string, url: string): JsonLdAnalysis {
-  return analyzeJsonLdEvents(html, url);
+export function analyzeTailHtml(html: string, url: string, requestedUrl = url, matchesRequested?: (url: string) => boolean | undefined): JsonLdAnalysis {
+  return analyzeJsonLdEvents(html, url, requestedUrl, matchesRequested);
 }
