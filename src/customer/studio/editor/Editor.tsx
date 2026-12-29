@@ -3,7 +3,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { Edition, Material, Stub } from "../types";
 import { EDITIONS, currentVersion } from "../types";
-import { WALL_CHANGED, WALL_STORAGE_KEY, encodeStub, getStub, loadDeleted, stubPresence, upsertStub, wallPresenceFromValue } from "../store";
+import { WALL_CHANGED, WALL_STORAGE_KEY, encodeStub, loadDeleted, readStubWithRevision, saveStubIfRevision, saveStubWithRevision, stubPresence, wallPresenceFromValue } from "../store";
 import { StubView } from "@/customer/studio/stub/StubView";
 import { EDITION_META } from "@/customer/studio/stub/editions";
 import { announce } from "@/customer/a11y/announce";
@@ -17,7 +17,7 @@ import { Breadcrumbs } from "@/customer/nav/Breadcrumbs";
 import { LeavesMark } from "@/customer/pages/ui";
 import { HandleIcon } from "@/customer/nav/icons";
 import { PathTrack } from "@/customer/wayfinding/PathTrack";
-import { PaperButton, PaperSheet, Stamp, Tag, Tags, Tool, Tools } from "@/customer/desk/Desk";
+import { PaperButton, PaperSheet, SheetNoticeContext, Stamp, Tag, Tags, Tool, Tools } from "@/customer/desk/Desk";
 import { AskIcon, FlipIcon, FriendsIcon, PreviewIcon, RemixIcon } from "@/customer/desk/icons";
 import { toggleProjectFact, editChanges, formatDate, hiddenLabel, setEdition, setHidden, stepEdition, type Selectable } from "./ops";
 import { flow } from "@/customer/flows/events";
@@ -25,6 +25,7 @@ import { GenerationController, editorHost } from "../generation/operations";
 import { subscribeGenerationAnnouncements } from "../generation/announcements";
 import { GenerationStatus } from "../generation/GenerationStatus";
 import { FloatingToolbar } from "./FloatingToolbar";
+import { EditSaveNotice } from "./EditSaveNotice";
 import { DockedToolbar } from "./Dock";
 import { ChipPopover } from "./ChipPopover";
 import { StyleGrid, StyleGridItems } from "./StyleGrid";
@@ -33,8 +34,9 @@ import { MaterialFrame } from "./MaterialFrame";
 import { Inspector, TitleStyleControls } from "./Inspector";
 import { TypographyPanel } from "./TypographyPanel";
 import { FactsReview } from "../facts/FactsReview";
+import { useArtifactResolutions } from "../versions/useArtifactResolutions";
 import { VersionsPanel } from "../versions/VersionsPanel";
-import { sameArt } from "../versions/versions";
+import { reportVersionChange } from "./version-events";
 import { Tray } from "./Tray";
 import { FinishSheet, TearStage } from "./TearFlow";
 import { useIsClient, useMediaQuery } from "./useClient";
@@ -124,8 +126,11 @@ export function Editor({ id }: { id: string }) {
 
 function EditorLoaded({ id }: { id: string }) {
   const router = useRouter();
-  const [stub, setStub] = useState<Stub | null>(() => getStub(id) ?? null);
+  const [initial] = useState(() => readStubWithRevision(id));
+  const [stub, setStub] = useState<Stub | null>(initial?.stub ?? null);
+  const [saveUnavailable, setSaveUnavailable] = useState(false);
   useRegisterWebMcpProject(stub);
+  const { resolutions, retryArtifacts } = useArtifactResolutions(stub);
   const status = stub ? "ready" : "missing";
   // The studio opened (or found nothing): once per stub visit, after mount, never per render or Strict Mode re-run.
   const opened = useRef(false);
@@ -152,7 +157,7 @@ function EditorLoaded({ id }: { id: string }) {
   const [panels, setPanels] = useState<Panels>(readPanels);
   const desktop = useMediaQuery("(min-width: 960px)");
 
-  const phoneHeader = useRef<HTMLElement>(null);
+  const phoneHeader = useRef<HTMLDivElement>(null);
   const areaRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<HTMLDivElement>(null);
   const matRef = useRef<HTMLDivElement>(null);
@@ -182,17 +187,32 @@ function EditorLoaded({ id }: { id: string }) {
   }, []);
 
   const stubRef = useRef(stub);
+  const storedRevision = useRef(initial?.revision ?? null);
+  const saveConflict = useRef(false);
+  const [conflictVisible, setConflictVisible] = useState(false);
+  const guardStyling = useRef(false);
   /** Counts committed edits: the "source revision" an art operation records when it is dispatched. */
   const revisionRef = useRef(0);
   /** Unique per editor mount so revision-scoped idempotency keys never collide across revisits. */
   const [visitId] = useState(() => Math.random().toString(36).slice(2, 10));
-  const update = useCallback((s: Stub, opts?: { persist?: boolean }): boolean => {
+  const update = useCallback((s: Stub, opts?: { persist?: boolean; intent?: "selection" }): boolean => {
     const prev = stubRef.current;
     stubRef.current = s;
     revisionRef.current++;
     setStub(s);
     // persist: false is the generation controller refusing to write into a wall it cannot read
-    const stored = opts?.persist === false ? false : upsertStub(s);
+    let stored = false;
+    if (opts?.persist !== false && !saveConflict.current) {
+      const result = saveStubWithRevision(s, guardStyling.current ? storedRevision.current : undefined);
+      if (result.status === "ok") {
+        stored = true;
+        storedRevision.current = result.revision;
+      } else if (result.status === "conflict") {
+        saveConflict.current = true;
+        setConflictVisible(true);
+      }
+    }
+    if (opts?.persist !== false) setSaveUnavailable(!stored);
     // One event per committed change, named by what changed (never the values); a deal says how it was dealt.
     if (prev) {
       const method = dealMethod.current;
@@ -221,19 +241,7 @@ function EditorLoaded({ id }: { id: string }) {
           });
         }
       }
-      const prevCur = currentVersion(prev);
-      const nextCur = currentVersion(s);
-      if (s.versions.length > prev.versions.length && s.currentVersionId !== prev.currentVersionId && !sameArt(prevCur.art, nextCur.art)) {
-        const via = nextCur.art.vibe === "photo" ? "photo" : "manual";
-        reportEvent("art_applied", { version: s.currentVersionId, via, versions: s.versions.length }, s.id, {
-          idempotencyKey: `aa:${s.id}:${s.currentVersionId}`,
-        });
-      } else if (s.currentVersionId !== prev.currentVersionId) {
-        // Switching editions or picking from history without changing artwork is a version selection.
-        reportEvent("version_selected", { version: s.currentVersionId, versions: s.versions.length }, s.id, {
-          idempotencyKey: `vs:${s.id}:${s.currentVersionId}:${visitId}:${revisionRef.current}`,
-        });
-      }
+      reportVersionChange(prev, s, visitId, revisionRef.current, reportEvent, opts?.intent);
     }
     return stored;
   }, [visitId]);
@@ -312,7 +320,7 @@ function EditorLoaded({ id }: { id: string }) {
     [stub, update, later],
   );
 
-  const dealStep = useCallback((dir: 1 | -1, fromX: number, method: DealMethod) => stub && deal(stepEdition(stub, dir), dir, fromX, method), [stub, deal]);
+  const dealStep = useCallback((dir: 1 | -1, fromX: number, method: DealMethod) => stub && deal(stepEdition(stub, dir, resolutions), dir, fromX, method), [stub, deal, resolutions]);
 
   const dealTo = useCallback(
     (ed: Edition, method: DealMethod) => {
@@ -322,9 +330,9 @@ function EditorLoaded({ id }: { id: string }) {
       const from = EDITIONS.indexOf(currentVersion(stub).edition);
       const to = EDITIONS.indexOf(ed);
       if (from === to) return;
-      deal(setEdition(stub, ed), to > from ? 1 : -1, 0, method);
+      deal(setEdition(stub, ed, resolutions), to > from ? 1 : -1, 0, method);
     },
-    [stub, deal],
+    [stub, deal, resolutions],
   );
 
   /** Open a sheet from a control, and say which panel opened. */
@@ -341,8 +349,10 @@ function EditorLoaded({ id }: { id: string }) {
         });
       }
     }
+    // The editor outlives the phone sheet, so recheck server artwork on each open.
+    if (name === "versions") retryArtifacts();
     setSheet(name);
-  }, [visitId]);
+  }, [retryArtifacts, visitId]);
 
   const flip = useCallback((method: "button" | "keyboard" = "button") => {
     setPeek(false);
@@ -578,16 +588,6 @@ function EditorLoaded({ id }: { id: string }) {
 
   const shareToken = useMemo(() => (stub ? encodeStub(stub) : ""), [stub]);
 
-  const onTorn = () => {
-    // TearStage saves the tear and reports it; this is the editor's fallback hand-off only
-    if (!stub) return;
-    update({ ...stub, torn: true });
-    play("pin");
-    haptic([30, 30, 60]);
-    setTearing(false);
-    setSheet("finish");
-  };
-
   if (status === "missing" || !stub) {
     return (
       <main className={`${styles.missing} desk-surface`}>
@@ -719,13 +719,14 @@ function EditorLoaded({ id }: { id: string }) {
   };
 
   const overlays = (
-    <>
+    <SheetNoticeContext.Provider value={<EditSaveNotice show={saveUnavailable} conflict={conflictVisible} sticky />}>
       <ChipPopover stub={stub} factId={chipFact} onChange={update} onToggleFact={toggleFact} onClose={() => setChipFact(null)} />
-      <StyleGrid open={sheet === "styles"} onClose={() => setSheet(null)} stub={stub} onPick={(ed) => dealTo(ed, "grid")} />
-      <RemixSheet open={sheet === "remix"} onClose={() => setSheet(null)} stub={stub} onChange={update} onDescribe={() => ask()} onReviewFacts={() => openSheet("facts")} generation={generation} />
+      <StyleGrid resolutions={resolutions} open={sheet === "styles"} onClose={() => setSheet(null)} stub={stub} onPick={(ed) => dealTo(ed, "grid")} />
+      <RemixSheet open={sheet === "remix"} onClose={() => setSheet(null)} stub={stub} resolutions={resolutions} onChange={update} onDescribe={() => ask()} onReviewFacts={() => openSheet("facts")} generation={generation} />
       <PaperSheet title="Ask the agent" open={sheet === "agent"} onClose={() => setSheet(null)}>
         <div className={styles.agentSheet}>
           <AgentChat
+            resolutions={resolutions}
             key={agentSeed?.n ?? 0}
             stub={stub}
             onChange={update}
@@ -750,7 +751,7 @@ function EditorLoaded({ id }: { id: string }) {
       </PaperSheet>
       <PaperSheet title="Versions" open={sheet === "versions"} onClose={() => setSheet(null)}>
         <div className={styles.reviewSheet}>
-          <VersionsPanel stub={stub} onChange={update} layout="switch" />
+          <VersionsPanel stub={stub} onChange={update} resolutions={resolutions} retryArtifacts={retryArtifacts} layout="switch" />
         </div>
       </PaperSheet>
       <PaperSheet title="Typography" open={sheet === "typography"} onClose={() => setSheet(null)}>
@@ -760,27 +761,38 @@ function EditorLoaded({ id }: { id: string }) {
       </PaperSheet>
       <PaperSheet title="Design controls" open={sheet === "controls"} onClose={() => setSheet(null)}>
         <div className={styles.reviewSheet}>
-          <DesignControlsPanel stub={stub} onChange={update} generation={generation} onDone={() => setSheet(null)} />
+          <DesignControlsPanel resolutions={resolutions} stub={stub} onChange={update} generation={generation} onDone={() => setSheet(null)} />
         </div>
       </PaperSheet>
       <FinishSheet stub={stub} open={sheet === "finish"} onClose={() => setSheet(null)} />
       {tearing && (
         <TearStage
           stub={stub}
-          onTorn={onTorn}
+          saveUnavailable={saveUnavailable}
+          onSave={(tornStub) => {
+            const result = saveConflict.current ? "conflict" : saveStubIfRevision(tornStub, storedRevision.current);
+            if (result !== "ok") guardStyling.current = true;
+            if (result === "conflict") {
+              saveConflict.current = true;
+              setConflictVisible(true);
+            }
+            setSaveUnavailable(result !== "ok");
+            return result;
+          }}
           onCancel={() => {
             flow("tear_cancel");
             setTearing(false);
           }}
         />
       )}
-    </>
+    </SheetNoticeContext.Provider>
   );
 
   /* ---------------- Desktop ---------------- */
   if (desktop) {
     return (
-      <div className={`${styles.root} desk-surface`}>
+      <div className={`${styles.root} ${styles.desktopRoot} desk-surface`}>
+        <EditSaveNotice show={saveUnavailable} conflict={conflictVisible} sticky />
         <div className={styles.desk}>
           <header className={styles.deskHeader}>
             <Breadcrumbs className={styles.crumbs} />
@@ -821,7 +833,7 @@ function EditorLoaded({ id }: { id: string }) {
                 </button>
               </div>
               <div className={styles.railBody} inert={!panels.rail}>
-                <StyleGridItems stub={stub} onPick={(ed) => dealTo(ed, "rail")} variant="rail" />
+                <StyleGridItems resolutions={resolutions} stub={stub} onPick={(ed) => dealTo(ed, "rail")} variant="rail" />
               </div>
             </aside>
 
@@ -949,7 +961,7 @@ function EditorLoaded({ id }: { id: string }) {
               </div>
               <div className={styles.inspBody} inert={!panels.insp}>
                 <div className={styles.inspectorScroll}>
-                  <Inspector stub={stub} selected={selected} onChange={update} onToggleFact={toggleFact} onDeselect={() => setSelected(null)} onRemix={() => openSheet("remix")} />
+                  <Inspector stub={stub} selected={selected} onChange={update} resolutions={resolutions} retryArtifacts={retryArtifacts} onToggleFact={toggleFact} onDeselect={() => setSelected(null)} onRemix={() => openSheet("remix")} />
                 </div>
                 <div className={styles.inspectorTray}>
                   <Tray stub={stub} onChange={update} onTear={onTear} compact onReviewFacts={() => openSheet("facts")} />
@@ -967,10 +979,13 @@ function EditorLoaded({ id }: { id: string }) {
   return (
     <div className={`${styles.root} desk-surface`}>
       <main className={styles.phone}>
-        <header ref={phoneHeader} className={styles.topBar}>
+        <div ref={phoneHeader} className={styles.phoneSticky}>
+          <EditSaveNotice show={saveUnavailable} conflict={conflictVisible} />
+          <header className={styles.topBar}>
           <Breadcrumbs className={styles.crumbs} />
           <h1 className={styles.title}>{ev.title}</h1>
-        </header>
+          </header>
+        </div>
         <PathTrack current="style" stubId={stub.id} className={styles.track} />
 
         <section

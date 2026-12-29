@@ -8,6 +8,7 @@ import { captureFocusHandoff, type FocusHandoff } from "../generation/focus-hand
 import { photoProducer, remixProducer } from "../generation/producers";
 import { play } from "@/customer/studio/feedback";
 import { blockerMessage, requiredBlockers } from "../facts/corrections";
+import type { ArtifactResolutions } from "../versions/retention";
 import { restoreVersion } from "../versions/versions";
 import { earlierArtChoices } from "./remix-history";
 import { vibeOf } from "@/customer/flows/events";
@@ -17,6 +18,7 @@ export const VIBES = ["Neon", "Risograph", "70s", "Minimal"] as const;
 
 interface PanelProps {
   stub: Stub;
+  resolutions?: ArtifactResolutions;
   onChange: (s: Stub) => void;
   /** The editor's art-generation controller: the panel is only an entry point, it owns no request. */
   generation: GenerationController;
@@ -27,13 +29,13 @@ interface PanelProps {
 }
 
 /** Vibe tags, a photo option and one action. Free text lives behind "Describe it instead". */
-export function RemixPanel({ stub, onChange, generation, onDescribe, onReviewFacts, onDone }: PanelProps) {
+export function RemixPanel({ stub, resolutions, onChange, generation, onDescribe, onReviewFacts, onDone }: PanelProps) {
   const [vibe, setVibe] = useState<string | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
   const focusHandoff = useRef<FocusHandoff | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  const earlier = earlierArtChoices(stub);
+  const earlier = earlierArtChoices(stub, resolutions);
   const op = useGenerationOp(generation, stub.id);
   const busy = op?.phase === "pending";
   const blockers = requiredBlockers(stub);

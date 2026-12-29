@@ -4,6 +4,8 @@
 // A DesignVersion is art plus edition. Restoring only changes which version is selected: it overwrites nothing and
 // generates nothing, and the next edit branches from the restored version because new versions take the selected one as parent.
 import type { ArtLayer, Correction, DesignVersion, Stub, VersionContext } from "../types";
+import { historyArt, isUpload } from "./history-art";
+export { historyArt } from "./history-art";
 import { artUnavailable, retainArt, type ResolvedArtifactRef } from "./retention";
 import { mergeCorrections } from "../facts/correction-history";
 import { sameStubSize, stubSizeLabel } from "../stub/sizes";
@@ -38,8 +40,16 @@ export function contextOf(stub: Stub): VersionContext {
   };
 }
 
+export function artNotComparable(a: ArtLayer): boolean {
+  // Share links replace inline uploads with procedural placeholders, retaining the upload metadata.
+  return artUnavailable(a) || (!a.src && (a.kind === "image" || isUpload(a)));
+}
+
 export function sameArt(a: ArtLayer, b: ArtLayer): boolean {
-  return a.kind === b.kind && a.src === b.src && a.seed === b.seed && a.vibe === b.vibe;
+  // Released or missing pictures have no evidence of matching image content.
+  if (artNotComparable(a) || artNotComparable(b)) return false;
+  return a.kind === b.kind && a.src === b.src && a.seed === b.seed && a.vibe === b.vibe &&
+    a.provenance === b.provenance && a.assetId === b.assetId && a.assetVersion === b.assetVersion;
 }
 
 /** What the art is, in plain words. Sample and procedural art never reads as the real thing. */
@@ -63,7 +73,7 @@ export function artLabel(
       : { text: "Generated art, couldn't verify server image (sample shown)", sample: true };
   }
   if (resolution?.status === "resolved") {
-    if (a.vibe === "own-asset" || a.provenance === "customer") return { text: "Your uploaded artwork (preserved)", sample: false };
+    if (isUpload(a)) return { text: "Your uploaded artwork (preserved)", sample: false };
     if (a.vibe === "photo") {
       return { text: artUnavailable(a) ? "Your photo (restored from server)" : "Your photo", sample: false };
     }
@@ -72,28 +82,38 @@ export function artLabel(
     }
     return { text: artUnavailable(a) ? "Saved artwork (restored from server)" : "Saved artwork", sample: false };
   }
+  if (isUpload(a) && artNotComparable(a)) {
+    return { text: "Your uploaded artwork, image not kept on this device (sample shown)", sample: true };
+  }
   if (artUnavailable(a)) {
     return a.vibe === "photo"
       ? { text: "Your photo, image not kept on this device (sample shown)", sample: true }
       : { text: "Generated art, image not kept on this device (sample shown)", sample: true };
   }
-  if (a.vibe === "own-asset" || a.provenance === "customer") return { text: "Your uploaded artwork (preserved)", sample: false };
+  if (isUpload(a)) return { text: "Your uploaded artwork (preserved)", sample: false };
   if (a.vibe === "photo") return { text: "Your photo", sample: false };
   if (a.kind === "procedural") return { text: "Procedural art (sample)", sample: true };
   if (a.provenance === "live") return { text: "Generated art", sample: false };
   return { text: "Sample art (not generated)", sample: true };
 }
 
-export type MadeKind = "first" | "edition" | "photo" | "remix" | "procedural";
+export type MadeKind = "first" | "edition" | "photo" | "remix" | "procedural" | "unknown";
 
 /** How a version came to be, from its parent: the first one, a new edition on the same art, or a remix. */
 export function howMade(stub: Stub, v: DesignVersion): { kind: MadeKind; text: string } {
   const parent = v.parentId ? stub.versions.find((x) => x.id === v.parentId) : undefined;
   if (!v.parentId || !parent) return { kind: "first", text: v.parentId ? "From an earlier version no longer kept" : "First version" };
-  if (sameArt(parent.art, v.art) && parent.edition !== v.edition) return { kind: "edition", text: `New style: ${v.edition}` };
-  if (v.art.vibe === "photo") return { kind: "photo", text: "Remix from your photo" };
-  if (v.art.vibe) return { kind: "remix", text: `Remix, ${v.art.vibe} vibe` };
-  if (v.art.kind === "procedural") return { kind: "procedural", text: "Procedural remix" };
+  const before = historyArt(stub, parent);
+  const art = historyArt(stub, v);
+  if (artNotComparable(before) || artNotComparable(art)) {
+    return { kind: "unknown", text: parent.edition !== v.edition
+      ? `New style: ${v.edition}. Artwork cannot be compared.`
+      : "Artwork cannot be compared with the earlier version." };
+  }
+  if (sameArt(before, art) && parent.edition !== v.edition) return { kind: "edition", text: `New style: ${v.edition}` };
+  if (art.vibe === "photo") return { kind: "photo", text: "Remix from your photo" };
+  if (art.vibe) return { kind: "remix", text: `Remix, ${art.vibe} vibe` };
+  if (art.kind === "procedural") return { kind: "procedural", text: "Procedural remix" };
   return { kind: "remix", text: "Remix" };
 }
 
@@ -166,9 +186,12 @@ export function compareVersions(stub: Stub, aId: string, bId: string): VersionCh
   const b = stub.versions.find((v) => v.id === bId);
   if (!a || !b) return [];
   const out: VersionChange[] = [];
-  const la = artLabel(a.art);
-  const lb = artLabel(b.art);
-  if (!sameArt(a.art, b.art)) out.push({ field: "art", text: `Art: ${la.text}${a.art.vibe ? `, ${a.art.vibe}` : ""} became ${lb.text}${b.art.vibe ? `, ${b.art.vibe}` : ""}.` });
+  const before = historyArt(stub, a);
+  const after = historyArt(stub, b);
+  const la = artLabel(before);
+  const lb = artLabel(after);
+  if (artNotComparable(before) || artNotComparable(after)) out.push({ field: "art", text: "Art: cannot be compared because an image is unavailable." });
+  else if (!sameArt(before, after)) out.push({ field: "art", text: `Art: ${la.text}${before.vibe ? `, ${before.vibe}` : ""} became ${lb.text}${after.vibe ? `, ${after.vibe}` : ""}.` });
   else out.push({ field: "art", text: "Art: the same." });
   if (a.edition !== b.edition) out.push({ field: "edition", text: `Style: ${a.edition} became ${b.edition}.` });
   const ca = a.id === stub.currentVersionId ? contextOf(stub) : a.context;
@@ -193,9 +216,11 @@ export function compareVersions(stub: Stub, aId: string, bId: string): VersionCh
 export function selectedSummary(
   stub: Stub,
   resolutions?: Readonly<Record<string, ResolvedArtifactRef>>,
+  viewStub: Stub = stub,
 ): { hash: string; text: string } {
   const v = stub.versions.find((x) => x.id === stub.currentVersionId) ?? stub.versions[0];
-  return { hash: versionHash(v), text: `${v.edition} style, ${artLabel(v.art, resolutions?.[v.id]).text.toLowerCase()}, ${stub.material}, ${stub.finish}` };
+  const art = historyArt(viewStub, viewStub.versions.find((x) => x.id === v.id) ?? v);
+  return { hash: versionHash(v), text: `${v.edition} style, ${artLabel(art, resolutions?.[v.id]).text.toLowerCase()}, ${stub.material}, ${stub.finish}` };
 }
 
 /* ---------------- GT-06A.1: Version status badges ---------------- */
@@ -269,7 +294,7 @@ export function versionStatusBadges(
       label: "Art unavailable",
       description: resolution.reason ?? "The server artwork could not be verified; a sample preview is shown.",
     });
-  } else if (resolution?.status !== "resolved" && artUnavailable(v.art)) {
+  } else if (resolution?.status !== "resolved" && artUnavailable(historyArt(stub, v))) {
     badges.push({
       kind: "unavailable",
       label: "Art unavailable",

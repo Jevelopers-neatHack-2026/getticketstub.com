@@ -107,7 +107,7 @@ test("initial loading and concurrent reads coalesce, including failure", async (
   assert.equal(first, store.refreshAccount());
   assert.equal(reads.length, 1);
   reads[0].reject(new Error("offline"));
-  await first;
+  assert.equal(await first, false);
   assert.equal(store.getAccountState().status, "out");
   assert.deepEqual(snapshots, ["out"]);
 });
@@ -200,4 +200,21 @@ test("a stale failure after sign-out cannot detach the next refresh", async () =
   reads[1].resolve(account);
   await fresh;
   assert.equal(store.getAccountState().account, account);
+});
+
+test("an offline account refresh retains the cached account without confirming it", async () => {
+  const { store, reads } = setup();
+  const initial = store.refreshAccount();
+  reads[0].resolve(account);
+  assert.equal(await initial, true);
+  assert.equal(store.accountRefreshFailures(), 0);
+  const offline = store.refreshAccount();
+  reads[1].reject(new Error("offline"));
+  assert.equal(await offline, false);
+  assert.equal(store.accountRefreshFailures(), 1);
+  assert.equal(store.getAccountState().account, account);
+  const retry = store.refreshAccount();
+  reads[2].resolve(account);
+  assert.equal(await retry, true);
+  assert.equal(store.accountRefreshFailures(), 1);
 });

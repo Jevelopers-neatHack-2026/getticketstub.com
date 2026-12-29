@@ -1,8 +1,8 @@
-import { sourceEvent } from "../facts/identity";
+import { activeCorrection } from "../facts/corrections";
 // Browser-side calls to the research, art and agent routes. Errors carry user-facing copy.
 import type { ArtLayer, EventData, Stub } from "../types";
-import { currentVersion, readablePerformances } from "../types";
-import { normalizeEventFacts } from "../facts/identity";
+import { currentVersion, readablePerformances, remixVibe } from "../types";
+import { factKey, normalizeEventFacts, sourceEvent } from "../facts/identity";
 import { codeOf, messageFor } from "@/customer/feedback-messages/messages";
 import { track, type EventParams } from "@/customer/analytics/track";
 import { AGENT_SCHEMA, parsePlan, type AgentRequest, type AgentResponse } from "../agent/protocol";
@@ -90,7 +90,7 @@ export function failureCopy(e: unknown, fallback: string): string {
   const code = codeOf(e);
   if (code === "access_restricted") {
     const manual = readManualFallback((e as { fallback?: unknown }).fallback);
-    return manual ? restrictedMessageFor(manual.provider) : messageFor(code).message;
+    return manual ? restrictedMessageFor(manual) : messageFor(code).message;
   }
   const copy = messageFor(code);
   return copy.code === "unknown" ? fallback : copy.message;
@@ -101,7 +101,7 @@ function apiError(data: unknown, fallback: string): Error {
   const code = codeOf(data);
   if (code === "access_restricted") {
     const manual = readManualFallback((data as { fallback?: unknown })?.fallback);
-    const message = manual ? restrictedMessageFor(manual.provider) : messageFor(code).message;
+    const message = manual ? restrictedMessageFor(manual) : messageFor(code).message;
     return Object.assign(new Error(message), { code, fallback: manual });
   }
   if (code === "multiple_events") {
@@ -254,10 +254,17 @@ export async function remixArtNoted(stub: Stub, vibe?: string, opts: { simulate?
   const started = performance.now();
   let res: Response;
   try {
+    // Resolve corrections before sourceEvent strips local keys. Keep research intact for undo.
+    const facts = stub.event.facts.map(fact =>
+      fact.id === "weather" && activeCorrection(stub, factKey(fact))
+        ? { ...fact, provenance: "customer" as const }
+        : fact
+    );
+    const event = sourceEvent({ ...stub.event, facts });
     res = await fetch("/api/art", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ event: sourceEvent(stub.event), vibe, seed, edition: v?.edition, first: false, ...(opts.simulate ? { simulate: opts.simulate } : {}) }),
+      body: JSON.stringify({ event, vibe, seed, edition: v?.edition, first: false, ...(opts.simulate ? { simulate: opts.simulate } : {}) }),
       ...(opts.signal ? { signal: opts.signal } : {}),
 
     });
@@ -276,7 +283,7 @@ export async function remixArtNoted(stub: Stub, vibe?: string, opts: { simulate?
   }
   if (res.status === 429 && (data as { error?: { code?: string } })?.error?.code === "art_limit") {
     const d = data as { art?: ArtLayer; retryAt?: number };
-    const art: ArtLayer = d.art?.kind === "procedural" ? d.art : { kind: "procedural", seed, vibe, provenance: "simulated" };
+    const art: ArtLayer = d.art?.kind === "procedural" ? d.art : { kind: "procedural", seed, vibe: remixVibe(vibe), provenance: "simulated" };
     reportCall("art", started, { status: res.status, result: "fallback", code: "art_limit", mode: "fallback" });
     return { art, limitNote: ART_LIMIT_NOTE, retryAt: d.retryAt };
   }

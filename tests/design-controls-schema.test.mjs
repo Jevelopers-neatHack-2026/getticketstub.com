@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -19,7 +19,7 @@ registerHooks({
     for (const base of candidates) {
       for (const ext of ["", ".ts", ".tsx", ".mjs", "/index.ts"]) {
         const u = new URL(`${base.href}${ext}`);
-        if (existsSync(fileURLToPath(u))) return { url: u.href, shortCircuit: true };
+        if (statSync(fileURLToPath(u), { throwIfNoEntry: false })?.isFile()) return { url: u.href, shortCircuit: true };
       }
     }
     return nextResolve(specifier, context);
@@ -517,4 +517,136 @@ test("submitDesignControlsApply keeps error/ready outcomes open instead of repor
   });
   assert.equal(appliedRes.kind, "applied");
   assert.match(appliedRes.summary, /Artwork updated as a new version/);
+});
+
+test("Ask and Design controls use the editor's failed and successful artwork lookups", async () => {
+  const { applyToStub } = await import("../src/customer/studio/agent/apply.ts");
+  const { resolveStubVersionArtifacts } = await import("../src/customer/studio/versions/retention.ts");
+  const stub = makeStub();
+  const cur = currentVersion(stub);
+  cur.edition = "classic";
+  cur.art = { kind: "image", seed: 7, src: `/api/files/${"c".repeat(64)}.png` };
+  stub.versions = [cur, { ...cur, id: "older", edition: "minimal" }];
+  const schema = localStudioControlSchema(scope, "brief-apply", { brief: "b1", design: cur.id, composition: "c1" }, stub);
+  const validSchema = validateControlSchema(schema, { requireStudioAllowlist: true }).schema;
+  const activeDraft = buildDefaultControlDraft(validSchema);
+  activeDraft.selections.edition = "minimal";
+  const missing = await resolveStubVersionArtifacts(stub, { fetchImpl: async () => new Response(null, { status: 404 }) });
+  assert.equal(missing.older.status, "missing");
+  const verified = Object.fromEntries(Object.entries(missing).map(([id, ref]) =>
+    [id, { ...ref, status: "resolved", src: "data:image/png;base64,AAAA" }]));
+  for (const resolutions of [missing, verified]) {
+    const ask = applyToStub(stub, { type: "set_style", edition: "minimal" }, { resolutions });
+    assert.equal(ask.ok, true);
+    let design;
+    const outcome = await submitDesignControlsApply({
+      stub, resolutions, validSchema, activeDraft, usingOverride: false, onChange(next) { design = next; },
+    });
+    assert.equal(outcome.kind, "applied");
+    for (const next of [ask.stub, design]) {
+      assert.equal(currentVersion(next).edition, "minimal");
+      assert.equal(next.currentVersionId === "older", resolutions === verified);
+    }
+  }
+});
+
+test("regenerating after an upload produces reusable procedural art across style changes", async () => {
+  const { setEdition, addArtVersion } = await import("../src/customer/studio/editor/ops.ts");
+  const { artLabel } = await import("../src/customer/studio/versions/versions.ts");
+  const stub = makeStub();
+  const cur = currentVersion(stub);
+  cur.edition = "classic";
+  cur.art = { kind: "image", src: "data:image/png;base64,AAAA", seed: 7, vibe: "own-asset", provenance: "customer", assetId: "upload", assetVersion: 1 };
+  const schema = localStudioControlSchema(scope, "brief-apply", { brief: "b1", design: cur.id, composition: "c1" }, stub);
+  const validSchema = validateControlSchema(schema, { requireStudioAllowlist: true }).schema;
+  const activeDraft = buildDefaultControlDraft(validSchema);
+  activeDraft.selections.art_seed = 777;
+  let fallback;
+  await submitDesignControlsApply({
+    stub, validSchema, activeDraft, usingOverride: false, onChange() {},
+    generation: {
+      async start({ vibe }) {
+        fallback = addArtVersion(stub, { kind: "procedural", seed: 777, vibe, provenance: "simulated" });
+        return { started: true, op: { phase: "applied" } };
+      },
+    },
+  });
+  const local = applyControlDraftToStub(stub, validSchema, activeDraft, { allowArtworkUpdates: true });
+  for (const regenerated of [fallback, local.stub]) {
+    const styled = setEdition(regenerated, "minimal");
+    const restored = setEdition(styled, "classic");
+    assert.equal(restored.currentVersionId, regenerated.currentVersionId);
+    assert.equal(restored.versions.length, styled.versions.length);
+    assert.equal(artLabel(currentVersion(restored).art).text, "Procedural art (sample)");
+  }
+});
+
+function customVibeSchema(stub) {
+  const schema = localStudioControlSchema(scope, "brief-apply", { brief: "b1", design: stub.currentVersionId, composition: "c1" }, stub);
+  const options = schema.controls.find((c) => c.id === "art_vibe").options;
+  options.push({ value: "own-asset", label: "Custom" }, { value: "photo", label: "Photographic" });
+  return schema;
+}
+
+test("Apply sends custom vibe text without marking a local procedural remix as an upload", async () => {
+  const stub = makeStub();
+  const schema = customVibeSchema(stub);
+  const validSchema = validateControlSchema(schema, { requireStudioAllowlist: true }).schema;
+  for (const marker of ["own-asset", "photo"]) {
+    const activeDraft = buildDefaultControlDraft(validSchema);
+    activeDraft.selections.art_vibe = marker;
+    const local = applyControlDraftToStub(stub, validSchema, activeDraft, { allowArtworkUpdates: true });
+    assert.equal(local.ok, true);
+    assert.equal(currentVersion(local.stub).art.vibe, undefined);
+    const outcome = await submitDesignControlsApply({
+      stub, validSchema, activeDraft, usingOverride: true, onChange() {},
+      generation: {
+        async start({ vibe }) {
+          assert.equal(vibe, marker);
+          return { started: true, op: { phase: "applied" } };
+        },
+      },
+    });
+    assert.equal(outcome.kind, "applied");
+  }
+});
+
+test("Regenerate sends selected custom vibe text and filters inherited photo markers", async (t) => {
+  const { JSDOM } = await import("jsdom");
+  const { createRoot } = await import("react-dom/client");
+  const stub = makeStub();
+  currentVersion(stub).art = { kind: "image", src: "data:image/png;base64,AAAA", seed: 7, vibe: "photo", provenance: "live" };
+  const schemaOverride = customVibeSchema(stub);
+  const { window } = new JSDOM('<div id="root"></div>', { url: "https://example.com" });
+  const globals = { window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true };
+  const originals = Object.getOwnPropertyDescriptors(globalThis);
+  Object.assign(globalThis, globals);
+  const container = window.document.getElementById("root");
+  const root = createRoot(container);
+  t.after(async () => {
+    await React.act(async () => root.unmount());
+    window.close();
+    for (const key of Object.keys(globals)) {
+      if (originals[key]) Object.defineProperty(globalThis, key, originals[key]);
+      else delete globalThis[key];
+    }
+  });
+
+  const vibes = [];
+  const controller = stubController("applied");
+  const generation = { ...controller, start(req) { vibes.push(req.vibe); return controller.start(); } };
+  await React.act(async () => root.render(React.createElement(DesignControlsPanel, {
+    stub, schemaOverride, generation, resolutions: {}, onChange() {},
+  })));
+  const button = [...container.querySelectorAll("button")].find((b) => b.textContent === "Regenerate art");
+  const select = container.querySelector('[data-control-id="art_vibe"] select');
+  await React.act(async () => button.click());
+  for (const marker of ["photo", "own-asset"]) {
+    await React.act(async () => {
+      select.value = marker;
+      select.dispatchEvent(new window.Event("change", { bubbles: true }));
+    });
+    await React.act(async () => button.click());
+  }
+  assert.deepEqual(vibes, [undefined, "photo", "own-asset"]);
 });

@@ -4,8 +4,9 @@ import { PaperButton, TearLink } from "@/customer/desk/Desk";
 import { announce } from "@/customer/a11y/announce";
 import { play } from "@/customer/studio/feedback";
 import { vibeOf } from "@/customer/flows/events";
+import type { ArtifactResolutions } from "../versions/retention";
 import type { Stub } from "../types";
-import { currentVersion } from "../types";
+import { currentVersion, remixVibe } from "../types";
 import { blockerMessage, requiredBlockers } from "../facts/corrections";
 import type { GenerationController } from "../generation/operations";
 import { useGenerationOp } from "../generation/useGeneration";
@@ -29,6 +30,7 @@ import styles from "./DesignControlsPanel.module.css";
 
 interface Props {
   stub: Stub;
+  resolutions: ArtifactResolutions;
   onChange: (s: Stub) => void;
   generation: GenerationController;
   /** Optional external/untrusted ControlSchema (validated fail-closed before rendering). */
@@ -85,6 +87,7 @@ export type DesignControlsApplyOutcome =
 /** Validates, commits composition edits, and dispatches explicit artwork generation without reporting premature success. */
 export async function submitDesignControlsApply(params: {
   stub: Stub;
+  resolutions: ArtifactResolutions;
   validSchema: ValidatedControlSchema;
   activeDraft: ControlDraft;
   usingOverride: boolean;
@@ -102,6 +105,7 @@ export async function submitDesignControlsApply(params: {
   }
   const applied = applyControlDraftToStub(stub, validSchema, activeDraft, {
     allowArtworkUpdates: !generation,
+    resolutions: params.resolutions,
   });
   if (!applied.ok) {
     return { kind: "error", error: `${applied.code}: ${applied.message}` };
@@ -123,7 +127,7 @@ export async function submitDesignControlsApply(params: {
       };
     }
     const vibeChange = applied.artworkChanges.find((c) => c.controlId === "art_vibe");
-    const vibe = vibeChange ? ((vibeChange.value as string) || undefined) : currentVersion(applied.stub).art.vibe;
+    const vibe = vibeChange ? (vibeChange.value as string) || undefined : remixVibe(currentVersion(applied.stub).art.vibe);
     const { started, op: genOp } = await generation.start({
       via: "sheet",
       vibe,
@@ -147,6 +151,7 @@ export async function submitDesignControlsApply(params: {
 }
 
 export function DesignControlsPanel({
+  resolutions,
   stub,
   onChange,
   generation,
@@ -360,6 +365,7 @@ export function DesignControlsPanel({
     setStatusMessage(null);
     try {
       const outcome = await submitDesignControlsApply({
+        resolutions,
         stub,
         validSchema,
         activeDraft,
@@ -395,7 +401,7 @@ export function DesignControlsPanel({
     if (!generation || busy || blockers.length > 0) return;
     setApplyError(null);
     const vibeSel = activeDraft.selections.art_vibe;
-    const vibe = typeof vibeSel === "string" && vibeSel ? vibeSel : curVersion.art.vibe;
+    const vibe = typeof vibeSel === "string" && vibeSel ? vibeSel : remixVibe(curVersion.art.vibe);
     play("remix");
     const { started, op: genOp } = await generation.start({
       via: "sheet",

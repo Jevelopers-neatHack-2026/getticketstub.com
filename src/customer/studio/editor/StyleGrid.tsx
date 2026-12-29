@@ -4,18 +4,20 @@ import { EDITIONS, currentVersion } from "../types";
 import { StubView } from "@/customer/studio/stub/StubView";
 import { EDITION_META } from "@/customer/studio/stub/editions";
 import { PaperSheet } from "@/customer/desk/Desk";
+import type { ResolvedArtifactRef } from "../versions/retention";
 import { previewEdition } from "./ops";
 import styles from "./StyleGrid.module.css";
 
 interface GridProps {
   stub: Stub;
   onPick: (e: Edition) => void;
+  resolutions: Readonly<Record<string, ResolvedArtifactRef>>;
   /** "rail" is the desktop left rail: smaller cells, the active style described beside them. */
   variant?: "sheet" | "rail";
 }
 
 /** All five styles with the same data and art, each drawn whole at its own shape. */
-export function StyleGridItems({ stub, onPick, variant = "sheet" }: GridProps) {
+export function StyleGridItems({ stub, onPick, resolutions, variant = "sheet" }: GridProps) {
   const active = currentVersion(stub).edition;
   const activeMeta = EDITION_META[active];
   const rail = variant === "rail";
@@ -34,7 +36,7 @@ export function StyleGridItems({ stub, onPick, variant = "sheet" }: GridProps) {
             onClick={() => onPick(ed)}
           >
             <span className={styles.thumb} aria-hidden="true">
-              <StubView stub={previewEdition(stub, ed)} size="sm" />
+              <StubView stub={previewEdition(stub, ed, resolutions)} size="sm" />
             </span>
             <span className={styles.name}>{meta?.label ?? ed}</span>
             {!rail && meta?.blurb && <span className={styles.blurb}>{meta.blurb}</span>}
@@ -57,12 +59,13 @@ interface SheetProps extends Omit<GridProps, "variant"> {
 }
 
 /** The sheet closes the moment a style is picked, while the stub is dealt behind it. */
-export function StyleGrid({ open, onClose, stub, onPick }: SheetProps) {
+export function StyleGrid({ open, onClose, stub, onPick, resolutions }: SheetProps) {
   return (
     <PaperSheet title="All styles" open={open} onClose={onClose}>
       <div className={styles.sheet}>
         <StyleGridItems
           stub={stub}
+          resolutions={resolutions}
           onPick={(ed) => {
             onClose();
             onPick(ed);

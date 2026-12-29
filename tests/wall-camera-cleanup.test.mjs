@@ -92,7 +92,7 @@ function personalGestures(overrides = {}) {
   const snippet = `function make() { ${cancel.getText(file)} ${handlers.map((n) => n.getText(file)).join("\n")} return { cancelDrag, stubDown, stubMove, stubUp, stubKey, stubCancel: ${stubCancel.getText(file)} }; }`;
   const compiled = ts.transpileModule(snippet, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const drag = { current: null };
-  const context = { drag, canvasApi: { current: { panning: { current: false }, scale: () => 1 } }, useCallback: (fn) => fn, play() {}, haptic() {}, ...overrides };
+  const context = { drag, canvasApi: { current: { panning: { current: false }, scale: () => 1 } }, useCallback: (fn) => fn, play() {}, haptic() {}, setMoveFailures() {}, ...overrides };
   vm.runInNewContext(compiled, context);
   return { ...context.make(), drag, canvasApi: context.canvasApi };
 }
@@ -109,6 +109,16 @@ function makeStub(b, x = 0, y = 0) {
   return { li, el, values, get x() { return values["--drag-x"] ?? values["--x"]; } };
 }
 const event = (stub, id, x) => ({ currentTarget: stub.el, pointerId: id, clientX: x, clientY: 0, button: 0 });
+
+test("reframing moves and scales about the focused point in one paint", () => {
+  const b = board(false);
+  b.camera.reframe(160, 90, 160, 95, 0.4);
+  assert.equal(b.camera.scale(), 0.4);
+  assert.equal(b.paint(), "translate(96px, 59px) scale(0.4)");
+  b.camera.reframe(160, 95, 120, 85, 1);
+  assert.equal(b.paint(), "translate(56px, 49px) scale(0.4)");
+  b.cleanup();
+});
 
 test("lifting a rejected pen lets the mouse finish its drop and clear the preview", () => {
   let saved;

@@ -43,7 +43,9 @@ delete process.env.TICKETSTUB_OPS_TELEMETRY;
 const P = await import("../src/customer/studio/agent/protocol.ts");
 const { validateAgentActionAgainstControls, studioControlSchema } = await import("../src/customer/studio/creative/controls.ts");
 const { planDemo, findDate, INSTRUCTION, namesOtherField } = await import("../src/customer/studio/agent/planner.ts");
-const { applyToStub, remixResult, resultAnnouncement, resultLabel } = await import("../src/customer/studio/agent/apply.ts");
+const { artLabel } = await import("../src/customer/studio/versions/versions.ts");
+const { remixArtNoted } = await import("../src/customer/studio/research/client.ts");
+const { applyToStub, proceduralArt, remixResult, resultAnnouncement, resultLabel, withArt } = await import("../src/customer/studio/agent/apply.ts");
 const { PALE_HOURS, newStub } = await import("../src/customer/studio/fixtures.ts");
 const { currentVersion } = await import("../src/customer/studio/types.ts");
 const { memoryCollector, setOpsSink } = await import("../src/server/observability/sink.ts");
@@ -399,6 +401,42 @@ test("the follow-up refers to what actually happened", () => {
 // Applying actions: the editor's own edit paths
 // ---------------------------------------------------------------------------------------------
 
+function checkProceduralRemix(layer, expectedVibe) {
+  const remix = withArt(stub(), layer);
+  assert.equal(artLabel(currentVersion(remix).art).text, "Procedural art (sample)");
+  assert.equal(layer.vibe, expectedVibe);
+  const changed = applyToStub(remix, { type: "set_style", edition: "letterpress" }).stub;
+  const restored = applyToStub(changed, { type: "set_style", edition: "researched" }).stub;
+  assert.equal(restored.currentVersionId, remix.currentVersionId);
+  assert.equal(restored.versions.length, changed.versions.length);
+}
+
+test("Ask procedural remixes keep style text without claiming an upload or photo", () => {
+  for (const vibe of ["own-asset", "photo", "neon"]) {
+    const action = P.parseAction({ type: "remix_art", procedural: true, vibe });
+    assert.equal(action.ok, true);
+    checkProceduralRemix(proceduralArt(action.value.vibe), vibe === "neon" ? vibe : undefined);
+  }
+});
+
+test("Ask procedural remixes from the art route do not inherit upload markers", async () => {
+  demo();
+  globalThis.fetch = (url, init) => art.POST(new Request(new URL(url, "http://localhost"), init));
+  for (const vibe of ["own-asset", "photo", "neon"]) {
+    const result = await remixArtNoted(stub(), vibe);
+    checkProceduralRemix(result.art, vibe === "neon" ? vibe : undefined);
+  }
+});
+
+test("Ask procedural remixes built locally at the quota limit discard upload markers", async () => {
+  globalThis.fetch = async () => Response.json({ error: { code: "art_limit" } }, { status: 429 });
+  for (const vibe of ["own-asset", "photo", "neon"]) {
+    const result = await remixArtNoted(stub(), vibe);
+    assert.ok(result.limitNote);
+    checkProceduralRemix(result.art, vibe === "neon" ? vibe : undefined);
+  }
+});
+
 test("applying goes through corrections, editions and the stub's own settings", () => {
   const s = stub();
   const fixed = applyToStub(s, { type: "set_fact", field: "date", value: "2024-10-11" });
@@ -613,14 +651,16 @@ test("art: a simulated failure is metered like a real request, so it can't be lo
   const { hashToken } = await import("../src/server/crypto.ts");
   const ip = "203.0.113.77";
   const event = { type: "concert", title: "Offline Test", facts: [] };
-  const mk = () => new Request("http://localhost/api/art", { method: "POST", headers: { "content-type": "application/json", "x-real-ip": ip }, body: JSON.stringify({ event, simulate: "failure" }) });
+  const mk = () => new Request("http://localhost/api/art", { method: "POST", headers: { "content-type": "application/json", "x-real-ip": ip }, body: JSON.stringify({ event, vibe: "photo", simulate: "failure" }) });
   let res = await art.POST(mk());
   assert.equal(res.status, 502, "inside the allowance the forced failure still answers as a failed provider");
   const before = sink.events.length;
   for (let i = 0; i < 30; i++) await getStorage().useArtQuota([{ key: `ip:${hashToken(ip)}`, max: 30 }], Date.now(), true);
   res = await art.POST(mk());
   assert.equal(res.status, 429, "over the allowance the quota answers first");
-  assert.equal((await res.json()).error.code, "art_limit");
+  const limited = await res.json();
+  assert.equal(limited.error.code, "art_limit");
+  checkProceduralRemix(limited.art, undefined);
   assert.ok(!JSON.stringify(sink.events.slice(before)).includes("provider_unavailable"), "no failure is recorded for a limited request");
 });
 

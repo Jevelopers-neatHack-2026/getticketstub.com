@@ -50,7 +50,7 @@ delete process.env.TICKETMASTER_API_KEY;
 const { fatsomaEvent, parseFatsomaUrl } = await import("../src/customer/studio/research/fatsoma.ts");
 const { parseBatchPaste } = await import("../src/customer/start/make.ts");
 const { POST } = await import("../src/app/api/research/route.ts");
-const { setTransport } = await import("../src/server/intake-url.ts");
+const { setTransport, INTAKE_LIMITS } = await import("../src/server/intake-url.ts");
 
 const fixture = (name) => readFileSync(new URL(`../fixtures/research/fatsoma/${name}`, import.meta.url), "utf8");
 const request = (url) =>
@@ -117,13 +117,18 @@ test("maps UK live capture (stripping heavy emojis) and converts NJ Z midnight c
   assert.doesNotMatch(uk.title, /🎃|‼️/);
   assert.equal(uk.facts.find((f) => f.id === "date")?.source, "Fatsoma");
 
-  setTransport(async () => new Response(fixture("nj-candlelight-utc-crossing.synthetic.html"), { status: 200 }));
-  const njRes = await POST(request("https://www.fatsoma.com/e/b2he728o/a-queen-vs-elton-john-candlelight-experience-in-summit-nj"));
-  assert.equal(njRes.status, 200);
-  const nj = await njRes.json();
-  assert.equal(nj.dateISO, "2026-11-20", "01:00Z EST is Nov 20 local, not Nov 21 UTC");
-  assert.equal(nj.venue, "United Methodist Church of Summit");
-  assert.equal(nj.city, "Summit");
+  const summit = fixture("nj-candlelight-utc-crossing.synthetic.html");
+  for (const region of ["NJ", "New Jersey"]) {
+    const html = summit.replace('"addressRegion": "NJ"', `"addressRegion": "${region}"`);
+    setTransport(async () => new Response(html, { status: 200 }));
+    const njRes = await POST(request("https://www.fatsoma.com/e/b2he728o/a-queen-vs-elton-john-candlelight-experience-in-summit-nj"));
+    assert.equal(njRes.status, 200);
+    const nj = await njRes.json();
+    assert.equal(nj.dateISO, "2026-11-20", "01:00Z EST is Nov 20 local, not Nov 21 UTC");
+    assert.equal(nj.venue, "United Methodist Church of Summit");
+    assert.equal(nj.city, "Summit");
+    assert.equal(nj.facts.find((f) => f.id === "date").kept, true);
+  }
 });
 
 test("refuses Fatsoma home and /discover pre-fetch and rejects home HTML without producing a stub", async () => {
@@ -147,6 +152,173 @@ test("refuses Fatsoma home and /discover pre-fetch and rejects home HTML without
   assert.equal(pageCalls.length, 1);
 });
 
+test("selects the original or final event after a same-code redirect with recommendations", async () => {
+  const bare = "https://www.fatsoma.com/e/7724m810";
+  const final = bare + "/festival";
+  for (const eventUrl of [bare, "festival"]) {
+    pageCalls = [];
+    setTransport(async (url) => {
+      pageCalls.push(url.href);
+      if (url.href === bare) return Response.redirect(final);
+      return new Response(`<script type="application/ld+json">[
+        {"@type":"Event","name":"Recommendation","url":"/e/b2he728o"},
+        {"@type":"Event","name":"Festival Show","startDate":"2026-10-29","url":"${eventUrl}"}
+      ]</script>`);
+    });
+    const response = await POST(request(bare));
+    assert.deepEqual(pageCalls, [bare, final]);
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).title, "Festival Show");
+  }
+});
+
+test("refuses a conflicting relative event ID resolved against the accepted redirect", async () => {
+  const bare = "https://www.fatsoma.com/e/7724m810";
+  const final = bare + "/festival";
+  setTransport(async (url) => {
+    pageCalls.push(url.href);
+    if (url.href === bare) return Response.redirect(final);
+    return new Response(`<script type="application/ld+json">
+      {"@type":"Event","name":"Other Show","startDate":"2026-10-29","@id":"../b2he728o"}
+    </script>`);
+  });
+  const response = await POST(request(bare));
+  assert.deepEqual(pageCalls, [bare, final]);
+  assert.equal(response.status, 422);
+  assert.equal((await response.json()).error.code, "unsupported_url");
+});
+
+test("Fatsoma uses the venue address before a GBP offer", () => {
+  const link = parseFatsomaUrl("https://www.fatsoma.com/e/b2he728o");
+  const parse = (address, name = "Summer Show", startDate = "2026-07-18T02:00:00Z") => {
+    const node = {
+      "@context": "https://schema.org", "@type": "Event", name,
+      startDate,
+      location: { "@type": "Place", name: "Example Hall", address },
+      offers: { "@type": "Offer", priceCurrency: "GBP" },
+    };
+    const result = fatsomaEvent(`<script type="application/ld+json">${JSON.stringify(node)}</script>`, link);
+    assert.equal(result?.kind, "ok");
+    return result.event;
+  };
+  for (const addressCountry of [{ "@type": "Country", name: "US" }, "US"]) {
+    const event = parse({ addressLocality: "Summit", addressRegion: "NJ", addressCountry });
+    assert.equal(event.dateISO, "2026-07-17");
+    const unknown = parse({ addressCountry, addressRegion: "TX" });
+    assert.equal(unknown.facts.find((f) => f.id === "date").confidence, 0.5);
+  }
+  for (const address of [
+    { addressLocality: "Summit", addressRegion: "NJ" },
+    { addressRegion: "NJ" },
+    { addressLocality: "Dehradun", addressRegion: "UK" },
+    { addressLocality: "Summit" },
+    { streetAddress: "Example Street" },
+  ]) {
+    const event = parse(address);
+    assert.equal(event.dateISO, "2026-07-18");
+    const date = event.facts.find((f) => f.id === "date");
+    assert.equal(date.confidence, 0.5);
+    assert.notEqual(date.kept, true);
+    assert.ok(date.alternatives.includes("2026-07-17"));
+  }
+  const iceland = parse("Reykjavik, Iceland", "Summer Show", "2026-07-18T23:30:00Z");
+  assert.equal(iceland.city, "Reykjavik");
+  assert.equal(iceland.dateISO, "2026-07-18");
+  const date = iceland.facts.find((f) => f.id === "date");
+  assert.equal(date.confidence, 0.5);
+  assert.notEqual(date.kept, true);
+  assert.ok(date.alternatives.includes("2026-07-19"));
+  assert.equal(iceland.facts.find((f) => f.id === "doors"), undefined);
+  const unresolved = parse({}, "Summer Show in El Paso, TX");
+  assert.equal(unresolved.facts.find((f) => f.id === "date").confidence, 0.5);
+  const uk = parse({ addressLocality: "Manchester", addressRegion: "United Kingdom" });
+  assert.equal(uk.facts.find((f) => f.id === "date").confidence, 0.9);
+  assert.equal(parse({}).facts.find((f) => f.id === "date").confidence, 0.9);
+});
+
+function fatsomaTitleDate(name, address) {
+  const link = parseFatsomaUrl("https://www.fatsoma.com/e/b2he728o");
+  const node = {
+    "@type": "Event", name, startDate: "2026-07-18T05:30:00Z",
+    location: { "@type": "Place", name: "Example Hall", address },
+    offers: { "@type": "Offer", priceCurrency: "GBP" },
+  };
+  const result = fatsomaEvent(`<script type="application/ld+json">${JSON.stringify(node)}</script>`, link);
+  assert.equal(result?.kind, "ok");
+  return result.event.facts.find((f) => f.id === "date");
+}
+
+test("Fatsoma only interprets a title abbreviation as a state with US country evidence", () => {
+  const dateFor = (titlePlace, address) => fatsomaTitleDate(`Summer Show in ${titlePlace}`, address);
+  for (const date of [
+    dateFor("Toronto, CA", { addressLocality: "Toronto" }),
+    dateFor("Perth, WA", { addressLocality: "Perth", addressRegion: "WA" }),
+    dateFor("Casablanca, MA", {}),
+  ]) {
+    assert.equal(date.value, "2026-07-18");
+    assert.equal(date.confidence, 0.5);
+    assert.notEqual(date.kept, true);
+    assert.deepEqual(date.alternatives, ["2026-07-17", "2026-07-18", "2026-07-19"]);
+  }
+  const california = dateFor("Oakland, CA", { addressLocality: "Oakland", addressCountry: { name: "USA" } });
+  assert.equal(california.value, "2026-07-17");
+  assert.equal(california.kept, true);
+  const canada = dateFor("Toronto, CA", { addressLocality: "Toronto", addressCountry: "CA" });
+  assert.equal(canada.value, "2026-07-18");
+  assert.equal(canada.kept, true);
+});
+
+test("Fatsoma pairs the title state with the venue city regardless of place order", () => {
+  const name = "Guests from Oakland, CA live in Brooklyn, NY";
+  const brooklyn = { addressLocality: "Brooklyn", addressCountry: "US" };
+  for (const [title, address, expected] of [
+    [name, brooklyn, "2026-07-18"],
+    [name, { addressLocality: "Oakland", addressCountry: "US" }, "2026-07-17"],
+    ["From Brooklyn, NY to Los  Angeles, CA", { addressLocality: "Los Angeles", addressCountry: "US" }, "2026-07-17"],
+    ["Brooklyn, NY tour | BROOKLYN, ny", brooklyn, "2026-07-18"],
+    ["Summit, CA", { addressLocality: "Summit", addressRegion: "New Jersey", addressCountry: "US" }, "2026-07-18"],
+    ["Brooklyn, CA", { ...brooklyn, addressRegion: "NY" }, "2026-07-18"],
+  ]) {
+    const date = fatsomaTitleDate(title, address);
+    assert.equal(date.value, expected, title);
+    assert.equal(date.kept, true, title);
+  }
+});
+
+test("Fatsoma requires a complete locality before the title state", () => {
+  const title = "Guests from Miami, FL and West Hollywood, CA live in Hollywood";
+  const west = fatsomaTitleDate(title, { addressLocality: "West Hollywood", addressCountry: "US" });
+  assert.equal(west.value, "2026-07-17");
+  assert.equal(west.kept, true);
+
+  for (const [name, addressLocality] of [
+    [title, "Hollywood"],
+    ["Show in Long Beach, CA", "Beach"],
+    ["Tour | South San Francisco, CA", "San Francisco"],
+  ]) {
+    const date = fatsomaTitleDate(name, { addressLocality, addressCountry: "US" });
+    assert.equal(date.value, "2026-07-18", name);
+    assert.equal(date.confidence, 0.5, name);
+    assert.notEqual(date.kept, true, name);
+    assert.ok(date.alternatives.includes("2026-07-17"), name);
+  }
+});
+
+test("Fatsoma leaves missing, unrelated and conflicting title places for confirmation", () => {
+  const brooklyn = { addressLocality: "Brooklyn", addressCountry: "US" };
+  for (const [title, address] of [
+    ["Guests from Oakland, CA live in Brooklyn", brooklyn],
+    ["Summer Show in Oakland, CA", { addressCountry: "US" }],
+    ["Summer Show in Eastbrooklyn, CA", brooklyn],
+    ["Brooklyn, CA and Brooklyn, NY", brooklyn],
+    ["Oakland, MI and Oakland, CA", { addressLocality: "Oakland", addressCountry: "US" }],
+  ]) {
+    const date = fatsomaTitleDate(title, address);
+    assert.equal(date.confidence, 0.5, title);
+    assert.notEqual(date.kept, true, title);
+    assert.ok(date.alternatives.includes("2026-07-17"), title);
+  }
+});
 
 test("keeps timezone-free UTC dates uncertain across year and leap-day boundaries", () => {
   const link = parseFatsomaUrl("https://www.fatsoma.com/e/1234abcd/synthetic");
@@ -291,6 +463,28 @@ test("Newcastle uses a valid explicit zone and stays uncertain with an invalid z
   }
 });
 
+test("Fatsoma only emits doors with a venue zone or a written local clock", () => {
+  const link = parseFatsomaUrl("https://www.fatsoma.com/e/1234abcd/synthetic");
+  for (const [addressLocality, startDate, doorTime, expected] of [
+    ["Newcastle", "2026-07-18T14:30:00Z", undefined, undefined],
+    ["Newcastle", "2026-07-19T00:30:00+10:00", "2026-07-18T13:30:00+00:00", undefined],
+    ["Newcastle", "2026-07-18T14:30:00Z", "2026-07-18T23:30:00+10:00", "23:30"],
+    ["Sydney", "2026-07-18T14:30:00Z", undefined, "00:30"],
+    ["Sydney", "2026-07-18T14:30:00Z", "2026-07-18T13:30:00-0000", "23:30"],
+  ]) {
+    const node = {
+      "@type": "Event", name: "Synthetic event", startDate, doorTime,
+      location: { "@type": "Place", name: "Synthetic Hall", address: {
+        addressLocality, addressRegion: "NSW", addressCountry: "AU",
+      } },
+    };
+    const result = fatsomaEvent(`<script type="application/ld+json">${JSON.stringify(node)}</script>`, link);
+    assert.equal(result?.kind, "ok");
+    const doors = result.event.facts.find((fact) => fact.id === "doors");
+    assert.equal(doors?.value, expected, `${addressLocality}: ${doorTime ?? startDate}`);
+  }
+});
+
 test("an ambiguous region cannot be overridden by a conflicting title or GBP offer", () => {
   const link = parseFatsomaUrl("https://www.fatsoma.com/e/1234abcd/synthetic");
   for (const [addressCountry, addressRegion, name] of [
@@ -311,4 +505,53 @@ test("an ambiguous region cannot be overridden by a conflicting title or GBP off
     assert.equal(result?.kind, "ok");
     assert.equal(result.event.facts.find((fact) => fact.id === "date").confidence, 0.5);
   }
+});
+
+
+test("rejects oversized Fatsoma pages before mapping a capped event", async () => {
+  const url = "https://www.fatsoma.com/e/7724m810";
+  const event = JSON.stringify({ "@type": "Event", "@id": "urn:show", url, name: "Example Show", startDate: "2026-10-29" });
+  const opening = '<script type="application/ld+json">';
+  const conflict = '<script type="application/ld+json">' + JSON.stringify({ "@id": "urn:show", url: "/e/b2he728o" }) + '</script>';
+  for (const closed of [false, true]) {
+    const prefix = closed
+      ? (opening + event + '</script>').padEnd(INTAKE_LIMITS.pageBytes, " ")
+      : opening + " ".repeat(INTAKE_LIMITS.pageBytes - opening.length - event.length) + event;
+    const tail = (closed ? "" : '</script>') + conflict;
+    for (const split of [false, true]) {
+      setTransport(async () => split
+        ? new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(prefix)); c.enqueue(new TextEncoder().encode(tail)); c.close(); } }))
+        : new Response(prefix + tail));
+      const response = await POST(request(url));
+      assert.equal(response.status, 422);
+      const body = await response.json();
+      assert.equal(body.error.code, "too_large");
+      assert.equal(body.fallback?.provider, "fatsoma");
+    }
+  }
+  const exact = (opening + event + '</script>').padEnd(INTAKE_LIMITS.pageBytes, " ");
+  setTransport(async () => new Response(exact));
+  assert.equal((await POST(request(url))).status, 200);
+});
+
+test("Fatsoma checks event codes before mapping main's venue timezone", () => {
+  const link = parseFatsomaUrl("https://www.fatsoma.com/e/b2he728o");
+  const node = {
+    "@type": "Event", name: "Summer Show", startDate: "2026-07-18T02:00:00Z",
+    url: "/e/b2he728o/show",
+    location: { "@type": "Place", address: { addressLocality: "Summit", addressRegion: "NJ", addressCountry: "US" } },
+    offers: { "@type": "Offer", priceCurrency: "GBP" },
+  };
+  const render = () => `<script type="application/ld+json">${JSON.stringify(node)}</script>`;
+  const result = fatsomaEvent(render(), link);
+  assert.equal(result.kind, "ok");
+  assert.equal(result.event.dateISO, "2026-07-17");
+  node.name = "Guests from Oakland, CA live in Summit";
+  node.location.address = { addressLocality: "Summit", addressCountry: "US" };
+  const uncertain = fatsomaEvent(render(), link);
+  assert.equal(uncertain.kind, "ok");
+  assert.equal(uncertain.event.dateISO, "2026-07-18");
+  assert.equal(uncertain.event.facts.find((fact) => fact.id === "date").confidence, 0.5);
+  node.url = "/e/7724m810/show";
+  assert.equal(fatsomaEvent(render(), link).kind, "not_event");
 });

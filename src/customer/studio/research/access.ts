@@ -7,7 +7,7 @@ export interface RestrictedProviderSpec {
   hosts: readonly string[];
   subdomains: boolean;
   hostMatch?: (host: string) => boolean;
-  /** Defaults to true; set false when Discovery API / page parsing runs before falling back to manual entry. */
+  /** Defaults to true with eventMatch. Explicit true without eventMatch offers manual entry on every path. */
   shortCircuit?: boolean;
   /** When set, matching URLs short-circuit before fetching and non-matching URLs are refused. */
   eventMatch?: (url: URL) => boolean;
@@ -17,6 +17,7 @@ export interface RestrictedProviderSpec {
   restrictedMessage?: string;
 }
 
+const VIAGOGO_HOSTS = ["viagogo.com", "www.viagogo.com", "viagogo.co.uk", "www.viagogo.co.uk"];
 const STUBHUB_INTL_DOMAINS = [
   "stubhub.ie",
   "stubhub.co.uk",
@@ -41,6 +42,10 @@ const STUBHUB_INTL_DOMAINS = [
 const STUBHUB_INTL_HOSTS = STUBHUB_INTL_DOMAINS.flatMap((d) => [d, `www.${d}`]);
 
 const FGT_SERVICE_SUBDOMAINS = new Set(["www", "support", "manage", "admin", "api", "assets", "static", "cart", "checkout", "queue"]);
+
+export function isFrontGateStorefrontEventPath(path: string): boolean {
+  return !/^\/events\/?$/i.test(path) && !/^\/(?:cart|checkout|login|account|support)(?:\/|$)/i.test(path);
+}
 
 const BILLETTO_DOMAINS = [
   "billetto.com",
@@ -79,6 +84,7 @@ export const PROVIDERS: readonly RestrictedProviderSpec[] = [
     subdomains: true,
     eventMatch: (url) => /^\/(?:[a-z]{2}\/)?events\/\d+(?:\/[^/]+)?\/?$/.test(url.pathname),
     nonEventMessage: "Use an AXS event link, not a listing, venue, or artist page.",
+    restrictedMessage: "AXS doesn't let us read its event pages automatically. Check these details and we'll make your stub.",
   },
   {
     id: "seatgeek",
@@ -93,7 +99,7 @@ export const PROVIDERS: readonly RestrictedProviderSpec[] = [
   {
     id: "stubhub_na",
     label: "StubHub",
-    hosts: ["stubhub.com", "www.stubhub.com", "stubhub.ca", "www.stubhub.ca", "viagogo.com", "www.viagogo.com", "viagogo.co.uk", "www.viagogo.co.uk"],
+    hosts: ["stubhub.com", "www.stubhub.com", "stubhub.ca", "www.stubhub.ca", ...VIAGOGO_HOSTS],
     subdomains: false,
     eventMatch: (url) => /^\/(?:[^/]+\/)?event\/\d+\/?$/.test(url.pathname) || /^\/(?:[^/]+\/)*E-\d+\/?$/.test(url.pathname),
     nonEventMessage: "Use a StubHub or viagogo event link, not a performer, venue, or search page.",
@@ -156,10 +162,10 @@ export const PROVIDERS: readonly RestrictedProviderSpec[] = [
   {
     id: "shotgun",
     label: "Shotgun",
-    hosts: ["shotgun.live"],
-    subdomains: true,
-    eventMatch: (url) => /^\/(?:[a-z]{2}\/)?events\/[^/]+\/?$/.test(url.pathname),
-    nonEventMessage: "Use a Shotgun event link, not a listing, venue, or artist page.",
+    hosts: ["shotgun.live", "www.shotgun.live"],
+    subdomains: false,
+    // Event paths are unverified; a slug is only a manual title suggestion.
+    shortCircuit: true,
   },
   {
     id: "etix",
@@ -316,7 +322,7 @@ export const PROVIDERS: readonly RestrictedProviderSpec[] = [
       if (host === "frontgatetickets.com" || host === "www.frontgatetickets.com") {
         return /^\/events\/[^/]+\/?$/i.test(url.pathname);
       }
-      return !/^\/(?:cart|checkout|login|account|support)(?:\/|$)/i.test(url.pathname);
+      return isFrontGateStorefrontEventPath(url.pathname);
     },
     nonEventMessage: "Use a FrontGate Tickets event or festival storefront link, not a listing or service page.",
     restrictedMessage: "We couldn't find this FrontGate Tickets event automatically. Enter the event details to make your stub.",
@@ -370,8 +376,12 @@ export interface ManualFallback {
   title: string;
 }
 
+function normalizedHost(url: URL): string {
+  return url.hostname.toLowerCase().replace(/\.$/, "");
+}
+
 export function providerForUrl(url: URL) {
-  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  const host = normalizedHost(url);
   return PROVIDERS.find((p) =>
     p.hostMatch
       ? p.hostMatch(host)
@@ -383,15 +393,19 @@ export function providerLabel(id: ProviderId): string {
   return PROVIDERS.find((p) => p.id === id)?.label ?? "This site";
 }
 
-export function restrictedMessageFor(id: ProviderId): string {
+export function restrictedMessageFor(source: ProviderId | ManualFallback): string {
+  const id = typeof source === "string" ? source : source.provider;
   const spec = PROVIDERS.find((p) => p.id === id);
-  return spec?.restrictedMessage ?? `${spec?.label ?? "This site"} doesn't let us read this page automatically. Enter the event details to make your stub.`;
+  const isViagogo = id === "stubhub_na" && typeof source !== "string" && VIAGOGO_HOSTS.includes(normalizedHost(new URL(source.url)));
+  const label = isViagogo ? "viagogo" : spec?.label ?? "This site";
+  return spec?.restrictedMessage ?? `${label} doesn't let us read this page automatically. Enter the event details to make your stub.`;
 }
 
-/** Pre-fetch short-circuit for verified restricted event URL shapes. Listings and lookalikes are not events. */
+/** Whether to offer manual entry before fetching, not proof that the URL is an event. */
 export function isRestrictedEvent(url: URL): boolean {
   const provider = providerForUrl(url);
-  return Boolean(provider?.eventMatch?.(url) && provider.shortCircuit !== false);
+  if (!provider?.eventMatch) return provider?.shortCircuit === true;
+  return provider.shortCircuit !== false && provider.eventMatch(url);
 }
 
 /** Return a non-event refusal message when a restricted provider defines strict event paths and the URL does not match. */
@@ -505,14 +519,18 @@ export function manualFallback(url: URL, suggestedTitle?: string): ManualFallbac
     slug = url.pathname.match(/^\/events\/([^/]+?)\/?$/)?.[1] ?? "";
   }
   if (provider === "universe") {
-    slug = url.pathname.match(/^\/events\/([^/]+?)(?:-tickets-[A-Za-z0-9]{4,12})?\/?$/i)?.[1] ?? "";
+    try {
+      slug = decodeURIComponent(url.pathname).match(/^\/events\/([^/]+?)(?:-tickets-[A-Za-z0-9]{4,12})?\/?$/i)?.[1] ?? "";
+    } catch { slug = ""; }
   }
   if (provider === "frontgate") {
     const pathSlug = url.pathname.match(/^\/events?\/([^/]+?)\/?$/i)?.[1];
     const sub = clean.hostname.toLowerCase().endsWith(".frontgatetickets.com") ? clean.hostname.split(".")[0] : "";
     slug = pathSlug ?? (sub && sub !== "www" ? sub : "");
   }
-  try { slug = decodeURIComponent(slug); } catch { slug = ""; }
+  if (provider !== "universe") {
+    try { slug = decodeURIComponent(slug); } catch { slug = ""; }
+  }
   const fromSlug = slug.replace(/[-_]+/g, " ").replace(/[\x00-\x1f\x7f]/g, "").slice(0, 200).trim();
   const safeSuggested = suggestedTitle ? suggestedTitle.replace(/[\x00-\x1f\x7f]/g, "").slice(0, 200).trim() : "";
   const title = safeSuggested || fromSlug;

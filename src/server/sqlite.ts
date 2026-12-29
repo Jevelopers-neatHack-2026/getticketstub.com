@@ -13,7 +13,7 @@ export class LockedTypographyError extends Error {}
 export class AccountNotFoundError extends Error {}
 import { EVENT_RETENTION_MS, EVENT_SCHEMA, type StoredEvent, type TicketstubEvent } from "./events";
 import { migrate } from "./migrations";
-import { publicStub } from "./project";
+import { publicStub, publicWallStub } from "./project";
 import type { Account, AccountState, ApprovalRow, ArtQuota, ArtQuotaResult, ClaimResult, ClaimView, GiftView, LoginLinkRecord, NewApproval, NewClaim, NewOrderAuth, OrderAuthRow, OrderAuthSnapshot, OrderClaimOutcome, OrderClaimRow, Storage, UpsertWalletPassInput, WallState, WallSyncOptions, WallSyncOutcome, WalletHandoffResult, WalletPassRow, WalletProvider } from "./storage";
 
 const STORED_FILE_NAME = /^[a-f0-9]{64}\.(png|jpg|webp)$/;
@@ -570,7 +570,7 @@ export class SqliteStorage implements Storage {
     }
     for (const r of this.fileCandidates("SELECT rowid AS candidate_id, data FROM shares WHERE data LIKE ? AND (? IS NULL OR rowid > ?) ORDER BY rowid LIMIT 20", like)) {
       try {
-        if (JSON.stringify(publicStub(JSON.parse(r.data as string) as Stub)).includes(ref)) return true;
+        if (JSON.stringify(await publicStub(JSON.parse(r.data as string) as Stub)).includes(ref)) return true;
       } catch { /* ignore malformed row */ }
     }
     for (const r of this.fileCandidates(
@@ -579,7 +579,7 @@ export class SqliteStorage implements Storage {
     )) {
       try {
         const s = JSON.parse(r.data as string) as Stub;
-        if (s.torn === true && JSON.stringify(publicStub(s)).includes(ref)) return true;
+        if (s.torn === true && JSON.stringify(await publicWallStub(s)).includes(ref)) return true;
       } catch { /* ignore malformed row */ }
     }
     for (const r of this.fileCandidates(
@@ -587,7 +587,7 @@ export class SqliteStorage implements Storage {
       like,
     )) {
       try {
-        if (JSON.stringify(publicStub(JSON.parse(r.stub as string) as Stub)).includes(ref)) return true;
+        if (JSON.stringify(await publicStub(JSON.parse(r.stub as string) as Stub)).includes(ref)) return true;
       } catch { /* ignore malformed row */ }
     }
     return false;
@@ -973,6 +973,12 @@ export class SqliteStorage implements Storage {
         const cur = this.walletPassRow(existing);
         if (cur.status === "active" && cur.bindingHash === input.bindingHash && cur.approvalId === input.approvalId && cur.passTypeId === input.passTypeId) {
           return { row: cur, action: "reused" as const };
+        }
+        if (input.provider === "google" && input.legacyBindingHash && cur.status === "active"
+          && cur.bindingHash === input.legacyBindingHash && cur.revisionId === input.revisionId
+          && cur.shareToken === input.shareToken && cur.approvalId === input.approvalId && cur.passTypeId === input.passTypeId) {
+          this.run("UPDATE wallet_passes SET binding_hash = ? WHERE id = ?", input.bindingHash, cur.id);
+          return { row: { ...cur, bindingHash: input.bindingHash }, action: "reused" as const };
         }
         this.run(
           "UPDATE wallet_passes SET pass_type_id = ?, revision_id = ?, binding_hash = ?, approval_id = ?, share_token = ?, status = 'active', reissue_count = reissue_count + 1, updated_at = ?, revoked_at = NULL WHERE id = ?",

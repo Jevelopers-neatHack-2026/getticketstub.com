@@ -545,6 +545,7 @@ const fatsomaAdapter: ResearchAdapter = {
         id: "fatsoma",
         url: parsed.url,
         sourceName: "Fatsoma",
+        failOnOversize: true,
         destinationAllowed: (destination) => {
           const next = parseFatsomaUrl(destination);
           return next?.kind === "event" && next.code === parsed.code;
@@ -553,7 +554,7 @@ const fatsomaAdapter: ResearchAdapter = {
           const next = parseFatsomaUrl(destination);
           return next && next.kind !== "event" ? next.message : undefined;
         },
-        extract: (html) => fatsomaEvent(html, parsed),
+        extract: (html, _url, documentUrl) => fatsomaEvent(html, parsed, documentUrl),
       },
     };
   },
@@ -785,15 +786,17 @@ const eplusAdapter: ResearchAdapter = {
         id: "eplus",
         url: parsed.url,
         sourceName: "eplus",
+        failOnOversize: true,
         destinationAllowed: (destination) => {
           const next = parseEplusUrl(destination);
-          return next?.kind === "event" && next.code === parsed.code;
+          return next?.kind === "event" && next.code === parsed.code &&
+            (!parsed.perf || next.perf === parsed.perf);
         },
         redirectNotEventMessage: (destination) => {
           const next = parseEplusUrl(destination);
           return next?.kind === "not_event" ? next.message : undefined;
         },
-        extract: (html) => eplusEvent(html, parsed),
+        extract: (html, url, documentUrl) => eplusEvent(html, parsed, documentUrl ?? url),
       },
     };
   },
@@ -846,7 +849,7 @@ const ticketSpiceAdapter: ResearchAdapter = {
           const next = parseTicketSpiceUrl(dest);
           return next && next.kind !== "event" ? next.message : undefined;
         },
-        extract: (html) => ticketSpiceEvent(html, parsed),
+        extract: (html, _url, documentUrl) => ticketSpiceEvent(html, parsed, documentUrl),
       },
     };
   },
@@ -873,7 +876,7 @@ const eventCreateAdapter: ResearchAdapter = {
           const next = parseEventCreateUrl(dest);
           return next && next.kind !== "event" ? next.message : undefined;
         },
-        extract: (html) => eventCreateEvent(html, parsed),
+        extract: (html, _url, documentUrl) => eventCreateEvent(html, parsed, documentUrl),
       },
     };
   },
@@ -900,7 +903,7 @@ const simpleTixAdapter: ResearchAdapter = {
           const next = parseSimpleTixUrl(dest);
           return next && next.kind !== "event" ? next.message : undefined;
         },
-        extract: (html) => simpleTixEvent(html, parsed),
+        extract: (html, _url, documentUrl) => simpleTixEvent(html, parsed, documentUrl),
       },
     };
   },
@@ -1028,6 +1031,7 @@ const oztixAdapter: ResearchAdapter = {
         id: "oztix",
         url: parsed.url,
         sourceName: "Oztix",
+        failOnOversize: true,
         destinationAllowed: (destination) => {
           const next = parseOztixUrl(destination);
           return next?.kind === "event";
@@ -1036,7 +1040,7 @@ const oztixAdapter: ResearchAdapter = {
           const next = parseOztixUrl(destination);
           return next?.kind === "not_event" ? next.message : undefined;
         },
-        extract: (html) => oztixEvent(html, parsed),
+        extract: (html, _url, documentUrl) => oztixEvent(html, parsed, documentUrl),
       },
     };
   },

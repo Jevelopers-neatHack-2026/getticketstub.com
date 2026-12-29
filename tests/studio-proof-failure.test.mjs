@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { test } from "node:test";
+import { afterEach, test } from "node:test";
 import "./analytics-hooks.mjs";
 
 // Exercise the real hooks with controlled browser font promises and a tiny hook host.
@@ -59,11 +59,20 @@ function harness(hook) {
   };
   return (...args) => { cursor = 0; return hook(...args); };
 }
+
+const originalGetComputedStyle = globalThis.getComputedStyle;
+afterEach(() => {
+  if (originalGetComputedStyle === undefined) delete globalThis.getComputedStyle;
+  else globalThis.getComputedStyle = originalGetComputedStyle;
+});
+
 function browser(promise) {
+  globalThis.getComputedStyle = () => ({ visibility: "visible" });
   const fonts = { ready: promise, *[Symbol.iterator]() {} };
+  const figure = { querySelector: () => null, querySelectorAll: () => [], getBoundingClientRect: () => ({}) };
   globalThis.document = {
     fonts,
-    createElement: () => ({ style: {}, setAttribute() {}, remove() {}, children: [], firstElementChild: null }),
+    createElement: () => ({ style: {}, setAttribute() {}, remove() {}, children: [], getBoundingClientRect() {}, firstElementChild: figure }),
     body: { appendChild() {} },
   };
   return fonts;
@@ -72,6 +81,18 @@ const stub = () => newStub({ type: "generic", title: "Proof", venue: "Hall", dat
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 for (const [name, hook] of [["layout", useStubLayoutProof], ["typography", useTypographyProof]]) {
+  test(`${name}: proof waits for fonts even without custom typography`, async () => {
+    const pending = deferred();
+    browser(pending.promise);
+    const render = harness(hook);
+    const current = stub();
+    render(current);
+    await settle();
+    assert.equal(render(current).status, "checking");
+    pending.resolve();
+    await settle();
+    assert.equal(render(current).status, "ready");
+  });
   test(`${name}: rejection, retry, edit during retry and late previous result`, async () => {
     const first = deferred();
     const fonts = browser(first.promise);
@@ -151,6 +172,7 @@ test("approval stays disabled and makes no request through rejection and retry",
   await settle();
   tree = render(review.props);
   assert.equal(stamp(tree).props.disabled, false);
+  assert.deepEqual(nodes(tree).find((n) => n.type.name === "StubView").props.recordedFallbacks, []);
   await stamp(tree).props.onClick();
   assert.equal(globalThis.approvalCalls, 1);
 });

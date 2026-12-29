@@ -571,7 +571,7 @@ test("server DB reopen preserves wall_revision, incarnations, and tombstones; de
   }
 
   // publicStub tolerates malformed legacy version/setlist entries without throwing.
-  const projected = publicStub({ ...s, versions: [null, ...s.versions], event: { ...s.event, setlist: [null, { title: "Encore" }] } });
+  const projected = (await publicStub({ ...s, versions: [null, ...s.versions], event: { ...s.event, setlist: [null, { title: "Encore" }] } }));
   assert.equal(projected.versions.length, 1);
   assert.equal(projected.event.setlist.length, 1);
 
@@ -742,7 +742,7 @@ test("first sync keeps a redundant saved undo of a reused ID as inert audit hist
   const upgraded = saved.stubs.find((s) => s.id === legacy.id);
   assert.deepEqual(upgraded.corrections, [...history.slice(0, -1), { ...redundant, unresolvedIdentity: true }]);
   assert.equal(activeCorrection(upgraded, "ce_A"), undefined);
-  assert.equal(unresolvedHistory(upgraded), false);
+  assert.equal(unresolvedHistory(upgraded), true);
   assert.equal(saved.revision, before.revision + 1);
   assert.equal(saved.stubs.find((s) => s.id === "edited").wallAngle, 3);
   assert.ok(saved.deleted.includes("removed"));
@@ -834,7 +834,7 @@ test("server tie preserves a repaired clock-skewed undo after sync", async () =>
   const undo = { ...target, id: "early", kind: "undo", undoes: target.id, at: "2026-10-12T11:59:00Z" };
   const legacy = makeStub("skew-tie", 200, { corrections: [undo, target] });
   legacy.event.facts = [{ id: "venue", clientEntityKey: "ce_venue", label: "Venue", value: "Old", source: "ticket", provenance: "live" }];
-  assert.equal(activeCorrection(legacy, "venue").id, "target");
+  assert.equal(activeCorrection(legacy, "venue"), undefined);
   await storage.syncWall(account.id, [legacy], [], 200);
   tabBytes.set(WALL, JSON.stringify([legacy]));
   assert.equal(activeCorrection(store.readWall().stubs[0], "venue"), undefined);

@@ -213,7 +213,7 @@ export function mergeCorrections(winner: Stub, loser: Stub): Correction[] | unde
 }
 
 /** Older peer merges sorted by device time, sometimes placing undos before their targets. */
-function orderStoredUndos(history: Correction[], facts: Fact[]): Correction[] {
+export function orderStoredUndos(history: Correction[], facts: Fact[], ignoreClock = false): Correction[] {
   const targets = history.filter(c => !c.unresolvedIdentity && (c.kind === "correct" || c.kind === "confirm"));
 
   const ordered: Correction[] = [];
@@ -222,7 +222,7 @@ function orderStoredUndos(history: Correction[], facts: Fact[]): Correction[] {
     const target = c.kind === "undo" && (!c.unresolvedIdentity || c.deferredUndo) && c.undoes
       ? uniqueUndoTarget(targets, target => undoMatch(target, c, facts) !== "invalid")
       : undefined;
-    if (target && c.at <= target.at && !ordered.includes(target) && undoMatch(target, c, facts) !== "invalid") {
+    if (target && (ignoreClock || c.at <= target.at) && !ordered.includes(target) && undoMatch(target, c, facts) !== "invalid") {
       const pending = deferred.get(target) ?? [];
       pending.push(c);
       deferred.set(target, pending);

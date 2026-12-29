@@ -142,6 +142,16 @@ test("maps multi-day Songkick festival fixture with both start and end dates", a
   assert.equal(event.title, "Pitchfork Music Festival 2026");
   assert.equal(event.dateISO, "2026-07-17");
   assert.equal(event.facts.find((f) => f.id === "date_range")?.value, "2026-07-17 – 2026-07-19");
+  assert.equal(event.venue, "Union Park");
+  assert.equal(event.city, "Chicago");
+  assert.equal(event.sourceUrl, "https://www.songkick.com/festivals/99-pitchfork-music-festival");
+  assert.equal(event.facts.find((f) => f.id === "lineup")?.value, "Jamie xx, Caribou");
+  for (const id of ["date", "date_range", "venue", "lineup"]) {
+    const fact = event.facts.find((f) => f.id === id);
+    assert.equal(fact?.source, "Songkick", `${id} source`);
+    assert.equal(fact?.provenance, "live", `${id} provenance`);
+  }
+  assert.deepEqual(pageCalls, ["https://www.songkick.com/festivals/99-pitchfork-music-festival"]);
 });
 
 test("refuses artist/venue calendars pre-fetch and rejects multi-event Songkick HTML post-fetch", async () => {
@@ -157,4 +167,124 @@ test("refuses artist/venue calendars pre-fetch and rejects multi-event Songkick 
   assert.equal(postRes.status, 422);
   const body = await postRes.json();
   assert.equal(body.error.code, "unsupported_url");
+});
+
+for (const [provider, url] of [
+  ["Songkick", "https://www.songkick.com/concerts/88888-miami"],
+  ["Weezevent", "https://my.weezevent.com/miami-show"],
+]) {
+  test(`${provider} leaves successful weather unkept for an unresolved UTC day`, async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const node = {
+      "@type": "MusicEvent", name: "Miami Show", startDate: `${today}T02:00:00Z`,
+      location: {
+        "@type": "Place", name: "Example Hall",
+        address: { addressLocality: "Miami", addressCountry: "US" },
+      },
+    };
+    setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(node)}</script>`));
+    globalThis.fetch = async (url) => {
+      if (new URL(url).pathname === "/v1/search") {
+        return Response.json({ results: [{ name: "Miami", latitude: 25.76, longitude: -80.19 }] });
+      }
+      return Response.json({ daily: { temperature_2m_max: [28], precipitation_sum: [0] } });
+    };
+    const res = await POST(request(url));
+    assert.equal(res.status, 200);
+    const event = await res.json();
+    assert.equal(event.dateISO, today);
+    assert.equal(event.facts.find((f) => f.id === "date").confidence, 0.5);
+    const weather = event.facts.find((f) => f.id === "weather");
+    assert.equal(weather.provenance, "live");
+    assert.equal(weather.kept, false);
+    assert.equal(weather.confidence, 0.6);
+  });
+}
+
+for (const [provider, url, extractDoors] of [
+  ["Songkick", "https://www.songkick.com/concerts/12345-summit", true],
+  ["Fatsoma", "https://www.fatsoma.com/e/b2he728o", true],
+  ["Weezevent", "https://my.weezevent.com/summit-show", true],
+  ["Humanitix", "https://events.humanitix.com/summit-show", false],
+  ["Partiful", "https://partiful.com/e/summit1234", false],
+]) {
+  test(`${provider} uses the physical venue for local times when a virtual location comes first`, async () => {
+    const node = {
+      "@type": "MusicEvent", name: "Summer Show", startDate: "2026-07-18T02:30:00Z",
+      doorTime: "2026-07-18T02:00:00Z",
+      location: [
+        { "@type": "VirtualLocation" },
+        {
+          "@type": "Place", name: "Example Hall",
+          address: { addressLocality: "Summit", addressRegion: "NJ", addressCountry: "US" },
+        },
+      ],
+      offers: { "@type": "Offer", priceCurrency: "GBP" },
+    };
+    setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(node)}</script>`));
+    const res = await POST(request(url));
+    assert.equal(res.status, 200);
+    const event = await res.json();
+    assert.equal(event.venue, "Example Hall");
+    assert.equal(event.city, "Summit");
+    assert.equal(event.dateISO, "2026-07-17");
+    assert.equal(event.facts.find((f) => f.id === "date").kept, true);
+    if (extractDoors) assert.equal(event.facts.find((f) => f.id === "doors").label, "Doors 22:00");
+  });
+
+  test(`${provider} uses only explicit event zones for online-only events`, async () => {
+    for (const [eventAttendanceMode, timeZone] of [
+      ["https://schema.org/OnlineEventAttendanceMode", undefined],
+      [undefined, undefined],
+      ["https://schema.org/OnlineEventAttendanceMode", "America/New_York"],
+    ]) {
+      const node = {
+        "@type": "MusicEvent", name: "Summer Show", startDate: "2026-07-18T16:30:00Z",
+        eventAttendanceMode, eventStatus: "https://schema.org/EventMovedOnline", timeZone,
+        location: [
+          { "@type": "VirtualLocation" },
+          {
+            "@type": "Place", name: "Former Hall", timeZone: "Asia/Tokyo",
+            address: { addressLocality: "Tokyo", addressCountry: "JP" },
+          },
+        ],
+        offers: { "@type": "Offer", priceCurrency: "GBP" },
+      };
+      setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(node)}</script>`));
+      const res = await POST(request(url));
+      assert.equal(res.status, 200);
+      const event = await res.json();
+      assert.equal(event.venue, undefined);
+      assert.equal(event.city, undefined);
+      assert.equal(event.dateISO, "2026-07-18");
+      assert.equal(event.facts.find((f) => f.id === "attendance")?.value, "Online");
+      assert.equal(event.facts.find((f) => f.id === "city"), undefined);
+      const date = event.facts.find((f) => f.id === "date");
+      if (timeZone) {
+        assert.equal(date.kept, true);
+        assert.equal(date.alternatives, undefined);
+        if (extractDoors) assert.equal(event.facts.find((f) => f.id === "doors")?.value, "12:30");
+      } else {
+        assert.notEqual(date.kept, true);
+        assert.deepEqual(date.alternatives, ["2026-07-17", "2026-07-18", "2026-07-19"]);
+        assert.equal(event.facts.find((f) => f.id === "doors"), undefined);
+      }
+    }
+  });
+}
+
+test("Weezevent ignores postal descriptions for virtual-only events", async () => {
+  const node = {
+    "@type": "MusicEvent", name: "Online Show", startDate: "2026-07-18T23:30:00Z",
+    location: { "@type": "VirtualLocation" }, description: "Former venue: 51100 REIMS",
+  };
+  setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(node)}</script>`));
+  const res = await POST(request("https://my.weezevent.com/online-show"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.city, undefined);
+  assert.equal(event.facts.find((f) => f.id === "city"), undefined);
+  const date = event.facts.find((f) => f.id === "date");
+  assert.equal(date.value, "2026-07-18");
+  assert.deepEqual(date.alternatives, ["2026-07-17", "2026-07-18", "2026-07-19"]);
 });

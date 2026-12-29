@@ -154,3 +154,59 @@ test("normalizes trailing-dot TicketSpice FQDNs so non-event roots are refused p
     assert.deepEqual(pageCalls, []);
   }
 });
+
+test("weather for an uncertain TicketSpice UTC day stays unkept", async () => {
+  const event = {
+    "@type": "Event", name: "Night Market",
+    startDate: new Date().toISOString().slice(0, 10) + "T02:00:00Z",
+    location: { "@type": "Place", address: { addressLocality: "Springfield", addressCountry: "US" } },
+  };
+  setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(event)}</script>`));
+  globalThis.fetch = async (url) => Response.json(String(url).includes("/v1/search")
+    ? { results: [{ latitude: 39, longitude: -89, name: "Springfield" }] }
+    : { daily: { temperature_2m_max: [21], precipitation_sum: [0] } });
+  const res = await POST(request("https://loudoun.ticketspice.com/night-market"));
+  assert.equal(res.status, 200);
+  const { facts } = await res.json();
+  assert.equal(facts.find(f => f.id === "date").confidence, 0.5);
+  const weather = facts.find(f => f.id === "weather");
+  assert.equal(weather.kept, false);
+  assert.equal(weather.confidence, 0.6);
+});
+
+test("resolves event identities against the final validated redirect URL", async () => {
+  for (const [identity, expected] of [["register", 200], ["/winter", 422]]) {
+    const visited = [];
+    setTransport(async (url) => {
+      visited.push(url.href);
+      if (url.pathname === "/summer") return new Response(null, { status: 302, headers: { location: "/summer/" } });
+      return new Response(`<script type="application/ld+json">${JSON.stringify({
+        "@type": "Event", name: "Summer Festival", startDate: "2026-10-03", url: identity,
+      })}</script>`);
+    });
+    const res = await POST(request("https://alpha.ticketspice.com/summer"));
+    assert.equal(res.status, expected, identity);
+    assert.deepEqual(visited, ["https://alpha.ticketspice.com/summer", "https://alpha.ticketspice.com/summer/"]);
+    if (expected === 200) assert.equal((await res.json()).sourceUrl, "https://alpha.ticketspice.com/summer");
+  }
+});
+
+
+test("redirected TicketSpice events keep uncertain dates and weather reviewable", async () => {
+  const event = {
+    "@type": "Event", name: "Night Market", url: "register",
+    startDate: new Date().toISOString().slice(0, 10) + "T02:00:00Z",
+    location: { "@type": "Place", address: { addressLocality: "Springfield", addressCountry: "US" } },
+  };
+  setTransport(async (url) => url.pathname === "/night-market"
+    ? new Response(null, { status: 302, headers: { location: "/night-market/" } })
+    : new Response(`<script type="application/ld+json">${JSON.stringify(event)}</script>`));
+  globalThis.fetch = async (url) => Response.json(String(url).includes("/v1/search")
+    ? { results: [{ latitude: 39, longitude: -89, name: "Springfield" }] }
+    : { daily: { temperature_2m_max: [21], precipitation_sum: [0] } });
+  const res = await POST(request("https://loudoun.ticketspice.com/night-market"));
+  assert.equal(res.status, 200);
+  const { facts } = await res.json();
+  assert.equal(facts.find(f => f.id === "date").confidence, 0.5);
+  assert.equal(facts.find(f => f.id === "weather").kept, false);
+});

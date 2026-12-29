@@ -51,6 +51,12 @@ export interface Correction {
   factId: string; // original source identity
   clientEntityKey?: string; // local target, absent on legacy history
   kind: "correct" | "confirm" | "undo";
+  /** True when original captures the initial research. Absent on legacy entries and undos. */
+  researchStart?: boolean;
+  /** Active answer replaced by this edit, independent of device time. */
+  previousEditId?: string;
+  /** This entry created a placeholder because no fact row existed. */
+  createdFact?: true;
   /** The fact as it was before this entry. */
   original: { value: string; label: string; source: string; provenance: Provenance; confidence: number; kept?: boolean };
   /** The fact after this entry. */
@@ -97,6 +103,11 @@ export const MATERIALS: { id: Material; label: string; priceMinor: number }[] = 
   { id: "print", label: "Print", priceMinor: 4900 },
   { id: "framed", label: "Framed", priceMinor: 8900 },
 ];
+
+/** Reserve upload and photo markers for artwork supplied by the customer. */
+export function remixVibe(vibe?: string): string | undefined {
+  return vibe === "own-asset" || vibe === "photo" ? undefined : vibe;
+}
 
 /** Art layer: generated, text-free, or user-provided preserved artwork. A remix creates a new DesignVersion. */
 export interface ArtLayer {

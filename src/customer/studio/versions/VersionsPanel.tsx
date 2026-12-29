@@ -20,13 +20,13 @@ import { whenLabel } from "../facts/FactsReview";
 import {
   applyResolvedArtifacts,
   artUnavailable,
-  resolveStubVersionArtifacts,
   type ResolvedArtifactRef,
 } from "./retention";
 import {
   DEFAULT_VERSION_PAGE_SIZE,
   adoptCrossTabSelection,
   artLabel,
+  historyArt,
   compareFactRevisions,
   compareVersions,
   detectCrossTabSelectionConflict,
@@ -47,11 +47,13 @@ import styles from "./Versions.module.css";
 
 interface Props {
   stub: Stub;
-  onChange: (s: Stub) => void;
+  onChange: (s: Stub, opts?: { intent?: "selection" }) => void;
   /** "side" shows two compared versions next to each other (desktop); "switch" shows one at a time with a switch (phone). */
   layout: "side" | "switch";
   /** Optional page size override for history pagination (defaults to DEFAULT_VERSION_PAGE_SIZE). */
   pageSize?: number;
+  resolutions: Readonly<Record<string, ResolvedArtifactRef>>;
+  retryArtifacts: () => void;
 }
 
 function Thumb({ stub, v, flipped = false }: { stub: Stub; v: DesignVersion; flipped?: boolean }) {
@@ -77,19 +79,26 @@ function BadgeList({ badges }: { badges: readonly VersionStatusBadge[] }) {
   );
 }
 
+function displayedVersion(viewStub: Stub, saved: DesignVersion): DesignVersion {
+  return viewStub.versions.find((v) => v.id === saved.id) ?? saved;
+}
+
 function Identity({
   stub,
+  viewStub,
   v,
   resolution,
 }: {
   stub: Stub;
+  viewStub: Stub;
   v: DesignVersion;
   resolution?: ResolvedArtifactRef;
 }) {
-  const made = howMade(stub, v);
-  const art = artLabel(v.art, resolution);
+  const displayed = displayedVersion(viewStub, v);
+  const made = howMade(viewStub, displayed);
+  const art = artLabel(historyArt(viewStub, displayed), resolution);
   const parent = v.parentId ? stub.versions.find((x) => x.id === v.parentId) : undefined;
-  const artifactStatus = resolution?.status ?? (artUnavailable(v.art) ? "unavailable" : "inline");
+  const artifactStatus = resolution?.status ?? (artUnavailable(historyArt(viewStub, displayed)) ? "unavailable" : "inline");
   return (
     <span className={styles.meta}>
       <span className={styles.hash}>#{versionHash(v)}</span>
@@ -216,18 +225,28 @@ function PrintApproval({
   );
 }
 
-export function VersionsPanel({ stub, onChange, layout, pageSize = DEFAULT_VERSION_PAGE_SIZE }: Props) {
+function selectionMessage(hash: string, stub: Stub, v: DesignVersion, res?: ResolvedArtifactRef): string {
+  const selected = `Selected #${hash}`;
+  const kept = "Nothing was overwritten and nothing was made again.";
+  if (!res && artUnavailable(historyArt(stub, v))) return `${selected}. Checking for saved artwork. ${kept}`;
+  let reason;
+  if (res?.status === "forbidden") reason = "access to its saved image was refused";
+  else if (res?.status === "missing") reason = "its saved image is missing or was revoked on the server";
+  else if (res?.status === "invalid" || res?.status === "error") reason = "its server image could not be verified";
+  else if (res?.status !== "resolved" && artUnavailable(historyArt(stub, v))) reason = "its image is not kept on this device";
+  return reason ? `${selected}, but ${reason}, so a sample is shown. ${kept}` : `${selected}. ${kept}`;
+}
+
+export function VersionsPanel({ stub, onChange, layout, resolutions, retryArtifacts, pageSize = DEFAULT_VERSION_PAGE_SIZE }: Props) {
   const [picks, setPicks] = useState<string[]>([]);
   const [side, setSide] = useState<"a" | "b">("a");
   const [face, setFace] = useState<"front" | "back">("front");
   const [page, setPage] = useState(1);
   const pageSummary = useRef<HTMLParagraphElement>(null);
   const focusPageSummary = useRef(false);
-  const [said, setSaid] = useState("");
-  const [retryTick, setRetryTick] = useState(0);
+  const [announcement, setAnnouncement] = useState<string | { stubId: string; versionId: string }>("");
   const [conflict, setConflict] = useState<CrossTabSelectionConflict | null>(null);
   const [fetchedApprovals, setFetchedApprovals] = useState<{ stubId: string; list: ApprovalInfo[] | null } | null>(null);
-  const [artifactState, setArtifactState] = useState<{ stubId: string; map: Record<string, ResolvedArtifactRef> } | null>(null);
 
   const id = useId();
   const account = useAccount();
@@ -242,43 +261,6 @@ export function VersionsPanel({ stub, onChange, layout, pageSize = DEFAULT_VERSI
     setFetchedApprovals({ stubId: forStubId, list });
   }, []);
 
-  // Resolve authorized /api/files (and /api/creative fallback) artifact refs for pruned or server-referenced versions.
-  // Never runs network lookups when all versions have local inline/procedural/brand art.
-  const needsResolutionKey = useMemo(() => {
-    return stub.versions
-      .filter((v) => !v.id.startsWith("preview-"))
-      .map((v) => {
-        if (artUnavailable(v.art)) return `${v.id}:unavail`;
-        const src = v.art.src ?? "";
-        if (src && !src.startsWith("data:") && !src.startsWith("/brand/")) return `${v.id}:ref:${src}`;
-        return "";
-      })
-      .filter(Boolean)
-      .join("|");
-  }, [stub.versions]);
-
-  useEffect(() => {
-    if (!needsResolutionKey || account.status === "loading") return;
-    const ac = new AbortController();
-    const targetId = stubRef.current.id;
-    void resolveStubVersionArtifacts(stubRef.current, {
-      signedIn,
-      signal: ac.signal,
-    }).then((map) => {
-      if (ac.signal.aborted || stubRef.current.id !== targetId) return;
-      setArtifactState({ stubId: targetId, map });
-    });
-    return () => ac.abort();
-  }, [stubId, needsResolutionKey, signedIn, account.status, retryTick]);
-
-  // Re-verify artifact access when account wall sync lands.
-  useEffect(() => {
-    if (!signedIn || !needsResolutionKey) return;
-    const onSynced = () => setRetryTick((n) => n + 1);
-    window.addEventListener(WALL_SYNCED, onSynced);
-    return () => window.removeEventListener(WALL_SYNCED, onSynced);
-  }, [signedIn, needsResolutionKey]);
-
   // Cross-tab selection-conflict detection: never silently switches selection.
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
@@ -289,10 +271,6 @@ export function VersionsPanel({ stub, onChange, layout, pageSize = DEFAULT_VERSI
     return () => window.removeEventListener("storage", onStorage);
   }, []);
 
-  const resolutions = useMemo(
-    () => (needsResolutionKey && artifactState?.stubId === stubId ? artifactState.map : {}),
-    [needsResolutionKey, artifactState, stubId],
-  );
   const viewStub = useMemo(() => applyResolvedArtifacts(stub, resolutions), [stub, resolutions]);
 
   const approvals = fetchedApprovals?.stubId === stubId ? fetchedApprovals.list : null;
@@ -316,7 +294,8 @@ export function VersionsPanel({ stub, onChange, layout, pageSize = DEFAULT_VERSI
     [approvals, stub.currentVersionId, compNow, printedNowJson],
   );
 
-  const versions = listVersions(viewStub);
+  // Keep IDs tied to saved versions even when verification replaces the displayed artwork.
+  const versions = listVersions(stub);
   const pageInfo = paginateVersions(versions, page, pageSize);
   useLayoutEffect(() => {
     if (focusPageSummary.current) {
@@ -324,9 +303,9 @@ export function VersionsPanel({ stub, onChange, layout, pageSize = DEFAULT_VERSI
       pageSummary.current?.focus();
     }
   }, [pageInfo.page]);
-  const selected = selectedSummary(viewStub, resolutions);
+  const selected = selectedSummary(stub, resolutions, viewStub);
   const selectedPage = findVersionPage(versions, stub.currentVersionId, pageSize);
-  const [a, b] = picks.map((p) => viewStub.versions.find((v) => v.id === p));
+  const [a, b] = picks.map((p) => stub.versions.find((v) => v.id === p));
   const changes = a && b ? compareVersions(viewStub, a.id, b.id) : [];
   const factDiff = a && b ? compareFactRevisions(viewStub, a.id, b.id) : null;
 
@@ -338,19 +317,16 @@ export function VersionsPanel({ stub, onChange, layout, pageSize = DEFAULT_VERSI
     setConflict(null);
     onChange(restoreVersion(stub, v.id));
     play("stamp");
-    const res = resolutions[v.id];
-    if (res?.status === "forbidden") {
-      setSaid(`Selected #${versionHash(v)}, but access to its saved image was refused, so a sample is shown. Nothing was overwritten and nothing was made again.`);
-    } else if (res?.status === "missing") {
-      setSaid(`Selected #${versionHash(v)}, but its saved image is missing or was revoked on the server, so a sample is shown. Nothing was overwritten and nothing was made again.`);
-    } else if (res?.status === "invalid" || res?.status === "error") {
-      setSaid(`Selected #${versionHash(v)}, but its server image could not be verified, so a sample is shown. Nothing was overwritten and nothing was made again.`);
-    } else if (res?.status !== "resolved" && artUnavailable(v.art)) {
-      setSaid(`Selected #${versionHash(v)}, but its image is not kept on this device, so a sample is shown. Nothing was overwritten and nothing was made again.`);
-    } else {
-      setSaid(`Selected #${versionHash(v)}. Nothing was overwritten and nothing was made again.`);
-    }
+    setAnnouncement({ stubId, versionId: v.id });
   };
+
+  let said = "";
+  if (typeof announcement === "string") {
+    said = announcement;
+  } else if (announcement.stubId === stubId && announcement.versionId === stub.currentVersionId) {
+    const restored = viewStub.versions.find((v) => v.id === announcement.versionId);
+    if (restored) said = selectionMessage(selected.hash, viewStub, restored, resolutions[restored.id]);
+  }
 
   return (
     <div className={styles.versions}>
@@ -375,8 +351,8 @@ export function VersionsPanel({ stub, onChange, layout, pageSize = DEFAULT_VERSI
                 onClick={() => {
                   const next = adoptCrossTabSelection(stub, conflict);
                   setConflict(null);
-                  onChange(next);
-                  setSaid(`Switched to #${conflict.remoteHash ?? "the other tab's version"} and kept every version from both tabs.`);
+                  onChange(next, { intent: "selection" });
+                  setAnnouncement(`Switched to #${conflict.remoteHash ?? "the other tab's version"} and kept every version from both tabs.`);
                 }}
               >
                 Switch to #{conflict.remoteHash}
@@ -387,7 +363,7 @@ export function VersionsPanel({ stub, onChange, layout, pageSize = DEFAULT_VERSI
                 const next = keepCrossTabSelection(stub, conflict);
                 setConflict(null);
                 if (next !== stub) onChange(next);
-                setSaid(`Kept #${conflict.localHash} and preserved versions from the other tab.`);
+                setAnnouncement(`Kept #${conflict.localHash} and preserved versions from the other tab.`);
               }}
             >
               Keep #{conflict.localHash}
@@ -400,14 +376,14 @@ export function VersionsPanel({ stub, onChange, layout, pageSize = DEFAULT_VERSI
         {pageInfo.items.map((v) => {
           const current = v.id === stub.currentVersionId;
           const res = resolutions[v.id];
-          const badges = versionStatusBadges(viewStub, v, badgeApprovals, res);
+          const badges = versionStatusBadges(viewStub, displayedVersion(viewStub, v), badgeApprovals, res);
           const canRetry = res?.status === "error" || (signedIn && res?.status === "unavailable");
           return (
             <li key={v.id} className={styles.row} aria-current={current || undefined} data-current={current || undefined}>
               <Thumb stub={viewStub} v={v} />
               <div className={styles.body}>
                 <BadgeList badges={badges} />
-                <Identity stub={viewStub} v={v} resolution={res} />
+                <Identity stub={stub} viewStub={viewStub} v={v} resolution={res} />
                 <Tags label={`Version ${versionHash(v)}`}>
                   <Tag disabled={current} onClick={() => restore(v)} aria-label={current ? `Version ${versionHash(v)} is selected` : `Select version ${versionHash(v)}`}>
                     {current ? "Selected" : "Select"}
@@ -416,7 +392,7 @@ export function VersionsPanel({ stub, onChange, layout, pageSize = DEFAULT_VERSI
                     Compare
                   </Tag>
                   {canRetry && (
-                    <Tag onClick={() => setRetryTick((n) => n + 1)} aria-label={`Retry loading artwork for version ${versionHash(v)}`}>
+                    <Tag onClick={retryArtifacts} aria-label={`Retry loading artwork for version ${versionHash(v)}`}>
                       Retry artwork
                     </Tag>
                   )}
@@ -442,7 +418,7 @@ export function VersionsPanel({ stub, onChange, layout, pageSize = DEFAULT_VERSI
                 const target = paginateVersions(versions, nextPage, pageSize);
                 focusPageSummary.current = !target.hasPrev;
                 setPage(nextPage);
-                setSaid(`Showing versions ${target.startIndex}–${target.endIndex} of ${target.totalItems}.`);
+                setAnnouncement(`Showing versions ${target.startIndex}–${target.endIndex} of ${target.totalItems}.`);
               }}
             >
               Newer
@@ -456,7 +432,7 @@ export function VersionsPanel({ stub, onChange, layout, pageSize = DEFAULT_VERSI
                 const target = paginateVersions(versions, nextPage, pageSize);
                 focusPageSummary.current = !target.hasNext;
                 setPage(nextPage);
-                setSaid(`Showing versions ${target.startIndex}–${target.endIndex} of ${target.totalItems}.`);
+                setAnnouncement(`Showing versions ${target.startIndex}–${target.endIndex} of ${target.totalItems}.`);
               }}
             >
               Older
@@ -467,7 +443,7 @@ export function VersionsPanel({ stub, onChange, layout, pageSize = DEFAULT_VERSI
                 onClick={() => {
                   focusPageSummary.current = true;
                   setPage(selectedPage);
-                  setSaid(`Jumped to page ${selectedPage}, showing selected version #${selected.hash}.`);
+                  setAnnouncement(`Jumped to page ${selectedPage}, showing selected version #${selected.hash}.`);
                 }}
               >
                 Jump to selected
@@ -511,8 +487,8 @@ export function VersionsPanel({ stub, onChange, layout, pageSize = DEFAULT_VERSI
                   <Thumb stub={viewStub} v={v} flipped={face === "back"} />
                   <figcaption>
                     <span className={styles.line}>{face === "back" ? "Back preview" : "Front preview"}</span>
-                    <BadgeList badges={versionStatusBadges(viewStub, v, badgeApprovals, resolutions[v.id])} />
-                    <Identity stub={viewStub} v={v} resolution={resolutions[v.id]} />
+                    <BadgeList badges={versionStatusBadges(viewStub, displayedVersion(viewStub, v), badgeApprovals, resolutions[v.id])} />
+                    <Identity stub={stub} viewStub={viewStub} v={v} resolution={resolutions[v.id]} />
                     {v.id === stub.currentVersionId && <span className={styles.flag}>Selected</span>}
                   </figcaption>
                 </figure>

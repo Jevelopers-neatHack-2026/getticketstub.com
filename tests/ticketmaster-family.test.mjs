@@ -52,7 +52,7 @@ const { POST } = await import("../src/app/api/research/route.ts");
 const { researchEvent } = await import("../src/customer/studio/research/client.ts");
 const { setTransport } = await import("../src/server/intake-url.ts");
 const { isRestrictedEvent, readManualFallback, restrictedMessageFor } = await import("../src/customer/studio/research/access.ts");
-const { parseTicketmasterUrl, isTicketWebHost, isTicketWebNonEvent } = await import("../src/customer/studio/research/ticketmaster.ts");
+const { parseTicketmasterUrl, parseTicketmasterUrlResult, MALFORMED_EVENT_SLUG, isTicketWebHost, isTicketWebNonEvent } = await import("../src/customer/studio/research/ticketmaster.ts");
 const { memoryCollector, setOpsSink } = await import("../src/server/observability/sink.ts");
 const { EVENT_SPEC } = await import("../src/server/events.ts");
 const { getStorage } = await import("../src/server/index.ts");
@@ -178,48 +178,179 @@ test("malformed encoded event slugs are refused before fixture or upstream looku
   assert.deepEqual(fetchCalls, []);
 });
 
-test("Universe Discovery lookup maps EventData, Universe attribution, and package source_refs; JS-shell fallback never emits marketing title", async () => {
+const universeInput = "HTTPS://UNIVERSE.COM/events/dinner-cruise-with-live-music-fixture-tickets-MOCK9?utm_source=x&fbclid=y&preview=fixture#details";
+const universeCanonicalUrl = "https://www.universe.com/events/dinner-cruise-with-live-music-fixture-tickets-MOCK9";
+const conflictingUniverseEvent = {
+  ...uniEvent,
+  id: "other-mock-discovery-event",
+  name: "Dinner Cruise with Live Music Fixture",
+  url: universeCanonicalUrl.replace("MOCK9", "OTHER1"),
+  dates: { ...uniEvent.dates, start: { localDate: "2027-05-02" } },
+};
+
+test("Universe Discovery maps details and cites the path-only Universe link instead of Discovery's URL", async () => {
   process.env.TICKETMASTER_API_KEY = "test-tm-key";
   const seenUrls = [];
   globalThis.fetch = async (url) => {
-    seenUrls.push(String(url));
-    if (String(url).includes("geocoding-api.open-meteo.com")) return Response.json({ results: [] });
-    return Response.json({ _embedded: { events: [uniEvent] } });
+    const upstream = new URL(url);
+    seenUrls.push(`${upstream.origin}${upstream.pathname}`);
+    if (upstream.hostname === "geocoding-api.open-meteo.com") return Response.json({ results: [] });
+    assert.equal(upstream.hostname, "app.ticketmaster.com");
+    assert.equal(upstream.searchParams.get("source"), "universe");
+    return Response.json({ _embedded: { events: [conflictingUniverseEvent, { ...uniEvent, url: universeCanonicalUrl.replace("MOCK9", "%4DOCK9") }] } });
   };
-  const okRes = await POST(request("https://www.universe.com/events/dinner-cruise-with-live-music-tickets-SNKB2?utm_source=x"));
+  const okRes = await POST(request(universeInput));
   assert.equal(okRes.status, 200);
   const okBody = await okRes.json();
-  assert.equal(seenUrls.filter((u) => u.includes("discovery/v2")).length, 1);
-  assert.ok(seenUrls[0].includes("source=universe"));
+  assert.deepEqual(seenUrls, ["https://app.ticketmaster.com/discovery/v2/events.json", "https://geocoding-api.open-meteo.com/v1/search"]);
   assert.equal(okBody.title, "Harbour Quartet");
   assert.equal(okBody.dateISO, "2026-11-14");
   assert.equal(okBody.venue, "Pier 40 Hudson");
   assert.equal(okBody.city, "New York");
   assert.equal(okBody.ticketmaster.matchedBy, "keyword");
-  assert.ok(okBody.facts.every((f) => f.id === "weather" || f.source === "Universe via Ticketmaster"));
+  assert.equal(okBody.ticketmaster.eventId, uniEvent.id);
+  assert.equal(okBody.sourceUrl, universeCanonicalUrl);
+  for (const fact of okBody.facts.filter((f) => f.id !== "weather")) {
+    assert.equal(fact.source, "Universe via Ticketmaster");
+    assert.equal(fact.sourceUrl, universeCanonicalUrl);
+  }
   assert.ok(okBody.eventIntelligencePackage.source_refs[0].startsWith("source:ticketmaster-universe-event-"));
+  assert.equal(okBody.eventIntelligencePackage.source_identity[0].uri, universeCanonicalUrl);
   assert.ok(sink.events.some((e) => e.name === "source_fetch" && e.fields.source === "universe" && e.fields.outcome === "ok"));
+});
 
-  // Explicit outcomes (no key, 429, no match) + saved JS-shell HTML must yield prefilled manual fallback, never "Sell Tickets, Create Events..."
-  setTransport(async () => new Response(uniShellHtml, { status: 200 }));
-  for (const [envKey, fetchFn, expectedReason] of [
-    ["", async () => { throw new Error("no discovery call expected"); }, "no-api-key"],
-    ["test-tm-key", async () => new Response("{}", { status: 429 }), "rate-limited"],
-    ["test-tm-key", async () => Response.json({ _embedded: { events: [] } }), "not-found"],
+test("Universe same-title Discovery result with a different listing code offers manual entry", async () => {
+  process.env.TICKETMASTER_API_KEY = "test-tm-key";
+  const calls = [];
+  globalThis.fetch = async (url) => {
+    const upstream = new URL(url);
+    calls.push(`${upstream.origin}${upstream.pathname}`);
+    return Response.json({ _embedded: { events: [conflictingUniverseEvent] } });
+  };
+  setTransport(async () => { calls.push("event-page"); throw new Error("Unexpected event-page fetch"); });
+
+  const res = await POST(request(universeInput));
+  assert.equal(res.status, 422);
+  const body = await res.json();
+  assert.equal(body.error.code, "access_restricted");
+  assert.equal(body.ticketmaster.reason, "not-found");
+  assert.deepEqual(body.fallback, {
+    kind: "manual_event", provider: "universe", title: "dinner cruise with live music fixture", url: universeCanonicalUrl,
+  });
+  assert.equal(body.dateISO, undefined);
+  assert.equal(body.eventIntelligencePackage, undefined);
+  assert.deepEqual(calls, ["https://app.ticketmaster.com/discovery/v2/events.json"]);
+});
+
+test("Universe requires verified listing codes for keyword results", async () => {
+  process.env.TICKETMASTER_API_KEY = "test-tm-key";
+  for (const [input, candidateUrl] of [
+    [universeInput, "https://ticketmaster.example/event/discovery-listing"],
+    [universeInput, universeCanonicalUrl.replace("MOCK9", "%4FTHER1")],
+    [universeInput, universeCanonicalUrl.replace("MOCK9", "%ZZ")],
+    [universeInput, undefined],
+    ["https://www.universe.com/events/dinner-cruise-with-live-music-fixture", universeCanonicalUrl],
   ]) {
-    if (envKey) process.env.TICKETMASTER_API_KEY = envKey;
-    else delete process.env.TICKETMASTER_API_KEY;
-    globalThis.fetch = fetchFn;
-    const res = await POST(request("https://www.universe.com/events/dinner-cruise-with-live-music-tickets-SNKB2?utm_source=x"));
-    assert.equal(res.status, 422, expectedReason);
+    globalThis.fetch = async () => Response.json({ _embedded: { events: [{ ...conflictingUniverseEvent, url: candidateUrl }] } });
+    const res = await POST(request(input));
+    assert.equal(res.status, 422, String(candidateUrl));
     const body = await res.json();
-    assert.equal(body.error.code, "access_restricted", expectedReason);
-    assert.equal(body.ticketmaster.reason, expectedReason);
+    assert.equal(body.ticketmaster.reason, "not-found");
     assert.equal(body.fallback.provider, "universe");
-    assert.equal(body.fallback.title, "dinner cruise with live music");
-    assert.ok(!body.fallback.url.includes("utm_source"));
+    assert.equal(body.dateISO, undefined);
+    assert.equal(body.eventIntelligencePackage, undefined);
   }
 });
+
+test("Universe manual titles decode listing paths before removing ticket codes", async () => {
+  const inputs = [
+    ["lunar-jazz-tickets-%41BCD1234", "lunar jazz"],
+    ["lunar%2Djazz%2Dtickets%2DABCD1234", "lunar jazz"],
+    ["lunar%252Djazz-tickets-ABCD1234", "lunar%2Djazz"],
+  ];
+  for (const apiKey of [false, true]) {
+    if (apiKey) process.env.TICKETMASTER_API_KEY = "test-tm-key";
+    globalThis.fetch = async () => Response.json({ _embedded: { events: [] } });
+    for (const [slug, title] of inputs) {
+      const url = `https://www.universe.com/events/${slug}`;
+      const response = await POST(request(url));
+      assert.equal(response.status, 422, slug);
+      const body = await response.json();
+      assert.equal(body.fallback.title, title, slug);
+      assert.equal(body.fallback.url, url);
+      assert.deepEqual(readManualFallback(body.fallback), body.fallback);
+    }
+  }
+});
+
+const uniDatedHtml = `<script type="application/ld+json">
+  {"@context":"https://schema.org","@type":"Event","name":"Mock Page Event","startDate":"2027-05-01"}
+</script>`;
+
+test("Universe paths invalidated by decoded slashes are refused without reading the event page", async () => {
+  const pageCalls = [];
+  const upstreamCalls = [];
+  for (const path of ["/events/concert-tickets-%41BCD%2Fextra", "/events/concert/extra", "/%65vents/concert%2Fextra"]) {
+    assert.equal(parseTicketmasterUrlResult(`https://www.universe.com${path}`), MALFORMED_EVENT_SLUG, path);
+  }
+  setTransport(async (url) => {
+    pageCalls.push(url.href);
+    return new Response(uniDatedHtml);
+  });
+  globalThis.fetch = async (url) => {
+    upstreamCalls.push(String(url));
+    return Response.json({ _embedded: { events: [] } });
+  };
+  process.env.TICKETMASTER_API_KEY = "test-tm-key";
+  for (const slug of ["concert%2Fspecial-tickets-ABCD1234", "%2Fconcert-tickets-ABCD1234", "concert%2fspecial%2Fshow", "concert-tickets-ABCD%2F", "concert-tickets-%41BCD%2Fextra", "concert%2Fspecial-tickets-%41BCD"]) {
+    const response = await POST(request(`https://www.universe.com/events/${slug}`));
+    assert.equal(response.status, 422, slug);
+    assert.equal((await response.json()).error.code, "unreadable_link", slug);
+  }
+  assert.deepEqual(pageCalls, []);
+  assert.deepEqual(upstreamCalls, []);
+});
+
+for (const [reason, discoveryStatus, message] of [
+  ["no-api-key", undefined, /no .* configured/i],
+  ["rate-limited", 429, /rate limit/i],
+  ["not-found", 200, /no matching event/i],
+]) {
+  test(`Universe ${reason} offers slug-prefilled manual entry without reading dated JSON-LD or the JS shell`, async () => {
+    if (discoveryStatus) process.env.TICKETMASTER_API_KEY = "test-tm-key";
+    for (const html of [uniDatedHtml, uniShellHtml]) {
+      const pageCalls = [];
+      const upstreamCalls = [];
+      setTransport(async (url) => {
+        pageCalls.push(url.href);
+        return new Response(html);
+      });
+      globalThis.fetch = async (url) => {
+        const upstream = new URL(url);
+        upstreamCalls.push(`${upstream.origin}${upstream.pathname}`);
+        assert.equal(upstream.searchParams.get("source"), "universe");
+        return Response.json({ _embedded: { events: [] } }, { status: discoveryStatus });
+      };
+
+      const res = await POST(request(universeInput));
+      assert.equal(res.status, 422);
+      const body = await res.json();
+      assert.equal(body.error.code, "access_restricted");
+      assert.match(body.error.message, /couldn't find.*Universe event/i);
+      assert.equal(body.ticketmaster.status, discoveryStatus ? "error" : "skipped");
+      assert.equal(body.ticketmaster.reason, reason);
+      assert.match(body.ticketmaster.message, message);
+      assert.match(body.ticketmaster.message, /enter the event details/i);
+      assert.deepEqual(body.fallback, {
+        kind: "manual_event", provider: "universe", title: "dinner cruise with live music fixture", url: universeCanonicalUrl,
+      });
+      assert.deepEqual(readManualFallback(body.fallback), body.fallback);
+      assert.equal(body.title, undefined);
+      assert.deepEqual(pageCalls, []);
+      assert.deepEqual(upstreamCalls, discoveryStatus ? ["https://app.ticketmaster.com/discovery/v2/events.json"] : []);
+    }
+  });
+}
 
 test("FrontGate storefront supports single-day Discovery, multi-day festival picker, no-match prefilled fallback, and on.fgtix.com redirect validation", async () => {
   process.env.TICKETMASTER_API_KEY = "test-tm-key";
@@ -291,6 +422,72 @@ test("FrontGate storefront supports single-day Discovery, multi-day festival pic
   assert.match(restrictedMessageFor("kkday"), /visit date|event or visit date/i);
   assert.match(restrictedMessageFor("frontgate"), /FrontGate Tickets/i);
   assert.match(restrictedMessageFor("universe"), /Universe event/i);
+});
+
+test("FrontGate storefront listings are refused before Discovery or page lookup", async () => {
+  process.env.TICKETMASTER_API_KEY = "test-tm-key";
+  const calls = [];
+  globalThis.fetch = async () => { calls.push("Discovery"); throw new Error("Unexpected lookup"); };
+  setTransport(async () => { calls.push("page"); throw new Error("Unexpected page"); });
+  const storefront = "https://summer-fest.frontgatetickets.com";
+  for (const path of ["/events", "/events/?utm_source=example", "/EVENTS?tm_id=vvG1ZZ0FestDay2"]) {
+    const url = storefront + path;
+    const res = await POST(request(url));
+    assert.equal(res.status, 422, path);
+    const body = await res.json();
+    assert.equal(body.error.code, "unsupported_url", path);
+    assert.equal(body.fallback, undefined);
+    assert.equal(parseTicketmasterUrl(url), undefined);
+  }
+  assert.deepEqual(calls, []);
+  assert.equal(parseTicketmasterUrl(`${storefront}/events/opening-night`)?.keyword, "opening night");
+});
+
+test("FrontGate Discovery miss uses the storefront title, not a dated event from the page", async () => {
+  process.env.TICKETMASTER_API_KEY = "test-tm-key";
+  const storefront = "https://summer-fest.frontgatetickets.com/";
+  const calls = [];
+  globalThis.fetch = async (url) => {
+    const target = new URL(url);
+    calls.push([target.pathname, target.searchParams.get("source")]);
+    return Response.json({ _embedded: { events: [] } });
+  };
+  setTransport(async (url) => {
+    calls.push(url.href);
+    return new Response(`<title>Summer Festival Weekend</title>
+      <script type="application/ld+json">
+        {"@context":"https://schema.org","@type":"Event","name":"Unrelated Show","startDate":"2027-06-12"}
+      </script>`);
+  });
+  const res = await POST(request(`${storefront}?utm_campaign=example`));
+  assert.equal(res.status, 422);
+  const body = await res.json();
+  assert.equal(body.error.code, "access_restricted");
+  assert.equal(body.ticketmaster.reason, "not-found");
+  assert.deepEqual(body.fallback, { kind: "manual_event", provider: "frontgate", url: storefront, title: "Summer Festival Weekend" });
+  assert.deepEqual(calls, [["/discovery/v2/events.json", "frontgate"], storefront]);
+});
+
+test("FrontGate direct event Discovery miss keeps its dated JSON-LD fallback", async () => {
+  process.env.TICKETMASTER_API_KEY = "test-tm-key";
+  const calls = [];
+  globalThis.fetch = async (url) => {
+    calls.push(new URL(url).pathname);
+    return Response.json({ _embedded: { events: [] } });
+  };
+  setTransport(async (url) => {
+    calls.push(url.pathname);
+    return new Response(`<script type="application/ld+json">
+      {"@context":"https://schema.org","@type":"Event","name":"Opening Night","startDate":"2027-06-12",
+       "location":{"@type":"Place","name":"Festival Grounds","address":{"addressLocality":"Austin","addressRegion":"TX"}}}
+    </script>`);
+  });
+  const res = await POST(request("https://festival.frontgatetickets.com/events/opening-night"));
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.title, "Opening Night");
+  assert.equal(body.dateISO, "2027-06-12");
+  assert.deepEqual(calls, ["/discovery/v2/events.json", "/events/opening-night"]);
 });
 
 test("TicketWeb keeps generic JSON-LD parsing with boilerplate cleanup and telemetry schemas allow new Ticketmaster-family sources", async () => {
