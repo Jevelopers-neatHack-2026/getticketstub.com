@@ -100,7 +100,7 @@ export function onTheStageEvent(html: string, link: OnTheStageShowLink): TailExt
 
   const analysis = analyzeJsonLdEvents(html, link.canonicalUrl);
   if (analysis.kind === "multi_event") {
-    const candidates = findJsonLdEvents(html);
+    const candidates = findJsonLdEvents(html, link.canonicalUrl);
     const parent = candidates.find((n) => Array.isArray(n.subEvent) || n.location);
     const locationNode = candidates.find((n) => n.location);
     const venueTimeZone = candidates.map((n) => resolveTailNodeTimeZone(n)).find((tz): tz is string => !!tz);

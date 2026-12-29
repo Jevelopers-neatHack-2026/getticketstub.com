@@ -108,24 +108,30 @@ export type EplusExtractResult =
 
 /** Extract eplus event performances with explicit multi-performance choice and Tokyo local dates. */
 export function eplusEvent(html: string, link: EplusEventLink): EplusExtractResult {
-  const allNodes = findJsonLdEvents(html);
+  const allNodes = findJsonLdEvents(html, link.url, ({ iri, url }) => {
+    // eplus identity strings can start with a recognized hostname and omit the scheme.
+    if (iri && /^[^/:?#]+(?:\/|$)/.test(iri) && parseEplusUrl(iri)) return `https://${iri}`;
+    return url?.href ?? null;
+  });
   if (allNodes.length === 0) return undefined;
 
-  const matchingCode = allNodes.filter((node) => {
-    const rawUrl = typeof node.url === "string" ? node.url.trim() : "";
-    if (!rawUrl) return true;
-    const parsed = parseEplusUrl(rawUrl);
-    return parsed?.kind === "event" && parsed.code === link.code;
-  });
-  if (matchingCode.length === 0) return undefined;
-
-  const perfFiltered = link.perf
-    ? matchingCode.filter((node) => {
-        const rawUrl = typeof node.url === "string" ? node.url.trim() : "";
-        const parsed = parseEplusUrl(rawUrl);
-        return parsed?.kind === "event" && parsed.perf?.startsWith(link.perf!);
-      })
-    : matchingCode;
+  const matchingCode: Json[] = [];
+  const perfFiltered: Json[] = [];
+  for (const node of allNodes) {
+    const ids = node["@id"] === undefined ? [] : [node["@id"]].flat();
+    if (ids.some((id) => {
+      if (typeof id !== "string") return true;
+      const parsed = parseEplusUrl(id);
+      return parsed?.kind === "event" && parsed.code !== link.code;
+    })) continue;
+    const urls = node.url === undefined ? [] : [node.url].flat();
+    const links = urls.map((url) => typeof url === "string" ? parseEplusUrl(url) : undefined);
+    if (!links.every((item) => item?.kind === "event" && item.code === link.code)) continue;
+    matchingCode.push(node);
+    if (link.perf && links.some((item) => item?.kind === "event" && item.perf?.startsWith(link.perf!))) {
+      perfFiltered.push(node);
+    }
+  }
   const nodes = perfFiltered.length > 0 ? perfFiltered : matchingCode;
 
   const datedPerformances: { node: Json; dateISO: string; label: string }[] = [];

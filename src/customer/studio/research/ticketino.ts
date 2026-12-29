@@ -35,7 +35,7 @@ export function ticketinoEvent(nodes: Json[], link: TicketinoEventLink): EventDa
   const title = str(node.name), dateISO = localDate(node.startDate);
   if (!title || !dateISO) return undefined;
   // A page declaring another event's identity must not be attached to the submitted event.
-  for (const identity of [node.url, node["@id"]]) {
+  for (const identity of [node.url, node["@id"]].flat()) {
     if (identity === undefined) continue;
     if (typeof identity !== "string") return undefined;
     let declared: URL;

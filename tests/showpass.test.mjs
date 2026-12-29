@@ -300,3 +300,39 @@ test("deduplicates Showpass /{slug}/ and /fr/{slug}/ links in bulk paste (#141, 
   assert.equal(pasted.validCount, 1);
   assert.equal(pasted.duplicateCount, 2);
 });
+
+test("showpass refuses a mainEntity with a conflicting aliased event URL", async () => {
+  const url = "https://www.showpass.com/winter/";
+  const page = {
+    "@context": "https://schema.org", "@type": "WebPage",
+    mainEntity: { "@type": "Event", name: "Winter", startDate: "2026-12-25", url, "schema:url": "/summer/" },
+  };
+  setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(page)}</script>`));
+  assert.equal((await POST(request(url))).status, 422);
+});
+
+test("showpass keeps the date when mainEntity repeats the standalone event", async () => {
+  const url = "https://www.showpass.com/winter/";
+  const location = { "@type": "Place", name: "Winter Hall" };
+  const event = { "@type": "Event", name: "Winter", startDate: "2026-12-25", url, location };
+  const link = parseShowpassUrl(url);
+  for (const reverse of [false, true]) {
+    const html = (copy) => {
+      const nodes = [event, { "@type": "WebPage", mainEntity: copy }];
+      if (reverse) nodes.reverse();
+      return `<title>Winter</title><script type="application/ld+json">${JSON.stringify(nodes)}</script>`;
+    };
+    const scoped = { ...event, "@context": "https://schema.org", location: { name: location.name, "@type": "Place" } };
+    for (const copy of [event, scoped]) {
+      setTransport(async () => new Response(html(copy)));
+      const response = await POST(request(url));
+      assert.equal(response.status, 200);
+      const body = await response.json();
+      assert.equal(body.dateISO, event.startDate);
+      assert.equal(body.venue, location.name);
+    }
+    for (const copy of [{ ...event, startDate: "2026-12-26" }, { ...event, url: "/summer/" }]) {
+      assert.equal(showpassEvent(html(copy), link)?.dateISO, undefined);
+    }
+  }
+});
