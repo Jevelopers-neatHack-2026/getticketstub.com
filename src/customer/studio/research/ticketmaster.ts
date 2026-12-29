@@ -563,6 +563,8 @@ export interface TmLookupOk {
   retrievedAt: string;
   /** Raw Discovery response body, for the source content hash in the package. */
   rawText: string;
+  /** JSON pointer to the selected event within the raw response. */
+  eventPointer?: string;
   matchedBy: "id" | "keyword";
   /** Confidence passed to the studio mapper for this match. */
   confidence: number;
@@ -631,7 +633,7 @@ export async function lookupTicketmaster(
       const candidateCode = universeListingCode(ev?.url);
       return !!submittedCode && candidateCode === submittedCode;
     };
-    const done = (ev: DiscoveryEvent, raw: RawResult, matchedBy: "id" | "keyword", confidence: number): TmLookupOk | undefined => {
+    const done = (ev: DiscoveryEvent, raw: RawResult, matchedBy: "id" | "keyword", confidence: number, eventPointer = ""): TmLookupOk | undefined => {
       // Discovery supplies the facts, but the submitted Universe listing is the public citation.
       const m = mapDiscoveryEvent(ev, { sourceUrl: link.url, preferSourceUrl: isUniverse, confidence, factSource: link.factSource });
       if (!m) return undefined;
@@ -644,6 +646,7 @@ export async function lookupTicketmaster(
         image: m.fields.image,
         retrievedAt: now().toISOString(),
         rawText: raw.text ?? "",
+        eventPointer,
         matchedBy,
         confidence,
         sourceUrl: m.event.sourceUrl ?? link.url,
@@ -664,8 +667,10 @@ export async function lookupTicketmaster(
       // URL ids are often legacy source ids, not Discovery ids: try the search id filter.
       const byId = await discoveryGet("events.json", { id: link.id, size: "1", ...sourceParam }, apiKey, fetchImpl);
       if (byId.ok) {
-        const ev = eventsOf(byId.json).find(listingCompatible);
-        const hit = ev && done(ev, byId, "id", 0.95);
+        const events = eventsOf(byId.json);
+        const index = events.findIndex(listingCompatible);
+        const ev = events[index];
+        const hit = ev && done(ev, byId, "id", 0.95, `/_embedded/events/${index}`);
         if (hit) return hit;
       } else if (byId.failure && byId.failure !== "not-found") {
         return miss(byId.failure);
@@ -680,8 +685,9 @@ export async function lookupTicketmaster(
         const want = tokens(link.keyword);
         const storefrontSubdomain = link.platform === "frontgate" && link.host !== "frontgatetickets.com" && link.host !== "www.frontgatetickets.com";
         const ranked = eventsOf(found.json)
-          .filter(listingCompatible)
-          .map((ev) => {
+          .map((ev, index) => ({ ev, index }))
+          .filter(({ ev }) => listingCompatible(ev))
+          .map(({ ev, index }) => {
             let evHostMatch = false;
             if (storefrontSubdomain && ev.url) {
               try { evHostMatch = new URL(ev.url).hostname.toLowerCase() === link.host; } catch { /* ignore */ }
@@ -694,7 +700,7 @@ export async function lookupTicketmaster(
               : want.length
                 ? want.filter((t) => hay.has(t) || (t.length >= 4 && hayCompact.includes(t))).length / want.length
                 : 0;
-            return { ev, overlap };
+            return { ev, index, overlap };
           })
           .filter((x) => x.overlap >= 0.5)
           .sort((a, b) => b.overlap - a.overlap);
@@ -718,7 +724,7 @@ export async function lookupTicketmaster(
         }
         const top = ranked[0];
         // A keyword match is a guess: lower confidence so the studio shows the facts as "unsure".
-        const hit = top && done(top.ev, found, "keyword", link.date ? 0.7 : 0.55);
+        const hit = top && done(top.ev, found, "keyword", link.date ? 0.7 : 0.55, `/_embedded/events/${top.index}`);
         if (hit) return hit;
       } else if (found.failure && found.failure !== "not-found") {
         return miss(found.failure);
