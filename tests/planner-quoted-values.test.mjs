@@ -831,3 +831,47 @@ test("standalone choices stay outside quoted assignments and pending answers", (
   assert.deepEqual(planDemo({ state, pending: { field: "title", question: "What title?" }, message: "Foil" }).actions,
     [{ ...encore, value: "Foil" }]);
 });
+
+test("pending date alternatives after a quoted edit are not truncated", () => {
+  for (const intro of ["or", "on"]) {
+    assert.deepEqual(dateReply(`2024-10-12 and title: "Encore", ${intro} October 13`), [{ type: "ask_user", ...pendingDate }]);
+  }
+});
+
+test("field mentions in an edit description cannot steal the target", () => {
+  for (const [target, other] of [["title", "venue"], ["venue", "subtitle"], ["subtitle", "title"]]) {
+    const actions = plan(`set the ${target} on the ${other} ticket to "Encore"`).actions;
+    assert.ok(actions.some((a) => a.field === target), target);
+    assert.ok(!actions.some((a) => a.field === other), other);
+  }
+});
+
+test("quoted fact labels and art vibes belong to their commands", () => {
+  const facts = [{ id: "opener", label: "Opener", kept: false, provenance: "confirmed" }];
+  assert.deepEqual(planDemo({ state: { ...state, facts }, message: 'show the back and keep "Opener"' }).actions, [
+    { type: "set_fact", field: "keep", value: "opener" }, { type: "show_back" },
+  ]);
+  assert.deepEqual(plan('remix the art and make it feel like "retro"').actions, [{ type: "remix_art", vibe: "retro" }]);
+  assert.deepEqual(plan('remix the art and make it feel like "show the back"').actions, [{ type: "remix_art", vibe: "show the back" }]);
+});
+
+test("edition requests are scoped away from later fact labels", () => {
+  const facts = [{ id: "attendance", label: "Classic Attendance", kept: false, provenance: "confirmed" }];
+  assert.deepEqual(planDemo({ state: { ...state, facts }, message: "switch to letterpress and keep Classic Attendance" }).actions, [
+    { type: "set_fact", field: "keep", value: "attendance" }, { type: "set_style", edition: "letterpress" },
+  ]);
+  assert.deepEqual(plan("switch to letterpress and switch to minimal").actions, [{ type: "set_style", edition: "minimal" }]);
+});
+
+test("single-quoted values can contain possessive apostrophes", () => {
+  for (const [open, close] of [["‘", "’"], ["'", "'"]]) {
+    assert.deepEqual(plan(`set title to ${open}Artists${close} Night${close}`).actions, [{ type: "set_text", field: "title", value: `Artists${close} Night` }]);
+  }
+});
+
+test("standalone art requests after quotes stay separate from literal words", () => {
+  for (const word of ["moodier", "neon", "70s", "vibe", "mood", "summer", "retro"]) {
+    assert.deepEqual(plan(`title: "Encore", then ${word}`).actions, [{ type: "set_text", field: "title", value: "Encore" }, ...plan(word).actions], word);
+    assert.deepEqual(plan(`title: "Encore, then ${word}"`).actions, [{ type: "set_text", field: "title", value: `Encore, then ${word}` }], word);
+  }
+});

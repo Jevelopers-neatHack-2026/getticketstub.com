@@ -149,7 +149,7 @@ const choicePair = (value: string, label: string) => String.raw`(?:${value}\s+${
 const choiceRequest = String.raw`(?:(?:a|the)\s+)?(?:${choicePair(editionWord, styleLabel)}|${choicePair(finishWord, "finish")}|${choicePair(materialWord, "material")}|${paperMaterial}\s+stock|as\s+a\s+${materialWord})\b`;
 // Bare finishes and materials can start a separate clause, but can also be a whole pending text answer.
 const bareChoice = String.raw`(?:${finishWord}|${bareMaterial})\b(?=\s*(?:$|${SEPARATOR}))`;
-const requestStart = String.raw`(?:${VERB}|(?:new\s+art|another\s+version|wrong\s+date)\b|${venueDeterminer}${venueReport}|${choiceRequest})`;
+const requestStart = String.raw`(?:${VERB}|(?:new\s+art|another\s+version|wrong\s+date|moodier|neon|70s|vibe|mood|summer|retro)\b|${venueDeterminer}${venueReport}|${choiceRequest})`;
 const COMMAND = String.raw`${LEAD}(?:${requestStart}|${bareChoice}|(?:the\s+)?${assignment})`;
 const commandStart = new RegExp(String.raw`(?:^|${SEPARATOR})${COMMAND}`, "i");
 const nextCommand = new RegExp(String.raw`${SEPARATOR}(?=${COMMAND})`, "i");
@@ -190,9 +190,11 @@ function quotedChoice(value: string, label?: string): Choices | undefined {
 // the stub only after all corrections, including changes back to the original.
 function readPlainChoices(text: string, choices: Choices) {
   const t = text.toLowerCase();
-  if (styleCue.test(t)) {
-    for (const [word] of t.matchAll(/\b[a-z]+\b/g)) {
-      if (Object.hasOwn(EDITION_WORDS, word)) choices.edition = EDITION_WORDS[word];
+  for (const clause of t.split(nextCommand)) {
+    if (styleCue.test(clause)) {
+      for (const [word] of clause.matchAll(/\b[a-z]+\b/g)) {
+        if (Object.hasOwn(EDITION_WORDS, word)) choices.edition = EDITION_WORDS[word];
+      }
     }
   }
   for (const m of t.matchAll(materialPattern)) {
@@ -228,6 +230,11 @@ function maskQuotes(raw: string) {
       if (raw[end] === closing && !(single && /[\p{L}\p{N}]/u.test(raw[end - 1] ?? "") && /[\p{L}\p{N}]/u.test(raw[end + 1] ?? ""))) break;
       end++;
     }
+    // A possessive apostrophe followed by more literal text is not the closing mark.
+    if (single && end < raw.length && !/^\s*(?:$|[.!?]*\s*$)/.test(raw.slice(end + 1)) && !quotedSuffix.test(raw.slice(end + 1))) {
+      const later = raw.indexOf(closing, end + 1);
+      if (later >= 0) end = later;
+    }
     spans.set(match.index, { value: raw.slice(begin, end), closing, end });
     chars[match.index] = '"';
     chars.fill(" ", begin, end + 1);
@@ -244,6 +251,8 @@ function quotedValues(raw: string, pendingDate = false, includeNote = false) {
   const choices: Choices = {};
   let choiceStart = 0;
   let unresolvedDate = false;
+  const factArguments: { verb: string; value: string; index: number }[] = [];
+  let remixArgument: string | undefined;
   const boundaries = new Map<string, { field: QuotedField; index: number }>();
   const fields = includeNote || pendingDate ? "(title|subtitle|venue|note)" : "(title|subtitle|venue)";
   // Match assignments or any leftover quote. A replacement consumes the old marker too.
@@ -285,7 +294,7 @@ function quotedValues(raw: string, pendingDate = false, includeNote = false) {
       for (const [i, separator] of separators.entries()) {
         const begin = separator.index + separator[0].length;
         const clause = masked.slice(begin, separators[i + 1]?.index);
-        const intro = dateCommand.exec(clause)?.[0] ?? "";
+        const intro = dateCommand.exec(clause)?.[0] ?? /^(?:(?:or|on)\s+)+(?:the\s+)?/i.exec(clause)?.[0] ?? "";
         const value = clause.slice(intro.length);
         if (value.startsWith('"')) {
           if (!completeDate(begin + intro.length)) continue;
@@ -298,7 +307,7 @@ function quotedValues(raw: string, pendingDate = false, includeNote = false) {
         }
       }
     }
-    return { commands: prefix, unresolvedDate, competingDates: dateCount > 1, values, choices, hasQuotedAssignment, standaloneQuotedDate, ambiguous };
+    return { commands: prefix, unresolvedDate, competingDates: dateCount > 1, values, choices, factArguments, remixArgument, hasQuotedAssignment, standaloneQuotedDate, ambiguous };
   };
   let match: RegExpExecArray | null;
   while ((match = start.exec(masked))) {
@@ -334,12 +343,23 @@ function quotedValues(raw: string, pendingDate = false, includeNote = false) {
           continue;
         }
       }
+      const clause = prefix.split(nextCommand).at(-1) ?? "";
+      const factIntro = /\b(keep|include|add|print|unkeep|drop|remove|hide)\s+(?:the\s+)?$/i.exec(clause);
+      const vibeIntro = /\b(?:feel|look)(?:s)?\s+(?:like|more)\s+$/i.test(clause) && /\b(?:remix|regenerate|redo|art|make it)\b/i.test(prefix);
+      if ((factIntro || vibeIntro) && span.end < raw.length && clearSuffix(masked.slice(span.end + 1))) {
+        if (factIntro) factArguments.push({ verb: factIntro[1].toLowerCase(), value: span.value, index: match.index });
+        else remixArgument = span.value;
+        continue;
+      }
       const previous = boundaries.get(span.closing);
       if (previous) return unclear(previous.index, previous.field);
       const named = [...prefix.matchAll(new RegExp(String.raw`\b${fields}\b`, "gi"))].at(-1);
       return unclear(match.index, named ? named[1].toLowerCase() as QuotedField : "unknown");
     }
     const field = match[1].toLowerCase() as QuotedField;
+    const clausePrefix = masked.slice(0, match.index).split(new RegExp(SEPARATOR, "i")).at(-1) ?? "";
+    const originalTarget = new RegExp(String.raw`\b${editTarget}(${fields})\b`, "iu").exec(clausePrefix);
+    if (originalTarget && originalTarget[1].toLowerCase() !== field) return unclear(match.index, originalTarget[1].toLowerCase() as QuotedField);
     // Leave "venue is wrong" for the correction prompt. A quoted name stays literal.
     if (field === "venue" && reportedVenue.test(masked.slice(match.index))) continue;
     if (field === "note" && !includeNote) return unclear(match.index, "unknown");
@@ -371,7 +391,7 @@ function quotedValues(raw: string, pendingDate = false, includeNote = false) {
     start.lastIndex = end + 1;
   }
   readPlainChoices(commands.slice(choiceStart), choices);
-  return { commands, unresolvedDate, values, choices, hasQuotedAssignment, standaloneQuotedDate, competingDates: false, ambiguous: undefined };
+  return { commands, unresolvedDate, values, choices, factArguments, remixArgument, hasQuotedAssignment, standaloneQuotedDate, competingDates: false, ambiguous: undefined };
 }
 
 const VIBES = ["neon", "70s", "moodier", "minimal", "risograph"] as const;
@@ -442,15 +462,24 @@ function planCommands(quoted: ReturnType<typeof quotedValues>, state: StateSumma
   }
   // keep / unkeep a fact by its label
   const factRequests = new Map<string, "keep" | "unkeep">();
+  const factEvents: { index: number; id: string; keep: boolean; kept: boolean }[] = [];
+  let offset = 0;
   for (const clause of t.split(nextCommand)) {
+    const index = t.indexOf(clause, offset);
+    offset = index + clause.length;
     const keepWord = /\b(keep|include|add|print)\b/.test(clause) ? "keep" : /\b(unkeep|drop|remove|hide)\b/.test(clause) ? "unkeep" : undefined;
     if (keepWord && !/\b(date|venue|title|subtitle)\b/.test(clause)) {
       const fact = state.facts.find((f) => f.provenance !== "pending" && clause.includes(f.label.toLowerCase().split(/[:(]/)[0].trim()) && f.label.length > 2) ?? state.facts.find((f) => f.provenance !== "pending" && f.id.length > 2 && clause.includes(f.id.toLowerCase()));
-      if (fact) {
-        if (fact.kept === (keepWord === "keep")) factRequests.delete(fact.id);
-        else factRequests.set(fact.id, keepWord);
-      }
+      if (fact) factEvents.push({ index, id: fact.id, keep: keepWord === "keep", kept: fact.kept });
     }
+  }
+  for (const { verb, value, index } of quoted.factArguments) {
+    const fact = state.facts.find((f) => f.provenance !== "pending" && (f.label.toLowerCase() === value.toLowerCase() || f.id.toLowerCase() === value.toLowerCase()));
+    if (fact) factEvents.push({ index, id: fact.id, keep: /^(keep|include|add|print)$/.test(verb), kept: fact.kept });
+  }
+  for (const event of factEvents.sort((a, b) => a.index - b.index)) {
+    if (event.kept === event.keep) factRequests.delete(event.id);
+    else factRequests.set(event.id, event.keep ? "keep" : "unkeep");
   }
   for (const [value, field] of factRequests) actions.push({ type: "set_fact", field, value });
   // style, material, finish
@@ -465,7 +494,7 @@ function planCommands(quoted: ReturnType<typeof quotedValues>, state: StateSumma
     const chip = VIBES.find((v) => t.includes(v));
     const feel = /\b(?:feel|look)(?:s)?\s+(?:like|more)\s+(.+)$/i.exec(raw)?.[1];
     const rest = /\bmake it\s+(.+)$/i.exec(raw)?.[1];
-    const vibe = chip ?? (feel ? tidy(feel) : undefined) ?? (rest ? tidy(rest) : undefined);
+    const vibe = quoted.remixArgument ?? chip ?? (feel ? tidy(feel) : undefined) ?? (rest ? tidy(rest) : undefined);
     const clean = vibe && vibe.length <= LIMITS.vibe && !/[<>]/.test(vibe) && !/\b(remix|art)\b/i.test(vibe) ? vibe : undefined;
     actions.push({ type: "remix_art", ...(clean ? { vibe: clean } : {}) });
   }
