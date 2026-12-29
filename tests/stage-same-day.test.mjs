@@ -52,6 +52,31 @@ const outcome = (data, selectedDate) => onTheStageEvent(html(data), {
   ...(selectedDate ? { selectedDate } : {}),
 });
 
+test("clock-first labels retain same-day performances without accepting other productions", () => {
+  for (const label of ["7:30 PM Performance", "7pm Show", "(7:30 p.m.) Evening Performance", "Hadestown: 7:30 PM Performance"]) {
+    const show = event(undefined, "Hadestown", {
+      url: link.canonicalUrl, location: place,
+      subEvent: [
+        event("2026-11-13T14:00", "Matinee", { "@id": "#matinee" }),
+        event("2026-11-13T19:30", label, { "@id": "#evening" }),
+      ],
+    });
+    for (const date of [undefined, "2026-11-13"]) {
+      assert.match(outcome(show, date).message, /multiple performances/, label);
+    }
+  }
+  const show = event(undefined, "Hadestown", {
+    url: link.canonicalUrl, location: place,
+    subEvent: [
+      event("2026-11-13T14:00", "Matinee", { "@id": "#matinee" }),
+      event("2026-11-13T19:30", "Hamlet - 7:30 PM Performance", { "@id": "#other" }),
+    ],
+  });
+  for (const date of [undefined, "2026-11-13"]) {
+    assert.equal(outcome(show, date).event?.title, "Hadestown");
+  }
+});
+
 test("clock-bearing performance labels keep nested same-day starts", () => {
   for (const label of ["Evening Performance (7:30 PM)", "Evening Show 7pm", "Matinee (2:00 p.m.)"]) {
     const show = event(undefined, "Hadestown", {
