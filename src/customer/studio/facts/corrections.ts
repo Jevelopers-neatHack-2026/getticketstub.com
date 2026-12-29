@@ -142,8 +142,13 @@ function isUnsure(f: Fact): boolean {
   return !(typeof f.confidence === "number" && f.confidence >= SURE) || isConflicting(f);
 }
 
+function hasDisplayedCorrection(stub: History, f: Fact): boolean {
+  const correction = activeCorrection(stub, factKey(f));
+  return !!correction && sameAnswer(correction.corrected, f);
+}
+
 export function factGroup(stub: History, f: Fact): FactGroup {
-  if (activeCorrection(stub, factKey(f))) return "corrected";
+  if (hasDisplayedCorrection(stub, f)) return "corrected";
   if (!matchesResearch(f, originalOf(stub, f))) return "unsure";
   if (isMissingValue(f)) return "missing";
   if (isUnsure(f)) return "unsure";
@@ -419,15 +424,15 @@ function isUnresolvedBlocker(stub: Stub, q: Question): boolean {
   if (q.performanceConflict) return true;
   if (q.factId === "title") {
     if (!stub.event.title.trim()) return true;
-    return stub.event.facts.some((f) => f.id === "title" && !activeCorrection(stub, factKey(f)) && isMissingValue(f));
+    return stub.event.facts.some((f) => f.id === "title" && !hasDisplayedCorrection(stub, f) && isMissingValue(f));
   }
   if (q.factId === "date") {
     if (!stub.event.dateISO || !isIsoDate(stub.event.dateISO)) return true;
-    return stub.event.facts.some((f) => f.id === "date" && !activeCorrection(stub, factKey(f)) && isMissingValue(f));
+    return stub.event.facts.some((f) => f.id === "date" && !hasDisplayedCorrection(stub, f) && isMissingValue(f));
   }
   if (q.factId === "venue") {
     if (!stub.event.venue?.trim()) return true;
-    return stub.event.facts.some((f) => f.id === "venue" && !activeCorrection(stub, factKey(f)) && isMissingValue(f));
+    return stub.event.facts.some((f) => f.id === "venue" && !hasDisplayedCorrection(stub, f) && isMissingValue(f));
   }
   return false;
 }
