@@ -203,11 +203,21 @@ export function isOnlineAttendanceMode(mode: unknown): boolean {
   return typeof mode === "string" && /OnlineEventAttendanceMode/i.test(mode);
 }
 
+function isVirtualLocation(loc: unknown): boolean {
+  if (!loc || typeof loc !== "object") return false;
+  const rawTypes = (loc as Json)["@type"];
+  const types = Array.isArray(rawTypes) ? rawTypes : [rawTypes];
+  return types.some((t) => typeof t === "string" && /VirtualLocation/i.test(t));
+}
+
+function isMixedAttendanceMode(mode: unknown): boolean {
+  return typeof mode === "string" && /MixedEventAttendanceMode/i.test(mode);
+}
+
 function isOnlineLocation(node: Json, venue?: string, address?: string): boolean {
   if (isOnlineAttendanceMode(node.eventAttendanceMode)) return true;
   const loc = first(node.location) as Json | string | undefined;
-  const types = loc && typeof loc === "object" ? (Array.isArray(loc["@type"]) ? loc["@type"] : [loc["@type"]]) : [];
-  if (types.some((t) => typeof t === "string" && /VirtualLocation/i.test(t))) return true;
+  if (isVirtualLocation(loc)) return true;
   return (venue ?? "").trim().toLowerCase() === "online" || (address ?? "").trim().toLowerCase() === "online";
 }
 
@@ -218,22 +228,37 @@ function extractNodeLocation(node: Json): {
   region?: string;
   country?: string;
 } {
-  const loc = first(node.location) as Json | string | undefined;
+  const mixedAttendance = isMixedAttendanceMode(node.eventAttendanceMode);
+  const locations = Array.isArray(node.location) ? node.location : node.location == null ? [] : [node.location];
+  const firstLoc = first(node.location) as Json | string | undefined;
+  const hasVirtualLocation = locations.some(isVirtualLocation);
+  const onlineNamedLocations = locations.filter((loc) => {
+    const name = typeof loc === "string" ? loc : loc && typeof loc === "object" ? (loc as Json).name : undefined;
+    const address = loc && typeof loc === "object" ? (loc as Json).address : undefined;
+    return (typeof name === "string" && name.trim().toLowerCase() === "online") ||
+      (typeof address === "string" && address.trim().toLowerCase() === "online");
+  });
+  const physicalLocations = locations.filter((loc) => !isVirtualLocation(loc) && !onlineNamedLocations.includes(loc));
+  // In mixed mode, use physical venue data only when exactly one physical entry exists.
+  // In all other modes retain the adapter's established first-location behavior.
+  const loc = (mixedAttendance
+    ? physicalLocations.length === 1 ? physicalLocations[0] : undefined
+    : firstLoc) as Json | string | undefined;
   const locObj = loc && typeof loc === "object" ? loc : undefined;
   const rawVenue = typeof loc === "string" ? cleanStr(loc) : cleanStr(locObj?.name);
   const addrRaw = locObj?.address;
   const addrObj = addrRaw && typeof addrRaw === "object" ? (addrRaw as Json) : undefined;
   const addrStr = typeof addrRaw === "string" ? cleanStr(addrRaw) : undefined;
-  const online = isOnlineLocation(node, rawVenue, addrStr);
+  const online = mixedAttendance
+    ? !loc && (hasVirtualLocation || onlineNamedLocations.length > 0)
+    : isOnlineLocation(node, rawVenue, addrStr);
 
   const venue = !online && rawVenue && rawVenue.toLowerCase() !== "online" ? rawVenue : undefined;
-  const city = !online
-    ? addrObj
-      ? cleanStr(addrObj.addressLocality)
-      : addrStr && addrStr.toLowerCase() !== "online"
-        ? cleanStr(addrStr.split(",").slice(-2, -1)[0] ?? addrStr)
-        : undefined
-    : undefined;
+  const city = !online ? addrObj
+    ? cleanStr(addrObj.addressLocality)
+    : addrStr && addrStr.toLowerCase() !== "online"
+      ? cleanStr(addrStr.split(",").slice(-2, -1)[0] ?? addrStr)
+      : undefined : undefined;
   const region = !online && addrObj ? cleanStr(addrObj.addressRegion) : undefined;
   const country = !online && addrObj
     ? cleanStr(typeof addrObj.addressCountry === "object" && addrObj.addressCountry ? (addrObj.addressCountry as Json).name : addrObj.addressCountry)
