@@ -331,8 +331,10 @@ function EditorLoaded({ id }: { id: string }) {
         });
       }
     }
+    // The editor outlives the phone sheet, so recheck server artwork on each open.
+    if (name === "versions") retryArtifacts();
     setSheet(name);
-  }, [visitId]);
+  }, [retryArtifacts, visitId]);
 
   const flip = useCallback((method: "button" | "keyboard" = "button") => {
     setPeek(false);

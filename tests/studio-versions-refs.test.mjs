@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +12,7 @@ registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === "server-only") return { url: "data:text/javascript,export{}", shortCircuit: true };
     if (specifier === "next/server") return nextResolve("next/server.js", context);
+    if (specifier === "next/link" || specifier === "next/navigation") return nextResolve(`${specifier}.js`, context);
     if (specifier.endsWith(".css")) return { url: "data:text/javascript,export default {}", shortCircuit: true };
     const candidates = specifier.startsWith("@/")
       ? [new URL(`../src/${specifier.slice(2)}`, import.meta.url)]
@@ -21,7 +22,7 @@ registerHooks({
     for (const base of candidates) {
       for (const ext of ["", ".ts", ".tsx", ".mjs", "/index.ts"]) {
         const u = new URL(`${base.href}${ext}`);
-        if (existsSync(fileURLToPath(u))) return { url: u.href, shortCircuit: true };
+        if (statSync(fileURLToPath(u), { throwIfNoEntry: false })?.isFile()) return { url: u.href, shortCircuit: true };
       }
     }
     return nextResolve(specifier, context);
@@ -387,6 +388,84 @@ test("returning to an account waits for fresh verification before showing or reu
   await React.act(async () => h.requests[2].refuse());
   assert.equal(h.result.status, "forbidden");
   assert.notEqual(selected(), "history-v0");
+});
+
+test("reopening phone Versions rechecks guest artwork before display and edition reuse", async (t) => {
+  const { JSDOM } = await import("jsdom");
+  const { createRoot } = await import("react-dom/client");
+  const { AppRouterContext } = await import("next/dist/shared/lib/app-router-context.shared-runtime.js");
+  const { Editor } = await import("../src/customer/studio/editor/Editor.tsx");
+  const { getStub, WALL_STORAGE_KEY } = await import("../src/customer/studio/store.ts");
+  const { currentVersion } = await import("../src/customer/studio/types.ts");
+  const { refreshAccount } = await import("../src/customer/account/useAccount.ts");
+  const { api } = await import("../src/customer/account/api.ts");
+  t.mock.method(api, "me", async () => null);
+  await refreshAccount();
+
+  const dom = new JSDOM('<div id="content"><div id="root"></div></div>', {
+    url: "https://example.com", pretendToBeVisual: true,
+  });
+  const { window } = dom;
+  const { document, localStorage } = window;
+  window.matchMedia = () => Object.assign(new window.EventTarget(), { matches: false });
+  const globals = {
+    window, document, localStorage, Event: window.Event, Element: window.Element,
+    HTMLElement: window.HTMLElement, SVGElement: window.SVGElement, HTMLAreaElement: window.HTMLAreaElement,
+    HTMLButtonElement: window.HTMLButtonElement,
+    CSS: { escape: String }, ResizeObserver: class { observe() {} disconnect() {} },
+    requestAnimationFrame: window.requestAnimationFrame.bind(window),
+    cancelAnimationFrame: window.cancelAnimationFrame.bind(window), IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const originals = Object.getOwnPropertyDescriptors(globalThis);
+  Object.assign(globalThis, globals);
+  const root = createRoot(document.getElementById("root"));
+  t.after(async () => {
+    await React.act(async () => root.unmount());
+    dom.window.close();
+    for (const key of Object.keys(globals)) {
+      if (originals[key]) Object.defineProperty(globalThis, key, originals[key]);
+      else delete globalThis[key];
+    }
+  });
+
+  const inline = dataUrlFor(PNG_1X1);
+  const ref = `/api/files/${shaOf(PNG_1X1)}.png`;
+  const stub = makeStub("phone-history", ref, inline);
+  stub.versions[0].art.seed = stub.versions[1].art.seed;
+  localStorage.setItem(WALL_STORAGE_KEY, JSON.stringify([stub]));
+
+  const requests = [];
+  t.mock.method(globalThis, "fetch", (url) => {
+    assert.equal(url, ref);
+    return new Promise((resolve) => requests.push(resolve));
+  });
+  await React.act(async () => root.render(React.createElement(AppRouterContext.Provider, {
+    value: { push() {}, prefetch() {} },
+  }, React.createElement(Editor, { id: stub.id }))));
+  const openButton = [...document.querySelectorAll("button")].find((button) => button.textContent.trim().startsWith("Versions"));
+  const dialog = () => document.querySelector('[role="dialog"]');
+  const status = (value) => dialog().querySelector(`[data-artifact-status="${value}"]`);
+  const click = (button) => React.act(async () => button.click());
+
+  await click(openButton);
+  const firstOpening = requests.length;
+  await React.act(async () => requests.at(-1)(new Response(PNG_1X1, { headers: { "content-type": "image/png" } })));
+  assert.ok(status("resolved"));
+  await click(dialog().querySelector('[aria-label="Close Versions"]'));
+  assert.equal(dialog(), null);
+  assert.equal(requests.length, firstOpening);
+
+  await click(openButton);
+  assert.equal(requests.length, firstOpening + 1, "opening Versions again must verify the server image again");
+  assert.equal(status("resolved"), null);
+  await React.act(async () => requests.at(-1)(new Response(null, { status: 404 })));
+  assert.ok(status("missing")?.hasAttribute("data-sample"));
+  await click(dialog().querySelector('[aria-label="Close Versions"]'));
+  await click(document.querySelector('[aria-label="Researched style"]'));
+  const selected = currentVersion(getStub(stub.id));
+  assert.equal(selected.edition, "researched");
+  assert.notEqual(selected.id, stub.versions[0].id);
+  assert.equal(selected.art.src, inline);
 });
 
 test("selecting during verification announces the latest artwork result", async (t) => {
