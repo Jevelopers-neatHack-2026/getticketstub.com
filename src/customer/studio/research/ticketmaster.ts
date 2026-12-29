@@ -207,7 +207,8 @@ export function parseTicketmasterUrlResult(input: URL | string): TicketmasterUrl
       return MALFORMED_EVENT_SLUG;
     }
     const m = path.match(UNIVERSE_EVENT_PATH);
-    if (!m) return undefined;
+    // Do not let a recognized raw event path fall through after decoding changes its shape.
+    if (!m) return UNIVERSE_EVENT_PATH.test(u.pathname) ? MALFORMED_EVENT_SLUG : undefined;
     // The listing is identified by the path. Use that public URL for both evidence and manual entry.
     const clean = new URL(u);
     clean.hostname = "www.universe.com";

@@ -266,6 +266,27 @@ const uniDatedHtml = `<script type="application/ld+json">
   {"@context":"https://schema.org","@type":"Event","name":"Mock Page Event","startDate":"2027-05-01"}
 </script>`;
 
+test("Universe paths invalidated by decoded slashes are refused without reading the event page", async () => {
+  const pageCalls = [];
+  const upstreamCalls = [];
+  setTransport(async (url) => {
+    pageCalls.push(url.href);
+    return new Response(uniDatedHtml);
+  });
+  globalThis.fetch = async (url) => {
+    upstreamCalls.push(String(url));
+    return Response.json({ _embedded: { events: [] } });
+  };
+  process.env.TICKETMASTER_API_KEY = "test-tm-key";
+  for (const slug of ["concert%2Fspecial-tickets-ABCD1234", "%2Fconcert-tickets-ABCD1234", "concert%2fspecial%2Fshow"]) {
+    const response = await POST(request(`https://www.universe.com/events/${slug}`));
+    assert.equal(response.status, 422, slug);
+    assert.equal((await response.json()).error.code, "unreadable_link", slug);
+  }
+  assert.deepEqual(pageCalls, []);
+  assert.deepEqual(upstreamCalls, []);
+});
+
 for (const [reason, discoveryStatus, message] of [
   ["no-api-key", undefined, /no .* configured/i],
   ["rate-limited", 429, /rate limit/i],
