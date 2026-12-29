@@ -5,7 +5,8 @@ import { OrderBlocked, addOrderStored, dropOrder, type Order } from "@/customer/
 import { variantFor } from "@/customer/pages/capabilities";
 import { codeOf } from "@/customer/feedback-messages/messages";
 import { count, errorCode, flow, major } from "@/customer/flows/events";
-import { api } from "./api";
+import { ApiError, api } from "./api";
+import { readOrderReply } from "./order-reply";
 import { isSavingOff } from "./saving";
 
 export interface Placed {
@@ -60,9 +61,37 @@ export function isPayable(draft: Pick<Draft, "method" | "lines">): boolean {
 
 /** True when the order was handed to the provider's hosted checkout, so the browser is leaving for it. */
 export function goToCheckout(p: Placed): boolean {
-  if (!p.checkoutUrl || !/^https:\/\//.test(p.checkoutUrl)) return false;
-  window.location.assign(p.checkoutUrl);
+  if (!p.checkoutUrl) return false;
+  let destination: URL;
+  try {
+    destination = new URL(p.checkoutUrl);
+  } catch {
+    return false;
+  }
+  if (destination.protocol !== "https:" || !destination.hostname || destination.username || destination.password) return false;
+  window.location.assign(destination.href);
   return true;
+}
+
+function readOrderResponse(reply: unknown, expected: Draft): { order: Order; checkoutUrl?: string } {
+  try {
+    return readOrderReply(reply, expected);
+  } catch {
+    // A malformed 2xx response leaves the server outcome uncertain and follows the same recovery path as a lost reply.
+    throw new ApiError("order_unconfirmed", "The server sent something we didn't expect.");
+  }
+}
+
+async function sendOrderRequest(request: Draft, attemptId: string): Promise<{ order: Order; checkoutUrl?: string }> {
+  try {
+    return readOrderResponse(await api.order(request, attemptId), request);
+  } catch (e) {
+    // api.order rejects unreadable 2xx bodies before the shared reader sees them.
+    if (e instanceof ApiError && e.code === "unavailable") {
+      throw new ApiError("order_unconfirmed", e.message, e.status);
+    }
+    throw e;
+  }
 }
 
 /** A fresh id for one checkout attempt (16 to 64 URL-safe characters, as the server requires). */
@@ -85,7 +114,7 @@ export async function placeOrder(draft: Draft, attemptId = newAttemptId()): Prom
     return { order: local, receipt: false, attemptId, request };
   }
   try {
-    const { order, checkoutUrl } = await api.order(request, attemptId);
+    const { order, checkoutUrl } = await sendOrderRequest(request, attemptId);
     if (checkoutUrl) {
       // Not an order until the provider confirms the payment: no sandbox_order (the server counted a checkout_started),
       // no local record, and a receipt only once it is paid.
@@ -110,7 +139,7 @@ export async function resendOrder(placed: Placed): Promise<Placed> {
   const { order } = placed;
   const request = placed.request ?? requestTerms(order);
   try {
-    const { order: sent, checkoutUrl } = await api.order(request, placed.attemptId);
+    const { order: sent, checkoutUrl } = await sendOrderRequest(request, placed.attemptId);
     flow("sandbox_order_retry", { result: "server" });
     return checkoutUrl ? { order: sent, receipt: false, checkoutUrl, attemptId: placed.attemptId, request } : { order: sent, receipt: !!order.email, attemptId: placed.attemptId, request };
   } catch (e) {

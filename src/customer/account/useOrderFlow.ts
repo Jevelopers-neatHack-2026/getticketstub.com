@@ -20,6 +20,7 @@ import { type PrintSize } from "@/customer/pages/capabilities";
 import { count, errorCode, flow } from "@/customer/flows/events";
 import type { Finish, Material } from "@/customer/studio/types";
 import { ApiError, type ApprovalInfo } from "./api";
+import { readOrderReply } from "./order-reply";
 import { goToCheckout, isPayable, newAttemptId, placeOrder, reportOrder, resendOrder, type Placed } from "./orders";
 import { SAVING_OFF_CODE, isSavingOff, markSavingOff } from "./saving";
 
@@ -84,8 +85,9 @@ const HARD_AUTH_DENIALS = new Set([
   "bad_origin",
   "bad_request",
 ]);
+const ORDER_REPLY_UNCONFIRMED = "order_unconfirmed";
 
-async function callJson<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+async function callJson<T>(method: "GET" | "POST", path: string, body?: unknown, allowUnshapedReply = false): Promise<T> {
   let res: Response;
   try {
     res = await fetch(path, {
@@ -108,7 +110,7 @@ async function callJson<T>(method: "GET" | "POST", path: string, body?: unknown)
     if (err?.code === SAVING_OFF_CODE) markSavingOff();
     throw new ApiError(err?.code ?? "unavailable", err?.message ?? messageFor(err?.code ?? "unavailable").message, res.status);
   }
-  if (!data || typeof data !== "object") {
+  if (!allowUnshapedReply && (!data || typeof data !== "object")) {
     throw new ApiError("unavailable", messageFor("unavailable").message, res.status);
   }
   return data as T;
@@ -246,7 +248,7 @@ async function postAuthorizedOrder(
     throw new ApiError(SAVING_OFF_CODE, messageFor(SAVING_OFF_CODE).message, 503);
   }
   try {
-    const { order, checkoutUrl } = await callJson<{ order: Order; checkoutUrl?: string }>("POST", "/api/orders", {
+    const reply = await callJson<unknown>("POST", "/api/orders", {
       order: boundDraft,
       attemptId,
       orderAuthorization: {
@@ -254,7 +256,14 @@ async function postAuthorizedOrder(
         authorizationId: auth.authorizationId,
         orderRef: auth.orderRef,
       },
-    });
+    }, true);
+    let orderReply: ReturnType<typeof readOrderReply>;
+    try {
+      orderReply = readOrderReply(reply, boundDraft);
+    } catch {
+      throw new ApiError(ORDER_REPLY_UNCONFIRMED, messageFor("unavailable").message);
+    }
+    const { order, checkoutUrl } = orderReply;
     if (checkoutUrl) {
       dropOrder(local.id);
       return { order, receipt: false, checkoutUrl, attemptId };
@@ -298,7 +307,7 @@ export function useOrderFlow() {
     if (!p) return;
     // The server started a provider checkout: payment happens on the provider's page, which returns to /payment/return.
     if (goToCheckout(p)) return;
-    if (!p.code || (!payable.current && !heldAuth.current)) {
+    if (!p.code || (p.code !== ORDER_REPLY_UNCONFIRMED && !payable.current && !heldAuth.current)) {
       afterPlaced.current?.();
       afterPlaced.current = undefined;
     }
@@ -424,7 +433,7 @@ export function useOrderFlow() {
           void run(async () => {
             const { order } = held;
             try {
-              const { order: sent, checkoutUrl } = await callJson<{ order: Order; checkoutUrl?: string }>("POST", "/api/orders", {
+              const reply = await callJson<unknown>("POST", "/api/orders", {
                 order: {
                   stubIds: order.stubIds,
                   lines: order.lines,
@@ -442,7 +451,14 @@ export function useOrderFlow() {
                   authorizationId: auth.authorizationId,
                   orderRef: auth.orderRef,
                 },
-              });
+              }, true);
+              let orderReply: ReturnType<typeof readOrderReply>;
+              try {
+                orderReply = readOrderReply(reply, order);
+              } catch {
+                throw new ApiError(ORDER_REPLY_UNCONFIRMED, messageFor("unavailable").message);
+              }
+              const { order: sent, checkoutUrl } = orderReply;
               flow("sandbox_order_retry", { result: "server" });
               return checkoutUrl ? { order: sent, receipt: false, checkoutUrl, attemptId: held.attemptId } : { order: sent, receipt: !!order.email, attemptId: held.attemptId };
             } catch (e) {
