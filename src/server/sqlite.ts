@@ -974,6 +974,12 @@ export class SqliteStorage implements Storage {
         if (cur.status === "active" && cur.bindingHash === input.bindingHash && cur.approvalId === input.approvalId && cur.passTypeId === input.passTypeId) {
           return { row: cur, action: "reused" as const };
         }
+        if (input.provider === "google" && input.legacyBindingHash && cur.status === "active"
+          && cur.bindingHash === input.legacyBindingHash && cur.revisionId === input.revisionId
+          && cur.shareToken === input.shareToken && cur.approvalId === input.approvalId && cur.passTypeId === input.passTypeId) {
+          this.run("UPDATE wallet_passes SET binding_hash = ? WHERE id = ?", input.bindingHash, cur.id);
+          return { row: { ...cur, bindingHash: input.bindingHash }, action: "reused" as const };
+        }
         this.run(
           "UPDATE wallet_passes SET pass_type_id = ?, revision_id = ?, binding_hash = ?, approval_id = ?, share_token = ?, status = 'active', reissue_count = reissue_count + 1, updated_at = ?, revoked_at = NULL WHERE id = ?",
           input.passTypeId, input.revisionId, input.bindingHash, input.approvalId, input.shareToken, now, cur.id,
