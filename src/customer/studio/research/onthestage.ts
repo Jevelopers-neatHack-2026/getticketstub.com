@@ -213,7 +213,7 @@ function showSchedule(html: string, link: OnTheStageShowLink) {
   const matches = pageEventMatcher(html, link.canonicalUrl);
   const anchors = new Set<Json>();
   for (let node of nodes) {
-    if (!matches(node)) continue;
+    if (!matches(node) && showId(node, link.canonicalUrl) !== link.canonicalId) continue;
     while (parents.has(node)) node = parents.get(node)!;
     anchors.add(node);
   }
@@ -234,6 +234,7 @@ function showSchedule(html: string, link: OnTheStageShowLink) {
     if (!children.length) starts.push({ node, timeZone, id });
     for (const child of children) {
       const childId = showId(child, link.canonicalUrl);
+      if (anchors.size && childId && childId !== link.canonicalId) continue;
       const sameShow = !childId || !id || childId === id;
       const parent = sameShow && compatibleVenue(node, child) ? node : undefined;
       expand({

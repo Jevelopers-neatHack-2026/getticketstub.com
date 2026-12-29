@@ -2,7 +2,7 @@ import type { EventData, EventType, Fact, ReviewAsset } from "../../types";
 import { analyzeJsonLdEvents, decodeHtmlEntities, type JsonLdAnalysis } from "../jsonLd";
 import { guessDateRangeFromText, isValidTimeZone, localCalendarDate } from "../dates";
 import { cleanEventName } from "../names";
-import { normalizeEventCountry, resolveEventTimeZone } from "./timezones";
+import { normalizeEventCountry, normalizeEventRegion, resolveEventTimeZone } from "./timezones";
 
 export type Json = Record<string, unknown>;
 
@@ -209,10 +209,11 @@ function locationTimeZone(
   reliableOnly = false,
 ) {
   if (!reliableOnly) return resolveTailTimeZone({ country, region, city, fallback });
-  // On The Stage also supports these country-qualified cities without a state.
-  const locality = city?.trim().toUpperCase();
-  if (!region && normalizeEventCountry(country) === "AU" && (locality === "PERTH" || locality === "ADELAIDE")) {
-    return TAIL_TIMEZONES[locality];
+  if (normalizeEventCountry(country) === "AU") {
+    if (region) region = normalizeEventRegion(region, country);
+    // On The Stage also supports these country-qualified cities without a state.
+    const locality = city?.trim().toUpperCase();
+    if (!region && (locality === "PERTH" || locality === "ADELAIDE")) return TAIL_TIMEZONES[locality];
   }
   return resolveEventTimeZone({ country, region, city }) ?? fallback;
 }

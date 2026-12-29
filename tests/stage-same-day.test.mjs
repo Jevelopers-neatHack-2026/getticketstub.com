@@ -388,9 +388,14 @@ test("nested show links distinguish organizations even with a common container",
   }
 });
 
-test("Australian city and country alone resolve Perth and Adelaide dates and facts", () => {
-  for (const [addressLocality, time] of [["Perth", "01:30"], ["Adelaide", "04:00"]]) {
-    const location = { name: "Theatre", address: { addressCountry: "AU", addressLocality } };
+test("Perth and Adelaide resolve local dates with or without full state names", () => {
+  for (const [addressLocality, time, addressRegion] of [
+    ["Perth", "01:30"],
+    ["Adelaide", "04:00"],
+    ["Perth", "01:30", "Western Australia"],
+    ["Adelaide", "04:00", "South Australia"],
+  ]) {
+    const location = { name: "Theatre", address: { addressCountry: "AU", addressLocality, addressRegion } };
     const utc = event("2026-11-13T17:30Z", "Hadestown", { location });
     const wall = { ...utc, startDate: "2026-11-14T" + time };
     assert.equal(outcome([utc, wall]).kind, "ok");
@@ -401,4 +406,29 @@ test("Australian city and country alone resolve Perth and Adelaide dates and fac
     }
     assert.equal(outcome(utc, "2026-11-13").kind, "not_event");
   }
+});
+
+test("a canonical parent excludes other productions on separate dates and at equal starts", () => {
+  const performance = event("2026-11-13T19:00");
+  const show = event("2026-11-12", "Hadestown", { location: place, url: link.canonicalUrl });
+  const other = event("2026-11-14T19:00", "Hamlet", { url: "/show/other/hamlet" });
+  const schedule = { ...show, subEvent: [performance, other] };
+  assert.equal(outcome(schedule, "2026-11-14").kind, "not_event");
+  assert.equal(outcome(schedule).event.title, "Hadestown");
+  const sameTime = { ...other, startDate: performance.startDate };
+  const selected = outcome({ ...show, subEvent: [sameTime, performance] }, "2026-11-13");
+  assert.equal(selected.kind, "ok");
+  assert.equal(selected.event.title, "Hadestown");
+});
+
+test("a canonical child excludes unrelated siblings even under an unlinked parent", () => {
+  const show = {
+    "@type": "TheaterEvent", name: "Hadestown", location: place,
+    subEvent: [
+      event("2026-11-13T19:00", "Hadestown", { url: "https://www.onthestage.tickets/show/civic-theatre/hadestown" }),
+      event("2026-11-14T19:00", "Hadestown", { "@id": "/show/other/hadestown" }),
+    ],
+  };
+  assert.equal(outcome(show, "2026-11-14").kind, "not_event");
+  assert.equal(outcome(show).kind, "ok");
 });
