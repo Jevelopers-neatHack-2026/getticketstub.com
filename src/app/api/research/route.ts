@@ -5,7 +5,7 @@ import { generateText, ProviderError, providerFailure } from "@/server/ai/provid
 import { HARBOUR_GAME, NEATHACK, PALE_HOURS } from "@/customer/studio/fixtures";
 import type { EventData, EventType, Fact } from "@/customer/studio/types";
 import { uniqueFacts } from "@/customer/studio/facts/identity";
-import { isFrontGateHost, isFrontGateServiceHost, isFrontGateShortHost, isTicketWebHost, isTicketWebNonEvent, isUniverseHost, lookupTicketmaster, MALFORMED_EVENT_SLUG, parseTicketmasterUrlResult, stripTrackingParams, type TicketmasterUrl, type TmLookupMiss, type TmLookupOk } from "@/customer/studio/research/ticketmaster";
+import { isFrontGateHost, isFrontGateServiceHost, isFrontGateShortHost, isFrontGateStorefrontLandingPage, isTicketWebHost, isTicketWebNonEvent, isUniverseHost, lookupTicketmaster, MALFORMED_EVENT_SLUG, parseTicketmasterUrlResult, stripTrackingParams, type TicketmasterUrl, type TmLookupMiss, type TmLookupOk } from "@/customer/studio/research/ticketmaster";
 import { buildEventIntelligencePackage } from "@/customer/studio/research/ticketmasterPackage";
 import { BlockedDestinationError, fetchPublic, INTAKE_LIMITS, PageTooLargeError, parseIntakeUrl, readCappedBody, UNSUPPORTED_FIELDS, type IntakeRejection } from "@/server/intake-url";
 import { annotate, fetchFailure, observeRoute, providerObserver, recordParse, sourceTimer, type SourceName, type SourceOutcome } from "@/server/observability/measure";
@@ -258,6 +258,13 @@ function shortDate(iso: string): string {
   return new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
 }
 
+// TicketWeb season products can list the start of validity, not a performance date.
+function isTicketWebSeasonProduct(name: string, url: string): boolean {
+  // Remove eligibility phrases before looking for an independent product name.
+  const withoutEligibilityRestrictions = name.replace(/\bseason[\s-]+(?:pass(?:es)?|tickets?)(?:(?:[\s-]+(?:and|or)[\s-]+|\s*&\s*)(?:season[\s-]+)?(?:pass(?:es)?|tickets?))?[\s-]+(?:holders?|members?)\b/gi, "");
+  return /\bseason[\s-]+(?:pass(?:es)?|tickets?)\b/i.test(withoutEligibilityRestrictions) && isTicketWebHost(new URL(url).hostname);
+}
+
 type ExtractResult =
   | { kind: "ok"; parser: "schema_org" | "title"; event: EventData; text: string; dateConfidence: number }
   | { kind: "not_event"; message: string }
@@ -296,7 +303,7 @@ function extract(html: string, url: string, adapter?: MatchedEventAdapter, docum
     const venue = typeof loc === "string" ? str(loc) : str(locObj?.name);
     const addr = locObj?.address;
     const city = typeof addr === "string" ? str(addr.split(",").slice(-2, -1)[0] ?? addr) : str((addr as Json | undefined)?.addressLocality);
-    const dateISO = localCalendarDate(node.startDate);
+    const dateISO = isTicketWebSeasonProduct(name ?? "", url) ? undefined : localCalendarDate(node.startDate);
     const endISO = localCalendarDate(node.endDate);
     const performers = names(node.performer);
     const schemaTypes = typesOf(node);
@@ -327,7 +334,8 @@ function extract(html: string, url: string, adapter?: MatchedEventAdapter, docum
   const desc = metaContent(html, "og:description") ?? metaContent(html, "description") ?? "";
   const src = "event page (title)";
   const cleanTitle = cleanTitleFallback(title);
-  const range = guessDateRangeFromText(`${title} ${desc}`) ?? guessDateRangeFromText(text.slice(0, 3000));
+  const range = isTicketWebSeasonProduct(cleanTitle, url) ? undefined :
+    guessDateRangeFromText(`${title} ${desc}`) ?? guessDateRangeFromText(text.slice(0, 3000));
   const dateISO = range?.startISO;
   if (dateISO) {
     facts.push({ id: "date", label: shortDate(dateISO), value: dateISO, source: src, sourceUrl: url, confidence: 0.5, alternatives: [dateISO, shiftDay(dateISO, -1), shiftDay(dateISO, 1)], provenance: "live" });
@@ -540,7 +548,7 @@ async function restricted(
     opts.customMessage ??
     (fallback.provider === "unknown" && opts.adapter?.fallbackMessage
       ? opts.adapter.fallbackMessage
-      : restrictedMessageFor(fallback.provider));
+      : restrictedMessageFor(fallback));
   return errorJson(422, "access_restricted", message, {
     fallback,
     ...(opts.tmMeta ? { ticketmaster: opts.tmMeta } : {}),
@@ -784,7 +792,8 @@ export const POST = route(observeRoute("research", async (req: Request) => {
   }
   try {
     const { html, documentUrl } = await fetchPage(url.toString(), adapter);
-    const ex = extract(html, url.toString(), adapter, documentUrl);
+    // A storefront can advertise unrelated shows. After a Discovery miss only its title can prefill manual entry.
+    const ex = tmLink && isFrontGateStorefrontLandingPage(tmLink) ? undefined : extract(html, url.toString(), adapter, documentUrl);
     if (ex?.kind === "not_event") {
       recordParse({ parser: "none", facts: 0, date: false });
       return intakeRefusal(req, 422, "unsupported_url", ex.message);

@@ -11,6 +11,7 @@ export type AccountState = { status: "loading" } | { status: "out" } | { status:
 let state: AccountState = { status: "loading" };
 let inflight: Promise<boolean> | null = null;
 let generation = 0;
+let refreshFailures = 0;
 let pendingSignOuts = 0;
 let started = false;
 const listeners = new Set<() => void>();
@@ -20,23 +21,32 @@ function set(next: AccountState) {
   listeners.forEach((l) => l());
 }
 
-/** Return false if sign-out blocks or invalidates the read. Network failures keep what we already knew. */
+/** Return true only for a current server reply. Network failures keep the cached account. */
 export function refreshAccount(): Promise<boolean> {
-  if (pendingSignOuts > 0) return Promise.resolve(false);
+  if (pendingSignOuts > 0) {
+    refreshFailures++;
+    return Promise.resolve(false);
+  }
   if (inflight) return inflight;
   const readGeneration = generation;
   const request = api
     .me()
     .then((account) => {
       if (inflight === request) set(account ? { status: "in", account } : { status: "out" });
+      return true;
     })
     .catch(() => {
       if (inflight === request && state.status === "loading") set({ status: "out" });
+      return false;
     })
     .finally(() => {
       if (inflight === request) inflight = null;
     })
-    .then(() => generation === readGeneration);
+    .then((confirmed) => {
+      const current = confirmed && generation === readGeneration;
+      if (!current) refreshFailures++;
+      return current;
+    });
   inflight = request;
   return request;
 }
@@ -82,3 +92,5 @@ export function useAccount() {
 }
 
 export const getAccountState = () => state;
+export const pendingAccountRefresh = () => inflight;
+export const accountRefreshFailures = () => refreshFailures;

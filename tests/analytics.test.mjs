@@ -831,6 +831,15 @@ describe("source guards", () => {
     for (const name of called) assert.ok(name in catalog.EVENTS, `${name} is emitted but not catalogued`);
   });
 
+  test("the tear save failure dictionary describes its bounded fields", () => {
+    const doc = readFileSync(new URL("../docs/operations/analytics.md", import.meta.url), "utf8");
+    const row = doc.split("\n").find((line) => line.startsWith("| `tear_save_failed` |"));
+    assert.ok(row, "tear_save_failed is missing from the event dictionary");
+    assert.match(row, /`method`: drag\\\|keyboard\\\|auto/);
+    assert.match(row, /`reason`: storage\\\|conflict/);
+    assert.match(row, /customer\/studio\/editor\/TearFlow\.tsx/);
+  });
+
   test("the root layout mounts analytics from server settings", () => {
     const layout = readFileSync(new URL("../src/app/layout.tsx", import.meta.url), "utf8");
     assert.match(layout, /<Analytics config=\{analyticsConfigFromEnv\(process\.env\)\} \/>/);
