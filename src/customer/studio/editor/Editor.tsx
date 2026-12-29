@@ -25,6 +25,7 @@ import { GenerationController, editorHost } from "../generation/operations";
 import { subscribeGenerationAnnouncements } from "../generation/announcements";
 import { GenerationStatus } from "../generation/GenerationStatus";
 import { FloatingToolbar } from "./FloatingToolbar";
+import { EditSaveNotice } from "./EditSaveNotice";
 import { DockedToolbar } from "./Dock";
 import { ChipPopover } from "./ChipPopover";
 import { StyleGrid, StyleGridItems } from "./StyleGrid";
@@ -125,6 +126,7 @@ export function Editor({ id }: { id: string }) {
 function EditorLoaded({ id }: { id: string }) {
   const router = useRouter();
   const [stub, setStub] = useState<Stub | null>(() => getStub(id) ?? null);
+  const [saveUnavailable, setSaveUnavailable] = useState(false);
   useRegisterWebMcpProject(stub);
   const status = stub ? "ready" : "missing";
   // The studio opened (or found nothing): once per stub visit, after mount, never per render or Strict Mode re-run.
@@ -193,6 +195,7 @@ function EditorLoaded({ id }: { id: string }) {
     setStub(s);
     // persist: false is the generation controller refusing to write into a wall it cannot read
     const stored = opts?.persist === false ? false : upsertStub(s);
+    if (opts?.persist !== false) setSaveUnavailable(!stored);
     // One event per committed change, named by what changed (never the values); a deal says how it was dealt.
     if (prev) {
       const method = dealMethod.current;
@@ -781,6 +784,7 @@ function EditorLoaded({ id }: { id: string }) {
   if (desktop) {
     return (
       <div className={`${styles.root} desk-surface`}>
+        <EditSaveNotice show={saveUnavailable} />
         <div className={styles.desk}>
           <header className={styles.deskHeader}>
             <Breadcrumbs className={styles.crumbs} />
@@ -966,6 +970,7 @@ function EditorLoaded({ id }: { id: string }) {
   /* ---------------- Phone ---------------- */
   return (
     <div className={`${styles.root} desk-surface`}>
+      <EditSaveNotice show={saveUnavailable} />
       <main className={styles.phone}>
         <header ref={phoneHeader} className={styles.topBar}>
           <Breadcrumbs className={styles.crumbs} />
