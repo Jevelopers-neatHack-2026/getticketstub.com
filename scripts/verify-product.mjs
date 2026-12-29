@@ -64,7 +64,7 @@ const SUITES = {
     server: false,
     needs: ["tests/intake-boundaries.test.mjs", "tests/batch-intake.test.mjs"],
     async run() {
-      await testFile("tests/intake-boundaries.test.mjs", "^(parseIntakeUrl|private, loopback|route refuses|a demo keyword inside|unsupported inputs|malformed and wrongly typed|the body cap|a chunked|redirects to|a redirect Location|redirect chains|readCapped|demo keywords|every provided field|IPv6 is accepted|client intake-url-parse)");
+      await testFile("tests/intake-boundaries.test.mjs", "^(parseIntakeUrl|private, loopback|route refuses|a demo keyword inside|unsupported inputs|malformed and wrongly typed|the body cap|a chunked|redirects to|a redirect Location|redirect chains|readCapped|demo keywords|every provided field|IPv6 is accepted|client intake-url-parse|aborting the caller's signal)");
       await testFile("tests/batch-intake.test.mjs");
     },
   },
