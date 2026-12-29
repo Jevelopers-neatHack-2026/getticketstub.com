@@ -56,7 +56,7 @@ function Button(props) {
   delete domProps.block;
   return React.createElement("button", domProps, children);
 }
-function makeStub(id = "stub-a", version = "v1", blocked = false) { return { id, currentVersionId: version, versions: [{ id: "v1" }, ...(version === "v1" ? [] : [{ id: version }])], material: "paper", finish: "matte", torn: false, blocked }; }
+function makeStub(id = "stub-a", version = "v1", blocked = false) { return { id, currentVersionId: version, versions: [{ id: "v1" }, ...(version === "v1" ? [] : [{ id: version }])], event: { title: "Opening night", facts: [{ id: "date", label: "Friday", kept: true }] }, personal: { titleFont: 0, titleColor: "ink", foilTitle: false, hiddenFields: [], friends: [] }, material: "paper", finish: "matte", torn: false, blocked }; }
 
 // These cases render the real Tray hooks and send browser events through the mounted button.
 test("stamp hands off once after its feedback delay", () => {
@@ -87,6 +87,19 @@ test("switching the selected version or stub invalidates the pending handoff", (
 test("switching away and back still invalidates the reviewed snapshot", () => {
   const env = setup(); act(() => env.button().click()); env.render(makeStub("stub-a", "v2")); env.render(makeStub()); env.advance(200);
   assert.equal(env.pushes.length, 0); env.unmount();
+});
+
+test("checkout relevant material, finish, event, and personalization edits invalidate the handoff", () => {
+  const changes = [
+    stub => ({ ...stub, material: "linen" }),
+    stub => ({ ...stub, finish: "foil" }),
+    stub => ({ ...stub, event: { ...stub.event, facts: [{ ...stub.event.facts[0], label: "Saturday" }] } }),
+    stub => ({ ...stub, personal: { ...stub.personal, titleColor: "blue" } }),
+  ];
+  for (const change of changes) {
+    const env = setup(); act(() => env.button().click()); env.render(change(makeStub())); env.advance(200);
+    assert.equal(env.pushes.length, 0); env.unmount();
+  }
 });
 
 test("a newly missing required field cancels handoff and preserves Review facts", () => {

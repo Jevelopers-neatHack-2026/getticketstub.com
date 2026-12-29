@@ -38,7 +38,15 @@ export function Tray({ stub, onChange, onTear, compact, onOpen, onReviewFacts }:
   const blockers = requiredBlockers(stub);
   const blockedNote = blockerMessage(blockers);
   const blockedByFacts = blockers.length > 0;
-  const reviewedKey = `${stub.id}:${stub.currentVersionId}:${selected.hash}`;
+  const reviewedKey = JSON.stringify([
+    stub.id,
+    stub.currentVersionId,
+    selected.hash,
+    stub.event,
+    stub.personal,
+    stub.material,
+    stub.finish,
+  ]);
   const currentReviewedKey = useRef(reviewedKey);
   const currentBlockedByFacts = useRef(blockedByFacts);
   useLayoutEffect(() => {
