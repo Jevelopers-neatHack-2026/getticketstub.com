@@ -272,9 +272,71 @@ test("an unresolved Canadian venue keeps its own offset alongside Chicago", () =
   }
 });
 
-test("a child naming the parent theatre can still use its time zone", () => {
-  const show = event("2026-11-12", "Hadestown", {
-    location: place, subEvent: [event("2026-11-14T01:30Z", "Evening", { location: place.name })],
+test("partial child locations retain the parent venue, address and local date", () => {
+  for (const location of [place.name, { address: { addressLocality: "Chicago" } }]) {
+    const show = event("2026-11-12", "Hadestown", {
+      location: place, subEvent: [event("2026-11-14T01:30Z", "Evening", { location })],
+    });
+    const selected = outcome(show, "2026-11-13").event;
+    assert.equal(selected.dateISO, "2026-11-13");
+    assert.equal(selected.venue, place.name);
+    assert.equal(selected.city, "Chicago");
+    assert.equal(selected.facts.find((fact) => fact.id === "country")?.value, "US");
+  }
+});
+
+test("country and state aliases keep canonical siblings in the schedule", () => {
+  const first = event("2026-11-13T14:00", "Hadestown", { url: link.canonicalUrl, location: place });
+  for (const [addressCountry, addressRegion] of [["United States", "IL"], ["USA", "Illinois"]]) {
+    const location = { ...place, address: { ...place.address, addressCountry, addressRegion } };
+    const second = event("2026-11-13T19:00", "Hadestown", { location });
+    assert.match(outcome([first, second], "2026-11-13").message, /multiple performances/);
+  }
+});
+
+test("standalone dates inherit only a clear compatible show title", () => {
+  const first = event("2026-11-12T19:00", "Hadestown", {
+    location: place, organizer: "Guest Company", eventAttendanceMode: "OfflineEventAttendanceMode",
   });
-  assert.equal(outcome(show, "2026-11-13").event?.dateISO, "2026-11-13");
+  for (const name of [undefined, "Evening", "Matinee Show", "Performance"]) {
+    const second = event("2026-11-13T19:00", name, { name, location: place });
+    for (const shows of [[first, second], [second, first]]) {
+      const selected = outcome(shows, "2026-11-13").event;
+      assert.equal(selected?.title, first.name);
+      assert.ok(!selected.facts.some(({ id }) => id === "organizer" || id === "attendance"));
+    }
+  }
+});
+
+test("equal starts cannot collapse conflicting shows or venues in either order", () => {
+  const first = event("2026-11-13T19:00", "Hadestown", { location: place });
+  for (const second of [
+    { ...first, name: "Hamlet" },
+    { ...first, location: { ...place, name: "Other Theatre" } },
+    { ...first, name: "Hamlet", location: { ...place, name: "Other Theatre" } },
+  ]) {
+    for (const shows of [[first, second], [second, first]]) {
+      assert.equal(outcome(shows).kind, "not_event");
+      assert.equal(outcome(shows, "2026-11-13").kind, "not_event");
+    }
+  }
+});
+
+test("single-zone countries group UTC and wall starts on the local date", () => {
+  for (const [addressCountry, utc] of [["SG", "17:30"], ["South Africa", "23:30"]]) {
+    const location = { name: "Theatre", address: { addressCountry } };
+    const first = event("2026-11-13T" + utc + "Z", "Hadestown", { location });
+    const wall = { ...first, startDate: "2026-11-14T01:30" };
+    assert.equal(outcome([first, wall]).kind, "ok");
+    const selected = outcome(first, "2026-11-14").event;
+    assert.equal(selected.dateISO, "2026-11-14");
+    assert.equal(selected.facts.find(({ id }) => id === "date").value, "2026-11-14");
+  }
+});
+
+test("distinct show links remain ambiguous even with identical titles and venues", () => {
+  const shows = ["one", "two"].map((org) => event("2026-11-13T19:00", "Hadestown", {
+    location: place, url: "/show/" + org + "/hadestown",
+  }));
+  assert.equal(outcome(shows).kind, "not_event");
 });

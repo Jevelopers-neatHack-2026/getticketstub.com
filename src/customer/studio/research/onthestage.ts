@@ -1,3 +1,4 @@
+import { normalizeEventCountry, normalizeEventRegion } from "./adapters/timezones";
 import { localCalendarDate } from "./dates";
 import { analyzeJsonLdEvents, findJsonLdEvents, pageEventMatcher } from "./jsonLd";
 import {
@@ -122,9 +123,61 @@ function compatibleVenue(a: Json, b: Json) {
   if (left.online !== right.online && (a.location || a.eventAttendanceMode) && (b.location || b.eventAttendanceMode)) {
     return false;
   }
-  return (["venue", "city", "region", "country"] as const).every((field) =>
-    !left[field] || !right[field] || normalized(left[field]) === normalized(right[field]),
-  );
+  const country = left.country ?? right.country;
+  const countryKey = (value: string) => normalizeEventCountry(value) ?? normalized(value);
+  return (!left.venue || !right.venue || normalized(left.venue) === normalized(right.venue))
+    && (!left.city || !right.city || normalized(left.city) === normalized(right.city))
+    && (!left.country || !right.country || countryKey(left.country) === countryKey(right.country))
+    && (!left.region || !right.region || normalizeEventRegion(left.region, country) === normalizeEventRegion(right.region, country));
+}
+
+// Work with the same fields as the mapper, including string and array locations.
+function completeLocation(node: Json, fallback?: Json) {
+  if (!fallback?.location) return node.location;
+  if (!node.location) return fallback.location;
+  const own = extractNodeLocation(node);
+  if (own.online) return node.location;
+  const other = extractNodeLocation(fallback);
+  return {
+    name: own.venue ?? other.venue,
+    address: {
+      addressLocality: own.city ?? other.city,
+      addressRegion: own.region ?? other.region,
+      addressCountry: own.country ?? other.country,
+    },
+  };
+}
+
+function showTitle(node: Json) {
+  const name = normalized(node.name);
+  return /^(?:(?:morning|afternoon|evening|matinée|matinee)(?: show| performance)?|performance)$/.test(name)
+    ? "" : name;
+}
+
+function showId(node: Json, base: string) {
+  for (const raw of [node.url, node["@id"]]) {
+    if (typeof raw !== "string" || !URL.canParse(raw, base)) continue;
+    const parsed = parseOnTheStageUrl(new URL(raw, base));
+    if (parsed?.kind === "event") return parsed.canonicalId;
+  }
+}
+
+interface Start {
+  node: Json;
+  timeZone?: string;
+  id?: string;
+}
+
+function inheritedTitle({ node, id }: Start, named: Start[]) {
+  if (showTitle(node)) return node.name;
+  let source: Json | undefined;
+  for (const { node: candidate, id: other } of named) {
+    if (id && other && id !== other) continue;
+    if (!compatibleVenue(node, candidate)) continue;
+    if (source && showTitle(source) !== showTitle(candidate)) return node.name;
+    source = candidate;
+  }
+  return source?.name ?? node.name;
 }
 
 function showSchedule(html: string, link: OnTheStageShowLink) {
@@ -149,55 +202,76 @@ function showSchedule(html: string, link: OnTheStageShowLink) {
 
   const shows = roots.filter((node) => {
     if (!anchors.size || anchors.has(node)) return true;
-    for (const raw of [node.url, node["@id"]]) {
-      if (typeof raw !== "string" || !URL.canParse(raw, link.canonicalUrl)) continue;
-      const other = parseOnTheStageUrl(new URL(raw, link.canonicalUrl));
-      if (other?.kind === "event" && other.canonicalId !== link.canonicalId) return false;
-    }
+    const id = showId(node, link.canonicalUrl);
+    if (id && id !== link.canonicalId) return false;
     return [...anchors].some((anchor) =>
-      normalized(node.name) && normalized(node.name) === normalized(anchor.name) && compatibleVenue(node, anchor),
+      compatibleVenue(node, anchor) && (
+        normalized(node.name) === normalized(anchor.name)
+        || ((!showTitle(node) || !showTitle(anchor)) && node.location && anchor.location)
+      ),
     );
   });
 
-  const starts: { node: Json; timeZone?: string }[] = [];
-  function expand(node: Json, inheritedZone?: string) {
+  const starts: Start[] = [];
+  function expand(node: Json, id?: string, inheritedZone?: string) {
     const timeZone = resolveTailNodeTimeZone(node, inheritedZone, true);
     const children = scheduledChildren(node);
-    if (!children.length) starts.push({ node, timeZone });
+    if (!children.length) starts.push({ node, timeZone, id });
     for (const child of children) {
       const parent = compatibleVenue(node, child) ? node : undefined;
       expand({
         ...child,
         name: node.name ?? child.name,
-        location: child.location ?? parent?.location,
+        location: completeLocation(child, parent),
         image: child.image ?? parent?.image,
         organizer: child.organizer ?? parent?.organizer,
         description: child.description ?? parent?.description,
         "@type": child["@type"] ?? node["@type"],
         eventAttendanceMode: child.eventAttendanceMode ?? parent?.eventAttendanceMode,
-      }, parent ? timeZone : undefined);
+      }, id, parent ? timeZone : undefined);
     }
   }
-  shows.forEach((show) => expand(show));
+  shows.forEach((show) => expand(show, showId(show, link.canonicalUrl)));
 
   // Only share a venue when the schedule gives a consistent answer.
-  const venues = starts.filter(({ node }) => node.location && !extractNodeLocation(node).online);
-  const venue = venues.find((entry) => entry.timeZone) ?? venues[0];
-  const shared = venue && venues.every(({ node }) => compatibleVenue(node, venue.node)) ? venue : undefined;
-  const distinct = new Map<string, Performance & { priority: number }>();
-  for (const { node: start, timeZone: ownZone } of starts) {
+  let shared: Json | undefined;
+  for (const { node } of starts) {
+    if (!node.location || extractNodeLocation(node).online) continue;
+    if (shared && !compatibleVenue(node, shared)) {
+      shared = undefined;
+      break;
+    }
+    shared = { location: completeLocation(node, shared) };
+  }
+  const named = starts.filter(({ node }) => showTitle(node));
+  const distinct = new Map<string, (Performance & { priority: number; id?: string })[]>();
+  for (const entry of starts) {
+    const { node: start, timeZone: ownZone, id } = entry;
     const fallback = extractNodeLocation(start).online ? undefined : shared;
-    const node = { ...start, location: start.location ?? fallback?.node.location };
-    const timeZone = ownZone ?? fallback?.timeZone;
+    const node = { ...start, name: inheritedTitle(entry, named), location: completeLocation(start, fallback) };
+    const timeZone = resolveTailNodeTimeZone(node, ownZone, true);
     const date = localCalendarDate(start.startDate, timeZone, { convertOffsets: true });
     if (!date || typeof start.startDate !== "string") continue;
     const timestamp = start.startDate.trim();
-    const key = performanceStartKey(timestamp, timeZone);
+    const key = JSON.stringify([performanceStartKey(timestamp, timeZone), normalized(node.name)]);
+    const group = distinct.get(key) ?? [];
+    const prior = group.find((other) =>
+      (!id || !other.id || id === other.id) && compatibleVenue(other.node, node),
+    );
     // One instant can have two written dates. Prefer venue time, then a local offset over UTC.
     const priority = timeZone ? 2 : /[+-](?!00:?00$)\d{2}:?\d{2}$/.test(timestamp) ? 1 : 0;
-    if ((distinct.get(key)?.priority ?? -1) < priority) distinct.set(key, { node, date, timeZone, priority });
+    if (!prior) {
+      group.push({ node, date, timeZone, priority, id });
+      distinct.set(key, group);
+    } else {
+      // Keep accumulated venue evidence so a sparse record cannot bridge two theatres.
+      const location = completeLocation(node, prior.node);
+      if (priority > prior.priority) Object.assign(prior, { node, date, timeZone, priority });
+      prior.id ??= id;
+      prior.node.location = location;
+    }
   }
-  return [...distinct.values()];
+  return [...distinct.values()].flat();
 }
 
 function performanceChoiceMessage(performances: Performance[]): string {

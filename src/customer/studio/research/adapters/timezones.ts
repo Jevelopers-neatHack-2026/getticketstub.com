@@ -42,6 +42,7 @@ const QUALIFIED_US_CITIES: Record<string, string> = {
 
 // A split state alone cannot establish the local date. Register both spellings
 // for each supported city and keep states without known cities ambiguous.
+const US_REGION_CODES = new Map<string, string>();
 const SPLIT_US_STATES = new Set<string>();
 for (const [regions, cities] of Object.entries({
   "AK|ALASKA": { ANCHORAGE: "America/Anchorage" },
@@ -78,6 +79,7 @@ for (const [regions, cities] of Object.entries({
   },
 })) {
   for (const region of regions.split("|")) {
+    US_REGION_CODES.set(region, regions.split("|")[0]);
     SPLIT_US_STATES.add(region);
     for (const [city, zone] of Object.entries(cities)) {
       QUALIFIED_US_CITIES[`${city}|${region}`] = zone;
@@ -112,6 +114,12 @@ function australianException(region: string | undefined, city: string | undefine
 }
 
 const COUNTRY_ALIASES: Record<string, string> = {
+  SG: "SG",
+  SGP: "SG",
+  SINGAPORE: "SG",
+  ZA: "ZA",
+  ZAF: "ZA",
+  "SOUTH AFRICA": "ZA",
   US: "US",
   USA: "US",
   "UNITED STATES": "US",
@@ -154,6 +162,8 @@ const COUNTRY_ALIASES: Record<string, string> = {
 };
 
 const COUNTRY_TZ: Record<string, string> = {
+  SG: "Asia/Singapore",
+  ZA: "Africa/Johannesburg",
   NZ: "Pacific/Auckland",
   GB: "Europe/London",
   DE: "Europe/Berlin",
@@ -197,6 +207,10 @@ const CITY_TZ: Record<string, { country: string; zone: string }> = {
   RIO: { country: "BR", zone: "America/Sao_Paulo" },
   "RIO DE JANEIRO": { country: "BR", zone: "America/Sao_Paulo" },
   SEOUL: { country: "KR", zone: "Asia/Seoul" },
+  SINGAPORE: { country: "SG", zone: "Asia/Singapore" },
+  JOHANNESBURG: { country: "ZA", zone: "Africa/Johannesburg" },
+  "CAPE TOWN": { country: "ZA", zone: "Africa/Johannesburg" },
+  DURBAN: { country: "ZA", zone: "Africa/Johannesburg" },
   TOKYO: { country: "JP", zone: "Asia/Tokyo" },
   "NEW DELHI": { country: "IN", zone: "Asia/Kolkata" },
   DELHI: { country: "IN", zone: "Asia/Kolkata" },
@@ -276,7 +290,25 @@ for (const [zone, states] of Object.entries({
   "America/New_York": ["CT|CONNECTICUT", "DE|DELAWARE", "DC|DISTRICT OF COLUMBIA", "GA|GEORGIA", "MA|MASSACHUSETTS", "MD|MARYLAND", "ME|MAINE", "NC|NORTH CAROLINA", "NH|NEW HAMPSHIRE", "NJ|NEW JERSEY", "NY|NEW YORK", "OH|OHIO", "PA|PENNSYLVANIA", "RI|RHODE ISLAND", "SC|SOUTH CAROLINA", "VA|VIRGINIA", "VT|VERMONT", "WV|WEST VIRGINIA"],
   "Pacific/Honolulu": ["HI|HAWAII"],
 })) {
-  for (const state of states) for (const name of state.split("|")) UNAMBIGUOUS_US_STATES[name] = zone;
+  for (const state of states) {
+    const [code, name] = state.split("|");
+    US_REGION_CODES.set(name, code);
+    UNAMBIGUOUS_US_STATES[code] = UNAMBIGUOUS_US_STATES[name] = zone;
+  }
+}
+
+const AU_REGION_CODES: Record<string, string> = {
+  "NEW SOUTH WALES": "NSW", "AUSTRALIAN CAPITAL TERRITORY": "ACT", VICTORIA: "VIC",
+  QUEENSLAND: "QLD", "SOUTH AUSTRALIA": "SA", "WESTERN AUSTRALIA": "WA", TASMANIA: "TAS",
+  "NORTHERN TERRITORY": "NT",
+};
+
+export function normalizeEventRegion(region: string, country?: string): string {
+  const value = region.trim().toUpperCase();
+  const code = normalizeEventCountry(country);
+  if (!country || code === "US") return US_REGION_CODES.get(value) ?? value;
+  if (code === "AU") return lookup(AU_REGION_CODES, value) ?? value;
+  return value;
 }
 
 /** Resolve only locations whose supplied geography supports the zone. */
