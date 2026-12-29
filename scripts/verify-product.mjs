@@ -1,5 +1,5 @@
 // One entry point for the product checks, with evidence.
-//   npm run verify:product -- --suite <foundation|access|approval|order-auth|finance-context|research|creative|review|capabilities|messages|a11y|pay-signin|agent|download|facts|generation|generation-entrypoints|generation-account-delete|production|degraded|mail-off|backup-drill> --mode fixture --evidence-dir <dir>
+//   npm run verify:product -- --suite <foundation|access|approval|order-auth|finance-context|research|creative|review|capabilities|messages|a11y|pay-signin|intake|design-session|agent|download|facts|generation|generation-entrypoints|generation-account-delete|production|degraded|mail-off|backup-drill> --mode fixture --evidence-dir <dir>
 // (`accessibility` is an alias of `a11y`: GT-11 names the suite that way; `research-review` and `versions` are aliases of `review` for GT-05/GT-06A; `handoff` is an alias of `order-auth` for GT-07 order-authorization handoff.)
 // (`observability` runs the GT-09 observability suite: `access`, `messages`, and `scripts/check-observability.mjs`.)
 // `all` runs every declared leaf suite serially and retains each fresh result.
@@ -58,6 +58,25 @@ const SUITES = {
   a11y: { server: true, needs: [".next/BUILD_ID", "scripts/check-a11y.mjs", "scripts/lib/cdp.mjs", "scripts/lib/contrast.mjs", "node_modules/axe-core/axe.min.js"], run: (ctx) => script("scripts/check-a11y.mjs", [ctx.base, evidenceDir]) },
   // Pay while signed out opens the sign-in sheet (Continue as guest, link, resume on the pay step), in real headless Chrome.
   "pay-signin": { server: true, needs: [".next/BUILD_ID", "scripts/check-pay-signin.mjs", "scripts/lib/cdp.mjs"], run: (ctx) => script("scripts/check-pay-signin.mjs", [ctx.base, evidenceDir]) },
+  // GT-03: batch and mocked input boundaries only. The transport tests use synthetic hostnames
+  // on real sockets, which the fixture guard must continue to refuse.
+  intake: {
+    server: false,
+    needs: ["tests/intake-boundaries.test.mjs", "tests/batch-intake.test.mjs"],
+    async run() {
+      await testFile("tests/intake-boundaries.test.mjs", "^(parseIntakeUrl|private, loopback|route refuses|a demo keyword inside|unsupported inputs|malformed and wrongly typed|the body cap|a chunked|redirects to|a redirect Location|redirect chains|readCapped|demo keywords|every provided field|IPv6 is accepted|client intake-url-parse|aborting the caller's signal)");
+      await testFile("tests/batch-intake.test.mjs");
+    },
+  },
+  // GT-04 local controls and drafts, separate from the browser journey and canonical acceptance.
+  "design-session": {
+    server: false,
+    needs: ["scripts/check-design-session.mjs", "tests/design-controls-schema.test.mjs"],
+    async run() {
+      await script("scripts/check-design-session.mjs");
+      await testFile("tests/design-controls-schema.test.mjs");
+    },
+  },
   // GT-04: the agent proposes typed actions, the owner applies them, the result goes back; plus a forced failure and its recovery.
   agent: { server: true, needs: [".next/BUILD_ID", "scripts/check-agent.mjs", "scripts/lib/cdp.mjs", "src/customer/studio/agent/protocol.ts"], run: (ctx) => script("scripts/check-agent.mjs", [ctx.base, evidenceDir]) },
   // The exact stub download (#16): the real Download button in headless Chrome, the PNG against the on-screen stub (needs Chrome or Edge, or CHROME_PATH).
@@ -187,12 +206,19 @@ function runNode(nodeArgs, env) {
   });
 }
 
+function testFile(file, pattern) {
+  const flags = ["--test-reporter=tap"];
+  if (pattern) flags.push(`--test-name-pattern=${pattern}`);
+  return script(file, [], {}, flags, { ignoreNamePatternSkips: Boolean(pattern) });
+}
+
 /** Runs one of the repo's own check scripts and folds its ok/FAIL/SKIP lines into the evidence. */
-async function script(file, fileArgs = [], envExtra = {}) {
-  const { code, out } = await runNode([join(root, file), ...fileArgs], childEnv(envExtra));
+async function script(file, fileArgs = [], envExtra = {}, flags = [], resultOptions = {}) {
+  const { code, out } = await runNode([...flags, join(root, file), ...fileArgs], childEnv(envExtra));
   process.stdout.write(out);
-  const result = summarizeCheckResult(code, out);
-  steps.push({ name: file, command: `node ${file} ${fileArgs.join(" ")}`.trim(), ...result });
+  const result = summarizeCheckResult(code, out, resultOptions);
+  const command = ["node", ...flags.map((flag) => JSON.stringify(flag)), file, ...fileArgs].join(" ");
+  steps.push({ name: file, command, ...result });
   if (code !== 0) console.error(`FAIL ${file}: child exited ${code}`);
   if (result.failed) console.error(`FAIL ${file}: ${result.failed} check(s) failed`);
   if (result.skipped) console.error(`FAIL ${file}: ${result.skipped} required check(s) skipped`);

@@ -415,7 +415,8 @@ test("aborting the caller's signal stops a pending DNS lookup", async () => {
   let finish;
   const t = intake.createPinnedTransport({ resolver: () => () => new Promise((r) => { finish = r; }) });
   const controller = new AbortController();
-  const pending = t(new URL("http://dns.example.com/"), { signal: controller.signal }).then(() => "resolved", (e) => e.name);
+  const pending = t(new URL("http://dns.localhost/"), { signal: controller.signal }).then(() => "resolved", (e) => e.name);
+  assert.equal(typeof finish, "function", "the mocked DNS lookup is pending");
   controller.abort();
   assert.equal(await Promise.race([pending, new Promise((r) => setTimeout(() => r("still-pending"), 200))]), "AbortError");
   finish?.(["93.184.216.34"]);

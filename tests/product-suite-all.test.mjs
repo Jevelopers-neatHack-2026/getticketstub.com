@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { runAllProductSuites } from "../scripts/lib/product-suite-all.mjs";
+import { summarizeCheckResult } from "../scripts/lib/check-result.mjs";
 
 const source = { gitSha: "a".repeat(40), gitDirty: false, node: process.version };
 const receiptName = (suite, milliseconds = "000") => `${suite}-2026-10-13T00-00-00-${milliseconds}Z.json`;
@@ -57,6 +58,13 @@ test("all preserves the declared order, uses isolated receipt directories and jo
   }
   assert.deepEqual(JSON.parse(readFileSync(run.report.file)).requiredSuites, ["first", "middle", "last"]);
   assert.match(run.report.scope, /integration journey and release acceptance are separate/);
+});
+
+test("the intake name filter ignores only TAP skips caused by the filter", () => {
+  const filtered = "ok 1 - unselected boundary # SKIP test name does not match pattern\n# skipped 1\n# tests 2\n# pass 1\n";
+  assert.equal(summarizeCheckResult(0, filtered, { ignoreNamePatternSkips: true }).skipped, 0);
+  const actualSkip = "ok 1 - unavailable required check # SKIP fixture unavailable\n# skipped 1\n# tests 1\n# pass 0\n";
+  assert.equal(summarizeCheckResult(0, actualSkip, { ignoreNamePatternSkips: true }).skipped, 1);
 });
 
 for (const [name, mutation, fault] of [
@@ -195,24 +203,83 @@ test("the real launcher passes fixture arguments to a new process and retains it
   assert.ok(report.results[0].receipt.sha256);
 });
 
-test("the actual CLI dispatches all required leaves and retains missing-fixture failures", (t) => {
+function cliWorkspace(t) {
   const config = workspace(t);
   const repo = fileURLToPath(new URL("..", import.meta.url));
   for (const path of ["scripts/verify-product.mjs", "scripts/lib/product-suite-all.mjs", "scripts/lib/check-result.mjs", "scripts/lib/fixture-network-guard.mjs"]) {
     mkdirSync(dirname(join(config.root, path)), { recursive: true });
     copyFileSync(join(repo, path), join(config.root, path));
   }
-  const run = spawnSync(process.execPath, [join(config.root, "scripts/verify-product.mjs"), "--suite", "all", "--mode", "fixture", "--evidence-dir", config.evidenceDir], {
-    cwd: config.root, encoding: "utf8", timeout: 20000,
+  return config;
+}
+
+function dispatch(config, suite) {
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT; // The fixture is a standalone CLI, not a child of this test runner.
+  const run = spawnSync(process.execPath, [join(config.root, "scripts/verify-product.mjs"), "--suite", suite, "--mode", "fixture", "--evidence-dir", config.evidenceDir], {
+    cwd: config.root, env, encoding: "utf8", timeout: 20000,
   });
   assert.ifError(run.error);
+  return run;
+}
+
+for (const [suite, files] of [
+  ["intake", ["tests/intake-boundaries.test.mjs", "tests/batch-intake.test.mjs"]],
+  ["design-session", ["scripts/check-design-session.mjs", "tests/design-controls-schema.test.mjs"]],
+]) {
+  for (const failure of [false, true]) {
+    test(`${suite} runs only its guarded checks and ${failure ? "retains an earlier failure" : "records success"}`, (t) => {
+      const config = cliWorkspace(t);
+      mkdirSync(join(config.root, "tests"));
+      for (const [i, file] of files.entries()) {
+        const fixture = ["if (!process.env.VERIFY_NET_LOG) process.exit(9);"];
+        if (file === "tests/intake-boundaries.test.mjs") {
+          fixture.push("import { test } from 'node:test';");
+          fixture.push("test('parseIntakeUrl fixture', () => {});");
+          fixture.push("test('a demo keyword inside a malformed or control-character link never rescues it', () => {});");
+          fixture.push("test('readCapped stops at the byte cap', () => {});");
+          fixture.push("test('readCapped distinguishes an exact fit from overflow after empty chunks', () => {});");
+          fixture.push("test('every provided field is validated before a branch: a long query is refused even beside a url', () => {});");
+          fixture.push("test('IPv6 is accepted only inside IANA-allocated prefixes; reserved, unlisted and special-purpose space fails closed', () => {});");
+          fixture.push("test(\"aborting the caller's signal stops a pending DNS lookup\", () => {});");
+          for (const name of ["the pinned transport refuses a name with any private answer before a connection is made", "the pinned transport connects only to the address it validated, resolving exactly once", "a rebinding resolver cannot redirect a validated connection: the answer used is the answer checked", "HTTPS keeps hostname TLS semantics under pinning", "an upstream status outside the Response range is rejected safely, without an uncaught exception", "Content-Encoding gzip, deflate and br are decoded like native fetch, with decoded headers", "an unsupported Content-Encoding is refused rather than passed through as bytes", "a compression bomb is aborted at the decoded-byte cap and the upstream is torn down"]) {
+            fixture.push(`test(${JSON.stringify(name)}, () => { throw new Error('socket test selected'); });`);
+          }
+        } else if (file.startsWith("tests/")) {
+          fixture.push("import { test } from 'node:test'; test('fixture', () => {});");
+        } else {
+          fixture.push("console.log('ok fixture');");
+        }
+        if (failure && i === 0) fixture.push("process.exitCode = 7;");
+        writeFileSync(join(config.root, file), fixture.join("\n"));
+      }
+      const run = dispatch(config, suite);
+      assert.equal(run.status, failure ? 1 : 0, run.stdout + run.stderr);
+      const [name] = readdirSync(config.evidenceDir);
+      const receipt = JSON.parse(readFileSync(join(config.evidenceDir, name)));
+      assert.equal(receipt.suite, suite);
+      assert.equal(receipt.exitCode, run.status);
+      const checks = receipt.steps.filter((step) => step.command);
+      assert.deepEqual(checks.map((step) => step.name), files);
+      assert.deepEqual(checks.map((step) => step.exitCode), [failure ? 7 : 0, 0]);
+      assert.deepEqual(checks.map((step) => step.passed), [suite === "intake" ? 7 : 1, 1]);
+      assert.deepEqual(checks.map((step) => step.skipped), [0, 0]);
+      if (suite === "intake") assert.ok(checks[0].command.includes("--test-reporter=tap") && checks[0].command.includes("--test-name-pattern"));
+    });
+  }
+}
+
+
+test("the actual CLI dispatches all required leaves and retains missing-fixture failures", (t) => {
+  const config = cliWorkspace(t);
+  const run = dispatch(config, "all");
   assert.equal(run.status, 1, run.stdout + run.stderr);
   assert.doesNotMatch(run.stderr, /unknown suite "all"/);
   const directories = readdirSync(config.evidenceDir);
   assert.equal(directories.length, 1);
   const report = JSON.parse(readFileSync(join(config.evidenceDir, directories[0], "all.json")));
-  for (const required of ["foundation", "access", "approval", "order-auth", "finance-context", "research", "creative", "review", "capabilities", "messages", "a11y", "pay-signin", "agent", "download", "production", "degraded", "mail-off", "backup-drill"]) {
-    assert.ok(report.requiredSuites.includes(required), required);
+  for (const required of ["foundation", "access", "approval", "order-auth", "finance-context", "research", "creative", "review", "capabilities", "messages", "a11y", "pay-signin", "intake", "design-session", "agent", "download", "production", "degraded", "mail-off", "backup-drill"]) {
+    assert.equal(report.requiredSuites.filter((name) => name === required).length, 1, required);
     const result = report.results.find((item) => item.suite === required);
     assert.equal(result.exitCode, 1, JSON.stringify(result));
     assert.ok(result.counts.failed > 0);
