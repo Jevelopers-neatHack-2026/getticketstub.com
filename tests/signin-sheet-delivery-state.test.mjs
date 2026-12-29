@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test, afterEach } from "node:test";
 import { registerHooks } from "node:module";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
@@ -22,7 +22,10 @@ registerHooks({
     if (spec === "./saving") return stub("export const useSavingOff=()=>false; export const SAVING_OFF_LINE='Saving off', SAVING_OFF_CODE='saving_off', markSavingOff=()=>{};");
     if (spec === "./api" || spec === "./messages" || spec === "./approval-reply") return { url: new URL(spec + ".ts", context.parentURL).href, shortCircuit: true };
     if (spec === "../studio/approval/printed") return { url: new URL(spec + ".ts", context.parentURL).href, shortCircuit: true };
-    if (spec.startsWith("@/")) return { url: new URL(spec.slice(2) + ".tsx", rootURL).href, shortCircuit: true };
+    if (spec.startsWith("@/")) {
+      const tsUrl = new URL(spec.slice(2) + ".ts", rootURL);
+      return { url: existsSync(fileURLToPath(tsUrl)) ? tsUrl.href : new URL(spec.slice(2) + ".tsx", rootURL).href, shortCircuit: true };
+    }
     if (spec === "./organizerSignIn") return stub("export const preparePublishLink = request => request;");
     if (spec === "./useAccount") return stub("export const pendingAccountRefresh = () => null, refreshAccount = async () => true, getAccountState = () => ({ status: 'out' });");
     if (spec === "./signin") return { url: new URL("../src/customer/account/signin.ts", import.meta.url).href, shortCircuit: true };
@@ -76,6 +79,23 @@ async function submit() {
 let lastSavedField;
 async function start(req) { await mount(req); lastSavedField = last("Field"); const d = deferred(); globalThis.link = () => d.promise; await submit(); return d; }
 afterEach(async () => { await act(() => { for (const root of roots.splice(0)) root.unmount(); store.closeSignIn(); }); });
+
+test("the harness resolves the real account API and correction metadata", async () => {
+  const api = await import("../src/customer/account/api.ts");
+  const metadata = await import("@/customer/studio/facts/correction-metadata");
+  assert.equal(typeof api.ApiError, "function");
+  assert.deepEqual(metadata.readCorrectionIds(["correction-1"]), ["correction-1"]);
+});
+
+test("the harness retains the organizer and account stubs alongside real TypeScript imports", async () => {
+  const organizer = await import("./organizerSignIn");
+  const account = await import("./useAccount");
+  const request = { reason: "save" };
+  assert.equal(organizer.preparePublishLink(request), request);
+  assert.equal(account.pendingAccountRefresh(), null);
+  assert.equal(await account.refreshAccount(), true);
+  assert.equal(account.getAccountState().status, "out");
+});
 
 test("the harness loads the real approval reply and its summary parser", () => {
   assert.equal(approvalReply.readApprovalHistory({}, "stub"), null);

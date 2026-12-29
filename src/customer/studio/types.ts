@@ -49,6 +49,12 @@ export interface Correction {
   factId: string; // original source identity
   clientEntityKey?: string; // local target, absent on legacy history
   kind: "correct" | "confirm" | "undo";
+  /** Event date before a date answer. Null means missing, omitted means legacy history. */
+  previousDateISO?: string | null;
+  /** The active answer that supplied the saved calendar date, if known. */
+  previousDateAnswerId?: string | null;
+  /** Answer that cleared the previous date, or null if it was already missing without an answer. */
+  previousDateClearedBy?: string | null;
   /** True when original captures the initial research. Absent on legacy entries and undos. */
   researchStart?: boolean;
   /** Active answer replaced by this edit, independent of device time. */
@@ -270,6 +276,14 @@ export interface Stub {
   setId?: string; // matching set / claim set
   /** Immutable history of fact corrections, oldest first. */
   corrections?: Correction[];
+  /** Date entries in event edit order after a merge. Omitted when the audit trail itself is authoritative. */
+  dateCorrectionIds?: string[];
+  /** Date audit entries excluded from the winning event when its replay order was saved. */
+  auditOnlyDateIds?: string[];
+  /** Non-date entries added from losing peers, excluded from venue replay and date fork detection. */
+  peerOnlyNonDateIds?: string[];
+  /** Winning date and venue entries in edit order as of the last merge. */
+  performanceCorrectionIds?: string[];
   /** Epoch ms of the last change. Set on every upsert; the newer one wins when a device and an account merge. */
   updatedAt?: number;
 }

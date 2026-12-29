@@ -454,6 +454,21 @@ describe("authorized server artifact ref validation and hydration", () => {
 });
 
 describe("GT-06A pagination, fact revisions, and cross-tab selection conflict", () => {
+  test("cross-tab selection retains date corrections and recognizes matching artwork", () => {
+    const local = stub("merge-history", 1, "v0");
+    const peer = stub("merge-history", 2, "v1");
+    peer.currentVersionId = "v1";
+    peer.versions[1].art = { ...peer.versions[0].art };
+    peer.versions[1].edition = "classic";
+    peer.corrections = [{ id: "date-fix", factId: "date", at: "2026-10-01T00:00:00Z" }];
+    const conflict = versions.detectCrossTabSelectionConflict(local, JSON.stringify([peer]));
+    for (const merged of [versions.keepCrossTabSelection(local, conflict), versions.adoptCrossTabSelection(local, conflict)]) {
+      assert.deepEqual(merged.corrections.map((c) => c.id), ["date-fix"]);
+      assert.deepEqual(merged.auditOnlyDateIds, ["date-fix"]);
+      assert.equal(versions.howMade(merged, merged.versions[1]).kind, "edition");
+    }
+  });
+
   test("paginates long version histories and locates the selected version page", () => {
     const s = stub("pag", 15, "v2");
     const list = versions.listVersions(s);
