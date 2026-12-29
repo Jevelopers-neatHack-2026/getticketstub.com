@@ -300,3 +300,50 @@ test("deduplicates Showpass /{slug}/ and /fr/{slug}/ links in bulk paste (#141, 
   assert.equal(pasted.validCount, 1);
   assert.equal(pasted.duplicateCount, 2);
 });
+
+const embeddedPage = (events) => `<!doctype html><title>Upcoming Events | Showpass</title><script type="application/json">${JSON.stringify({ events })}</script>`;
+const embeddedEvent = (slug, name, venue, starts_on = "2026-10-16T02:00:00Z") => ({
+  ...(slug ? { slug } : {}), name, starts_on, timezone: "America/Edmonton", venue: { name: venue, city: "Calgary" },
+});
+
+test("embedded selection uses the requested slug after recommendations, including French links", async () => {
+  const events = [embeddedEvent("other", "Other Event", "Other Hall"), embeddedEvent("target", "Target Event", "Target Hall")];
+  setTransport(async (url) => { pageCalls.push(url.href); return new Response(embeddedPage(events)); });
+  for (const path of ["/target/", "/fr/target/"]) {
+    const res = await POST(request(`https://www.showpass.com${path}`));
+    assert.equal(res.status, 200);
+    const event = await res.json();
+    assert.equal(event.title, "Target Event");
+    assert.equal(event.venue, "Target Hall");
+    assert.equal(event.dateISO, "2026-10-15");
+    assert.equal(event.city, "Calgary");
+  }
+  assert.equal(pageCalls.length, 2);
+});
+
+test("embedded mismatches and ambiguous collections never become a listing title", async () => {
+  const other = embeddedEvent("other", "Other Event", "Other Hall");
+  const target = embeddedEvent("target", "Target Event", "Target Hall");
+  for (const events of [
+    [other],
+    [other, embeddedEvent("different", "Different Event", "Different Hall")],
+    [embeddedEvent(null, "First Event", "First Hall"), embeddedEvent(null, "Second Event", "Second Hall")],
+    [target, embeddedEvent("target", "Conflicting Event", "Different Hall")],
+  ]) {
+    const html = embeddedPage(events);
+    assert.equal(showpassEvent(html, parseShowpassUrl("https://www.showpass.com/target/")), undefined);
+    setTransport(async () => new Response(html));
+    const res = await POST(request("https://www.showpass.com/target/"));
+    assert.notEqual(res.status, 200);
+  }
+});
+
+test("a lone embedded event without a slug remains supported", async () => {
+  setTransport(async () => new Response(embeddedPage([embeddedEvent(null, "Lone Event", "Lone Hall")])));
+  const res = await POST(request("https://www.showpass.com/target/"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.title, "Lone Event");
+  assert.equal(event.venue, "Lone Hall");
+  assert.equal(event.dateISO, "2026-10-15");
+});

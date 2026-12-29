@@ -268,7 +268,7 @@ function readTimezone(obj: Json, venueObj?: Json, locationObj?: Json): string | 
 }
 
 function extractEmbeddedCandidates(root: unknown, out: ExtractedEmbedded[], depth = 0): void {
-  if (depth > 8 || out.length >= 20 || !root || typeof root !== "object") return;
+  if (depth > 8 || !root || typeof root !== "object") return;
   if (Array.isArray(root)) {
     for (const item of root) extractEmbeddedCandidates(item, out, depth + 1);
     return;
@@ -308,7 +308,9 @@ function extractEmbeddedCandidates(root: unknown, out: ExtractedEmbedded[], dept
     });
   }
 
-  for (const val of Object.values(obj)) {
+  for (const [key, val] of Object.entries(obj)) {
+    // These objects describe a candidate's place, not additional events.
+    if (key === "venue" || key === "location" || key === "address") continue;
     if (val && typeof val === "object") extractEmbeddedCandidates(val, out, depth + 1);
   }
 }
@@ -404,11 +406,12 @@ export function showpassEvent(html: string, link: ShowpassEventLink): EventData 
     extractEmbeddedCandidates(payload, embedded);
   }
   if (embedded.length > 0) {
-    const picked =
-      embedded.find((c) => c.slug?.toLowerCase() === link.slug.toLowerCase() && c.startRaw) ??
-      embedded.find((c) => c.slug?.toLowerCase() === link.slug.toLowerCase()) ??
-      embedded.find((c) => c.startRaw && (c.venue || c.city)) ??
-      embedded[0];
+    const matches = embedded.filter((c) => c.slug?.toLowerCase() === link.slug.toLowerCase());
+    // Repeated identical records are harmless, but conflicting records do not identify one event.
+    const distinctMatches = new Set(matches.map((c) => JSON.stringify({ ...c, slug: c.slug?.toLowerCase() })));
+    if (distinctMatches.size > 1) return undefined;
+    const picked = matches[0] ?? (embedded.length === 1 && !embedded[0].slug ? embedded[0] : undefined);
+    if (!picked) return undefined;
     const title = cleanShowpassTitle(picked.title);
     if (title && !HOME_TITLES.test(title)) {
       const dateISO = picked.startRaw ? localCalendarDate(picked.startRaw, picked.timeZone) : undefined;
