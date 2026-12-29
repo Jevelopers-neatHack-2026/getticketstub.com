@@ -224,7 +224,7 @@ export async function researchEvent(input: { url?: string; query?: string }): Pr
     } catch (error) {
       if (codeOf(error) === "unsupported_url") {
         try {
-          const submitted = new URL(url);
+          const submitted = new URL(/^https?:\/\//i.test(url) ? url : `https://${url}`);
           if (
             (submitted.protocol === "http:" || submitted.protocol === "https:") &&
             !submitted.username &&

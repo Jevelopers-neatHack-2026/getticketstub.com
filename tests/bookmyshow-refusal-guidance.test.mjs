@@ -34,8 +34,10 @@ function refuse() {
 
 for (const [name, url, expected] of [
   ["movie", "https://in.bookmyshow.com/movies/mumbai/dune-part-two/ET00331567", /Movies aren't supported yet on BookMyShow.*Use a live event/i],
+  ["bare movie", "in.bookmyshow.com/movies/mumbai/dune/ET123", /Movies aren't supported yet on BookMyShow.*Use a live event/i],
   ["cinema", "https://in.bookmyshow.com/cinemas/mumbai/pvr", /Movies aren't supported yet on BookMyShow.*Use a live event/i],
   ["city listing", "https://in.bookmyshow.com/explore/home/mumbai", /BookMyShow live event.*not a home, city, or listing page/i],
+  ["bare listing", "in.bookmyshow.com/explore/home/mumbai", /BookMyShow live event.*not a home, city, or listing page/i],
 ]) {
   test(`unsupported BookMyShow ${name} link gets local guidance`, async () => {
     refuse();
