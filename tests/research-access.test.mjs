@@ -357,6 +357,51 @@ test('StubHub NA / viagogo and StubHub International are disjoint, short-circuit
   assert.equal(calls, 0);
 });
 
+test('AXS event links offer manual entry and keep confirmed facts customer-entered without requests', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch');
+  for (const url of [
+    'https://axs.com/events/42/our-night',
+    'https://WWW.AXS.COM/au/events/42/our-night',
+    'https://www.axs.com/uk/events/42/our-night',
+  ]) {
+    const res = await POST(request({ url: `${url}?utm_source=test#details` }));
+    assert.equal(res.status, 422);
+    const body = await res.json();
+    assert.equal(body.error.code, 'access_restricted');
+    assert.equal(body.error.message, "AXS doesn't let us read its event pages automatically. Check these details and we'll make your stub.");
+    const fallback = readManualFallback(body.fallback);
+    assert.deepEqual(fallback, { kind: 'manual_event', provider: 'axs', url: new URL(url).href, title: 'our night' });
+
+    const submitted = await POST(request({ url: fallback.url, manual }));
+    assert.equal(submitted.status, 200);
+    const event = await submitted.json();
+    assert.equal(event.title, manual.title);
+    assert.equal(event.sourceUrl, fallback.url);
+    for (const id of ['date', 'venue']) {
+      const fact = event.facts.find(f => f.id === id);
+      assert.equal(fact.provenance, 'customer');
+      assert.equal(fact.source, 'Entered by you');
+    }
+    assert.equal(event.facts.find(f => f.id === 'weather').provenance, 'pending');
+    assert.ok(!event.facts.some(f => f.provenance === 'live'));
+  }
+  assert.equal(calls, 0);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('AXS guidance excludes lookalikes and non-event links', async () => {
+  for (const host of ['axs.com.evil.example', 'notaxs.com']) {
+    const url = new URL(`https://${host}/events/42/our-night`);
+    assert.equal(providerForUrl(url), undefined);
+    assert.equal(isRestrictedEvent(url), false);
+  }
+  const res = await POST(request({ url: 'https://axs.com/search?q=night' }));
+  const body = await res.json();
+  assert.equal(body.error.code, 'unsupported_url');
+  assert.equal(body.fallback, undefined);
+  assert.equal(calls, 0);
+});
+
 test('AXS, Shotgun, Etix, and Tixr event links short-circuit before fetch and prefill slugs while non-events refuse', async () => {
   const cases = [
     ['axs', 'https://www.axs.com/uk/events/42/our-night?secret=x', 'our night', [
