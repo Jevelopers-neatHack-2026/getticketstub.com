@@ -136,3 +136,20 @@ test("home, search, and legacy redirect to home shell never yield 'Oztix · Buil
     assert.ok(!JSON.stringify(body).includes("Built on partnerships"), name);
   }
 });
+
+test("Oztix uses the venue region for UTC start and end dates", async () => {
+  const { oztixEvent } = await import("../src/customer/studio/research/oztix.ts");
+  const link = parseOztixUrl("https://www.oztix.com.au/events/synthetic");
+  const event = (region, startDate = "2026-01-01T13:30:00Z", endDate = "2026-01-02T13:30:00Z") => {
+    const node = { "@type": "Event", name: "Synthetic event", startDate, endDate, location: { "@type": "Place", address: { addressRegion: region } } };
+    return oztixEvent(`<script type="application/ld+json">${JSON.stringify(node)}</script>`, link).event;
+  };
+  for (const region of ["WA", " Western Australia ", "QLD", "Queensland"]) {
+    const result = event(region);
+    assert.equal(result.dateISO, "2026-01-01", region);
+    assert.equal(result.facts.find((f) => f.id === "date_range")?.value, "2026-01-01 – 2026-01-02", region);
+  }
+  assert.equal(event(undefined).dateISO, "2026-01-02");
+  assert.equal(event("unknown").dateISO, "2026-01-02");
+  assert.equal(event("WA", "2026-01-01T23:00:00+08:00", "2026-01-02").dateISO, "2026-01-01");
+});

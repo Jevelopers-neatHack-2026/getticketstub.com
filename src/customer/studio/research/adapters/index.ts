@@ -63,7 +63,7 @@ export interface MatchedEventAdapter {
   destinationAllowed?: (url: URL) => boolean;
   /** Optional custom refusal when an internal redirect lands on a non-event page for the same provider. */
   redirectNotEventMessage?: (url: URL) => string | undefined;
-  extract: (html: string, url: string) => AdapterExtractResult;
+  extract: (html: string, url: string, documentUrl?: string) => AdapterExtractResult;
 }
 
 export type AdapterMatch =
@@ -576,6 +576,7 @@ const weezeventAdapter: ResearchAdapter = {
         id: "weezevent",
         url: parsed.url,
         sourceName: "Weezevent",
+        failOnOversize: true,
         destinationAllowed: (destination) => {
           const next = parseWeezeventUrl(destination);
           return next?.kind === "event" && next.canonicalId === parsed.canonicalId;
@@ -584,7 +585,7 @@ const weezeventAdapter: ResearchAdapter = {
           const next = parseWeezeventUrl(destination);
           return next && next.kind !== "event" ? next.message : undefined;
         },
-        extract: (html) => weezeventEvent(html, parsed),
+        extract: (html, _url, documentUrl) => weezeventEvent(html, parsed, documentUrl),
       },
     };
   },
@@ -656,6 +657,7 @@ const puntoticketAdapter: ResearchAdapter = {
         id: "puntoticket",
         url: parsed.url,
         sourceName: "Punto Ticket",
+        failOnOversize: true,
         destinationAllowed: (destination) => {
           const next = parsePuntoticketUrl(destination);
           return next?.kind === "event";
@@ -664,7 +666,7 @@ const puntoticketAdapter: ResearchAdapter = {
           const next = parsePuntoticketUrl(destination);
           return next?.kind === "not_event" ? next.message : undefined;
         },
-        extract: (html) => puntoticketEvent(html, parsed),
+        extract: (html, _url, documentUrl) => puntoticketEvent(html, parsed, documentUrl),
       },
     };
   },

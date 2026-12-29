@@ -1,4 +1,5 @@
 import type { EventData, EventType, Fact } from "../types";
+import { australianTimeZone } from "./australianZones";
 import { localCalendarDate } from "./dates";
 import { decodeHtmlEntities, findJsonLdEvents } from "./jsonLd";
 import { cleanEventName } from "./names";
@@ -8,17 +9,6 @@ const HOST_TLD: Record<string, "com.au" | "co.nz"> = {
   "www.moshtix.com.au": "com.au",
   "moshtix.co.nz": "co.nz",
   "www.moshtix.co.nz": "co.nz",
-};
-
-const AU_REGION_TZ: Record<string, string> = {
-  NSW: "Australia/Sydney",
-  ACT: "Australia/Sydney",
-  VIC: "Australia/Melbourne",
-  QLD: "Australia/Brisbane",
-  SA: "Australia/Adelaide",
-  WA: "Australia/Perth",
-  TAS: "Australia/Hobart",
-  NT: "Australia/Darwin",
 };
 
 export const MOSHTIX_NOT_EVENT_MESSAGE =
@@ -104,10 +94,16 @@ function selectMatchingEventNode(nodes: Json[], link: MoshtixEventLink): Json | 
   for (const node of nodes) {
     let matched = false;
     let conflicting = false;
-    for (const raw of [node.url, node["@id"]].flat()) {
-      if (typeof raw !== "string" || !raw.trim()) continue;
+    for (const identity of [node.url, node["@id"]].flat()) {
+      if (identity === undefined) continue;
+      // Local graph identifiers and blank node IDs do not identify a performance.
+      if (typeof identity === "string" && (identity.startsWith("#") || identity.startsWith("_:"))) continue;
       anyExplicitIdentity = true;
-      const parsed = parseMoshtixUrl(raw.trim());
+      if (typeof identity !== "string") {
+        conflicting = true;
+        break;
+      }
+      const parsed = parseMoshtixUrl(identity);
       if (parsed?.kind === "event" && parsed.id === link.id && parsed.tld === link.tld) {
         matched = true;
       } else if (parsed) {
@@ -146,7 +142,14 @@ export type MoshtixExtractResult =
 
 /** Extract the matching Moshtix event from multi-node AU/NZ JSON-LD without falling back to unrelated nodes or title. */
 export function moshtixEvent(html: string, link: MoshtixEventLink): MoshtixExtractResult {
-  const nodes = findJsonLdEvents(html, link.url);
+  const nodes = findJsonLdEvents(html, link.url, ({ iri, url }, field) => {
+    if (field === "@id" && iri?.startsWith("_:")) return iri;
+    if (!url) return null;
+    if (iri?.startsWith("#") && url.href.split("#")[0] === link.url) return iri;
+    // Moshtix also publishes references with a hostname but no URL scheme.
+    if (iri && /^[^/:?#]+(?:\/|$)/.test(iri) && parseMoshtixUrl(iri)) return `https://${iri}`;
+    return url.href;
+  });
   const node = selectMatchingEventNode(nodes, link);
   if (!node) return undefined;
 
@@ -157,7 +160,7 @@ export function moshtixEvent(html: string, link: MoshtixEventLink): MoshtixExtra
   const rawVenue = typeof loc === "string" ? str(loc) : str(place?.name);
   const addr = place?.address && typeof place.address === "object" ? (place.address as Json) : undefined;
   const region = str(addr?.addressRegion);
-  const tz = link.tld === "co.nz" ? "Pacific/Auckland" : AU_REGION_TZ[(region ?? "").toUpperCase()] ?? "Australia/Sydney";
+  const tz = link.tld === "co.nz" ? "Pacific/Auckland" : australianTimeZone(region) ?? "Australia/Sydney";
 
   const dateISO = localCalendarDate(node.startDate, tz);
   if (!title || !dateISO) return undefined;

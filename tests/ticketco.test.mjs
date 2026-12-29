@@ -780,3 +780,51 @@ test("implicit term mappings retain their original vocabulary", async () => {
   await checkShow(page("/no/en/e/show"), 200);
   await checkShow(page("/no/en/e/other"), 422);
 });
+
+test("TicketCo applies scoped URL aliases from type map keys during selection and validation", async () => {
+  const context = ["https://schema.org", {
+    mainEntity: { "@container": "@type" },
+    related: { "@container": "@type" },
+    gig: { "@id": "schema:Event", "@context": { page: "schema:url" } },
+  }];
+  const event = { name: show.name, startDate: show.startDate };
+  const page = (path) => ({ "@context": context, mainEntity: { gig: [{ ...event, page: path }] } });
+  await checkShow(page("/no/en/e/other"), 422);
+  await checkShow(page("/no/nb/e/show"), 200);
+  await checkShow([page("/no/nb/e/show"), { ...event, "@type": "Event", startDate: "2026-12-23" }], 200, { fallback: "" });
+  await checkShow({ "@context": context, "@graph": [show, { related: { gig: { "@id": "#show", page: "/no/en/e/other" } } }] }, 422);
+});
+
+test("TicketCo treats JSON literals as data in discovery and same-node validation", async () => {
+  const context = ["https://schema.org", { payload: { "@type": "@json" } }];
+  const conflicting = { "@id": "#show", url: "/no/en/e/other" };
+  await checkShow({ ...show, "@context": context, payload: conflicting }, 200);
+  await checkShow({ ...show, "@context": context, payload: [conflicting, { "@graph": [conflicting] }] }, 200);
+  await checkShow({ ...show, "@context": context, payload: { "@value": conflicting }, subject: conflicting }, 422);
+  await checkShow({ ...show, "@context": context, subject: { "@value": conflicting, "@type": "@json" } }, 200);
+  await checkShow({
+    "@context": [context[0], { mainEntity: { "@type": "@json" } }],
+    mainEntity: { ...show, ...conflicting },
+  }, 200, { date: "2026-12-24" });
+});
+
+test("TicketCo checks graph-map descriptions only within the selected event's graph", async () => {
+  const otherUrl = "/no/en/e/other";
+  const description = { "@id": "#show", url: otherUrl };
+  const page = (container, mainEntity) => ({
+    "@context": ["https://schema.org", { mainEntity: { "@container": container }, none: "@none" }],
+    mainEntity,
+  });
+  for (const container of [["@graph", "@id"], ["@id", "@graph", "@set"], ["@graph", "@index"]]) {
+    await checkShow(page(container, { "#a": [show], "#b": description }), 200);
+    await checkShow(page(container, { "#a": { "@graph": [show, description] } }), 422);
+    await checkShow(page(container, { "#a": { ...show, url: otherUrl } }), 422);
+    await checkShow(page(container, { none: show, "#b": description }), 200);
+  }
+  await checkShow([
+    page(["@graph", "@id"], { "#a": { "@graph": [show] } }),
+    { "@id": showUrl + "#a", "@graph": [description] },
+  ], 422);
+  await checkShow(page(["@graph", "@id"], { "#a": [show, description] }), 422);
+  await checkShow(page("@graph", [show, description]), 200);
+});

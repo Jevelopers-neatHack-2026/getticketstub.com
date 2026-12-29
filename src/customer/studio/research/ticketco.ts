@@ -1,7 +1,7 @@
 import type { EventData, EventType, Fact } from "../types";
 import { guessDateRangeFromText, localCalendarDate } from "./dates";
 import { analyzeJsonLdEvents, decodeHtmlEntities } from "./jsonLd";
-import { declaredIdentities, jsonLdNodes, resolveIdentity, type JsonLdValue, type JsonLdNode } from "./jsonLdContext";
+import { declaredIdentities, graphScope, jsonLdNodes, resolveIdentity, type JsonLdGraph, type JsonLdValue, type JsonLdNode } from "./jsonLdContext";
 import { cleanEventName } from "./names";
 
 const ROOT_HOSTS = new Set(["ticketco.events", "www.ticketco.events"]);
@@ -84,9 +84,9 @@ export function parseTicketCoUrl(input: string | URL): TicketCoUrlMatch | undefi
 type Json = Record<string, unknown>;
 const str = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? decodeHtmlEntities(v) : undefined);
 
-type Description = JsonLdNode & { graph: string | Json; ids: string[] };
+type Description = JsonLdNode & { graph: JsonLdGraph; ids: string[] };
 
-function describe(description: JsonLdNode, graph: string | Json): Description {
+function describe(description: JsonLdNode, graph: JsonLdGraph): Description {
   const ids: string[] = [];
   for (const { iri, value, context } of description.properties) {
     if (iri !== "@id") continue;
@@ -103,25 +103,20 @@ function matchesTicketCoUrl(url: URL, link: TicketCoEventLink): boolean {
 }
 
 function matchesIdentities(description: JsonLdNode, link: TicketCoEventLink): boolean {
-  for (const [, identity] of declaredIdentities(description)) {
-    if (!identity || !matchesTicketCoUrl(identity, link)) return false;
+  for (const [, { url }] of declaredIdentities(description)) {
+    if (!url || !matchesTicketCoUrl(url, link)) return false;
   }
   return true;
 }
 
 function matchesEvent(blocks: unknown[], events: Set<Json>, link: TicketCoEventLink, base: string | undefined): boolean {
   const descriptions: Description[] = [];
-  function visit(input: JsonLdValue, graph: string | Json, topLevel = false) {
+  function visit(input: JsonLdValue, graph: JsonLdGraph, topLevel = false) {
     for (const node of jsonLdNodes(input)) {
       const current = describe(node, graph);
       if (events.has(current.source) || current.ids.length) descriptions.push(current);
       for (const property of current.properties) {
-        if (property.iri === "@value") continue;
-        let childGraph = graph;
-        // Only a top-level @graph wrapper without other properties is transparent.
-        if (property.iri === "@graph" && (!topLevel || current.properties.length > 1)) {
-          childGraph = current.ids[0] ?? current.source;
-        }
+        const childGraph = property.iri === "@graph" ? graphScope(current, graph, topLevel) : graph;
         visit(property, childGraph);
       }
     }
@@ -131,11 +126,16 @@ function matchesEvent(blocks: unknown[], events: Set<Json>, link: TicketCoEventL
   // identity values. Validate each description and its graph's other statements.
   const selected = descriptions.filter(({ source }) => events.has(source));
   if (!selected.length || !selected.every((entry) => matchesIdentities(entry, link))) return false;
-  const graphs = new Set(selected.map(({ graph }) => graph));
-  const ids = new Set(selected[0].ids);
+  const graphIds = new Map<JsonLdGraph, Set<string>>();
+  for (const { graph, ids } of selected) {
+    const selectedIds = graphIds.get(graph) ?? new Set<string>();
+    for (const id of ids) selectedIds.add(id);
+    graphIds.set(graph, selectedIds);
+  }
   for (const other of descriptions) {
-    if (events.has(other.source) || !graphs.has(other.graph)) continue;
-    if (other.ids.some((id) => ids.has(id)) && !matchesIdentities(other, link)) return false;
+    if (events.has(other.source)) continue;
+    const ids = graphIds.get(other.graph);
+    if (ids && other.ids.some((id) => ids.has(id)) && !matchesIdentities(other, link)) return false;
   }
   return true;
 }

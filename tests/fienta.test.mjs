@@ -147,6 +147,84 @@ test("online-only Fienta event suppresses weather lookup and pending weather fac
   assert.equal(weatherCalls.length, 0);
 });
 
+test("mixed attendance preserves the physical place in either location order; online mode suppresses it", async () => {
+  const url = "https://fienta.com/synthetic-hybrid-workshop";
+  const virtual = { "@type": "VirtualLocation", url: "https://join.example/hybrid-workshop" };
+  const place = {
+    "@type": "Place",
+    name: "Harbor Workshop Hall",
+    address: { "@type": "PostalAddress", addressLocality: "Tallinn", addressCountry: "Estonia" },
+  };
+  let node;
+  setTransport(async (u) => {
+    pageCalls.push(u.href);
+    return new Response(`<script type="application/ld+json">${JSON.stringify(node)}</script>`);
+  });
+
+  for (const locations of [[virtual, place], [place, virtual]]) {
+    node = {
+      "@context": "https://schema.org",
+      "@type": "Event",
+      name: "Synthetic Hybrid Workshop",
+      startDate: "2027-02-10T18:00:00+02:00",
+      location: locations,
+      eventAttendanceMode: "https://schema.org/MixedEventAttendanceMode",
+      organizer: { "@type": "Organization", name: "Workshop Collective" },
+    };
+    const res = await POST(request(url));
+    assert.equal(res.status, 200);
+    const event = await res.json();
+    assert.equal(event.venue, "Harbor Workshop Hall");
+    assert.equal(event.city, "Tallinn");
+    for (const [id, value] of [["venue", "Harbor Workshop Hall"], ["city", "Tallinn"], ["country", "Estonia"], ["attendance", "Hybrid"], ["organizer", "Workshop Collective"]]) {
+      const fact = event.facts.find((f) => f.id === id);
+      assert.equal(fact?.value, value, id);
+      assert.equal(fact?.source, "Fienta", id);
+      assert.equal(fact?.sourceUrl, url, id);
+    }
+
+    node.eventAttendanceMode = "https://schema.org/OnlineEventAttendanceMode";
+    weatherCalls.length = 0;
+    const onlineRes = await POST(request(url));
+    assert.equal(onlineRes.status, 200);
+    const online = await onlineRes.json();
+    assert.equal(online.venue, undefined);
+    assert.equal(online.city, undefined);
+    assert.equal(online.facts.find((f) => f.id === "attendance")?.value, "Online");
+    assert.equal(online.facts.some((f) => ["venue", "city", "country", "weather"].includes(f.id)), false);
+    assert.deepEqual(weatherCalls, []);
+  }
+  assert.deepEqual(pageCalls, [url, url, url, url]);
+});
+
+test("virtual-only Fienta event without a mode never uses the joining link as venue or citation", async () => {
+  const url = "https://fienta.com/synthetic-virtual-workshop";
+  const joiningLink = "https://join.example/virtual-workshop";
+  const node = {
+    "@context": "https://schema.org",
+    "@type": "Event",
+    name: "Synthetic Virtual Workshop",
+    startDate: "2027-02-10T18:00:00+02:00",
+    location: { "@type": "VirtualLocation", name: joiningLink, url: joiningLink },
+  };
+  setTransport(async (u) => {
+    pageCalls.push(u.href);
+    return new Response(`<script type="application/ld+json">${JSON.stringify(node)}</script>`);
+  });
+  const res = await POST(request(url));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.venue, undefined);
+  assert.equal(event.city, undefined);
+  assert.equal(event.facts.find((f) => f.id === "attendance")?.value, "Online");
+  assert.equal(event.facts.some((f) => f.id === "venue" || f.id === "weather"), false);
+  assert.equal(event.sourceUrl, url);
+  assert.ok(event.facts.every((f) => f.sourceUrl === url));
+  assert.equal(JSON.stringify(event).includes(joiningLink), false);
+  assert.deepEqual(pageCalls, [url]);
+  assert.deepEqual(weatherCalls, []);
+});
+
 test("Fienta home and organiser pages are refused without fetching and saved home HTML never yields a stub", async () => {
   for (const url of ["https://fienta.com/", "https://fienta.com/o/3147", "https://fienta.com/help/fienta/about-us"]) {
     const res = await POST(request(url));

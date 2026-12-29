@@ -1,5 +1,5 @@
 import { parse, type DefaultTreeAdapterMap } from "parse5";
-import { declaredIdentities, isUrlProperty, jsonLdNodes, resolveIdentity, urlValues, type JsonLdValue, type JsonLdNode } from "./jsonLdContext";
+import { declaredIdentities, graphScope, isUrlProperty, jsonLdNodes, resolveIdentity, urlValues, type JsonLdGraph, type JsonLdIdentity, type JsonLdValue, type JsonLdNode } from "./jsonLdContext";
 
 /** Decode HTML text and attribute references, never JSON-LD script contents. */
 export function decodeHtmlEntities(value: string): string {
@@ -25,7 +25,7 @@ function hasSchemaType(node: JsonLdNode, pattern: RegExp): boolean {
   return node.types.some((type) => pattern.test(schemaTerm(type)));
 }
 
-type CollectedNode = JsonLdNode & { graph: string | Json };
+type CollectedNode = JsonLdNode & { graph: JsonLdGraph };
 
 function isCollection(iri: string): boolean {
   return iri === "@set" || iri === "@list" || iri === "@included";
@@ -35,7 +35,7 @@ function collectNodes(
   input: JsonLdValue,
   out: CollectedNode[],
   itemListOut?: Json[],
-  graph: string | Json = "",
+  graph: JsonLdGraph = "",
   topLevel = true,
 ): void {
   for (const node of jsonLdNodes(input)) {
@@ -50,11 +50,7 @@ function collectNodes(
       const { iri } = property;
       const term = schemaTerm(iri);
       if (iri === "@graph" || isCollection(iri) || term === "subEvent" || term === "mainEntity") {
-        let childGraph = graph;
-        if (iri === "@graph" && (!topLevel || node.properties.length > 1)) {
-          const id = node.properties.find((property) => property.iri === "@id");
-          childGraph = (id && resolveIdentity(id.value, id.context)?.href) || node.source;
-        }
+        const childGraph = iri === "@graph" ? graphScope(node, graph, topLevel) : graph;
         collectNodes(property, out, itemListOut, childGraph, false);
       }
     }
@@ -68,7 +64,9 @@ function collectItemListEvents(input: JsonLdValue, out: Json[]): void {
       continue;
     }
     for (const property of entry.properties) {
-      if (schemaTerm(property.iri) === "item" || isCollection(property.iri)) collectItemListEvents(property, out);
+      if (schemaTerm(property.iri) === "item" || property.iri === "@graph" || isCollection(property.iri)) {
+        collectItemListEvents(property, out);
+      }
     }
   }
 }
@@ -113,20 +111,26 @@ function htmlBaseUrl(href: string | undefined, documentUrl?: string): string | u
   return documentUrl;
 }
 
-function providerEvent(entry: JsonLdNode): Json {
+type ProjectIdentity = (identity: JsonLdIdentity, field: "@id" | "url") => string | null;
+
+function providerEvent(entry: JsonLdNode, projectIdentity: ProjectIdentity): Json {
   const node = { ...entry.node };
   const types = entry.types.map(schemaTerm);
   if (types.length) node["@type"] = types.length === 1 ? types[0] : types;
   const fields = { "@id": new Set<string | null>(), url: new Set<string | null>() };
-  for (const [key, identity] of declaredIdentities(entry)) fields[key].add(identity?.href ?? null);
+  for (const [key, identity] of declaredIdentities(entry)) fields[key].add(projectIdentity(identity, key));
   for (const [key, values] of Object.entries(fields)) {
     if (values.size) node[key] = values.size === 1 ? [...values][0] : [...values];
   }
   return node;
 }
 
-/** Keep every performance, omitting only typed ID references to a description in the same graph. */
-export function findJsonLdEvents(html: string, pageUrl?: string): Json[] {
+/** Keep every performance and include the URLs and types declared by its same-graph references. */
+export function findJsonLdEvents(
+  html: string,
+  pageUrl?: string,
+  projectIdentity: ProjectIdentity = ({ url }) => url?.href ?? null,
+): Json[] {
   const { blocks, baseHref } = parseJsonLdPage(html);
   const base = htmlBaseUrl(baseHref, pageUrl);
   const nodes: CollectedNode[] = [];
@@ -135,7 +139,7 @@ export function findJsonLdEvents(html: string, pageUrl?: string): Json[] {
   const graphs = new Map<CollectedNode["graph"], Map<string, Group>>();
   const events = nodes.filter((entry) => hasSchemaType(entry, EVENT_TYPES)).map((entry) => {
     const { graph, properties } = entry;
-    const node = providerEvent(entry);
+    const node = providerEvent(entry, projectIdentity);
     const ids = properties.filter(({ iri }) => iri === "@id");
     const id = ids.length === 1 ? resolveIdentity(ids[0].value, ids[0].context)?.href : undefined;
     if (!id) return { node };
@@ -148,12 +152,10 @@ export function findJsonLdEvents(html: string, pageUrl?: string): Json[] {
     return { node, group, reference };
   });
   return events.flatMap(({ node, group, reference }) => {
-    const urls = node.url === undefined ? [] : [node.url].flat();
-    const compatible = urls.every((url) => typeof url === "string" && group?.descriptions.every((description) =>
-      description.url === undefined || [description.url].flat().includes(url)));
-    if (reference && group?.descriptions.length && compatible) {
+    if (reference && group?.descriptions.length) {
       for (const description of group.descriptions) {
-        if (description.url === undefined && urls.length) description.url = node.url;
+        const urls = [...new Set([description.url, node.url].flat().filter((url) => url !== undefined))];
+        if (urls.length) description.url = urls.length === 1 ? urls[0] : urls;
         const types = new Set([description["@type"], node["@type"]].flat());
         description["@type"] = [...types];
       }
@@ -225,14 +227,13 @@ function eventIdentities(entry: JsonLdNode) {
       }
     } else if (isUrlProperty(property)) {
       for (const item of urlValues(property)) {
-        if (item instanceof URL) urls.push(item);
-        else if (item) {
+        if ("properties" in item) {
           for (const ref of item.properties) {
             if (ref.iri !== "@id") continue;
             const url = resolveIdentity(ref.value, ref.context);
             if (url) urls.push(url);
           }
-        }
+        } else if (item.url) urls.push(item.url);
       }
     }
   }
@@ -243,7 +244,7 @@ function eventIdentities(entry: JsonLdNode) {
     ids.map((id) => id.href).sort(),
     urls.map((url) => `${url.origin}${url.pathname.replace(/\/+$/, "") || "/"}${url.hash}`).sort(),
     node.startDate, node.endDate,
-    !ids.length && !urls.length && typeof node.name === "string" ? node.name.trim() : undefined,
+    typeof node.name === "string" ? node.name.trim() : undefined,
   ]);
   return { key, identities: urls.concat(ids), ids: ids.map((id) => id.href) };
 }
@@ -269,7 +270,7 @@ export function analyzeJsonLdEvents(html: string, pageUrl: string, matchesIdenti
   const baseUrl = htmlBaseUrl(baseHref, pageUrl);
   collectNodes({ value: blocks, context: { terms: new Map(), base: baseUrl, documentBase: baseUrl } }, standalone, itemListEvents);
 
-  const distinct: { key: string; graph: string | Json; ids: string[]; node: Json; descriptions: Set<Json>; identities: URL[] }[] = [];
+  const distinct: { key: string; graph: JsonLdGraph; ids: string[]; node: Json; descriptions: Set<Json>; identities: URL[] }[] = [];
   for (const entry of standalone) {
     if (!hasSchemaType(entry, EVENT_TYPES)) continue;
     const types = entry.types.map(schemaTerm);
@@ -278,7 +279,8 @@ export function analyzeJsonLdEvents(html: string, pageUrl: string, matchesIdenti
     const existing = distinct.find((candidate) => candidate.key === key || (
       candidate.graph === entry.graph && ids.some((id) => candidate.ids.includes(id)) &&
       ((!node.startDate && !node.endDate) || (!candidate.node.startDate && !candidate.node.endDate) ||
-        (candidate.node.startDate === node.startDate && candidate.node.endDate === node.endDate))
+        (candidate.node.startDate === node.startDate && candidate.node.endDate === node.endDate &&
+          (!candidate.node.name || !node.name || candidate.node.name === node.name)))
     ));
     if (existing) {
       existing.descriptions.add(entry.source);

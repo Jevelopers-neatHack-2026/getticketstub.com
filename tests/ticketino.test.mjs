@@ -309,13 +309,21 @@ test('TICKETINO checks every identity on a lone mainEntity event', async () => {
 test('TICKETINO folds compatible typed references with URLs and keeps conflicts visible', async () => {
   const url = 'https://www.ticketino.com/de/Event/example/217466';
   const event = { '@id': '#show', '@type': 'Event', name: 'Winter', startDate: '2026-12-25', url };
-  for (const referenceUrl of [url, 'https://www.ticketino.com/de/Event/other/42']) {
+  const translated = '/fr/Event/hiver/217466';
+  const other = '/de/Event/other/42';
+  for (const [referenceUrl, status] of [[url, 200], [translated, 200], [[translated, url], 200], [other, 422], [[translated, other], 422], [null, 422]]) {
     for (const reverse of [false, true]) {
       const reference = { '@id': '#show', '@type': 'Event', url: referenceUrl };
       const graph = [event, { '@type': 'WebPage', mainEntity: reference }];
       if (reverse) graph.reverse();
-      setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify({ '@graph': graph })}</script>`));
-      assert.equal((await POST(request(url))).status, referenceUrl === url ? 200 : 422);
+      const html = `<script type="application/ld+json">${JSON.stringify({ '@graph': graph })}</script>`;
+      const nodes = findJsonLdEvents(html, url);
+      assert.equal(nodes.length, 1, JSON.stringify(referenceUrl));
+      assert.deepEqual(new Set([nodes[0].url].flat()), new Set([
+        url, ...[referenceUrl].flat().map((item) => item === null ? null : new URL(item, url).href),
+      ]));
+      setTransport(async () => new Response(html));
+      assert.equal((await POST(request(url))).status, status);
     }
   }
 });
