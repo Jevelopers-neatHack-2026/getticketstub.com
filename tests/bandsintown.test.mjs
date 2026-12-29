@@ -47,7 +47,7 @@ delete process.env.ANTHROPIC_API_KEY;
 delete process.env.OPENAI_API_KEY;
 delete process.env.TICKETMASTER_API_KEY;
 
-const { parseBandsintownUrl } = await import("../src/customer/studio/research/bandsintown.ts");
+const { bandsintownEvent, parseBandsintownUrl } = await import("../src/customer/studio/research/bandsintown.ts");
 const { parseBatchPaste } = await import("../src/customer/start/make.ts");
 const { POST } = await import("../src/app/api/research/route.ts");
 const { setTransport } = await import("../src/server/intake-url.ts");
@@ -150,4 +150,46 @@ test("refuses Bandsintown artist and city URLs pre-fetch with zero outbound requ
   const body = await res.json();
   assert.equal(body.error.code, "unsupported_url");
   assert.deepEqual(pageCalls, []);
+});
+
+
+test("refuses a lone MusicEvent for a different numeric ID before exposing its facts or offer", async () => {
+  const html = fixture("readable-concert.synthetic.html")
+    .replaceAll("1054321", "9876543")
+    .replaceAll("Fontaines D.C. at Alexandra Palace", "Another Artist at Another Venue")
+    .replaceAll("2026-11-23", "2027-04-17");
+  const link = parseBandsintownUrl("https://www.bandsintown.com/e/1054321-requested-show");
+  assert.notEqual(bandsintownEvent(html, link)?.kind, "ok");
+  setTransport(async (url) => {
+    pageCalls.push(url.href);
+    return new Response(html, { status: 200 });
+  });
+  const res = await POST(request(link.url));
+  assert.equal(res.status, 422);
+  const body = await res.json();
+  assert.equal(body.error.code, "access_restricted");
+  assert.equal(body.fallback.title, "Requested Show");
+  assert.doesNotMatch(JSON.stringify(body), /Another Artist|2027-04-17|35006012345|9876543/);
+  assert.equal(pageCalls.length, 1);
+});
+
+test("same numeric ID with a different slug, missing URL, and /z/ alias preserve canonical citations", async () => {
+  const original = fixture("readable-concert.synthetic.html");
+  for (const [input, html] of [
+    ["https://bandsintown.com/e/1054321-another-slug", original],
+    ["https://bandsintown.com/e/1054321-another-slug", original.replace(/\s*"url": "https:\/\/www\.bandsintown\.com\/e\/1054321-fontaines-dc-at-alexandra-palace",/, "")],
+    ["https://bandsintown.com/z/past-show", original],
+  ]) {
+    setTransport(async (url) => {
+      pageCalls.push(url.href);
+      return new Response(html, { status: 200 });
+    });
+    const res = await POST(request(input));
+    assert.equal(res.status, 200, input);
+    const event = await res.json();
+    assert.equal(event.title, "Fontaines D.C. at Alexandra Palace");
+    const sourceFacts = event.facts.filter((f) => f.source === "Bandsintown" && f.id !== "ticketer");
+    assert.ok(sourceFacts.length > 0);
+    for (const fact of sourceFacts) assert.equal(fact.sourceUrl, "https://www.bandsintown.com/e/1054321");
+  }
 });
