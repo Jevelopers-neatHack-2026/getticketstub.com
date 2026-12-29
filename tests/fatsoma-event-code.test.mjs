@@ -932,3 +932,11 @@ test("blank canonical and Open Graph values do not match the HTML base", () => {
     assert.equal(fatsomaEvent(page, link)?.event?.title, "Example Show");
   }
 });
+
+
+test("ignores JSON-LD scripts without a closing tag", () => {
+  const complete = html({ url: link.url });
+  const incomplete = complete.replace(/<\/script>$/, "");
+  assert.equal(fatsomaEvent(incomplete, link), undefined);
+  assert.equal(fatsomaEvent(complete, link)?.kind, "ok");
+});

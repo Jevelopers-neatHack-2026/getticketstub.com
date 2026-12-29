@@ -50,7 +50,7 @@ delete process.env.TICKETMASTER_API_KEY;
 const { fatsomaEvent, parseFatsomaUrl } = await import("../src/customer/studio/research/fatsoma.ts");
 const { parseBatchPaste } = await import("../src/customer/start/make.ts");
 const { POST } = await import("../src/app/api/research/route.ts");
-const { setTransport } = await import("../src/server/intake-url.ts");
+const { setTransport, INTAKE_LIMITS } = await import("../src/server/intake-url.ts");
 
 const fixture = (name) => readFileSync(new URL(`../fixtures/research/fatsoma/${name}`, import.meta.url), "utf8");
 const request = (url) =>
@@ -346,4 +346,31 @@ test("an ambiguous region cannot be overridden by a conflicting title or GBP off
     assert.equal(result?.kind, "ok");
     assert.equal(result.event.facts.find((fact) => fact.id === "date").confidence, 0.5);
   }
+});
+
+
+test("rejects oversized Fatsoma pages before mapping a capped event", async () => {
+  const url = "https://www.fatsoma.com/e/7724m810";
+  const event = JSON.stringify({ "@type": "Event", "@id": "urn:show", url, name: "Example Show", startDate: "2026-10-29" });
+  const opening = '<script type="application/ld+json">';
+  const conflict = '<script type="application/ld+json">' + JSON.stringify({ "@id": "urn:show", url: "/e/b2he728o" }) + '</script>';
+  for (const closed of [false, true]) {
+    const prefix = closed
+      ? (opening + event + '</script>').padEnd(INTAKE_LIMITS.pageBytes, " ")
+      : opening + " ".repeat(INTAKE_LIMITS.pageBytes - opening.length - event.length) + event;
+    const tail = (closed ? "" : '</script>') + conflict;
+    for (const split of [false, true]) {
+      setTransport(async () => split
+        ? new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(prefix)); c.enqueue(new TextEncoder().encode(tail)); c.close(); } }))
+        : new Response(prefix + tail));
+      const response = await POST(request(url));
+      assert.equal(response.status, 422);
+      const body = await response.json();
+      assert.equal(body.error.code, "too_large");
+      assert.equal(body.fallback?.provider, "fatsoma");
+    }
+  }
+  const exact = (opening + event + '</script>').padEnd(INTAKE_LIMITS.pageBytes, " ");
+  setTransport(async () => new Response(exact));
+  assert.equal((await POST(request(url))).status, 200);
 });

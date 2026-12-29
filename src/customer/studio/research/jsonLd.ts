@@ -35,7 +35,7 @@ function parseActiveDocument(html: string, pageUrl: string) {
   let documentBase: string | undefined;
   // Template contents live in a separate fragment. Walk only document children
   // so selection, subject indexing and URL resolution see the same markup.
-  const pending = parse(html).childNodes.slice().reverse();
+  const pending = parse(html, { sourceCodeLocationInfo: true }).childNodes.slice().reverse();
   while (pending.length) {
     const node = pending.pop()!;
     if (!("tagName" in node)) continue;
@@ -50,7 +50,9 @@ function parseActiveDocument(html: string, pageUrl: string) {
         documentBase = url && !["data:", "javascript:"].includes(url.protocol) ? url.href : pageUrl;
       }
     } else if (tag === "script" && attr("type")?.trim().toLowerCase() === "application/ld+json") {
-      readJsonLdBlock(node.childNodes.map((child) => "value" in child ? child.value : "").join(""), blocks);
+      if (node.sourceCodeLocation?.endTag) {
+        readJsonLdBlock(node.childNodes.map((child) => "value" in child ? child.value : "").join(""), blocks);
+      }
     } else if (tag === "link" || tag === "meta") {
       const tokens = attr(tag === "link" ? "rel" : "property")?.toLowerCase().split(/[\t\n\f\r ]+/);
       if (!tokens?.includes(tag === "link" ? "canonical" : "og:url")) continue;

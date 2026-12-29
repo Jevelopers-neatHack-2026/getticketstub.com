@@ -545,6 +545,7 @@ const fatsomaAdapter: ResearchAdapter = {
         id: "fatsoma",
         url: parsed.url,
         sourceName: "Fatsoma",
+        failOnOversize: true,
         destinationAllowed: (destination) => {
           const next = parseFatsomaUrl(destination);
           return next?.kind === "event" && next.code === parsed.code;
