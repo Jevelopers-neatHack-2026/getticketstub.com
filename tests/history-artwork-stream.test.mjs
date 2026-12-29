@@ -40,6 +40,29 @@ const fetchResult = (bytes, headers) => retention.fetchAuthorizedArtifactFile(
 );
 
 describe("authorized artwork streamed byte limits", () => {
+  test("copies tiny and empty chunks before the source reuses its buffer", async () => {
+    const bytes = png(4096);
+    const shared = new Uint8Array(1);
+    let index = 0;
+    let empty = true;
+    const response = await retention.fetchAuthorizedArtifactFile(refFor(bytes), "stub-1", "v1", async () =>
+      new Response(new ReadableStream({
+        pull(controller) {
+          if (index === bytes.length) return controller.close();
+          if (empty) {
+            controller.enqueue(new Uint8Array(0));
+          } else {
+            shared[0] = bytes[index++];
+            controller.enqueue(shared);
+          }
+          empty = !empty;
+        },
+      }, { highWaterMark: 0 }), { headers: { "content-type": "image/png" } }),
+    );
+    assert.equal(response.status, "resolved", response.reason);
+    assert.deepEqual(Buffer.from(response.src.split(",")[1], "base64"), bytes);
+  });
+
   test("accepts a valid image split across chunks", async () => {
     const bytes = validPng;
     const response = await retention.fetchAuthorizedArtifactFile(refFor(bytes), "stub-1", "v1", async () =>

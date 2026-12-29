@@ -315,7 +315,7 @@ export async function fetchAuthorizedArtifactFile(
       bytes = new Uint8Array(await res.arrayBuffer());
     } else {
       const reader = res.body.getReader();
-      const chunks: Uint8Array[] = [];
+      const buffer = new Uint8Array(MAX_ARTIFACT_BYTES);
       let total = 0;
       const cancelOnAbort = () => { void reader.cancel().catch(() => undefined); };
       signal?.addEventListener("abort", cancelOnAbort, { once: true });
@@ -324,20 +324,18 @@ export async function fetchAuthorizedArtifactFile(
           if (signal?.aborted) throw new Error("cancelled");
           const { done, value } = await reader.read();
           if (done) break;
-          total += value.byteLength;
-          if (total > MAX_ARTIFACT_BYTES) {
+          if (value.byteLength > MAX_ARTIFACT_BYTES - total) {
             await reader.cancel().catch(() => undefined);
             return { stubId, versionId, status: "invalid", serverRef: parsed.url, reason: "Saved artwork size is outside safe bounds." };
           }
-          chunks.push(value);
+          buffer.set(value, total);
+          total += value.byteLength;
         }
       } finally {
         signal?.removeEventListener("abort", cancelOnAbort);
         reader.releaseLock();
       }
-      bytes = new Uint8Array(total);
-      let offset = 0;
-      for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+      bytes = buffer.subarray(0, total);
     }
   } catch {
     void res.body?.cancel().catch(() => undefined);
