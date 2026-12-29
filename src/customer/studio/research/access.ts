@@ -241,8 +241,17 @@ export const PROVIDERS: readonly RestrictedProviderSpec[] = [
     label: "Klook",
     hosts: ["klook.com", "www.klook.com"],
     subdomains: false,
-    eventMatch: (url) => /^\/(?:[a-z]{2}(?:-[A-Za-z]{2,4})?\/)?(?:event-detail|activity)\/\d+(?:-[^/]+)?\/?$/.test(url.pathname),
-    nonEventMessage: "Use a Klook event or attraction link (/event-detail/ or /activity/), not a destination guide, hub, hotel, rail, or transfer page.",
+    eventMatch: (url) => {
+      const path = url.pathname;
+      const activity = /^\/(?:[a-z]{2}(?:-[A-Za-z]{2,4})\/)?activity\/\d+(?:-([^/]+))?\/?$/i.exec(path);
+      if (activity) {
+        const slug = activity[1] ?? "";
+        if (/(?:^|-)(?:esim|sim|sim-card|pocket-wifi|wi-fi|wifi|airport-transfer|private-transfer|rail-pass|jr-pass|car-rental|multi-day-tour)(?:-|$)/i.test(slug)) return false;
+      }
+      return /^\/(?:[a-z]{2}(?:-[A-Za-z]{2,4})?\/)?(?:event-detail|activity)\/\d+(?:-[^/]+)?\/?$/i.test(path);
+    },
+    nonEventMessage: "Use a Klook event or attraction link (/event-detail/ or /activity/), not a destination guide, hub, hotel, SIM/Wi-Fi, airport transfer, rail pass, or other travel product.",
+    restrictedMessage: "Klook doesn't let us read this page automatically. Enter the event or visit date and details to make your stub.",
   },
   {
     id: "kkday",
