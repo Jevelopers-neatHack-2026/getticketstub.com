@@ -15,7 +15,7 @@ registerHooks({
       export const findVersionPage=(v,id,size)=>Math.floor(v.findIndex(x=>x.id===id)/size)+1;
       export const selectedSummary=s=>({hash:s.currentVersionId,text:'selected'});
       export const versionHash=v=>v.id; export const howMade=()=>({text:'made'}); export const artLabel=()=>({text:'art'});
-      export const versionStatusBadges=()=>[]; export const compareVersions=()=>[]; export const compareFactRevisions=()=>null;
+      export const versionStatusBadges=(_s,_v,b)=>{globalThis.pagerBadges=b;return []}; export const compareVersions=()=>[]; export const compareFactRevisions=()=>null;
       export const restoreVersion=()=>{globalThis.pagerRestores++}; export const detectCrossTabSelectionConflict=()=>null;
       export const adoptCrossTabSelection=()=>{}; export const keepCrossTabSelection=()=>{};
     `);
@@ -23,13 +23,13 @@ registerHooks({
     if (specifier === "@/customer/desk/Desk") return moduleStub("export const PaperButton='button', TearLink='button', Tag='button', Tags='div', PunchTabs='div';");
     if (specifier === "@/customer/studio/stub/StubView") return moduleStub("export const StubView=()=>null;");
     if (specifier === "@/customer/studio/feedback") return moduleStub("export const play=()=>{};");
-    if (specifier === "@/customer/account/api") return moduleStub("export const api={approvals:async()=>null}; export class ApiError extends Error {};");
+    if (specifier === "@/customer/account/api") return moduleStub("export const api={approvals:async()=>globalThis.pagerApprovals ?? null}; export class ApiError extends Error {};");
     if (specifier === "@/customer/account/useAccount") return moduleStub("export const useAccount=()=>({status:'out'});");
     if (specifier === "@/customer/feedback-messages/messages") return moduleStub("export const messageFor=()=>({message:''});");
     if (specifier === "@/customer/account/sync") return moduleStub("export const WALL_SYNCED='wall-synced';");
     if (specifier === "../store") return moduleStub("export const WALL_STORAGE_KEY='wall';");
-    if (specifier === "../approval/ApproveSheet") return moduleStub("export const ApproveSheet=()=>null; export const compositionNow=()=>({});");
-    if (specifier === "../approval/printed") return moduleStub("export const printedLines=()=>[]; export const sameComposition=()=>true;");
+    if (specifier === "../approval/ApproveSheet") return moduleStub("export const ApproveSheet=()=>null; export const compositionNow=()=>({edition:'a',material:'card',finish:'matte',size:'classic'});");
+    if (specifier === "../approval/printed") return next("../approval/printed.ts", context);
     if (specifier === "./preview") return moduleStub("export const previewStubForVersion=s=>s;");
     if (specifier === "../facts/FactsReview") return moduleStub("export const whenLabel=()=>'';");
     return next(specifier, context);
@@ -101,4 +101,46 @@ for (const layout of ["side", "switch"]) test(`paging keeps focus usable in ${la
     assert.equal(changes, 0);
     assert.equal(globalThis.pagerRestores, 0);
   } finally { await act(() => root.unmount()); }
+});
+
+for (const legacy of [true, false]) test(`${legacy ? "legacy" : "current"} hidden kept rows preserve Revoke and the active badge until a local edit`, async () => {
+  const { printedSummary, parseSummary } = await import("../src/customer/studio/approval/printed.ts");
+  const weather = { id: "weather", label: "Weather", value: "Sunny", source: "fixture", provenance: "pending", kept: true };
+  const note = { id: "note", label: "Note", value: "Pending", source: "fixture", provenance: "pending", kept: true };
+  const stub = { id: "stub", versions: [{ id: "v1", art: {}, edition: "a" }], currentVersionId: "v1",
+    personal: { hiddenFields: ["weather"] }, event: { facts: [weather, note] },
+    corrections: [{ kind: "correct", factId: "weather", corrected: { value: "Sunny" } }] };
+  const composition = { edition: "a", material: "card", finish: "matte", size: "classic" };
+  const printed = [note, weather].map(({ id, label, value, provenance }) => ({ key: "fact:" + id, label, value, provenance }));
+  const summary = parseSummary(JSON.stringify(legacy ? { printed } : printedSummary(stub)));
+  assert.ok(summary);
+  if (!legacy) assert.deepEqual(summary.printed, []);
+  globalThis.pagerApprovals = [{ status: "active", approval: { id: "app_123456", purpose: "print.compose", binding: { versionId: "v1", composition } }, summary }];
+  let approval;
+  function Probe({ current }) {
+    const tree = VersionsPanel({ stub: current, onChange() {} });
+    const panel = nodes(tree).find(n => n.type.name === "PrintApproval");
+    approval = panel.type(panel.props);
+    return null;
+  }
+  const container = { nodeType: 1, namespaceURI: "http://www.w3.org/1999/xhtml", tagName: "DIV", ownerDocument: { nodeType: 9, addEventListener() {} }, addEventListener() {} };
+  const root = createRoot(container);
+  async function check(current, stale) {
+    await act(() => root.render(h(Probe, { current })));
+    assert.equal(approval.props["data-approved"], stale ? undefined : "true");
+    assert.equal(nodes(approval).some(n => n.props.children === "Revoke approval"), !stale);
+    assert.equal(globalThis.pagerBadges[0].outOfDate, stale);
+  }
+  try {
+    await check(stub, false);
+    await check({ ...stub, event: { facts: [{ ...weather, kept: false }, note] } }, true);
+    await check({ ...stub, event: { facts: [weather, { ...note, value: "Edited" }] } }, true);
+    await check(stub, false);
+    await check({ ...stub, personal: { hiddenFields: [] } }, true);
+    await check({ ...stub, event: { ...stub.event, title: "Edited" } }, true);
+  } finally {
+    await act(() => root.unmount());
+    delete globalThis.pagerApprovals;
+    delete globalThis.pagerBadges;
+  }
 });

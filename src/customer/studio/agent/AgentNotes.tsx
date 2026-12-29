@@ -1,4 +1,5 @@
 "use client";
+import { factSource } from "./factSource";
 import { blockerMessage, openQuestions, questionKey, requiredBlockers } from "../facts/corrections";
 import { factKey, resolveFact } from "../facts/identity";
 // The agent as notes. It writes short notes about the stub: one card under it on a phone, and on the
@@ -18,7 +19,7 @@ import { haptic, play } from "@/customer/studio/feedback";
 import { MarkLegend, SourceMark, Tag, Tags } from "@/customer/desk/Desk";
 import { CloseIcon } from "@/customer/desk/icons";
 import { toggleKept } from "../editor/ops";
-import { includedExtraFacts, isCoreFact, isFactIncluded } from "../facts/inclusion";
+import { includedExtraFacts, isCoreFact, isFactEligible, isFactIncluded } from "../facts/inclusion";
 import { FactQuestion } from "../facts/FactsReview";
 import styles from "./AgentNotes.module.css";
 
@@ -55,11 +56,11 @@ interface Props {
   skipQuestions?: boolean;
 }
 
-function FactMark({ f }: { f: Fact }) {
+function FactMark({ f, stub }: { f: Fact; stub: Stub }) {
   return (
     <span className={styles.fact}>
       {f.label}
-      <SourceMark p={f.provenance} />
+      <SourceMark p={factSource(stub, f).provenance} />
     </span>
   );
 }
@@ -120,7 +121,7 @@ export function AgentNotes({ stub, onChange, generation, onAsk, onShowBack, vari
         id: `unsure-${questionKey(q)}`,
         body: f && f.provenance !== "pending" ? (
           <>
-            I&apos;m not sure about the {q.label}: <FactMark f={f} />. {q.text}
+            I&apos;m not sure about the {q.label}: <FactMark stub={stub} f={f} />. {q.text}
           </>
         ) : (
           <>I couldn&apos;t find the {q.label}. {q.text}</>
@@ -137,7 +138,7 @@ export function AgentNotes({ stub, onChange, generation, onAsk, onShowBack, vari
     body: (
       <>
         I set up your {edition?.label ?? "first"} stub for {ev.title}. The date and place are on the front
-        {kept.length ? <>, with {list(kept.map((f) => <FactMark key={factKey(f)} f={f} />))}</> : null}.
+        {kept.length ? <>, with {list(kept.map((f) => <FactMark stub={stub} key={factKey(f)} f={f} />))}</> : null}.
       </>
     ),
     answers: [
@@ -187,7 +188,7 @@ export function AgentNotes({ stub, onChange, generation, onAsk, onShowBack, vari
 
   // 4. A couple of optional facts I found that are not currently on the stub.
   ev.facts
-    .filter((f) => !isCoreFact(f) && !isFactIncluded(stub, f) && f.provenance !== "pending" && !!f.value.trim() && f.confidence >= 0.8)
+    .filter((f) => !isCoreFact(f) && !isFactIncluded(stub, f) && f.provenance !== "pending" && isFactEligible(stub, f) && f.confidence >= 0.8)
     .slice(0, 2)
     .forEach((f) => {
       const id = `keep-${factKey(f)}`;
@@ -195,7 +196,7 @@ export function AgentNotes({ stub, onChange, generation, onAsk, onShowBack, vari
         id,
         body: (
           <>
-            Found <FactMark f={f} /> from {f.source}. Add it to the stub?
+            Found <FactMark stub={stub} f={f} /> from {factSource(stub, f).source}. Add it to the stub?
           </>
         ),
         answers: [
@@ -230,7 +231,7 @@ export function AgentNotes({ stub, onChange, generation, onAsk, onShowBack, vari
     if (gone.length > dealt.current && more) play("drop", { emphasis: "subtle" });
     dealt.current = gone.length;
   }, [gone.length, more]);
-  const marks: (Provenance | "sandbox")[] = [...new Set<Provenance | "sandbox">([...ev.facts.map((f) => f.provenance), "simulated"])];
+  const marks: (Provenance | "sandbox")[] = [...new Set<Provenance | "sandbox">([...ev.facts.map((f) => factSource(stub, f).provenance), "simulated"])];
 
   const total = gone.length + open.length;
 

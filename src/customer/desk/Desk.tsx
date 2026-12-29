@@ -362,19 +362,24 @@ const MARK_WORDS: Record<MarkKind, string> = {
   pending: "Not known yet",
 };
 
+function markWords(p: MarkKind, shared: boolean) {
+  return shared && p === "customer" ? "Entered by the creator" : MARK_WORDS[p];
+}
+
 /** A printer's mark after a fact that says where it came from (EVAL-03), without shouting. */
-export function SourceMark({ p }: { p: MarkKind }) {
-  return <span className={s.mark} data-p={p} role="img" aria-label={MARK_WORDS[p]} title={MARK_WORDS[p]} />;
+export function SourceMark({ p, shared = false }: { p: MarkKind; shared?: boolean }) {
+  const words = markWords(p, shared);
+  return <span className={s.mark} data-p={p} role="img" aria-label={words} title={words} />;
 }
 
 /** One legend line per screen for the marks used on it. */
-export function MarkLegend({ marks }: { marks: MarkKind[] }) {
+export function MarkLegend({ marks, shared = false }: { marks: MarkKind[]; shared?: boolean }) {
   return (
     <p className={s.legend}>
       {marks.map((m) => (
         <span key={m}>
           <span className={s.mark} data-p={m} aria-hidden />
-          {MARK_WORDS[m]}
+          {markWords(m, shared)}
         </span>
       ))}
     </p>

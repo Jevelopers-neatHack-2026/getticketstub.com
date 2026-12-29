@@ -3,7 +3,7 @@
 // It proposes; the owner applies. Every plan it returns passes parsePlan.
 import { EDITIONS } from "../types";
 import type { Edition, Material } from "../types";
-import { LIMITS, describeAction, describeDone, editionLabel, isRealDate, parsePlan } from "./protocol";
+import { LIMITS, describeAction, describeDone, editionLabel, factInstruction, matchesFactLabel, LEAD, isRealDate, parsePlan } from "./protocol";
 import type { Action, ActionResult, AgentPlan, AgentRequest, AskField, PendingQuestion, StateSummary } from "./protocol";
 
 const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
@@ -120,6 +120,49 @@ function sentence(actions: Action[], state: StateSummary): string {
   return `Here is what I would change: ${joined}. Nothing changes until you apply it.`;
 }
 
+const ROW_GUIDANCE = "I can’t identify a single matching fact. Use the individual row controls to choose which one to change.";
+
+/** Guide both live and rules turns before a command can fill a pending field. */
+export function ambiguousFactCommand({ message, state }: AgentRequest): boolean {
+  return !!message && !!factCommand(message.trim().toLowerCase(), state)?.ambiguous;
+}
+
+// Recognize the request even when no row needs changing or the choice is ambiguous.
+function factCommand(t: string, state: StateSummary) {
+  // Only a verb opening an instruction can toggle a fact. In "from print"
+  // print names the destination, and competing instructions need clarification.
+  const instruction = factInstruction(t);
+  if (instruction) {
+    const { target, tokens } = instruction;
+    const keepWord = /^(keep|include|add|print)$/.test(instruction.verb) ? "keep" : "unkeep";
+    if (instruction.exclusion) return { field: keepWord, matches: [], ambiguous: true } as const;
+    const ids = state.facts.filter(f => tokens.has(f.id.toLowerCase()));
+    const weather = tokens.has("weather") || (!ids.length && (tokens.has("rain") || tokens.has("temperature")));
+    // Repeated sources are absent from facts. Never match them to another row's label.
+    if (state.ambiguousFactIds?.some(id => tokens.has(id.toLowerCase()) || (weather && id.toLowerCase() === "weather"))) {
+      return { field: keepWord, matches: [], ambiguous: true } as const;
+    }
+    if (!instruction.competing && !ids.length && !weather && state.ambiguousFactLabel) {
+      return { field: keepWord, matches: [], ambiguous: true } as const;
+    }
+    if (/\b(date|venue|title|subtitle)\b/.test(t)) {
+      if (!instruction.competing && !ids.length && !weather) {
+        const matches = state.facts.filter(f => matchesFactLabel(f.label, target));
+        if (matches.length) return { field: keepWord, matches } as const;
+      }
+      return;
+    }
+    if (instruction.competing) {
+      return { field: keepWord, matches: [] } as const;
+    }
+    // Explicit sources and weather aliases outrank labels even if the row is ineligible.
+    if (ids.length) return { field: keepWord, matches: ids } as const;
+    if (weather) return { field: keepWord, matches: state.facts.filter(f => f.id.toLowerCase() === "weather") } as const;
+    const matches = state.facts.filter(f => matchesFactLabel(f.label, target));
+    if (matches.length) return { field: keepWord, matches } as const;
+  }
+}
+
 function fromMessage(message: string, state: StateSummary): AgentPlan {
   const raw = message.trim();
   const t = raw.toLowerCase();
@@ -132,8 +175,11 @@ function fromMessage(message: string, state: StateSummary): AgentPlan {
     return { reply: "I will try to remix the art, and this run is set to fail so you can see how recovery works. Nothing changes until you apply it.", actions: [{ type: "remix_art", simulate: "failure" }] };
   }
 
+  const command = factCommand(t, state);
+  const namedFactWithCoreWord = !!command?.matches.length && /\b(date|venue|title|subtitle)\b/.test(t);
+
   // date
-  if (/\bdate\b/.test(t) && /\b(fix|change|correct|set|update|wrong|should|was|is|to)\b/.test(t)) {
+  if (!namedFactWithCoreWord && /\bdate\b/.test(t) && /\b(fix|change|correct|set|update|wrong|should|was|is|to)\b/.test(t)) {
     const found = findDate(valueAfter(raw, /\bdate\b/) ?? raw, year, stubMonth(state));
     if (found?.real) actions.push({ type: "set_fact", field: "date", value: found.iso });
     else
@@ -143,22 +189,22 @@ function fromMessage(message: string, state: StateSummary): AgentPlan {
       };
   }
   // venue
-  if (/\bvenue\b/.test(t)) {
+  if (!namedFactWithCoreWord && /\bvenue\b/.test(t)) {
     const v = valueAfter(raw, /\bvenue\b/);
     if (v && v.length <= LIMITS.value && !/[<>]/.test(v)) actions.push({ type: "set_fact", field: "venue", value: v });
     else if (!actions.length) return { reply: "I need the venue's name to change it.", actions: [ask("Where was it?", undefined, "venue")] };
   }
   // title and subtitle
   for (const field of ["title", "subtitle"] as const) {
-    if (!new RegExp(`\\b${field}\\b`).test(t)) continue;
+    if (namedFactWithCoreWord || !new RegExp(`\\b${field}\\b`).test(t)) continue;
     const v = valueAfter(raw, new RegExp(`\\b${field}\\b`));
     if (v && v.length <= (field === "title" ? LIMITS.title : LIMITS.subtitle) && !/[<>]/.test(v)) actions.push({ type: "set_text", field, value: v });
   }
-  // keep / unkeep a fact by its label
-  const keepWord = /\b(keep|include|add|print)\b/.test(t) ? "keep" : /\b(unkeep|drop|remove|hide)\b/.test(t) ? "unkeep" : undefined;
-  if (keepWord && !/\b(date|venue|title|subtitle)\b/.test(t)) {
-    const fact = state.facts.find((f) => f.provenance !== "pending" && t.includes(f.label.toLowerCase().split(/[:(]/)[0].trim()) && f.label.length > 2) ?? state.facts.find((f) => f.provenance !== "pending" && f.id.length > 2 && t.includes(f.id.toLowerCase()));
-    if (fact && fact.kept !== (keepWord === "keep")) actions.push({ type: "set_fact", field: keepWord, value: fact.id });
+  if (command) {
+    const { field, matches } = command;
+    const eligible = (f: StateSummary["facts"][number]) => f.eligible ?? (f.provenance !== "pending" && !!f.value.trim());
+    const fact = matches.length === 1 && eligible(matches[0]) ? matches[0] : undefined;
+    if (fact && fact.kept !== (field === "keep")) actions.push({ type: "set_fact", field, value: fact.id });
   }
   // style, material, finish
   const styleCue = /\b(style|edition|look|switch|use|change|make it|go|try)\b/.test(t);
@@ -193,6 +239,9 @@ function fromMessage(message: string, state: StateSummary): AgentPlan {
   }
   const picked = actions.slice(0, LIMITS.actions);
   if (!picked.length) {
+    if (command && command.matches.length !== 1) {
+      return { reply: ROW_GUIDANCE, actions: [] };
+    }
     const question = raw.endsWith("?");
     return {
       reply: question
@@ -297,10 +346,9 @@ const FIELD_LABEL: Record<AskField, string> = { date: "date", venue: "venue", ti
 const FIELD_MAX: Record<AskField, number> = { date: LIMITS.value, venue: LIMITS.value, title: LIMITS.title, subtitle: LIMITS.subtitle, note: LIMITS.note };
 
 /**
- * A message that is a clear instruction: it parses to an action AND is phrased as one (opens with an instruction verb,
+ * A message that is a clear instruction: it names a fact command or parses to an action, and is phrased as one (opens with an instruction verb,
  * or says "the <field> is/to ..."). A bare field word is not enough: "The Venue" or "Title Bar" is a literal answer.
  */
-const LEAD = String.raw`(?:(?:hi|hey|hello|ok(?:ay)?|so|well|actually|oh|u+m+|uh+|sorry|also|and|then|but|please|pls|kindly|(?:can|could|would|will) you(?: please)?|i'd like you to|i want you to|i (?:want|need|would like) to|i'd like to|let's|lets)\b[\s,.:;!-]*)*`;
 const VERB = String.raw`(?:fix|set|change|correct|update|switch|make|remix|regenerate|redo|show|flip|view|turn|keep|include|add|print|unkeep|drop|remove|hide|use|try|go|simulate|force)\b`;
 // an instruction verb opens the message, or any clause after a comma, colon, semicolon, "and" or "then"
 export const INSTRUCTION = new RegExp(String.raw`(?:^|[,:;]|\b(?:and|then|also)\b)[\s,.:;!-]*${LEAD}${VERB}`, "i");
@@ -311,7 +359,8 @@ export function namesOtherField(raw: string, field?: string): boolean {
   return FIELDS.filter((f) => f !== field).some((f) => new RegExp(String.raw`\b(?:fix|set|change|update|correct)\s+(?:the\s+)?${f}\b|\bthe\s+${f}\s+(?:is|was|should be)\b`, "i").test(raw));
 }
 function isInstruction(raw: string, state: StateSummary, field?: string): boolean {
-  return (INSTRUCTION.test(raw) || FIELD_STATEMENT.test(raw) || namesOtherField(raw, field)) && fromMessage(raw, state).actions.length > 0;
+  if (!(INSTRUCTION.test(raw) || FIELD_STATEMENT.test(raw) || namesOtherField(raw, field))) return false;
+  return !!factCommand(raw.toLowerCase(), state) || fromMessage(raw, state).actions.length > 0;
 }
 
 /**
@@ -359,6 +408,7 @@ export function resolvePending(message: string, pending: PendingQuestion, state:
 
 /** One turn: a plan for a new message, or the follow-up to results. Always valid. */
 export function planDemo(req: AgentRequest): AgentPlan {
+  if (ambiguousFactCommand(req)) return { reply: ROW_GUIDANCE, actions: [] };
   const answered = req.message !== undefined && req.pending ? resolvePending(req.message, req.pending, req.state) : undefined;
   const plan = answered ?? (req.message !== undefined ? fromMessage(req.message, req.state) : fromResults(req.results ?? [], req.state));
   const checked = parsePlan(plan, { allowSimulate: true });

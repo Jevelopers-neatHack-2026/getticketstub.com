@@ -1,6 +1,6 @@
 "use client";
 // Review before approving (GT-06B.1): the paper sheet that opens from "Approve for print". It shows the stub front and
-// back, the printed facts exactly as the binding hashes them, the composition in words, and what changed since the
+// back, the printed facts covered by the binding, the composition in words, and what changed since the
 // owner's last approval, then asks once. Approving is not an order or a payment, and the sheet says so.
 import { useCallback, useEffect, useId, useState } from "react";
 import { createPortal } from "react-dom";
@@ -105,7 +105,7 @@ function Review({ stub, onClose, onApproved }: Omit<Props, "open">) {
   const comp = compositionNow(stub);
   const v = currentVersion(stub);
   const last = Array.isArray(history) ? history.find((a) => a.approval.purpose === "print.compose") : undefined;
-  const diff = Array.isArray(history) ? changesSince(last && asSource(last), { printed: lines, composition: comp }) : null;
+  const diff = Array.isArray(history) ? changesSince(last && asSource(last), { printed: lines, composition: comp, stub }) : null;
   const hasMarks = lines.some((l) => l.provenance);
   const hidden = stub.personal.hiddenFields;
   const size = SIZE_COPY[comp.size as PrintSize];

@@ -1,7 +1,8 @@
 // Pure logic for reviewing researched facts (GT-05): grouping, targeted questions, and the correction history.
 // A correction never rewrites the research. It adds an entry to stub.corrections (oldest first) that keeps the original
 // value, the new value, who, when and why. Undo is another entry. The fact itself is updated only so the stub renders the new value.
-import { factKey, resolveFact, uniqueFacts } from "./identity";
+import { factKey, resolveFact, uniqueFacts } from "./identity.ts";
+import { isFactIncluded } from "./inclusion.ts";
 import type { Correction, Fact, ReviewAsset, Stub } from "../types";
 
 /** Anything that carries a correction history. Facts on the printing receipt have none yet. */
@@ -32,9 +33,16 @@ export function isIsoDate(v: string): boolean {
   return d <= days[m - 1];
 }
 
+// Saved walls may contain malformed history. Preserve the array on append,
+// but only use records with a source and a usable optional row key for lookup.
+function savedCorrections(stub: History): Correction[] {
+  return Array.isArray(stub.corrections) ? stub.corrections : [];
+}
+
 export function entries(stub: History, factId?: string): Correction[] {
-  const all = stub.corrections ?? [];
-  if (!factId) return all;
+  const all = savedCorrections(stub).filter(c => typeof c?.factId === "string" &&
+    (c.clientEntityKey === undefined ? !!c.factId : typeof c.clientEntityKey === "string" && !!c.clientEntityKey));
+  if (factId === undefined) return all;
   const facts = stub.event?.facts;
   const target = facts ? resolveFact(facts, factId) : undefined;
   return all.filter(c => !c.unresolvedIdentity && (facts
@@ -61,7 +69,7 @@ export function originalOf(stub: History, fact: Fact): Correction["original"] {
 }
 
 function isMissingValue(f: Fact): boolean {
-  return f.provenance === "pending" || EMPTY_VALUES.has(f.value.trim().toLowerCase());
+  return f.provenance === "pending" || typeof f.value !== "string" || EMPTY_VALUES.has(f.value.trim().toLowerCase());
 }
 
 /** More than one distinct known answer and no confident pick: the sources disagree, or the guess is a guess. */
@@ -200,7 +208,7 @@ export function openQuestions(stub: Stub): Question[] {
 export type CorrectionInput = { factId: string; value: string; reason?: string; now?: Date; id?: string };
 
 function entryId(stub: Stub, now: Date): string {
-  return `c${(stub.corrections?.length ?? 0) + 1}-${now.getTime().toString(36)}`;
+  return `c${savedCorrections(stub).length + 1}-${now.getTime().toString(36)}`;
 }
 
 /** Fold a value into the fields the stub prints from, so the stub shows what the person said. */
@@ -257,7 +265,7 @@ export function applyCorrection(stub: Stub, input: CorrectionInput): Stub {
     at: now.toISOString(),
     ...(input.reason?.trim() ? { reason: input.reason.trim() } : {}),
   };
-  return { ...withValue(stub, base, value, label, 1, true), corrections: [...(stub.corrections ?? []), entry] };
+  return { ...withValue(stub, base, value, label, 1, true), corrections: [...savedCorrections(stub), entry] };
 }
 
 /** Undo the entry currently deciding a fact by adding a new entry that restores the value before it. Nothing is rewritten. */
@@ -277,7 +285,7 @@ export function undoCorrection(stub: Stub, factId: string, now = new Date()): St
     at: now.toISOString(),
     undoes: active.id,
   };
-  const restored = { ...stub, corrections: [...(stub.corrections ?? []), entry] };
+  const restored = { ...stub, corrections: [...savedCorrections(stub), entry] };
   // Back to what the research said, unless an earlier correction of yours still stands.
   const still = activeCorrection(restored, factId);
   const first = entries(stub, factId)[0];
@@ -287,10 +295,20 @@ export function undoCorrection(stub: Stub, factId: string, now = new Date()): St
 /** Whether recording this answer would change what is printed on the stub (shown as "This changes the printed stub"). */
 export function changesPrintedStub(stub: Stub, factId: string, value: string): boolean {
   const f = resolveFact(stub.event.facts, factId);
-  const v = value.trim();
-  if (factId === "title") return !!v && v !== stub.event.title;
-  if (!f) return !!v && (REQUIRED_FACTS as readonly string[]).includes(factId);
-  return isPrinted(f) && !!v && v !== f.value;
+  const next = applyCorrection(stub, { factId, value });
+  if (next === stub) return false;
+  const id = f?.id ?? factId;
+  if (id === "title") return next.event.title !== stub.event.title;
+  if (id === "date" || id === "venue") {
+    if (stub.personal.hiddenFields.includes(id)) return false;
+    const field = id === "date" ? "dateISO" : "venue";
+    return next.event[field] !== stub.event[field];
+  }
+  if (!f) return false;
+  const updated = resolveFact(next.event.facts, factKey(f));
+  const before = isFactIncluded(stub, f);
+  const after = !!updated && isFactIncluded(next, updated);
+  return before !== after || (before && after && (f.value !== updated!.value || f.label !== updated!.label));
 }
 
 /** All review assets; anything without an explicit recognized status reads as unknown. */
@@ -314,7 +332,7 @@ export function assetExplanation(a: ReviewAsset): string {
 
 /** Derived only: immutable legacy history is never rewritten to invent its target. */
 export function unresolvedHistory(stub: Stub): boolean {
-  return !!stub.corrections?.some(c => {
+  return entries(stub).some(c => {
     const target = resolveFact(stub.event.facts, c.clientEntityKey ?? c.factId);
     return c.unresolvedIdentity || !target || target.id !== c.factId;
   });

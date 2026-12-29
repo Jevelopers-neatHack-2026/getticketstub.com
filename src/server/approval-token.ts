@@ -1,11 +1,12 @@
-// The artwork approval record (ticketstub.approval/1), its signed token and its verifier. Pure (node:crypto only,
-// no app imports) so the fixture generator, the unit tests and scripts/check-approval.mjs run this exact code
+// The artwork approval record (ticketstub.approval/1), its signed token and its verifier. Uses only node:crypto and
+// pure fact selection so the fixture generator, the unit tests and scripts/check-approval.mjs run this exact code
 // under plain Node. Only server code imports it; the offline reference for consumers is fixtures/approval/verify.mjs.
 //
 // An approval says: this signed-in owner approved THIS exact design version, art, printed facts and composition
 // for THIS purpose, until expiresAt. It is not a purchase authorization, a payment, an order or an asset-rights
 // grant (notAuthorizes says so inside the signed record). Revocation and staleness are not in the token: they
 // are the issuer's current answer, passed to the verifier as `state` (see verifyApproval).
+import { boundApprovalFacts, type FactSelection } from "../customer/studio/facts/inclusion.ts";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 
 export const APPROVAL_SCHEMA = "ticketstub.approval/1";
@@ -108,8 +109,7 @@ export const hashJson = (v: unknown): string => sha256Hex(canonicalJson(v));
 
 // A structural slice of the studio's Stub: only what is printed or composed. Photos, friends, wall position and
 // timestamps are not bound (they do not change the printed stub), so editing them does not stale an approval.
-export interface BindableStub {
-  event: { type?: string; title?: string; subtitle?: string; venue?: string; city?: string; dateISO?: string; seat?: string; facts?: { clientEntityKey?: string; id: string; label: string; value: string; source: string; provenance: string; kept?: boolean }[] };
+export interface BindableStub extends FactSelection {
   versions: { id: string; edition: string; art: { kind: string; seed?: number; src?: string; vibe?: string; assetId?: string; assetVersion?: number } }[];
   currentVersionId: string;
   personal: { titleFont: number; titleColor: string; foilTitle: boolean; hiddenFields: string[]; note?: string; guestName?: string; stubSize?: unknown; typography?: unknown; assetOverlay?: unknown };
@@ -157,10 +157,7 @@ export function bindStub(stub: BindableStub, size: string, art: { hash: string; 
     designHash: hashJson(design),
     factsHash: hashJson({
       event: { type: e.type, title: e.title, subtitle: e.subtitle, venue: e.venue, city: e.city, dateISO: e.dateISO, seat: e.seat },
-      kept: (e.facts ?? [])
-        .filter((f) => f.kept)
-        .map((f) => ({ id: f.id, label: f.label, value: f.value, source: f.source, provenance: f.provenance }))
-        .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
+      kept: boundApprovalFacts(stub),
     }),
     composition,
     compositionHash: hashJson({

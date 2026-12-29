@@ -17,25 +17,69 @@ const mocks = new Map([
   ["@/customer/pages/storyImage", "export const photoToDataUrl=async file=>globalThis.decodePhoto ? globalThis.decodePhoto(file) : file.name, renderStoryPng=()=>{}, downloadBlob=()=>{}"],
   ["@/customer/account/api", 'export const api = { sharedStub: async () => ({ stub: { id: "a", event: {}, versions: [], personal: { friends: [] }, photos: [] } }) }'],
   ["@/customer/account/share", "export const sharePath = () => null"],
-  ["@/customer/desk/Desk", 'export const MarkLegend=()=>null, PaperButton="button", Rule=()=>null, SourceMark=()=>null, Stamp=({children})=>children, Stamped="span", Tool=()=>null, Tools="div", TearLink="button"'],
   ["@/customer/pages/ui", 'export const PageShell="main", FriendlyError=()=>null, OnDesk="div", PaperLink="a", StampLink="a", TearAnchor="a", ui={}'],
   ["@/customer/studio/stub/StubView", "export const StubView=()=>null"],
   ["@/customer/studio/download/DownloadStub", 'export const DownloadStub=()=>"Download stub"'],
-  ["./EventContent", "export const Facts=()=>null, EventContent=()=>null"],
 ]);
 registerHooks({
   resolve(spec, context, next) {
-    const source = spec.endsWith(".css") ? "export default {}" : mocks.get(spec);
+    const source = spec.endsWith(".css") ? "export default {}" : spec === "server-only" ? "export {}" : mocks.get(spec);
     return source ? { url: "data:text/javascript," + encodeURIComponent(source), shortCircuit: true } : next(spec, context);
   },
 });
 
 const { act, createElement } = await import("react");
 const { createRoot } = await import("react-dom/client");
+const { api } = await import("@/customer/account/api");
 const { default: MemoryPage } = await import("../src/app/s/[token]/MemoryPage.tsx");
 const { newStub, PALE_HOURS } = await import("../src/customer/studio/fixtures.ts");
 const store = await import("../src/customer/studio/store.ts");
 const { resolveFact } = await import("../src/customer/studio/facts/identity.ts");
+const { applyCorrection, undoCorrection } = await import("../src/customer/studio/facts/corrections.ts");
+const { includedExtraFacts } = await import("../src/customer/studio/facts/inclusion.ts");
+const { publicStub } = await import("../src/server/project.ts");
+
+for (const view of ["encoded", "owner", "server"]) {
+  test(`${view} memories credit the creator for an active pending answer`, async t => {
+    localStorage.clear();
+    const sourceUrl = "https://example.com/event";
+    const original = newStub({ type: "generic", title: "Fixture", facts: ["teams", "winners"].map(id => ({
+      id, label: id, value: "Pending", source: "event page", sourceUrl, confidence: 0, provenance: "pending", kept: true,
+    })) }, "a");
+    const answered = undoCorrection(applyCorrection(applyCorrection(original, { factId: "teams", value: "Red" }),
+      { factId: "winners", value: "Blue" }), "winners");
+    const projected = publicStub({ ...answered, currentVersionId: "stale" });
+    if (view === "server") assert.equal(projected.currentVersionId, answered.currentVersionId);
+    const token = view === "encoded" ? store.encodeStub(answered) : "test";
+    if (view === "owner") assert.ok(store.upsertStub(answered));
+    t.mock.method(api, "sharedStub", async () => {
+      if (view === "encoded") throw new Error("No server snapshot");
+      return { stub: view === "owner" ? publicStub(original) : projected };
+    });
+    const displayed = view === "encoded" ? store.decodeStub(token) : view === "owner" ? store.getStub("a") : projected;
+    assert.deepEqual(includedExtraFacts(displayed).map(f => f.value), ["Red"]);
+
+    const root = createRoot(document.getElementById("root"));
+    t.after(async () => { await act(() => root.unmount()); localStorage.clear(); });
+    await act(async () => root.render(createElement(MemoryPage, { token, gift: false })));
+    const section = document.querySelector('section[aria-labelledby="facts-h"]');
+    assert.ok(section);
+    const [red, winners] = section.querySelectorAll("li");
+    assert.equal(red.firstElementChild.textContent, "Red");
+    assert.equal(red.lastElementChild.textContent, "Customer");
+    assert.equal(red.hasAttribute("data-pending"), false);
+    assert.equal(red.querySelector("a"), null);
+    const mark = red.querySelector('[aria-label="Entered by the creator"]');
+    assert.equal(mark?.title, "Entered by the creator");
+    assert.ok(winners.hasAttribute("data-pending"));
+    assert.equal(winners.querySelector("a")?.getAttribute("href"), sourceUrl);
+    assert.ok(winners.querySelector('[aria-label="Not known yet"]'));
+    assert.match(section.querySelector("p").textContent, /Entered by the creator.*Not known yet/);
+    assert.equal(answered.event.facts[0].sourceUrl, sourceUrl);
+    assert.equal(answered.event.facts[0].provenance, "pending");
+    if (view === "owner") assert.equal(store.getStub("a").event.facts[0].provenance, "pending");
+  });
+}
 
 for (const action of ["add", "remove"]) {
   test(`photo ${action} preserves an editor's legacy fact identities`, async t => {

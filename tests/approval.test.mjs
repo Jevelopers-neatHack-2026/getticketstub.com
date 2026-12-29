@@ -163,3 +163,27 @@ test("an invalid trusted clock is refused, never treated as not expired", () => 
 test("an unparseable issuedAt or expiresAt is unknown, not valid", () => {
   for (const over of [{ expiresAt: "not a date" }, { issuedAt: "not a date" }]) assert.equal(both(signApproval(record(over), SIGNER), expect(), live()), "unknown");
 });
+
+test("legacy approvals go stale only when a pending answer becomes printable", () => {
+  for (const scenario of ["visible", "hidden", "unanswered", "ordinary", "core"]) {
+    const s = stub();
+    const fact = { id: scenario === "core" ? "venue" : "weather", label: "Answer", value: "Sunny",
+      source: "fixture", provenance: scenario === "ordinary" ? "simulated" : "pending" };
+    s.event.facts = [{ ...fact, kept: true }];
+    if (scenario === "hidden") s.personal.hiddenFields.push(fact.id);
+    if (scenario !== "unanswered") s.corrections = [{ id: "answer", factId: fact.id, kind: "correct", corrected: { value: fact.value } }];
+    const current = bind(s);
+    const { type, title, venue } = s.event;
+    const legacy = { ...current, factsHash: sha256Hex(canonicalJson({ event: { type, title, venue }, kept: [fact] })) };
+    const token = signApproval(record({ binding: legacy }), SIGNER);
+    assert.equal(reason(token, expect({ content: full(current) }), live(current)), scenario === "visible" ? "stale" : "ok", scenario);
+    assert.equal(contentHashes(s, "classic").factsHash, current.factsHash);
+  }
+});
+
+test("offline composition includes optional personalization and owned assets", () => {
+  const s = stub();
+  Object.assign(s.personal, { stubSize: "classic", typography: { title: 1 }, assetOverlay: { opacity: 0.7 } });
+  s.ownAssets = ["z", "a"].map(id => ({ id, version: 1, assetHash: sha256Hex(id), status: "ready", name: "unbound" }));
+  assert.equal(contentHashes(s, "classic").compositionHash, bind(s).compositionHash);
+});

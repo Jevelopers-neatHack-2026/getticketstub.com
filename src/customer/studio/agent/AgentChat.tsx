@@ -1,4 +1,5 @@
 "use client";
+import { factSource } from "./factSource";
 import { factKey, resolveFact } from "../facts/identity";
 // Research agent chat. Opens only when the person taps Ask or types to the margin notes. Narrates facts
 // with a source mark, lets the person keep or fix them, and turns a request into typed actions
@@ -12,7 +13,7 @@ import { failureCopy, planAgent } from "../research/client";
 import { MarkLegend, PaperButton, SourceMark, Tag, Tags } from "@/customer/desk/Desk";
 import { haptic, play } from "@/customer/studio/feedback";
 import { activeCorrection, applyCorrection, isIsoDate, requiredBlockers } from "../facts/corrections";
-import { includedExtraFacts, isCoreFact, isFactIncluded } from "../facts/inclusion";
+import { includedExtraFacts, isCoreFact, isFactEligible, isFactIncluded } from "../facts/inclusion";
 import { FactInclusion } from "../facts/FactsReview";
 import { toggleKept, toggleProjectFact } from "../editor/ops";
 import { clock, errorCode, flow, since } from "@/customer/flows/events";
@@ -20,7 +21,7 @@ import { announce } from "@/customer/a11y/announce";
 import { MESSAGE_CODES } from "@/customer/feedback-messages/messages";
 import { AGENT_SCHEMA, describeAction, summarize } from "./protocol";
 import type { Action, ActionResult, PendingQuestion, ResultStatus } from "./protocol";
-import { applyToStub, proceduralArt, remixResult, resultAnnouncement, resultLabel, withArt } from "./apply";
+import { applyToStub, eligibleWeather, proceduralArt, remixResult, resultAnnouncement, resultLabel, withArt } from "./apply";
 import { validateAgentActionAgainstControls } from "../creative/controls";
 import { DesignControlsPanel } from "../creative/DesignControlsPanel";
 import type { GenerationController } from "../generation/operations";
@@ -205,7 +206,7 @@ export function AgentChat(props: {
     try {
       const res = await planAgent({
         schema: AGENT_SCHEMA,
-        state: summarize(stubRef.current),
+        state: summarize(stubRef.current, message),
         ...(message !== undefined ? { message } : {}),
         ...(results?.length ? { results } : {}),
         ...(message !== undefined && pendingRef.current ? { pending: pendingRef.current } : {}),
@@ -242,8 +243,13 @@ export function AgentChat(props: {
   };
   const addWeather = () => {
     const current = stubRef.current;
-    const f = current.event.facts.find((x) => x.id === "weather");
-    if (!f || f.provenance === "pending" || !f.value.trim()) {
+    const f = eligibleWeather(current);
+    if (!f && current.event.facts.filter(row => row.id === "weather").length > 1) {
+      flow("agent_message", { intent: "weather", result: "rules" });
+      say("There are multiple weather entries. Use the individual row controls to choose which one to add.");
+      return;
+    }
+    if (!f) {
       flow("agent_message", { intent: "weather", result: "pending" });
       say("No weather for this date yet. It stays pending until we can confirm it.", "simulated", "pending");
       return;
@@ -253,6 +259,10 @@ export function AgentChat(props: {
       if (next !== current) commit(next);
     }
     flow("agent_message", { intent: "weather", result: "rules" });
+    if (factSource(current, f).provenance === "customer") {
+      say(`Added the weather: ${f.label}. Source: your answer.`, "simulated", "customer");
+      return;
+    }
     say(`Added the weather: ${f.label}. Source: ${f.source}.`, "simulated", f.provenance);
   };
 
@@ -279,7 +289,9 @@ export function AgentChat(props: {
     userSays(text);
     const t = text.toLowerCase();
     const answering = pendingRef.current?.options?.some((o) => o.toLowerCase() === t);
-    if (!answering && /\bweather\b|\brain\b|\btemperature\b/.test(t) && !/\bmood|remix|art\b/.test(t)) {
+    const weather = /^(?:please\s+)?add (?:the )?(weather|rain|temperature)(?: please)?[.!?]*$/.exec(t);
+    // An explicit source takes precedence over a weather alias.
+    if (!answering && weather && (weather[1] === "weather" || !stubRef.current.event.facts.some(f => typeof f.id === "string" && f.id.toLowerCase() === weather[1]))) {
       pendingRef.current = undefined;
       return addWeather();
     }
@@ -304,7 +316,7 @@ export function AgentChat(props: {
   const selectedExtraCount = includedExtraFacts(stub).length;
 
   const live = messages.some((m) => m.role === "agent" && m.kind === "text" && m.by === "live");
-  const marks: (Provenance | "sandbox")[] = [...new Set<Provenance | "sandbox">([...facts.map((f) => f.provenance), live ? "live" : "simulated"])];
+  const marks: (Provenance | "sandbox")[] = [...new Set<Provenance | "sandbox">([...facts.map((f) => factSource(stub, f).provenance), live ? "live" : "simulated"])];
 
   return (
     <div className={styles.root}>
@@ -327,14 +339,15 @@ export function AgentChat(props: {
                 </p>
                 <ul className={styles.facts}>
                   {facts.map((f) => {
+                    const display = factSource(stub, f);
                     const unsure = f.confidence < 0.8 && f.provenance !== "pending" && !activeCorrection(stub, factKey(f));
-                    const canInclude = isCoreFact(f) || (f.provenance !== "pending" && !!f.value.trim());
+                    const canInclude = isCoreFact(f) || isFactEligible(stub, f);
                     return (
                       <li key={factKey(f)} className={styles.fact} data-unsure={unsure || undefined}>
                         <div className={styles.factRow} style={{ flexWrap: "wrap" }}>
                           <span className={styles.factLabel}>
                             {f.label}
-                            <SourceMark p={f.provenance} />
+                            <SourceMark p={display.provenance} />
                           </span>
                           {canInclude ? (
                             <FactInclusion stub={stub} fact={f} onToggleFact={toggleFact} />
@@ -343,12 +356,12 @@ export function AgentChat(props: {
                           )}
                         </div>
                         <div className={styles.meta}>
-                          {f.sourceUrl ? (
-                            <a href={f.sourceUrl} target="_blank" rel="noreferrer noopener">
-                              {f.source}
+                          {display.sourceUrl ? (
+                            <a href={display.sourceUrl} target="_blank" rel="noreferrer noopener">
+                              {display.source}
                             </a>
                           ) : (
-                            <span>{f.source}</span>
+                            <span>{display.source}</span>
                           )}
                         </div>
                         {unsure ? (

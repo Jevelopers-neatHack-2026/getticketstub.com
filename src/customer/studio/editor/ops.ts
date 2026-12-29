@@ -4,7 +4,7 @@ import { EDITIONS, TYPOGRAPHY_FIELDS, currentVersion } from "../types";
 import type { ArtLayer, DesignVersion, Edition, Finish, Material, Stub, StubSizeSpec, TypographyField, TypographySettings } from "../types";
 import { CURATED_FONT_CATALOG_VERSION, curatedFontById, isTypographyFieldLocked, typographyBoundsFor } from "../stub/fonts";
 import { applyCorrection } from "../facts/corrections";
-import { isCoreFact, isFactIncluded } from "../facts/inclusion";
+import { isCoreFact, isFactEligible, isFactIncluded } from "../facts/inclusion";
 import { contextOf, sameArt } from "../versions/versions";
 
 export type Selectable = "title" | "subtitle" | "facts" | "art";
@@ -78,10 +78,20 @@ export function setFactValue(stub: Stub, factId: string, value: string, reason?:
 export function toggleKept(stub: Stub, factId: string): Stub {
   const target = resolveFact(stub.event.facts, factId);
   if (!target) return stub;
-  if (isCoreFact(target) || target.provenance === "pending" || !target.value.trim()) return stub;
+  if (isCoreFact(target) || !isFactEligible(stub, target)) return stub;
   const adding = !isFactIncluded(stub, target);
   const facts = stub.event.facts.map((f) => (f === target ? { ...f, kept: adding } : f));
-  const hiddenFields = adding ? stub.personal.hiddenFields.filter((id) => id !== factKey(target) && id !== target.id && id !== "facts") : stub.personal.hiddenFields;
+  if (!adding) return { ...stub, event: { ...stub.event, facts } };
+
+  // A group or legacy source hide may also cover siblings. Keep those rows hidden by key.
+  const hidden = new Set(stub.personal.hiddenFields);
+  const groupHidden = hidden.delete("facts");
+  const sourceHidden = hidden.delete(target.id);
+  hidden.delete(factKey(target));
+  for (const f of stub.event.facts) {
+    if (f !== target && ((groupHidden && !isCoreFact(f)) || (sourceHidden && f.id === target.id))) hidden.add(factKey(f));
+  }
+  const hiddenFields = [...hidden];
   return { ...stub, event: { ...stub.event, facts }, personal: { ...stub.personal, hiddenFields } };
 }
 

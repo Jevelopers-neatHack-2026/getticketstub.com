@@ -1,4 +1,4 @@
-// Reference verifier for a ticketstub.approval/1 token. No dependencies: copy these functions into a consumer.
+// Reference verifier for a ticketstub.approval/1 token. Copy these functions and the pending-placeholder helper into a consumer.
 //   node fixtures/approval/verify.mjs        checks every fixture in this folder against its expected outcome
 // verifyApproval(token, keys, expect, { now, state }) -> { ok: true, approval } | { ok: false, reason }
 // keys maps kid -> HMAC key ({ [kid]: key }, or a function (kid, keyTimeMs) => key | null). The token header names its kid; a kid you hold no
@@ -13,6 +13,7 @@
 // `now` must be a finite number > 0 (ms since epoch) or the answer is invalid_clock. Without `state` it proves signature, version, scope, purpose, content
 // and expiry only. revoked, stale and unknown need the issuer's current answer (README.md: POST /api/approvals/verify).
 // An approval is NOT a purchase authorization: no purpose here authorizes buying anything.
+import { isPendingPlaceholder } from "../../src/customer/studio/facts/placeholders.ts";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -45,22 +46,94 @@ export function canonicalJson(v) {
 }
 const hashJson = (v) => sha256Hex(canonicalJson(v));
 
+function includedExtra(stub, fact) {
+  if (!fact.kept || ["title", "date", "venue"].includes(fact.id)) return false;
+  const key = fact.clientEntityKey ?? fact.id;
+  const hidden = stub.personal.hiddenFields;
+  if (["facts", key, fact.id].some(ref => hidden.includes(ref))) return false;
+  if (typeof fact.value !== "string") return false;
+  const value = fact.value.trim();
+  if (fact.provenance !== "pending") return !!value;
+  if (isPendingPlaceholder(value)) return false;
+  const facts = stub.event.facts;
+  const uniqueSource = facts.filter(row => row.id === fact.id).length === 1;
+  const local = facts.filter(row => row.clientEntityKey === key);
+  if (local.length ? local.length !== 1 || local[0] !== fact : key.startsWith("ce_") || !uniqueSource) return false;
+  const active = [];
+  for (const entry of Array.isArray(stub.corrections) ? stub.corrections : []) {
+    if (typeof entry?.factId !== "string" || entry.factId !== fact.id || entry.unresolvedIdentity) continue;
+    if (entry.clientEntityKey === undefined) {
+      if (!entry.factId || !uniqueSource) continue;
+    } else if (typeof entry.clientEntityKey !== "string" || !entry.clientEntityKey || entry.clientEntityKey !== fact.clientEntityKey) continue;
+    if (entry.kind === "undo") {
+      const index = active.findIndex(answer => answer.id === entry.undoes);
+      if (index >= 0) active.splice(index, 1);
+    } else active.push(entry);
+  }
+  const entry = active.at(-1);
+  if (entry?.kind !== "correct") return false;
+  const answer = entry.corrected?.value;
+  return typeof answer === "string" && answer.trim() === value;
+}
+
 /** Recomputes designHash, factsHash and compositionHash from a stub shaped like content.json's, so a consumer holding the inputs can check them. */
 export function contentHashes(stub, size) {
   const version = stub.versions.find((v) => v.id === stub.currentVersionId);
   const e = stub.event;
   const p = stub.personal;
+  const included = (e.facts ?? []).filter(f => includedExtra(stub, f));
+  const bindOrder = included.some(f => f.provenance === "pending");
+  let printIndex = 0;
   const composition = { edition: version.edition, material: stub.material, finish: stub.finish, size };
+  const hiddenProjection = (refs) => refs.map(ref => {
+    const matches = (e.facts ?? []).filter(f => f.clientEntityKey === ref);
+    if (matches.length !== 1) return ref.startsWith("ce_") ? "unresolved-fact" : ref;
+    const f = matches[0];
+    // Preserve the existing binding for unambiguous legacy source references.
+    if ((e.facts ?? []).filter(other => other.id === f.id).length === 1) return f.id;
+    return `fact:${hashJson({ id: f.id, label: f.label, value: f.value, source: f.source })}`;
+  }).sort();
+  // Do not let client identity in an app-owned version-history snapshot enter the signed design hash.
+  const hidden = version.context?.personal?.hiddenFields;
+  const design = hidden?.some(ref => ref.startsWith("ce_"))
+    ? { ...version, context: { ...version.context, personal: { ...version.context.personal, hiddenFields: hiddenProjection(hidden) } } }
+    : version;
   return {
-    designHash: hashJson(version),
+    designHash: hashJson(design),
     factsHash: hashJson({
       event: { type: e.type, title: e.title, subtitle: e.subtitle, venue: e.venue, city: e.city, dateISO: e.dateISO, seat: e.seat },
       kept: (e.facts ?? [])
-        .filter((f) => f.kept)
-        .map((f) => ({ id: f.id, label: f.label, value: f.value, source: f.source, provenance: f.provenance }))
+        .filter(f => f.kept)
+        .map(f => ({
+          id: f.id, label: f.label, value: f.value, source: f.source, provenance: f.provenance,
+          ...(bindOrder && included[printIndex] === f ? {
+            ...(f.provenance === "pending" ? { printedAnswer: true } : {}),
+            printIndex: printIndex++,
+          } : {}),
+        }))
         .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
     }),
-    compositionHash: hashJson({ composition, personal: { titleFont: p.titleFont, titleColor: p.titleColor, foilTitle: p.foilTitle, hiddenFields: [...p.hiddenFields].sort(), note: p.note, guestName: p.guestName } }),
+    compositionHash: hashJson({
+      composition,
+      personal: {
+        titleFont: p.titleFont,
+        titleColor: p.titleColor,
+        foilTitle: p.foilTitle,
+        hiddenFields: hiddenProjection(p.hiddenFields),
+        note: p.note,
+        guestName: p.guestName,
+        stubSize: p.stubSize,
+        ...(p.typography !== undefined ? { typography: p.typography } : {}),
+        ...(p.assetOverlay !== undefined ? { assetOverlay: p.assetOverlay } : {}),
+        ...(stub.ownAssets?.length
+          ? {
+              ownAssets: stub.ownAssets
+                .map((a) => ({ id: a.id, version: a.version, assetHash: a.assetHash, status: a.status }))
+                .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
+            }
+          : {}),
+      },
+    }),
   };
 }
 

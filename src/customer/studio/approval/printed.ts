@@ -1,8 +1,9 @@
 // What an approval covers, in words (GT-06B.1). Pure and shared: the server stores printedSummary() beside each approval
 // (owner-only, never in the signed record) and the review sheet shows printedLines() for the stub in front of the owner.
-// printedLines() reads exactly the fields bindStub() hashes into factsHash (event fields + kept facts), so what the sheet
-// lists is what the binding covers. Keep the two in step: scripts/check-approval.mjs fails if they drift apart.
-import type { Stub } from "../types";
+// The binding retains every kept row for compatibility. Only a printedAnswer flag makes an optional pending row
+// visible here, with customer attribution. The signed research provenance stays unchanged.
+import { approvalFacts, boundApprovalFacts, isCoreFact, type FactSelection } from "../facts/inclusion.ts";
+import type { Fact, Stub } from "../types";
 
 export interface PrintedLine {
   key: string;
@@ -13,6 +14,8 @@ export interface PrintedLine {
 }
 export interface ApprovalSummary {
   printed: PrintedLine[];
+  /** Owner-only comparison data. Never render hidden or unanswered rows. */
+  boundFacts?: ReturnType<typeof boundApprovalFacts>;
 }
 /** Which parts of the stub differ from an approval's binding right now, by comparing hashes. Owner-only, computed by the server. */
 export interface ApprovalDrift {
@@ -48,28 +51,55 @@ const EVENT_LINES: [keyof Stub["event"], string][] = [
   ["seat", "Seat"],
 ];
 
-export function printedLines(stub: Pick<Stub, "event">): PrintedLine[] {
+function formatLines(stub: FactSelection, facts: Pick<Fact, "id" | "label" | "value" | "provenance">[], legacy = false): PrintedLine[] {
   const e = stub.event;
   const lines: PrintedLine[] = [];
   for (const [k, label] of EVENT_LINES) {
     const v = e[k];
     if (typeof v === "string" && v.trim()) lines.push({ key: k, label, value: v });
   }
-  for (const f of [...(e.facts ?? [])].filter((x) => x.kept).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
-    lines.push({ key: `fact:${f.id}`, label: f.label, value: f.value, provenance: f.provenance });
+  for (const f of facts) {
+    const answer = !legacy && f.provenance === "pending" && !isCoreFact(f);
+    lines.push({ key: `fact:${f.id}`, label: f.label, value: f.value, provenance: answer ? "customer" : f.provenance });
   }
   return lines;
 }
 
+export function printedLines(stub: FactSelection): PrintedLine[] {
+  return formatLines(stub, approvalFacts(stub));
+}
+
+/** Older summaries listed every kept row. Only accept that exact snapshot
+ * while no optional pending answer adds a printedAnswer flag to the binding. */
+export function matchesPrintedSummary(stub: FactSelection, summary: ApprovalSummary): boolean {
+  const bound = boundApprovalFacts(stub);
+  const stored = JSON.stringify(summary.printed);
+  if (summary.boundFacts) {
+    // Core rows do not have a print index in the binding. Ignore their position
+    // among optional rows, including in summaries saved before this comparison.
+    const normalize = (lines: PrintedLine[]) => {
+      const core = lines.filter(line => line.key === "fact:title" || line.key === "fact:date" || line.key === "fact:venue");
+      const rest = lines.filter(line => !core.includes(line));
+      return { rest, core: core.map(line => JSON.stringify(line)).sort() };
+    };
+    return JSON.stringify(normalize(summary.printed)) === JSON.stringify(normalize(printedLines(stub))) &&
+      JSON.stringify(summary.boundFacts) === JSON.stringify(bound);
+  }
+  return !bound.some(f => f.printedAnswer) && stored === JSON.stringify(formatLines(stub, bound, true));
+}
+
 /** UI-only row identity, deliberately separate from the source/content-only approval summary DTO. */
-export function printedRowKeys(stub: Pick<Stub, "event">): string[] {
+export function printedRowKeys(stub: FactSelection): string[] {
   const lines = printedLines(stub);
-  const facts = [...(stub.event.facts ?? [])].filter(f => f.kept).sort((a,b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  const facts = approvalFacts(stub);
   const offset = lines.length - facts.length;
   return lines.map((line,i) => i < offset ? line.key : (facts[i-offset].clientEntityKey ?? facts[i-offset].id));
 }
 
-export const printedSummary = (stub: Pick<Stub, "event">): ApprovalSummary => ({ printed: printedLines(stub) });
+export const printedSummary = (stub: FactSelection): ApprovalSummary => ({
+  printed: printedLines(stub),
+  boundFacts: boundApprovalFacts(stub),
+});
 
 export function parseSummary(json: string | null): ApprovalSummary | null {
   if (!json) return null;
@@ -84,7 +114,19 @@ export function parseSummary(json: string | null): ApprovalSummary | null {
       const { key, label, value, provenance } = row;
       printed.push(provenance === undefined ? { key, label, value } : { key, label, value, provenance });
     }
-    return { printed };
+    if (!("boundFacts" in s)) return { printed };
+    if (!Array.isArray(s.boundFacts)) return null;
+    const boundFacts: ReturnType<typeof boundApprovalFacts> = [];
+    for (const row of s.boundFacts) {
+      if (!row || typeof row !== "object" || Array.isArray(row) ||
+          typeof row.id !== "string" || typeof row.label !== "string" || typeof row.value !== "string" ||
+          typeof row.source !== "string" || typeof row.provenance !== "string" ||
+          ("printedAnswer" in row && row.printedAnswer !== true) ||
+          ("printIndex" in row && (!Number.isSafeInteger(row.printIndex) || row.printIndex < 0))) return null;
+      const { id, label, value, source, provenance, printedAnswer, printIndex } = row;
+      boundFacts.push({ id, label, value, source, provenance, ...(printedAnswer ? { printedAnswer: true } : {}), ...(printIndex === undefined ? {} : { printIndex }) });
+    }
+    return { printed, boundFacts };
   } catch {
     return null;
   }
@@ -126,7 +168,7 @@ export interface ChangeSource {
  * added, removed or changed (when the earlier approval kept a summary). Cannot say: what exactly changed in the title
  * style, hidden fields or note (only that something in the settings did), or art detail beyond "the art changed".
  */
-export function changesSince(prev: ChangeSource | undefined, now: { printed: PrintedLine[]; composition: Composition }): { first: boolean; items: string[]; same: boolean; hash: string } {
+export function changesSince(prev: ChangeSource | undefined, now: { printed: PrintedLine[]; composition: Composition; stub?: FactSelection }): { first: boolean; items: string[]; same: boolean; hash: string } {
   if (!prev) return { first: true, items: [], same: false, hash: "" };
   const hash = prev.id.slice(4, 10);
   const items: string[] = [];
@@ -142,14 +184,21 @@ export function changesSince(prev: ChangeSource | undefined, now: { printed: Pri
   ] as const) {
     if (a !== b) items.push(`${label}: ${label === "Size" ? sizeWords(a) : cap(a)} → ${label === "Size" ? sizeWords(b) : cap(b)}`);
   }
-  if (prev.summary) {
+  const localDrift = !!(prev.summary && now.stub && !matchesPrintedSummary(now.stub, prev.summary));
+  if (prev.summary && (!now.stub || localDrift)) {
     const group = (lines: PrintedLine[]) => {
       const groups = new Map<string, PrintedLine[]>();
       for (const line of lines) groups.set(line.key, [...(groups.get(line.key) ?? []), line]);
       return groups;
     };
     const was = group(prev.summary.printed);
-    const is = group(now.printed);
+    // Legacy snapshots include hidden and unanswered kept rows. Compare like
+    // with like, giving customer credit only to answers that now print.
+    const current = now.stub && !prev.summary.boundFacts
+      ? formatLines(now.stub, boundApprovalFacts(now.stub).map(f =>
+          f.printedAnswer ? { ...f, provenance: "customer" as const } : f), true)
+      : now.printed;
+    const is = group(current);
     const names: string[] = [];
     for (const [k, lines] of is) {
       const remaining = [...(was.get(k) ?? [])];
@@ -177,7 +226,7 @@ export function changesSince(prev: ChangeSource | undefined, now: { printed: Pri
     for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
     for (const [name, count] of counts) items.push(`Facts: ${name}${count > 1 ? ` (${count} occurrences)` : ""}`);
   } else if (d?.facts) items.push("Facts changed");
-  if (d?.facts && !items.some((i) => i.startsWith("Facts"))) items.push("Facts: a source or detail changed");
+  if ((d?.facts || localDrift) && !items.some((i) => i.startsWith("Facts"))) items.push("Facts: a source or detail changed");
   // Something in the signed settings moved that the words above don't name (typography, size/dimensions, uploaded asset, hidden fields, note).
   if (d?.composition && !items.some((i) => /^(Style|Material|Finish|Size):/.test(i))) items.push("Typography, size/dimensions, uploaded asset, hidden fields or note changed");
   if (d?.design && !items.length) items.push("Design settings changed");

@@ -7,6 +7,7 @@ import { sharePath } from "@/customer/account/share";
 import d from "@/customer/desk/Desk.module.css";
 import { MarkLegend, PaperButton, Rule, SourceMark, Stamp, Stamped, Tool, Tools } from "@/customer/desk/Desk";
 import { FlipIcon } from "@/customer/desk/icons";
+import { publicFactSource } from "@/customer/studio/facts/public";
 import { StubView } from "@/customer/studio/stub/StubView";
 import { play, haptic } from "@/customer/studio/feedback";
 import { decodeStub, readStoredStub, readWallSyncSnapshot, upsertStub } from "@/customer/studio/store";
@@ -359,7 +360,7 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
             </header>
 
             <EventContent event={e} />
-            <Facts facts={e.facts} />
+            <Facts facts={e.facts?.map((fact) => publicFactSource(stub, fact))} />
 
             {stub.personal.friends.length > 0 ? (
               <section className={s.section} aria-labelledby="who-h">

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { changesSince } from "../src/customer/studio/approval/printed.ts";
+import { changesSince, printedSummary, matchesPrintedSummary, parseSummary } from "../src/customer/studio/approval/printed.ts";
 
 const composition = { edition: "classic", material: "print", finish: "matte", size: "classic" };
 const drift = { version: false, art: false, design: false, facts: false, composition: false };
@@ -40,4 +40,42 @@ test("ordinary keys and older summaries retain their behavior", () => {
   assert.deepEqual(diff(null, [title], true).items, ["Facts changed"]);
   assert.deepEqual(diff([title], [title], true).items, ["Facts: a source or detail changed"]);
   assert.equal(changesSince(undefined, { printed: [], composition }).first, true);
+});
+
+test("review does not report a legacy unanswered row as removed when the binding matches", () => {
+  const pending = line("Weather", "Pending", "pending");
+  const stub = { event: { facts: [{ ...pending, id: "shared", kept: true }] }, personal: { hiddenFields: [] } };
+  const prev = { id: "apr_abcdef", status: "active", binding: { versionId: "v1", composition }, summary: { printed: [pending] }, drift };
+  const now = { stub, printed: [], composition };
+  assert.equal(changesSince(prev, now).same, true);
+  assert.equal(changesSince({ ...prev, drift: { ...drift, facts: true } }, now).same, false);
+});
+
+test("a local change to a hidden kept source needs fresh approval without naming it on the sheet", () => {
+  const fact = { id: "shared", label: "Balcony", source: "original", value: "B", provenance: "live", kept: true };
+  const stub = { event: { facts: [fact] }, personal: { hiddenFields: ["facts"] } };
+  const summary = parseSummary(JSON.stringify(printedSummary(stub)));
+  assert.deepEqual(summary.printed, []);
+  assert.equal(matchesPrintedSummary(stub, summary), true);
+  const edited = { ...stub, event: { facts: [{ ...fact, source: "updated" }] } };
+  assert.equal(matchesPrintedSummary(edited, summary), false);
+  const prev = { id: "apr_abcdef", status: "active", binding: { versionId: "v1", composition }, summary, drift };
+  const diff = changesSince(prev, { stub: edited, printed: [], composition });
+  assert.equal(diff.same, false);
+  assert.deepEqual(diff.items, ["Facts: a source or detail changed"]);
+});
+
+test("legacy review isolates a title edit from hidden and unanswered rows and detects a new answer", () => {
+  const weather = { id: "weather", label: "Weather", value: "Sunny", provenance: "pending", kept: true };
+  const balcony = { id: "seat-note", label: "Balcony", value: "B", provenance: "live", kept: true };
+  const stub = { event: { title: "New", facts: [weather, balcony] }, personal: { hiddenFields: [balcony.id] } };
+  const printed = [
+    { key: "title", label: "Title", value: "Old" },
+    ...[balcony, weather].map(({ id, label, value, provenance }) => ({ key: `fact:${id}`, label, value, provenance })),
+  ];
+  const prev = { id: "apr_abcdef", status: "active", binding: { versionId: "v1", composition }, summary: { printed }, drift };
+  const review = () => changesSince(prev, { stub, printed: printedSummary(stub).printed, composition }).items;
+  assert.deepEqual(review(), ["Facts: Title changed"]);
+  stub.corrections = [{ factId: "weather", kind: "correct", corrected: { value: "Sunny" } }];
+  assert.deepEqual(review(), ["Facts: Title changed", "Facts: Weather changed"]);
 });
