@@ -12,6 +12,7 @@ const isEditingHost = (el: FocusTarget) => el instanceof HTMLElement && !el.hasA
   && el.isContentEditable && !el.parentElement?.isContentEditable;
 let lastOutside: FocusTarget | null = null;
 let lastFocused: FocusTarget | null = null;
+let focusVersion = 0;
 let modalsAtOutsideFocus = new WeakSet<Element>();
 const modalOpeners = new WeakMap<Element, FocusTarget>();
 // Restore through the remaining dialog's own focus fallback and Tab history.
@@ -72,9 +73,15 @@ function compareOpenings(a: HTMLElement, b: HTMLElement) {
   return a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1;
 }
 
+function canOpenFrom(dialog: HTMLElement, parent: HTMLElement) {
+  // Either portal can autofocus any of its controls. Only explicit ownership
+  // can put a child above a parent mounted after it.
+  return !ownsFocus(dialog, parent) && (ownsFocus(parent, dialog) || compareOpenings(parent, dialog) < 0);
+}
+
 // Resolve the whole frame together. React can register children before parents.
-// Portals can identify their parent through their opener or explicit ownership.
-// Document order breaks ties between unrelated roots mounted together.
+// Explicit ownership takes precedence. Other portals follow insertion order,
+// with document order breaking ties between roots mounted together.
 function resolveOpenings() {
   // Effects can run before the observer callback in the same task.
   if (pendingOpenings.size > 1 && insertionObserver) rememberInsertions(insertionObserver.takeRecords());
@@ -113,10 +120,10 @@ function focusTopOpening() {
 function topOpening(dialogs: HTMLElement[]) {
   const explicitLeaves = dialogs.filter((parent) =>
     !dialogs.some((child) => child !== parent && ownsFocus(parent, child)));
-  // Inferred openers can break ties, but must never promote an explicit parent.
+  // Inferred openers must agree with the stack order.
   const leaves = explicitLeaves.filter((parent) => !dialogs.some((child) => {
     const opener = modalOpeners.get(child);
-    return child !== parent && opener && parent.contains(opener) && !ownsFocus(child, opener);
+    return child !== parent && opener && parent.contains(opener) && canOpenFrom(child, parent);
   }));
   return (leaves.length ? leaves : explicitLeaves.length ? explicitLeaves : dialogs).at(-1);
 }
@@ -134,6 +141,7 @@ if (typeof document !== "undefined") {
   document.addEventListener(
     "focusin",
     (e) => {
+      focusVersion++;
       const t = e.target;
       if (!isFocusTarget(t) || t === document.body) return;
       const modal = t.closest('[aria-modal="true"]');
@@ -180,14 +188,6 @@ export function focusables(root: HTMLElement): FocusTarget[] {
   // A top-level editing host is natively sequential even though its default tabIndex is -1.
   return [...root.querySelectorAll("*")].filter(isFocusTarget)
     .filter((el) => (el.tabIndex >= 0 || isEditingHost(el)) && availableForFocus(el));
-}
-
-function openingControls(root: HTMLElement) {
-  const list = focusables(root);
-  return [
-    ...list.filter((el) => !el.hasAttribute("data-close")),
-    ...list.filter((el) => el.hasAttribute("data-close")),
-  ];
 }
 
 /** A scroll container with no sequentially focusable descendants is a native
@@ -323,6 +323,7 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
     const root = ref.current;
     if (!active || !root) return;
     const here = isFocusTarget(document.activeElement) ? document.activeElement : null;
+    const focusAtStart = focusVersion;
     const enteredFrom = modalOpeners.get(root);
     const outside = lastOutside;
     // A child portal may already have taken autofocus before the parent effect.
@@ -332,22 +333,12 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
       target?.isConnected && !ownsFocus(root, target) && !child?.contains(target));
     if (opener) modalOpeners.set(root, opener);
     const resolveOpener = (dialogs: HTMLElement[]) => {
-      // Recorded focus entries establish the opening order even when a portal
-      // precedes its parent in the DOM. Use the unchanged snapshots for every
-      // dialog so effect registration order cannot reverse the relationship.
+      // Resolve the original entry for each dialog before any effect can
+      // overwrite it with a snapshot from the other portal.
       const recordedParent = (dialog: HTMLElement) => {
         const entry = pendingOpenings.get(dialog)?.enteredFrom;
         if (!entry) return undefined;
-        return dialogs.find((other) => {
-          if (other === dialog || !other.contains(entry) || ownsFocus(dialog, other)) return false;
-          if (mountedAt(other) <= mountedAt(dialog)) return true;
-          // Two new portals can mount in reverse order. Outside → a chosen
-          // parent control → child is stronger evidence than insertion order.
-          // A move from the default stop alone is indistinguishable from
-          // child autofocus returning to the parent, so keep mount order there.
-          return mountedAt(dialog) > 0 && outside && pendingOpenings.get(other)?.enteredFrom === outside
-            && entry !== other && entry !== openingControls(other)[0];
-        });
+        return dialogs.find((other) => other !== dialog && other.contains(entry) && canOpenFrom(dialog, other));
       };
       const recordedChain = (dialog: HTMLElement) => {
         const chain: HTMLElement[] = [];
@@ -363,13 +354,15 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
       const chain = recordedChain(root);
       const snapshotIsChild = opener && dialogs.some((other) =>
         other !== root && other.contains(opener!) && recordedChain(other).includes(root));
-      if (enteredFrom?.isConnected && !ownsFocus(root, enteredFrom)
+      const portalOf = (target: FocusTarget) => dialogs.find((other) =>
+        other !== root && ownsFocus(other, target) && !canOpenFrom(root, other));
+      if (enteredFrom?.isConnected && !ownsFocus(root, enteredFrom) && !portalOf(enteredFrom)
         && (chain.length || snapshotIsChild)) {
         opener = enteredFrom;
         modalOpeners.set(root, opener);
         return;
       }
-      if (snapshotIsChild) {
+      if (snapshotIsChild && opener && !portalOf(opener)) {
         // The parent had no recorded outside entry; its effect saw the child's
         // autofocus instead. Do not turn that inverse snapshot into an opener.
         opener = undefined;
@@ -379,9 +372,6 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
       // Both the effect snapshot and the recorded entry can be controls in
       // the same newly opened portal. Follow original entries, independent of
       // the order in which effects update modalOpeners.
-      const later = dialogs.slice(dialogs.indexOf(root) + 1);
-      const portalOf = (target: FocusTarget) => later.find((other) =>
-        ownsFocus(other, target) && !ownsFocus(other, root));
       if (!opener || !portalOf(opener)) return;
       const seen = new Set<HTMLElement>();
       let source: FocusTarget | undefined = enteredFrom ?? opener;
@@ -423,10 +413,12 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
         && current !== root && availableForFocus(current)) return true;
       // Explicit initial targets may have tabindex=-1 (for example a heading), but must still be available.
       const requested = initial && initial !== "self" ? root.querySelector<FocusTarget>(initial) : null;
+      const list = initial === "self" ? [] : focusables(root);
       const candidates = [
         ...(preferred ? [preferred] : []),
         ...(requested ? [requested] : []),
-        ...(initial === "self" ? [] : openingControls(root)),
+        ...list.filter((el) => !el.hasAttribute("data-close")),
+        ...list.filter((el) => el.hasAttribute("data-close")),
         root,
       ];
       for (const target of new Set(candidates)) {
@@ -439,9 +431,10 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
     };
     dialogFocus.set(root, focusInitial);
     const open = () => {
-      // Respect focus deliberately moved after the effect began, including to a portaled child modal.
+      // A deliberate move can return to the element that was focused at registration.
+      // Focus left on the body still needs the initial fallback.
       const current = document.activeElement;
-      if (current && current !== here && current !== document.body) return true;
+      if (current && current !== document.body && (current !== here || focusVersion !== focusAtStart)) return true;
       return focusInitial();
     };
     const opening: Opening = { topDialog, enteredFrom, resolveOpener, open };
