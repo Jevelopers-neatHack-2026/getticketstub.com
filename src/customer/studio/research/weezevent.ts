@@ -1,7 +1,7 @@
 import { parse, type DefaultTreeAdapterMap } from "parse5";
 import type { EventData } from "../types";
 import { analyzeJsonLdEvents } from "./jsonLd";
-import { cleanStr, coerceHttpUrl, firstItem, mapSchemaOrgEvent, type Json } from "./adapters/schemaOrg";
+import { cleanStr, coerceHttpUrl, firstItem, mapSchemaOrgEvent, readAddressCountry, type Json } from "./adapters/schemaOrg";
 import { resolveEventTimeZone } from "./adapters/timezones";
 
 const MINISITE_HOST = "my.weezevent.com";
@@ -148,8 +148,9 @@ export function weezeventEvent(html: string, link: WeezeventLink, documentUrl = 
   const loc = firstItem(analysis.node.location) as Json | undefined;
   const addr = loc?.address as Json | undefined;
   const city = cleanStr(addr?.addressLocality) ?? extractPostalCity(analysis.node);
-  const country = cleanStr(addr?.addressCountry);
+  const country = readAddressCountry(addr?.addressCountry);
   const timeZone = resolveEventTimeZone({
+    explicit: cleanStr(analysis.node.timeZone),
     country,
     region: cleanStr(addr?.addressRegion),
     city,
