@@ -362,27 +362,41 @@ try {
     for (const [intent, expected] of [
       ["outside-before-frame", "outside"],
       ["portal-before-frame", "portal"],
+      ["available-inside-before-frame", "valid"],
+      ["aria-hidden-inside-before-frame", "requested"],
+      ["visibility-hidden-inside-before-frame", "requested"],
       ["opener-round-trip-before-frame", "opener"],
       ["opener-round-trip-then-blur", "requested"],
       ["redirect-on-focus", "outside"],
       ["redirect-to-opener", "opener"],
+      ["hide-requested-on-focus", "valid"],
+      ["redirect-to-hidden-on-focus", "valid"],
     ]) {
-      await withPage(width, '<button id="requested">requested</button><button id="valid">valid</button>', async (page) => {
+      await withPage(width, '<div id="panel"><button id="valid">valid</button></div><button id="requested">requested</button><div aria-hidden="true"><button id="hidden">hidden</button></div>', async (page) => {
         await page.eval(`(() => {
+          const intent = ${JSON.stringify(intent)};
           const requested = document.getElementById("requested");
-          if (${JSON.stringify(intent)} === "redirect-on-focus") requested.addEventListener("focus", () => document.getElementById("outside").focus());
-          if (${JSON.stringify(intent)} === "redirect-to-opener") requested.addEventListener("focus", () => document.getElementById("opener").focus());
+          if (intent === "redirect-on-focus") requested.addEventListener("focus", () => document.getElementById("outside").focus());
+          if (intent === "redirect-to-opener") requested.addEventListener("focus", () => document.getElementById("opener").focus());
+          if (intent === "hide-requested-on-focus") requested.addEventListener("focus", () => requested.setAttribute("aria-hidden", "true"));
+          if (intent === "redirect-to-hidden-on-focus") requested.addEventListener("focus", () => document.getElementById("hidden").focus());
           window.__focus.useDialogFocus({ current: document.getElementById("dialog") }, true, "#requested");
-          if (${JSON.stringify(intent)} === "outside-before-frame") document.getElementById("outside").focus();
-          if (${JSON.stringify(intent)} === "portal-before-frame") {
+          if (intent === "outside-before-frame") document.getElementById("outside").focus();
+          if (intent === "portal-before-frame") {
             document.body.insertAdjacentHTML("beforeend", '<div role="dialog" aria-modal="true"><button id="portal">portal</button></div>');
             document.getElementById("portal").focus();
           }
-          if (${JSON.stringify(intent)}.startsWith("opener-round-trip-")) {
+          if (intent.endsWith("inside-before-frame")) {
+            document.getElementById("valid").focus();
+            const panel = document.getElementById("panel");
+            if (intent === "aria-hidden-inside-before-frame") panel.setAttribute("aria-hidden", "true");
+            if (intent === "visibility-hidden-inside-before-frame") panel.style.visibility = "hidden";
+          }
+          if (intent.startsWith("opener-round-trip-")) {
             const opener = document.getElementById("opener");
             document.getElementById("valid").focus();
             opener.focus();
-            if (${JSON.stringify(intent)} === "opener-round-trip-then-blur") opener.blur();
+            if (intent === "opener-round-trip-then-blur") opener.blur();
           }
           return true;
         })()`);
@@ -628,7 +642,7 @@ try {
       });
     }
   }
-  check("complete unique native matrix", [report.checks.length, new Set(report.checks.map((item) => item.name)).size], [862, 862]);
+  check("complete unique native matrix", [report.checks.length, new Set(report.checks.map((item) => item.name)).size], [872, 872]);
   check("no page HTTP requests", requests, 0);
   check("no page exceptions", exceptions, 0);
   check("source and runtime metadata present", /^[a-f0-9]{40}$/.test(report.revision ?? "") && /^[a-f0-9]{40}$/.test(report.tree ?? "") && report.worktreeStatus === "" && /^\d+\.\d+\.\d+$/.test(report.npm ?? ""), true);

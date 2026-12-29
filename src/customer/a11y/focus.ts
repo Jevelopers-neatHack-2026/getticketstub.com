@@ -74,14 +74,26 @@ function compareOpenings(a: HTMLElement, b: HTMLElement) {
 }
 
 function canOpenFrom(dialog: HTMLElement, parent: HTMLElement) {
-  // Either portal can autofocus any of its controls. Only explicit ownership
-  // can put a child above a parent mounted after it.
-  return !ownsFocus(dialog, parent) && (ownsFocus(parent, dialog) || compareOpenings(parent, dialog) < 0);
+  if (ownsFocus(dialog, parent)) return false;
+  if (ownsFocus(parent, dialog)) return true;
+  const mount = mountedAt(dialog);
+  const parentMount = mountedAt(parent);
+  if (mount !== parentMount) return parentMount < mount;
+  if (mount <= 0) {
+    // For roots with no new insertion, a recorded entry is stronger evidence
+    // than DOM order or the focus snapshot taken by the other effect.
+    const entry = pendingOpenings.get(dialog)?.enteredFrom;
+    const reverseEntry = pendingOpenings.get(parent)?.enteredFrom;
+    if (entry && parent.contains(entry)) return true;
+    if (reverseEntry && dialog.contains(reverseEntry)) return false;
+  }
+  // In a new batch, child autofocus can run before the parent's first focus.
+  // Keep the batch's document order when that return could resemble an entry.
+  return compareOpenings(parent, dialog) < 0;
 }
 
 // Resolve the whole frame together. React can register children before parents.
-// Explicit ownership takes precedence. Other portals follow insertion order,
-// with document order breaking ties between roots mounted together.
+// Resolve opener relationships before picking the top dialog.
 function resolveOpenings() {
   // Effects can run before the observer callback in the same task.
   if (pendingOpenings.size > 1 && insertionObserver) rememberInsertions(insertionObserver.takeRecords());
@@ -120,7 +132,7 @@ function focusTopOpening() {
 function topOpening(dialogs: HTMLElement[]) {
   const explicitLeaves = dialogs.filter((parent) =>
     !dialogs.some((child) => child !== parent && ownsFocus(parent, child)));
-  // Inferred openers must agree with the stack order.
+  // Check inferred openers against the mount order and recorded entries.
   const leaves = explicitLeaves.filter((parent) => !dialogs.some((child) => {
     const opener = modalOpeners.get(child);
     return child !== parent && opener && parent.contains(opener) && canOpenFrom(child, parent);
@@ -387,6 +399,12 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
       else modalOpeners.delete(root);
     };
     if (!root.hasAttribute("tabindex")) root.setAttribute("tabindex", "-1");
+    const canKeepFocus = (target: Element) => {
+      if (!ownsFocus(root, target)) return true;
+      const modal = target.closest('[aria-modal="true"]');
+      if (modal && modal !== root && !modal.contains(root)) return true;
+      return isFocusTarget(target) && availableForFocus(target);
+    };
     const refused = new WeakSet<FocusTarget>();
     const tryFocus = (target: FocusTarget, preventScroll = false) => {
       let redirected = false;
@@ -398,9 +416,10 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
         document.removeEventListener("focus", onFocus, true);
       }
       const focused = document.activeElement;
-      // A blur leaves no focused control; a redirect to another control is intentional,
-      // even when it returns focus to the element active before this attempt.
-      if (focused && focused !== document.body && (focused === target || redirected)) {
+      // A redirect can return focus to the element active before this attempt.
+      // Focus handlers can also make a destination unavailable before returning.
+      if (focused && focused !== document.body
+        && (focused === target ? availableForFocus(target) : redirected && canKeepFocus(focused))) {
         refused.delete(target);
         return true;
       }
@@ -434,7 +453,8 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
       // A deliberate move can return to the element that was focused at registration.
       // Focus left on the body still needs the initial fallback.
       const current = document.activeElement;
-      if (current && current !== document.body && (current !== here || focusVersion !== focusAtStart)) return true;
+      if (current && current !== document.body && (current !== here || focusVersion !== focusAtStart)
+        && canKeepFocus(current)) return true;
       return focusInitial();
     };
     const opening: Opening = { topDialog, enteredFrom, resolveOpener, open };

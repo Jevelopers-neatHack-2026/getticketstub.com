@@ -24,7 +24,7 @@ const report = {
   runId: process.env.GITHUB_RUN_ID ?? null, attempt: process.env.GITHUB_RUN_ATTEMPT ?? null,
   sourceSha256: createHash("sha256").update(source).digest("hex"),
   runnerSha256: createHash("sha256").update(readFileSync(new URL(import.meta.url))).digest("hex"),
-  expectedScenarios: 296, viewports: [{ width: 390, height: 844, mobile: true }, { width: 1280, height: 844, mobile: false }],
+  expectedScenarios: 320, viewports: [{ width: 390, height: 844, mobile: true }, { width: 1280, height: 844, mobile: false }],
   checks: [], errors: [], sequences: {},
 };
 function check(name, actual, expected) {
@@ -187,13 +187,12 @@ try {
         check(`${name}:trapped-native-parity-and-restoration`, trapped, { ...native, openerInert: null, outsideInert: null, outsideTabindex: "2" });
       });
     }
-    for (const outsideFocus of [true, false]) for (const childFirst of [true, false]) for (const order of [["parent", "child"], ["child", "parent"]]) {
+    // Both roots precede focus tracking, so their insertion order cannot identify the child.
+    for (const outsideFocus of [true, false]) for (const placement of ["parent-first", "child-first", "owned-child-first"]) for (const order of [["parent", "child"], ["child", "parent"]]) {
       const child = '<div id="child" role="dialog" aria-modal="true"><button id="auto">auto</button></div>';
-      // These roots were present together when the hook loaded. When the child
-      // comes first in document order, declare the intended relationship.
-      const parent = `<div id="parent" role="dialog" aria-modal="true"${childFirst ? ' aria-owns="child"' : ""}><button id="p2">parent opener</button></div>`;
-      const name = `${width}:recorded-entry:outside=${outsideFocus}:child-first=${childFirst}:effect=${order[0]}`;
-      await withPage(width, `${outsideFocus ? '<button id="opener">open</button>' : ""}${childFirst ? child + parent : parent + child}`, async page => {
+      const parent = `<div id="parent" role="dialog" aria-modal="true"${placement === "owned-child-first" ? ' aria-owns="child"' : ""}><button id="p2">parent opener</button></div>`;
+      const name = `${width}:recorded-entry:outside=${outsideFocus}:${placement}:effect=${order[0]}`;
+      await withPage(width, `${outsideFocus ? '<button id="opener">open</button>' : ""}${placement === "parent-first" ? parent + child : child + parent}`, async page => {
         await page.eval(`(() => {
           document.getElementById('p2').focus();
           document.getElementById('auto').focus();
@@ -206,7 +205,8 @@ try {
         })()`);
         await settle(page);
         check(`${name}:child-keeps-focus`, await active(page), "auto");
-        await page.eval("window.__byRoot.child(); true");
+        // Start dismissal from the child even when the opening assertion failed.
+        await page.eval("document.getElementById('auto').focus(); window.__byRoot.child(); true");
         check(`${name}:child-restores-parent`, await active(page), "p2");
         await page.eval("window.__byRoot.parent(); true");
         check(`${name}:parent-restores-opener`, await active(page), outsideFocus ? "opener" : "p2");
