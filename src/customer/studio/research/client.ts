@@ -12,6 +12,10 @@ import type { ManualDetails } from "./manual";
 const READ_ERROR = "We couldn't read that link.";
 const localResponseFailure = Symbol("localResponseFailure");
 
+function invalidResponse(message: string): Error {
+  return Object.assign(new Error(message), { code: "unavailable", [localResponseFailure]: true });
+}
+
 type Api = "research" | "art" | "agent";
 type ApiCall = EventParams<"api_call">;
 
@@ -131,7 +135,7 @@ async function postJson<T>(api: Api, path: string, body: unknown, fallbackError:
     data = await res.json();
   } catch {
     reportCall(api, started, { status: res.status, result: "failure", parse: res.ok });
-    throw Object.assign(new Error(fallbackError), { code: "unavailable", [localResponseFailure]: true });
+    throw invalidResponse(fallbackError);
   }
   const hasError = record(data) && "error" in data;
   const structuredError = record(data) && hasError && record(data.error) && typeof data.error.code === "string" && !!data.error.code && typeof data.error.message === "string";
@@ -141,7 +145,7 @@ async function postJson<T>(api: Api, path: string, body: unknown, fallbackError:
   }
   if (valid && (hasError || !valid(data))) {
     reportCall(api, started, { status: res.status, result: "failure", parse: true });
-    throw Object.assign(new Error(fallbackError), { code: "unavailable", [localResponseFailure]: true });
+    throw invalidResponse(fallbackError);
   }
   const results = (data as { results?: unknown } | null)?.results;
   reportCall(api, started, { status: res.status, result: Array.isArray(results) && results.length === 0 ? "empty" : "success" });
@@ -268,7 +272,7 @@ export async function remixArtNoted(stub: Stub, vibe?: string, opts: { simulate?
     data = await res.json();
   } catch {
     reportCall("art", started, { status: res.status, result: "failure", parse: res.ok });
-    throw Object.assign(new Error("We couldn't remix the art. Try again in a moment."), { code: "unavailable" });
+    throw invalidResponse("We couldn't remix the art. Try again in a moment.");
   }
   if (res.status === 429 && (data as { error?: { code?: string } })?.error?.code === "art_limit") {
     const d = data as { art?: ArtLayer; retryAt?: number };
@@ -326,6 +330,6 @@ export async function askAgent(stub: Stub, message: string): Promise<{ reply: st
 export async function planAgent(req: AgentRequest): Promise<AgentResponse> {
   const data = await postJson<Record<string, unknown>>("agent", "/api/agent", req, "The agent is unavailable. Try again in a moment.");
   const plan = parsePlan({ reply: data.reply, actions: data.actions }, { allowSimulate: true });
-  if (!plan.ok) throw Object.assign(new Error("The agent sent something we could not use. Try again in a moment."), { code: "unavailable" });
+  if (!plan.ok) throw invalidResponse("The agent sent something we could not use. Try again in a moment.");
   return { schema: AGENT_SCHEMA, ...plan.value, provenance: data.provenance === "live" ? "live" : "rules" };
 }

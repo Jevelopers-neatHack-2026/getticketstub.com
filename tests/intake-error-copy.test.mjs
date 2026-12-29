@@ -28,7 +28,7 @@ registerHooks({
   },
 });
 
-const { createManualEvent, failureCopy, researchEvent } = await import("../src/customer/studio/research/client.ts");
+const { createManualEvent, failureCopy, planAgent, remixArtNoted, researchEvent } = await import("../src/customer/studio/research/client.ts");
 const diagnostic = "https://internal.example/private\nprovider stack: SECRET_FIXTURE_DIAGNOSTIC";
 const localCopy = "We couldn't read that link.";
 
@@ -36,6 +36,26 @@ function respond(body, status = 400) {
   calls.length = 0;
   globalThis.fetch = async () => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 }
+
+test("an agent reply without actions uses the chat fallback", async () => {
+  respond({ reply: "Done" }, 200);
+  const fallback = "The agent is unavailable. Try again in a moment.";
+  await assert.rejects(planAgent({ message: "Change the title" }), error => {
+    assert.equal(error.code, "unavailable");
+    assert.equal(failureCopy(error, fallback), fallback);
+    return true;
+  });
+});
+
+test("invalid art JSON uses the caller's fallback", async () => {
+  globalThis.fetch = async () => new Response("not json", { status: 200 });
+  const stub = { event: { type: "concert", title: "Show", facts: [] }, versions: [] };
+  await assert.rejects(remixArtNoted(stub), error => {
+    assert.equal(error.code, "unavailable");
+    assert.equal(failureCopy(error, "Try remixing again."), "Try remixing again.");
+    return true;
+  });
+});
 
 test("malformed successful responses use the caller's copy and retain parse analytics", async () => {
   for (const body of ["not json", JSON.stringify({ type: "concert" }), JSON.stringify({ error: diagnostic })]) {
