@@ -207,6 +207,33 @@ test("legacy and keyed references can undo one another only for an unambiguous f
   assert.equal(ambiguous.status, 400);
 });
 
+test("keyless undo requires a unique fact and ambiguous stored history stays audit-only", async () => {
+  const { repairStoredUndos, mergeCorrections } = await import("../src/customer/studio/facts/correction-history.ts");
+  const cookie = await session();
+  const base = stub("keyless-undo");
+  const fact = { id: "venue", clientEntityKey: "ce_a", label: "Venue", value: "New", source: "ticket", provenance: "live" };
+  const target = { ...correction() };
+  delete target.clientEntityKey;
+  const undo = { ...target, id: "u1", kind: "undo", undoes: target.id };
+  const unique = { ...base, event: { ...base.event, facts: [fact] }, corrections: [target, undo] };
+  assert.equal((await request({ stubs: [unique], deleted: [] }, cookie)).status, 200);
+  const before = await (await request({ stubs: [], deleted: [] }, cookie)).json();
+  for (const facts of [[], [fact, { ...fact, clientEntityKey: "ce_b" }]]) {
+    const ambiguous = { ...unique, event: { ...unique.event, facts } };
+    const res = await request({ stubs: [ambiguous], deleted: [unique.id], expectedRevision: before.revision }, cookie);
+    assert.equal(res.status, 400);
+    const after = await (await request({ stubs: [], deleted: [] }, cookie)).json();
+    assert.deepEqual({ stubs: after.stubs, deleted: after.deleted, revision: after.revision }, { stubs: before.stubs, deleted: before.deleted, revision: before.revision });
+    const repaired = repairStoredUndos(ambiguous.corrections, facts);
+    assert.deepEqual(repaired, [target, { ...undo, unresolvedIdentity: true }]);
+    assert.deepEqual(repairStoredUndos([undo, target], facts), repaired);
+    assert.deepEqual(repairStoredUndos(repaired, [fact]), repaired);
+    assert.equal(activeCorrection({ ...unique, corrections: repaired }, "ce_a"), target);
+  }
+  const winner = { ...unique, event: { ...unique.event, facts: [fact, { ...fact, clientEntityKey: "ce_b" }] }, corrections: [] };
+  assert.deepEqual(mergeCorrections(winner, unique), [target, { ...undo, unresolvedIdentity: true }]);
+});
+
 async function mergeAndResubmit(first, second) {
   const { foldWall } = await import("../src/customer/account/sync.ts");
   const cookie = await session();

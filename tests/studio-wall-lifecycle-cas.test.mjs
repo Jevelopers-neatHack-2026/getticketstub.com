@@ -812,6 +812,7 @@ test("conflict retry repairs server-only concurrent undos and saves an unrelated
   const target = makeCorrection("target", "New", "2026-10-12T00:00:01Z");
   const undo = { ...target, id: "undo-1", kind: "undo", undoes: target.id, at: "2026-10-12T00:00:02Z" };
   const legacy = makeStub("remote-only", 200, { corrections: [target, undo, { ...undo, id: "undo-2" }] });
+  legacy.event.facts = [{ id: "venue", clientEntityKey: "ce_venue", label: "Venue", value: "New", source: "ticket", provenance: "live" }];
   await storage.syncWall(account.id, [legacy], [], 200);
   assert.equal(store.writeWall([{ ...store.getStub("edited"), updatedAt: Date.now() + 1000, wallAngle: 3 }]), true);
   const statuses = [];
@@ -870,7 +871,9 @@ test("first sync restores a clock-skewed undo before reconciling concurrent undo
   const target = makeCorrection("target", "New", "2026-10-12T12:00:00Z");
   const early = { ...target, id: "early", kind: "undo", undoes: target.id, at: "2026-10-12T11:59:00Z" };
   const later = { ...early, id: "later", at: "2026-10-12T12:01:00Z" };
-  tabBytes.set(WALL, JSON.stringify([makeStub("skew", 200, { corrections: [early, target, later] })]));
+  const legacy = makeStub("skew", 200, { corrections: [early, target, later] });
+  legacy.event.facts = [{ id: "venue", clientEntityKey: "ce_venue", label: "Venue", value: "Old", source: "ticket", provenance: "live" }];
+  tabBytes.set(WALL, JSON.stringify([legacy]));
   globalThis.fetch = async (_url, init) => POST_WALL_SYNC(syncReq(JSON.parse(init.body), cookie));
   assert.equal((await sync.syncNow()).ok, true);
   const saved = await (await POST_WALL_SYNC(syncReq({ stubs: [], deleted: [] }, cookie))).json();

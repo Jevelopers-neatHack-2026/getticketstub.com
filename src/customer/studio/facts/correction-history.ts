@@ -5,12 +5,15 @@ export function readableConfidence(value: unknown): boolean {
   return value == null || (typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1);
 }
 
-/** Only a mixed legacy/keyed pair can lose its link when another peer's facts win. */
+/** Legacy references require a uniquely identifiable fact. */
 function undoMatch(target: Correction, undo: Correction, facts: Fact[]): "match" | "lost" | "ambiguous" | "invalid" {
   if (target.id !== undo.undoes || target.factId !== undo.factId) return "invalid";
   const targetKey = target.clientEntityKey || undefined;
   const undoKey = undo.clientEntityKey || undefined;
-  if (targetKey === undoKey) return "match";
+  if (targetKey === undoKey) {
+    if (targetKey !== undefined) return "match";
+    return facts.filter(fact => fact.id === undo.factId).length === 1 ? "match" : "invalid";
+  }
   if (targetKey !== undefined && undoKey !== undefined) return "invalid";
   const key = targetKey ?? undoKey;
   if (!key) return "invalid";
@@ -106,6 +109,13 @@ export class CorrectionHistory {
   }
 
   recover(c: Correction): Correction {
+    // A keyless pair cannot retain a verified identity when its source ID
+    // is missing or duplicated. Never reactivate it after the facts change.
+    if (c.kind === "undo" && c.undoes && !c.clientEntityKey &&
+      this.facts.filter(fact => fact.id === c.factId).length !== 1 &&
+      this.targets.some(target => !target.clientEntityKey && target.id === c.undoes && target.factId === c.factId)) {
+      return { ...replayCandidate(c), unresolvedIdentity: true };
+    }
     const entry = this.reconcile(c, true);
     if (entry) return entry;
     if (!c.undoes) return c;
@@ -219,10 +229,12 @@ export function orderStoredUndos(history: Correction[], facts: Fact[], ignoreClo
   const ordered: Correction[] = [];
   const deferred = new Map<Correction, Correction[]>();
   for (const c of history) {
+    const canOrder = (target: Correction) => undoMatch(target, c, facts) !== "invalid" ||
+      (!target.clientEntityKey && !c.clientEntityKey && target.id === c.undoes && target.factId === c.factId);
     const target = c.kind === "undo" && (!c.unresolvedIdentity || c.deferredUndo) && c.undoes
-      ? uniqueUndoTarget(targets, target => undoMatch(target, c, facts) !== "invalid")
+      ? uniqueUndoTarget(targets, canOrder)
       : undefined;
-    if (target && (ignoreClock || c.at <= target.at) && !ordered.includes(target) && undoMatch(target, c, facts) !== "invalid") {
+    if (target && (ignoreClock || c.at <= target.at) && !ordered.includes(target)) {
       const pending = deferred.get(target) ?? [];
       pending.push(c);
       deferred.set(target, pending);
