@@ -785,15 +785,17 @@ const eplusAdapter: ResearchAdapter = {
         id: "eplus",
         url: parsed.url,
         sourceName: "eplus",
+        failOnOversize: true,
         destinationAllowed: (destination) => {
           const next = parseEplusUrl(destination);
-          return next?.kind === "event" && next.code === parsed.code;
+          return next?.kind === "event" && next.code === parsed.code &&
+            (!parsed.perf || next.perf === parsed.perf);
         },
         redirectNotEventMessage: (destination) => {
           const next = parseEplusUrl(destination);
           return next?.kind === "not_event" ? next.message : undefined;
         },
-        extract: (html) => eplusEvent(html, parsed),
+        extract: (html, url, documentUrl) => eplusEvent(html, parsed, documentUrl ?? url),
       },
     };
   },
