@@ -1028,6 +1028,7 @@ const oztixAdapter: ResearchAdapter = {
         id: "oztix",
         url: parsed.url,
         sourceName: "Oztix",
+        failOnOversize: true,
         destinationAllowed: (destination) => {
           const next = parseOztixUrl(destination);
           return next?.kind === "event";
@@ -1036,7 +1037,7 @@ const oztixAdapter: ResearchAdapter = {
           const next = parseOztixUrl(destination);
           return next?.kind === "not_event" ? next.message : undefined;
         },
-        extract: (html) => oztixEvent(html, parsed),
+        extract: (html, _url, documentUrl) => oztixEvent(html, parsed, documentUrl),
       },
     };
   },
