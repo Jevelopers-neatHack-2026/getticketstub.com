@@ -19,7 +19,7 @@ export function supportsEnrichedFact(text: string, claim: EnrichedClaim): boolea
   const evidence = claim.evidence?.trim();
   if (!evidence || evidence.length > 2000 || !claim.label.trim() || !claim.value.trim() || uncertain.test(text)) return false;
   const statement = evidence.replace(/[.!]$/, "").trim();
-  const match = statement.match(/^([\p{L}][\p{L} ]{0,39}):\s*(\S[\s\S]*)$/u);
+  const match = statement.match(/^([\p{L}](?:[\p{L}]|[^\S\r\n]){0,39}):\s*(\S[\s\S]*)$/u);
   if (!match || uncertain.test(statement)) return false;
   const key = normalize(match[1]);
   const value = normalize(match[2]);
@@ -28,8 +28,10 @@ export function supportsEnrichedFact(text: string, claim: EnrichedClaim): boolea
   if (allowedFields && !allowedFields.includes(key)) return false;
   // Multiple statements for this role may describe different performances or
   // a correction. Do not select one silently, even if one quote is accurate.
-  const fieldPattern = (allowedFields ?? [key]).join("|"); // field names contain letters and spaces only
-  if ([...text.matchAll(new RegExp(`(?:^|[.!?\\n])\\s*(?:${fieldPattern})\\s*:`, "gi"))].length !== 1) return false;
+  // Field names contain only letters and normalized spaces. Do not let alias
+  // whitespace consume a line boundary, which separates statements instead.
+  const fieldPattern = (allowedFields ?? [key]).map((field) => field.replace(/ /g, "[^\\S\\r\\n]+")).join("|");
+  if ([...text.matchAll(new RegExp(`(?:^|[.!?;\\r\\n])[^\\S\\r\\n]*(?:${fieldPattern})[^\\S\\r\\n]*:`, "gi"))].length !== 1) return false;
   const label = normalize(claim.label);
   if (![value, key, normalize(`${key}: ${value}`)].includes(label)) return false;
 
@@ -41,12 +43,12 @@ export function supportsEnrichedFact(text: string, claim: EnrichedClaim): boolea
     // is not an affirmative statement. Require the complete surrounding sentence.
     const before = text.slice(0, offset);
     const after = text.slice(offset + evidence.length);
-    const prefix = before.slice(Math.max(before.lastIndexOf("."), before.lastIndexOf("!"), before.lastIndexOf("?"), before.lastIndexOf("\n")) + 1);
+    const prefix = before.slice(Math.max(before.lastIndexOf("."), before.lastIndexOf("!"), before.lastIndexOf("?"), before.lastIndexOf(";"), before.lastIndexOf("\r"), before.lastIndexOf("\n")) + 1);
     // A period inside a decimal or a name is not a sentence boundary. This also
     // rejects "Capacity: 12." quoted out of the actual value "Capacity: 12.50.".
     const completeEnd = /[.!?]$/.test(evidence)
-      ? !after || /^\s/.test(after)
-      : /^(?:\s*$|\s*[.!?](?=\s|$)|\s*\n)/.test(after);
+      ? !after || /^[\s;]/.test(after)
+      : /^(?:\s*$|[^\S\r\n]*[.!?](?=\s|;|$)|[^\S\r\n]*[;\r\n])/.test(after);
     if (!prefix.trim() && completeEnd) return true;
     offset = lowerText.indexOf(quote, offset + 1);
   }
