@@ -4,7 +4,7 @@ import { factKey, resolveFact } from "../facts/identity";
 import type { Stub } from "../types";
 import { PaperSheet, SourceMark } from "@/customer/desk/Desk";
 import { FactInclusion, FactQuestion, SourceLine } from "../facts/FactsReview";
-import { activeCorrection, matchesResearch, openQuestions, originalOf } from "../facts/corrections";
+import { activeCorrection, factGroup, matchesResearch, openQuestions, originalOf } from "../facts/corrections";
 import styles from "./overlays.module.css";
 
 interface Props {
@@ -19,7 +19,7 @@ interface Props {
 export function ChipPopover({ stub, factId, onChange, onToggleFact, onClose }: Props) {
   const fact = factId ? resolveFact(stub.event.facts, factId) : undefined;
   const question = fact ? openQuestions(stub).find((q) => questionKey(q) === factKey(fact)) : undefined;
-  const mine = fact ? activeCorrection(stub, factKey(fact)) : undefined;
+  const mine = fact && factGroup(stub, fact) === "corrected" ? activeCorrection(stub, factKey(fact)) : undefined;
   const stale = fact && !mine && !matchesResearch(fact, originalOf(stub, fact));
 
   return (

@@ -503,3 +503,34 @@ test("public wall checks history before rendering live weather and preserves val
     assert.equal(renderWall({ ...stub, corrections }), "error");
   }
 });
+
+test("review and chip attribute only the answer displayed after independent peer edits", async () => {
+  const { applyCorrection, undoCorrection, factGroup } = await import("../src/customer/studio/facts/corrections.ts");
+  const { mergePeerStub } = await import("../src/customer/studio/wall-merge.ts");
+  const { FactsReview } = await import("../src/customer/studio/facts/FactsReview.tsx");
+  const { ChipPopover } = await import("../src/customer/studio/editor/ChipPopover.tsx");
+  const initial = newStub(event([weather({ confidence: 1 })]), "peer-answers");
+  const edited = applyCorrection(initial, { factId: "weather", value: "Peer B", now: new Date("2026-01-02") });
+  const undone = undoCorrection(edited, "weather", new Date("2026-01-03"));
+  const other = applyCorrection(initial, { factId: "weather", value: "Peer C", now: new Date("2026-01-04") });
+  const merged = mergePeerStub({ ...edited, updatedAt: 3 }, { ...mergePeerStub(undone, other), updatedAt: 2 });
+  const props = { onChange() {}, onToggleFact() {}, onClose() {} };
+  const review = st => renderToStaticMarkup(createElement(FactsReview, { stub: st, ...props }));
+  const chip = st => renderToStaticMarkup(ChipPopover({ stub: st, factId: "weather", ...props }).props.children);
+  const checkStale = st => {
+    assert.equal(factGroup(st, st.event.facts[0]), "unsure");
+    for (const html of [review(st), chip(st)]) {
+      assert.match(html, /Check this answer against the original source/);
+      assert.doesNotMatch(html, /Open-Meteo|data-p="live"|Confidence 100%|Your correction|You confirmed this/);
+    }
+  };
+  assert.equal(merged.event.facts[0].value, "Peer B");
+  checkStale(merged);
+  const labelMismatch = structuredClone(other);
+  labelMismatch.event.facts[0].label = "Different label";
+  checkStale(labelMismatch);
+  assert.match(chip(other), /Your correction/);
+  const researchDisplayed = { ...other, event: initial.event };
+  assert.match(chip(researchDisplayed), /Open-Meteo/);
+  assert.doesNotMatch(chip(researchDisplayed), /Your correction|You confirmed this/);
+});

@@ -174,7 +174,7 @@ function FactRow({ stub, f, group, onChange, onToggleFact, onAsk }: { stub: Stub
   const id = useId();
   const active = activeCorrection(stub, factKey(f));
   const original = originalOf(stub, f);
-  const stale = !active && !matchesResearch(f, original);
+  const stale = group !== "corrected" && !matchesResearch(f, original);
   const history = entries(stub, factKey(f));
   const printed = isPrinted(f);
   return (
