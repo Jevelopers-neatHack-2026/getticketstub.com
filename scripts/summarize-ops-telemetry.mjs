@@ -10,6 +10,7 @@
 // or unknown string is ever printed. Unknown cost stays unknown (never summed as zero), and provider-reported cost
 // is not billed spend. See docs/operations/analytics-ops-reporting.md.
 import { createInterface } from "node:readline";
+import { RESEARCH_PROVIDER_IDS } from "../src/customer/studio/research/providerIds.mjs";
 
 const SCHEMA = "ticketstub.ops/1";
 const MARKER = `{"schema":"${SCHEMA}"`;
@@ -24,10 +25,11 @@ const OUTCOMES = ["success", "no_content", "invalid_input", "forbidden", "reject
 const SPEC = {
   api_request: {
     route: ["research", "art", "agent"],
-    operation: ["research_link", "research_search", "art_generate", "agent_reply", "agent_plan", "agent_followup", "unknown"],
+    operation: ["research_link", "research_search", "research_manual", "art_generate", "agent_reply", "agent_plan", "agent_followup", "unknown"],
     status: "status", outcome: OUTCOMES, durationMs: "ms",
-    dependency: ["none", "demo", "fixture", "page", "ticketmaster", "provider", "procedural"],
-    fallback: ["none", "simulated", "procedural", "slug", "rules", "no_enrichment"],
+    dependency: ["none", "demo", "fixture", "page", "ticketmaster", "provider", "procedural", "manual"],
+    fallback: ["none", "simulated", "procedural", "slug", "rules", "no_enrichment", "manual"],
+    provider: RESEARCH_PROVIDER_IDS,
     code: "code", aborted: "flag", attempts: "count", quota: ["ok", "limited", "storage_off"],
     results: "count", facts: "count", clientCorrelation: "flag",
   },
@@ -40,7 +42,7 @@ const SPEC = {
   },
   source_fetch: {
     source: ["event_page", "ticketmaster", "universe", "frontgate", "luma", "weather_geocode", "weather_forecast", "weather_archive"],
-    outcome: ["ok", "http_error", "timeout", "network_error", "no_match", "no_data", "pending", "skipped", "rate_limited", "auth_failed", "not_found", "bad_response"],
+    outcome: ["ok", "http_error", "timeout", "network_error", "no_match", "no_data", "pending", "skipped", "rate_limited", "auth_failed", "not_found", "bad_response", "access_restricted"],
     upstreamStatus: "status", durationMs: "ms",
   },
   agent_step: {
@@ -58,7 +60,7 @@ const ENVELOPE = ["schema", "name", "at", "environment", "mode", "operationId", 
 /** Codes the routes and transport actually return. Any other well-formed code is printed only as "other". */
 const KNOWN_CODES = new Set([
   "bad_request", "bad_json", "too_large", "bad_origin", "unauthorized", "forbidden", "not_found", "rate_limited", "internal",
-  "unreadable_link", "demo_only", "art_limit", "invalid_value", "storage_unavailable", "server_only",
+  "unreadable_link", "access_restricted", "demo_only", "art_limit", "invalid_value", "storage_unavailable", "server_only",
   "missing_provider_key", "invalid_provider_configuration", "invalid_model_configuration", "unsupported_image_model",
   "provider_authentication_failed", "provider_rate_limited", "provider_unavailable", "provider_request_cancelled",
   "unsupported_provider_request", "invalid_provider_response", "unsupported_provider_response", "invalid_image_response",
@@ -96,7 +98,7 @@ const isPlain = (v) => v !== null && typeof v === "object" && !Array.isArray(v) 
 function validate(rec) {
   if (!isPlain(rec) || rec.schema !== SCHEMA) return "not_ops";
   if (Object.keys(rec).some((k) => !ENVELOPE.includes(k))) return "unknown_envelope_field";
-  if (!Object.hasOwn(SPEC, rec.name)) return "unknown_name";
+  if (typeof rec.name !== "string" || !Object.hasOwn(SPEC, rec.name)) return "unknown_name";
   if (!ENVIRONMENTS.includes(rec.environment) || !MODES.includes(rec.mode)) return "bad_envelope";
   if (!Number.isInteger(rec.at) || rec.at <= 0 || rec.at >= 8.64e15) return "bad_envelope";
   if (typeof rec.operationId !== "string" || !/^op_/.test(rec.operationId) || !ID.test(rec.operationId)) return "bad_envelope";
@@ -166,7 +168,7 @@ function grouper() {
         if (!groups.has(k)) {
           const g = { environment: v.environment, mode: v.mode, ...make() };
           if (overflow) {
-            for (const label of ["route", "operation", "capability", "provider", "model", "phase", "source", "parser"]) if (label in g) g[label] = "other";
+            for (const label of ["route", "operation", "capability", "provider", "model", "phase", "source", "parser", "step"]) if (label in g && (g[label] === null || typeof g[label] === "string")) g[label] = "other";
           } else {
             named++;
           }
@@ -182,7 +184,7 @@ async function summarize(lines, opts) {
   const input = { lines: 0, opsLines: 0, accepted: 0, filteredOut: 0, ignoredNonOps: 0, rejected: {} };
   const scope = {};
   let first = null; let last = null;
-  const api = grouper(); const prov = grouper(); const src = grouper(); const parse = grouper();
+  const api = grouper(); const prov = grouper(); const src = grouper(); const parse = grouper(); const agent = grouper();
   const code = (c) => (c === undefined ? undefined : KNOWN_CODES.has(c) ? c : "other");
   const model = (m) => (m === undefined ? "?" : PRINTABLE_MODEL.test(m) ? m : "other_model");
 
@@ -244,7 +246,16 @@ async function summarize(lines, opts) {
       if (f.outcome) inc(g.outcome, f.outcome);
       if (f.upstreamStatus !== undefined) inc(g.upstreamStatus, String(f.upstreamStatus));
       if (f.durationMs !== undefined) g.ms.push(f.durationMs);
-    } else {
+    } else if (v.name === "agent_step") {
+      const g = agent.get(v, `${f.step ?? "?"}`, () => ({ step: f.step ?? null, events: 0, outcome: {}, action: {}, source: {}, code: {}, count: { sum: 0, reportedEvents: 0 }, ms: [] }));
+      g.events++;
+      if (f.outcome) inc(g.outcome, f.outcome);
+      if (f.action) inc(g.action, f.action);
+      if (f.source) inc(g.source, f.source);
+      if (f.code) inc(g.code, code(f.code));
+      if (f.count !== undefined) { g.count.sum += f.count; g.count.reportedEvents++; }
+      if (f.durationMs !== undefined) g.ms.push(f.durationMs);
+    } else if (v.name === "source_parse") {
       const g = parse.get(v, `${f.parser ?? "?"}`, () => ({ parser: f.parser ?? null, parses: 0, facts: 0, withDate: 0 }));
       g.parses++;
       g.facts += f.facts ?? 0;
@@ -276,6 +287,9 @@ async function summarize(lines, opts) {
     }),
     sourceFetches: [...src.groups.values()].map(finish),
     sourceParses: [...parse.groups.values()],
+    agentSteps: [...agent.groups.values()].map((g) => ({
+      ...finish(g), count: { sum: g.count.reportedEvents ? g.count.sum : null, reportedEvents: g.count.reportedEvents },
+    })),
   };
 }
 
@@ -316,6 +330,13 @@ function text(s) {
   out.push("", "Source fetches (data sources, not AI usage)");
   if (!s.sourceFetches.length) out.push("  none");
   for (const g of s.sourceFetches) out.push(`  [${g.environment}/${g.mode}] ${g.source}: fetches=${g.fetches} ${lat(g.latencyMs)}  outcome: ${counts(g.outcome)}${Object.keys(g.upstreamStatus).length ? `  upstream_status: ${counts(g.upstreamStatus)}` : ""}`);
+  out.push("", "Agent steps");
+  if (!s.agentSteps.length) out.push("  none");
+  for (const g of s.agentSteps) {
+    out.push(`  [${g.environment}/${g.mode}] ${g.step}: events=${g.events} ${lat(g.latencyMs)}  count_sum=${g.count.sum === null ? "unknown" : g.count.sum} (${g.count.reportedEvents} reporting)`);
+    out.push(`    outcome: ${counts(g.outcome)}  action: ${counts(g.action)}  source: ${counts(g.source)}`);
+    if (Object.keys(g.code).length) out.push(`    codes: ${counts(g.code)}`);
+  }
   out.push("", "Page parses");
   if (!s.sourceParses.length) out.push("  none");
   for (const g of s.sourceParses) out.push(`  [${g.environment}/${g.mode}] ${g.parser}: parses=${g.parses} facts=${g.facts} with_date=${g.withDate}`);

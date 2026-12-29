@@ -41,6 +41,7 @@ export const MESSAGES = {
   invalid_request: { message: "Something in that wasn't quite right. Reload the page and check what you entered.", action: RELOAD },
   bad_json: { message: "That didn't send properly. Reload the page and try again.", action: RELOAD },
   bad_image: { message: "We couldn't read that picture. Try a PNG or JPG.", action: RETRY, retryable: true },
+  asset_stale: { message: "The selected artwork or placement no longer matches the current asset. Reselect the current artwork or replace the placement before downloading.", action: WALL },
   fact_layout_overflow: { message: "Some selected facts do not fit completely. Open Facts to see which ones, then remove some facts or choose another style before approving or downloading.", action: WALL },
   message_too_long: { message: "That message is a little long for a gift. Trim it and send again.", action: RETRY, retryable: true },
   same_email: { message: "That's the email you already use. Enter a different one to change it.", action: RETRY, retryable: true },
@@ -50,6 +51,7 @@ export const MESSAGES = {
 
   // Links, claims and orders
   expired: { message: "This link has expired. Ask whoever sent it for a new one.", action: START },
+  signin_link_unconfirmed: { message: "We couldn't confirm delivery or give you a usable sign-in link. Try again.", action: RETRY, retryable: true },
   signin_expired: { message: "That sign-in link has run out. Each one works once and lasts 15 minutes.", action: SEND_NEW },
   already_claimed: { message: "Someone already claimed this stub. Ask the organizer for your own link.", action: START },
   variant_not_orderable: { message: "That size and finish isn't orderable yet. Choose another, or keep it as a preview.", action: WALL },
@@ -67,6 +69,7 @@ export const MESSAGES = {
   context_unavailable: { message: "Signed context isn't set up on this server yet, so nothing can use it. Your stubs are unaffected.", action: RETRY, retryable: true },
   signing_unavailable: { message: "Signing isn't set up on this server yet, so this can't be approved right now. Your stub is unaffected.", action: RETRY, retryable: true },
   approval_conflict: { message: "This stub changed while you were approving it. Look it over once more, then approve it again.", action: RELOAD },
+  approval_unconfirmed: { message: "We couldn't confirm your print approval. Check the saved version before approving again.", action: WALL },
   approval_unavailable: { message: "We can't read this stub's art right now, so it can't be approved yet. Try again in a moment.", action: RETRY, retryable: true },
   approval_invalid: { message: "That approval doesn't cover this use. Approve the stub again from your wall.", action: WALL },
   approval_required: { message: "Approve this version in the studio before making a wallet pass. Your stub is waiting on your wall.", action: WALL },

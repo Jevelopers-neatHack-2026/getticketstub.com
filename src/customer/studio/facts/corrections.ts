@@ -108,6 +108,7 @@ export interface Question {
   alternatives: string[]; // known alternatives, de-duplicated, the current value first when it is one
   input: "date" | "text";
   required: boolean;
+  performanceConflict?: boolean;
 }
 
 const WORD: Record<string, string> = { date: "date", venue: "venue", title: "title" };
@@ -132,20 +133,60 @@ function questionFor(f: Fact | undefined, id: string, event: Stub["event"]): Que
   return { factId: id, ...(f?.clientEntityKey ? { clientEntityKey: f.clientEntityKey } : {}), label: word, text, alternatives, input: id === "date" ? "date" : "text", required: (REQUIRED_FACTS as readonly string[]).includes(id) || id === "title" };
 }
 
-/**
- * The questions still open. Required facts (date, venue, title) that are missing or conflicting always ask. Other unsure facts ask too.
- * Optional facts that are missing stay explicitly unknown and are not asked. A question closes the moment a correction is recorded, so
- * every surface that reads this list agrees on what is still open and nothing is asked twice.
- */
+/** Only compare listed answers. A typed correction outside the source remains possible. */
+function performanceConflict(stub: Stub) {
+  const event = stub.event;
+  const { dateISO, venue } = event;
+  const cards = resolveFact(event.facts, "date")?.performances;
+  if (!cards || !dateISO || !venue) return;
+  const dates = new Set<string>();
+  const venues = new Set<string>();
+  let listedDate = false;
+  let unknownVenue = false;
+  for (const card of cards) {
+    if (card.dateISO === dateISO) {
+      if (card.venue === venue) return;
+      listedDate = true;
+      if (!card.venue) unknownVenue = true;
+      if (card.venue) venues.add(card.venue);
+    }
+    if (card.venue === venue) dates.add(card.dateISO);
+  }
+  if (listedDate && dates.size) {
+    // A venue answer made after an explicit date choice confirms an otherwise
+    // unknown pairing. An older answer cannot confirm a new or restored date.
+    const venueFact = resolveFact(event.facts, "venue");
+    const dateFact = resolveFact(event.facts, "date");
+    const answer = venueFact && activeCorrection(stub, factKey(venueFact));
+    const dateAnswer = dateFact && activeCorrection(stub, factKey(dateFact));
+    const history = stub.corrections ?? [];
+    const lastDateEntry = dateFact ? entries(stub, factKey(dateFact)).at(-1) : undefined;
+    if (unknownVenue && dateAnswer?.corrected.value === dateISO && answer?.corrected.value === venue && lastDateEntry && history.indexOf(answer) > history.indexOf(lastDateEntry)) return;
+    return { date: [...dates].sort(), venue: [...venues] };
+  }
+}
+
+/** Missing required facts and uncertain facts ask until answered. Incompatible performance
+ * answers reopen together, including after undo, until either field resolves the mismatch. */
 export function openQuestions(stub: Stub): Question[] {
   const ev = stub.event;
   const out: Question[] = [];
+  const conflict = performanceConflict(stub);
   for (const id of REQUIRED_FACTS) {
     const matches = ev.facts.filter(f => f.id === id);
     const have = id === "date" ? ev.dateISO : ev.venue;
     if (!matches.length && !have) out.push(questionFor(undefined, id, ev));
     for (const f of matches) {
-      if (!activeCorrection(stub, factKey(f)) && (isMissingValue(f) || isUnsure(f))) out.push(questionFor(f, id, ev));
+      if (conflict) {
+        out.push({
+          ...questionFor(f, id, ev),
+          performanceConflict: true,
+          text: id === "date"
+            ? `The source doesn't list ${ev.venue} on ${ev.dateISO}. Change the date?`
+            : `Or change the venue for ${ev.dateISO}?`,
+          alternatives: conflict[id],
+        });
+      } else if (!activeCorrection(stub, factKey(f)) && (isMissingValue(f) || isUnsure(f))) out.push(questionFor(f, id, ev));
     }
   }
   if (!ev.title.trim()) out.push(questionFor(undefined, "title", ev));
@@ -251,7 +292,7 @@ export function changesPrintedStub(stub: Stub, factId: string, value: string): b
   return isPrinted(f) && !!v && v !== f.value;
 }
 
-/** Assets we must not treat as allowed. Anything without an explicit "allowed" from a source reads as unknown. */
+/** All review assets; anything without an explicit recognized status reads as unknown. */
 export function reviewAssets(stub: Stub): ReviewAsset[] {
   return (stub.event.assets ?? []).map((a) => (a.status === "allowed" ? a : { ...a, status: a.status === "blocked" ? ("blocked" as const) : ("unknown" as const) }));
 }
@@ -264,9 +305,10 @@ export const ASSET_WORDS: Record<ReviewAsset["status"], string> = {
 
 export function assetExplanation(a: ReviewAsset): string {
   if (a.reason) return a.reason;
+  if (a.status === "allowed") return "A source says this image is allowed to be used.";
   return a.status === "blocked"
     ? "The page says we can't reuse this image, so it stays off your stub."
-    : "We can't confirm we have the right to use this image, so it stays off your stub. Your own photo is always fine.";
+    : "We can't confirm we have the right to use this image, so it stays off your stub.";
 }
 
 /** Derived only: immutable legacy history is never rewritten to invent its target. */
@@ -281,6 +323,7 @@ export const questionKey = (q: Question): string => q.clientEntityKey ?? q.factI
 
 function isUnresolvedBlocker(stub: Stub, q: Question): boolean {
   if (!q.required) return false;
+  if (q.performanceConflict) return true;
   if (q.factId === "title") return !stub.event.title.trim();
   if (q.factId === "date") {
     if (!stub.event.dateISO || !isIsoDate(stub.event.dateISO)) return true;

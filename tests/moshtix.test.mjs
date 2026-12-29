@@ -177,3 +177,38 @@ test("Moshtix uses Australian region names and abbreviations for UTC ranges", as
   const nz = parseMoshtixUrl("https://www.moshtix.co.nz/v2/event/synthetic/123");
   assert.equal(event("WA", "2026-01-01T12:00:00Z", "2026-01-02T12:00:00Z", nz).dateISO, "2026-01-02");
 });
+
+test("relative event identities select only the requested performance", async () => {
+  const { moshtixEvent } = await import("../src/customer/studio/research/moshtix.ts");
+  const link = parseMoshtixUrl("https://www.moshtix.com.au/v2/event/requested/123");
+  const node = (name, identities = {}) => ({ "@type": "Event", name, startDate: "2026-03-04", location: { name: "Hall, Sydney" }, ...identities });
+  const extract = (...nodes) => moshtixEvent(`<script type="application/ld+json">${JSON.stringify({ "@graph": nodes })}</script>`, link);
+  const selected = (result, name) => {
+    assert.equal(result?.event.title, name);
+    assert.equal(result.event.sourceUrl, link.url);
+    assert.ok(result.event.facts.length > 0);
+    assert.ok(result.event.facts.every((fact) => fact.sourceUrl === link.url));
+  };
+
+  for (const field of ["url", "@id"]) {
+    selected(extract(node("Requested", { [field]: "/v2/event/another-slug/123" })), "Requested");
+    selected(extract(node("Other", { url: "/v2/event/other/456" }), node("Requested", { [field]: "/v2/event/requested/123#event" })), "Requested");
+    for (const host of ["www.moshtix.com.au", "moshtix.com.au", "WWW.MOSHTIX.COM.AU."]) {
+      selected(extract(node("Requested", { [field]: `${host}/v2/event/requested/123` })), "Requested");
+    }
+    assert.equal(extract(node("Wrong country", { [field]: "www.moshtix.co.nz/v2/event/requested/123" })), undefined);
+    assert.equal(extract(node("Conflict", { url: link.url, [field === "url" ? "@id" : "url"]: "moshtix.com.au/v2/event/other/456" })), undefined);
+  }
+  selected(extract(node("Requested", { url: "../requested/123", "@id": "#event" })), "Requested");
+  selected(extract(node("Requested", { url: link.url, "@id": "_:b0" })), "Requested");
+  selected(extract(node("Single blank node", { "@id": " _:b1 " })), "Single blank node");
+  assert.equal(extract(node("First", { "@id": "_:b0" }), node("Second", { "@id": "_:b1" })), undefined);
+  assert.equal(extract(node("Conflict", { url: "/v2/event/other/456", "@id": "_:b0" })), undefined);
+  assert.equal(extract(node("Blank URL", { url: "_:b0" })), undefined);
+  selected(extract(node("Single fragment", { "@id": "#event" })), "Single fragment");
+  assert.equal(extract(node("Other", { "@id": "#one" }), node("Requested", { "@id": "#two" })), undefined);
+  assert.equal(extract(node("Conflict", { url: link.url, "@id": "/v2/event/other/456" })), undefined);
+  assert.equal(extract(node("Wrong country", { url: "https://www.moshtix.co.nz/v2/event/requested/123" })), undefined);
+  assert.equal(extract(node("First", { url: "/v2/event/requested/123" }), node("Second", { url: link.url })), undefined);
+  assert.equal(extract(node("Wrong page", { url: "/v2/" })), undefined);
+});

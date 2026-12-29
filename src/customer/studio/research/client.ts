@@ -1,7 +1,7 @@
 import { sourceEvent } from "../facts/identity";
 // Browser-side calls to the research, art and agent routes. Errors carry user-facing copy.
 import type { ArtLayer, EventData, Stub } from "../types";
-import { currentVersion, remixVibe } from "../types";
+import { currentVersion, readablePerformances, remixVibe } from "../types";
 import { normalizeEventFacts } from "../facts/identity";
 import { codeOf, messageFor } from "@/customer/feedback-messages/messages";
 import { track, type EventParams } from "@/customer/analytics/track";
@@ -107,7 +107,7 @@ function apiError(data: unknown, fallback: string): Error {
   return Object.assign(new Error(messageFor(code).message), { code });
 }
 
-async function postJson<T>(api: Api, path: string, body: unknown, fallbackError: string): Promise<T> {
+async function postJson<T>(api: Api, path: string, body: unknown, fallbackError: string, valid?: (data: unknown) => data is T): Promise<T> {
   const started = performance.now();
   let res: Response;
   try {
@@ -123,13 +123,54 @@ async function postJson<T>(api: Api, path: string, body: unknown, fallbackError:
     reportCall(api, started, { status: res.status, result: "failure", parse: res.ok });
     throw Object.assign(new Error(fallbackError), { code: "unavailable" });
   }
-  if (!res.ok || (data && typeof data === "object" && "error" in data)) {
+  const hasError = record(data) && "error" in data;
+  const structuredError = record(data) && hasError && record(data.error) && typeof data.error.code === "string" && !!data.error.code && typeof data.error.message === "string";
+  if (!res.ok || (hasError && (!valid || structuredError))) {
     reportCall(api, started, { status: res.status, result: "failure", code: serverCode(data) });
     throw apiError(data, fallbackError);
+  }
+  if (valid && (hasError || !valid(data))) {
+    reportCall(api, started, { status: res.status, result: "failure", parse: true });
+    throw Object.assign(new Error(fallbackError), { code: "unavailable" });
   }
   const results = (data as { results?: unknown } | null)?.results;
   reportCall(api, started, { status: res.status, result: Array.isArray(results) && results.length === 0 ? "empty" : "success" });
   return data as T;
+}
+
+const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
+
+const optional = (value: unknown, check: (value: unknown) => boolean): boolean => value === undefined || check(value);
+const string = (value: unknown): boolean => typeof value === "string";
+const boolean = (value: unknown): boolean => typeof value === "boolean";
+const strings = (value: unknown): boolean => Array.isArray(value) && value.every(string);
+const optionalStrings = (value: Record<string, unknown>, keys: string[]): boolean => keys.every(key => optional(value[key], string));
+
+/** Validate every field retained by pickEvent or used for enrichment. */
+function isEvent(value: unknown): value is EventData {
+  if (!record(value) || !["concert", "game", "show", "generic"].includes(value.type as string) || typeof value.title !== "string" || !value.title.trim() || !Array.isArray(value.facts)) return false;
+  if (!optionalStrings(value, ["subtitle", "venue", "city", "dateISO", "seat", "sourceUrl"])) return false;
+  if (!value.facts.every((fact: unknown) => record(fact) &&
+    typeof fact.id === "string" && !!fact.id.trim() && typeof fact.label === "string" &&
+    typeof fact.value === "string" && typeof fact.source === "string" &&
+    typeof fact.confidence === "number" && Number.isFinite(fact.confidence) && fact.confidence >= 0 && fact.confidence <= 1 &&
+    ["live", "sandbox", "simulated", "estimated", "pending", "customer"].includes(fact.provenance as string) &&
+    optionalStrings(fact, ["clientEntityKey", "sourceUrl", "retrievedAt"]) && optional(fact.alternatives, strings) &&
+    readablePerformances(fact.performances) && optional(fact.kept, boolean))) return false;
+  if (!optional(value.setlist, v => Array.isArray(v) && v.every(item => record(item) && string(item.title) && optional(item.starred, boolean)))) return false;
+  if (!optional(value.cast, v => Array.isArray(v) && v.every(item => record(item) && string(item.name) && optional(item.starred, boolean)))) return false;
+  if (!optional(value.programme, strings)) return false;
+  if (!optional(value.score, v => record(v) && string(v.home) && string(v.away) &&
+    typeof v.homeScore === "number" && Number.isFinite(v.homeScore) && typeof v.awayScore === "number" && Number.isFinite(v.awayScore) &&
+    Array.isArray(v.moments) && v.moments.every(item => record(item) && string(item.minute) && string(item.text) && optional(item.starred, boolean)))) return false;
+  if (!optional(value.assets, v => Array.isArray(v) && v.every(item => record(item) && string(item.id) && string(item.label) &&
+    ["allowed", "blocked", "unknown"].includes(item.status as string) && optionalStrings(item, ["sourceUrl", "reason"])))) return false;
+  return optional(value.ticketmaster, v => record(v) && optional(v.retrievedAt, string) &&
+    optional(v.image, image => record(image) && optional(image.url, string)));
+}
+
+function isSearch(value: unknown): value is { results: EventData[] } {
+  return record(value) && Array.isArray(value.results) && value.results.every(isEvent);
 }
 
 const EVENT_KEYS: (keyof EventData)[] = ["type", "title", "subtitle", "venue", "city", "dateISO", "seat", "sourceUrl", "setlist", "score", "cast", "programme", "facts", "assets"];
@@ -161,7 +202,7 @@ export function pickEvent(data: EventData): EventData {
 /** Research one event from a link (or a demo keyword). Throws Error(message) on failure. */
 export async function researchEvent(input: { url?: string; query?: string }): Promise<EventData> {
   if (input.url && input.url.trim()) {
-    return pickEvent(await postJson<EventData>("research", "/api/research", { url: input.url.trim() }, READ_ERROR));
+    return pickEvent(await postJson<EventData>("research", "/api/research", { url: input.url.trim() }, READ_ERROR, isEvent));
   }
   if (input.query && input.query.trim()) {
     const results = await searchEvents(input.query);
@@ -172,13 +213,13 @@ export async function researchEvent(input: { url?: string; query?: string }): Pr
 }
 
 export async function createManualEvent(details: ManualDetails, url: string): Promise<EventData> {
-  return pickEvent(await postJson<EventData>("research", "/api/research", { manual: details, url }, "We couldn't save those event details. Try again."));
+  return pickEvent(await postJson<EventData>("research", "/api/research", { manual: details, url }, "We couldn't save those event details. Try again.", isEvent));
 }
 
 /** Search fallback. Results are demo events, labelled simulated. */
 export async function searchEvents(query: string): Promise<EventData[]> {
-  const data = await postJson<{ results?: EventData[] }>("research", "/api/research", { query }, "Search is unavailable right now. Try again in a moment.");
-  return Array.isArray(data.results) ? data.results.map(pickEvent) : [];
+  const data = await postJson("research", "/api/research", { query }, "Search is unavailable right now. Try again in a moment.", isSearch);
+  return data.results.map(pickEvent);
 }
 
 /** Shown when the daily art cap is reached. The art that comes back with it is procedural, so nothing breaks. */

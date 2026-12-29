@@ -8,11 +8,49 @@ import { addArtVersion, setEdition, setFinish, setMaterial, setFactValue, setHid
 import { currentVersion, remixVibe } from "../types";
 import type { ArtLayer, Stub } from "../types";
 import { parseAction, sourceFactForAgent } from "./protocol";
-import type { Action } from "./protocol";
+import type { StartResult } from "../generation/operations";
+import type { Action, ActionResult } from "./protocol";
 
 export type Applied = { ok: true; stub: Stub } | { ok: false; code: "invalid_value" | "not_found" | "unchanged" };
 
 const refuse = (code: "invalid_value" | "not_found" | "unchanged"): Applied => ({ ok: false, code });
+
+function setCoreFact(stub: Stub, field: "date" | "venue" | "title", value: string): Applied {
+  const current = field === "date" ? stub.event.dateISO : stub.event[field];
+  if (current === value) return refuse("unchanged");
+  const next = setFactValue(stub, field, value, "Changed with the agent");
+  const applied = field === "date" ? next.event.dateISO : next.event[field];
+  return applied === value ? { ok: true, stub: next } : refuse("not_found");
+}
+
+export function resultAnnouncement(results: ActionResult[]): string {
+  const applied = results.filter((r) => r.status === "applied").length;
+  if (results.some((r) => r.code === "commit_unknown")) {
+    return `${applied} ${applied === 1 ? "change" : "changes"} confirmed. Art remix outcome unknown.`;
+  }
+  return `${applied} of ${results.length} changes applied.`;
+}
+
+export function resultLabel({ status, code }: Pick<ActionResult, "status" | "code">): string {
+  if (status === "applied") return "Applied";
+  if (code === "commit_unknown") return "Outcome unknown";
+  if (status === "failed") return "Failed";
+  return code === "locked" ? "Not applied · locked" : "Not applied";
+}
+
+export function remixResult({ started, op }: StartResult): Pick<ActionResult, "status" | "code"> {
+  if (!started) return { status: "rejected", code: op.phase === "pending" ? "busy" : op.code };
+  if (op.phase === "discarded" && (op.code === "project_removed" || op.code === "project_changed" || op.code === "version_conflict")) {
+    return { status: "rejected", code: op.code };
+  }
+  if (op.phase === "applied") return { status: "applied" };
+  if (op.phase === "canceled") return { status: "rejected", code: "canceled" };
+  if (op.phase === "ready") {
+    // Explicit Apply repeats the comparison and cannot resolve an unverifiable picture.
+    return { status: "rejected", code: op.code === "art_unverifiable" ? op.code : "needs_review" };
+  }
+  return { status: "failed", code: op.code ?? "unknown" };
+}
 
 /** The synchronous actions. remix_art, show_back and ask_user are carried out by the chat (art route, editor view, a question). */
 export function applyToStub(stub: Stub, action: Action, opts: { allowSimulate?: boolean; resolutions?: ArtifactResolutions } = {}): Applied {
@@ -28,9 +66,7 @@ export function applyToStub(stub: Stub, action: Action, opts: { allowSimulate?: 
         if (!!f.kept === (a.field === "keep")) return refuse("unchanged");
         return { ok: true, stub: toggleKept(stub, factKey(f)) };
       }
-      const current = a.field === "date" ? stub.event.dateISO : stub.event.venue;
-      if (current === a.value) return refuse("unchanged");
-      return { ok: true, stub: setFactValue(stub, a.field, a.value, "Changed with the agent") };
+      return setCoreFact(stub, a.field, a.value);
     }
     case "set_style":
       if (currentVersion(stub).edition === a.edition) return refuse("unchanged");
@@ -44,7 +80,7 @@ export function applyToStub(stub: Stub, action: Action, opts: { allowSimulate?: 
       return next === stub ? refuse("invalid_value") : { ok: true, stub: next };
     }
     case "set_text": {
-      if (a.field === "title") return stub.event.title === a.value ? refuse("unchanged") : { ok: true, stub: setFactValue(stub, "title", a.value, "Changed with the agent") };
+      if (a.field === "title") return setCoreFact(stub, "title", a.value);
       if (a.field === "subtitle") {
         if (stub.event.subtitle === a.value) return refuse("unchanged");
         return { ok: true, stub: setHidden({ ...stub, event: { ...stub.event, subtitle: a.value } }, "subtitle", false) };

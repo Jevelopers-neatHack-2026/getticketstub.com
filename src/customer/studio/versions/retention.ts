@@ -70,7 +70,8 @@ export function creativeArtifactToFileRef(artifact: CreativeArtifactMetadata | n
   if (direct) return direct.url;
   if (typeof artifact.content_hash !== "string" || typeof artifact.media_type !== "string") return null;
   const hm = /^sha256:([a-f0-9]{64})$/.exec(artifact.content_hash);
-  const ext = EXT_BY_MIME[artifact.media_type.trim().toLowerCase()];
+  const mime = artifact.media_type.trim().toLowerCase();
+  const ext = Object.hasOwn(EXT_BY_MIME, mime) ? EXT_BY_MIME[mime] : undefined;
   if (!hm || !ext) return null;
   return `/api/files/${hm[1]}.${ext}`;
 }
@@ -407,25 +408,46 @@ export async function resolveStubVersionArtifacts(
         : undefined);
 
     if (readWallFromServer) {
-      wallReply = await readWallFromServer(signal);
+      try {
+        wallReply = await readWallFromServer(signal);
+      } catch {
+        wallReply = null;
+      }
     }
 
-    const remoteStub = wallReply?.status === 200 ? wallReply.stubs?.find((s) => s.id === stub.id) : undefined;
+    const remoteStubs = wallReply?.status === 200 && Array.isArray(wallReply.stubs)
+      ? wallReply.stubs.filter((s) => s && typeof s === "object" && s.id === stub.id && Array.isArray(s.versions))
+      : [];
     const stillMissing: DesignVersion[] = [];
 
     for (const v of needsServerRef) {
-      const remoteVersion = remoteStub?.versions?.find((rv) => versionsShareIdentity(v, rv));
-      const remoteSrc = remoteVersion?.art?.src;
-      if (remoteVersion && !artUnavailable(remoteVersion.art) && remoteSrc) {
-        const parsed = parseServerFileRef(remoteSrc);
-        if (parsed) {
-          directFileFetch.push({ version: v, ref: parsed.url });
-          continue;
+      const candidates = new Map<string, string>();
+      let invalid = false;
+      for (const remoteStub of remoteStubs) {
+        for (const rv of remoteStub.versions) {
+          if (!rv || typeof rv !== "object" || !rv.art || typeof rv.art !== "object" || !versionsShareIdentity(v, rv)) continue;
+          const src = rv.art.src;
+          if (artUnavailable(rv.art) || !src) continue;
+          if (typeof src !== "string") { invalid = true; continue; }
+          const parsed = parseServerFileRef(src);
+          const inlineName = isInline(src) ? dataUrlFileName(src) : null;
+          const key = parsed?.url ?? (inlineName ? `/api/files/${inlineName}` : null);
+          if (!key) invalid = true;
+          else if (!candidates.has(key)) candidates.set(key, parsed?.url ?? src);
         }
-        if (isInline(remoteSrc) && dataUrlFileName(remoteSrc)) {
-          out[v.id] = { stubId: stub.id, versionId: v.id, status: "resolved", src: remoteSrc };
-          continue;
-        }
+      }
+      if (candidates.size > 1) {
+        out[v.id] = { stubId: stub.id, versionId: v.id, status: "invalid", reason: "Conflicting server artwork for this version." };
+        continue;
+      }
+      const src = candidates.values().next().value;
+      if (src) {
+        const parsed = parseServerFileRef(src);
+        if (parsed) directFileFetch.push({ version: v, ref: parsed.url });
+        else out[v.id] = { stubId: stub.id, versionId: v.id, status: "resolved", src };
+        continue;
+      }
+      if (invalid) {
         out[v.id] = { stubId: stub.id, versionId: v.id, status: "invalid", reason: "Server artwork reference failed validation." };
         continue;
       }
@@ -456,19 +478,29 @@ export async function resolveStubVersionArtifacts(
             return null;
           }
         });
-      creativeReply = await readCreativeFromServer(stub.id, signal);
+      try {
+        creativeReply = await readCreativeFromServer(stub.id, signal);
+      } catch {
+        creativeReply = null;
+      }
     }
 
     const expectedBrief = briefIdForStub(stub.id);
     for (const v of stillMissing) {
       if (creativeReply?.status === 200 && Array.isArray(creativeReply.items)) {
-        const item = creativeReply.items.find(
-          (entry) =>
-            entry.design_version_id === v.id &&
-            (entry.project_id === undefined || entry.project_id === stub.id) &&
-            (entry.brief_id === undefined || entry.brief_id === expectedBrief),
-        );
-        const creativeRef = item ? creativeArtifactToFileRef(item.artifact) : null;
+        const refs = new Set<string>();
+        for (const entry of creativeReply.items) {
+          if (!entry || typeof entry !== "object" || entry.design_version_id !== v.id ||
+              (entry.project_id !== undefined && entry.project_id !== stub.id) ||
+              (entry.brief_id !== undefined && entry.brief_id !== expectedBrief)) continue;
+          const ref = creativeArtifactToFileRef(entry.artifact);
+          if (ref) refs.add(ref);
+        }
+        if (refs.size > 1) {
+          out[v.id] = { stubId: stub.id, versionId: v.id, status: "invalid", reason: "Conflicting server artwork for this version." };
+          continue;
+        }
+        const creativeRef = refs.values().next().value;
         if (creativeRef) {
           directFileFetch.push({ version: v, ref: creativeRef });
           continue;

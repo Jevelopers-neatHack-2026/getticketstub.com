@@ -50,7 +50,8 @@ delete process.env.TICKETMASTER_API_KEY;
 const { parseWeezeventUrl, weezeventEvent } = await import("../src/customer/studio/research/weezevent.ts");
 const { parseBatchPaste } = await import("../src/customer/start/make.ts");
 const { POST } = await import("../src/app/api/research/route.ts");
-const { setTransport } = await import("../src/server/intake-url.ts");
+const { getStorage } = await import("../src/server/index.ts");
+const { INTAKE_LIMITS, setTransport } = await import("../src/server/intake-url.ts");
 
 const fixture = (name) => readFileSync(new URL(`../fixtures/research/weezevent/${name}`, import.meta.url), "utf8");
 const request = (url) =>
@@ -253,4 +254,153 @@ test("unknown location requires confirmation for UTC but preserves an explicit o
     assert.equal(dateFact?.source, "Weezevent");
     assert.equal(dateFact?.sourceUrl, link.url);
   }
+});
+
+test("resolves canonical identity against the final redirect URL", async () => {
+  setTransport(async (url) => {
+    pageCalls.push(url.href);
+    if (url.pathname === "/REIMS2026") {
+      return new Response(null, { status: 302, headers: { location: "/REIMS2026/" } });
+    }
+    return new Response(`<link rel="canonical" href="REIMS2026">${fixture("reims2026.capture.html")}`, { status: 200 });
+  });
+  const res = await POST(request("https://my.weezevent.com/REIMS2026"));
+  assert.equal(res.status, 422);
+  assert.equal((await res.json()).error.code, "unsupported_url");
+  assert.deepEqual(pageCalls, ["https://my.weezevent.com/REIMS2026", "https://my.weezevent.com/REIMS2026/"]);
+});
+
+test("rejects oversized Weezevent pages with a manual fallback", async () => {
+  setTransport(async (url) => {
+    pageCalls.push(url.href);
+    return new Response(`${fixture("reims2026.capture.html")}${" ".repeat(2_000_000)}<link rel="canonical" href="/other">`, {
+      status: 200, headers: { "content-type": "text/html" },
+    });
+  });
+  const url = "https://my.weezevent.com/REIMS2026";
+  const res = await POST(request(url));
+  assert.equal(res.status, 422);
+  const body = await res.json();
+  assert.equal(body.error.code, "too_large");
+  assert.equal(body.fallback?.kind, "manual_event");
+  assert.equal(body.fallback?.provider, "weezevent");
+  assert.equal(body.fallback?.url, url);
+  assert.equal(pageCalls.length, 1);
+});
+
+test("an oversized Weezevent HTTP 200 challenge is reported and recorded as access restricted", async () => {
+  const fixtures = JSON.parse(readFileSync(new URL("../fixtures/research/access-challenges.json", import.meta.url), "utf8"));
+  const challenge = fixtures.cases.find((item) => item.name === "challenge served as 200");
+  setTransport(async (url) => {
+    pageCalls.push(url.href);
+    return new Response(challenge.body + " ".repeat(INTAKE_LIMITS.pageBytes), {
+      status: challenge.status, headers: challenge.headers,
+    });
+  });
+  const url = "https://my.weezevent.com/REIMS2026";
+  const req = request(url);
+  const requestId = "weezevent-oversized-challenge";
+  req.headers.set("x-request-id", requestId);
+  const res = await POST(req);
+  assert.equal(res.status, 422);
+  const body = await res.json();
+  assert.equal(body.error.code, "access_restricted");
+  assert.equal(body.fallback.kind, "manual_event");
+  assert.equal(body.fallback.provider, "weezevent");
+  assert.deepEqual(pageCalls, [url]);
+  const events = await getStorage().listEvents({ limit: 20 });
+  const refusals = events.filter((event) => event.requestId === requestId && event.type === "intake_rejected");
+  assert.deepEqual(refusals.map((event) => event.fields.code), ["access_restricted"]);
+});
+
+test("preserves Weezevent error statuses for oversized bodies", async () => {
+  for (const [status, responseStatus, code] of [[404, 404, "not_found"], [403, 422, "access_restricted"], [429, 422, "access_restricted"]]) {
+    setTransport(async () => new Response("x".repeat(2_000_001), { status }));
+    const res = await POST(request("https://my.weezevent.com/REIMS2026"));
+    assert.equal(res.status, responseStatus, `HTTP ${status}`);
+    assert.equal((await res.json()).error.code, code, `HTTP ${status}`);
+  }
+});
+
+for (const [country, city, startDate] of [
+  ["Canada", "London", "2026-07-18T23:30:00Z"],
+  ["Australia", "Perth", "2026-07-18T15:00:00Z"],
+]) {
+  test(`Country object for ${country} leaves the UTC date unconfirmed in ${city}`, () => {
+    const link = parseWeezeventUrl("https://my.weezevent.com/synthetic");
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@type": "Event", name: "Synthetic event", startDate,
+      location: { "@type": "Place", name: "Synthetic Hall", address: {
+        "@type": "PostalAddress", addressLocality: city, addressCountry: { "@type": "Country", name: country },
+      } },
+    })}</script>`;
+    const result = weezeventEvent(html, link);
+    assert.equal(result?.kind, "ok");
+    assert.equal(result.event.facts.find((fact) => fact.id === "country")?.value, country);
+    assert.equal(result.event.dateISO, "2026-07-18");
+    const date = result.event.facts.find((fact) => fact.id === "date");
+    assert.equal(date.confidence, 0.5);
+    assert.notEqual(date.kept, true);
+    assert.deepEqual(date.alternatives, ["2026-07-17", "2026-07-18", "2026-07-19"]);
+  });
+}
+
+for (const [addressCountry, expected] of [
+  [{ "@type": "Country", name: "Germany" }, "2026-07-19"],
+  [undefined, "2026-07-19"],
+  ["US", "2026-07-18"],
+]) {
+  test(`Berlin with region DE and country ${addressCountry?.name ?? addressCountry ?? "missing"} uses the local date`, () => {
+    const link = parseWeezeventUrl("https://my.weezevent.com/synthetic-berlin");
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@type": "Event", name: "Synthetic event", startDate: "2026-07-18T23:30:00Z",
+      location: { "@type": "Place", name: "Synthetic Hall", address: {
+        "@type": "PostalAddress", addressLocality: "Berlin", addressRegion: "DE",
+        addressCountry,
+      } },
+    })}</script>`;
+    const result = weezeventEvent(html, link);
+    assert.equal(result?.kind, "ok");
+    assert.equal(result.event.dateISO, expected);
+    assert.equal(result.event.facts.find((fact) => fact.id === "date")?.kept, true);
+  });
+}
+
+test("Newcastle uses a valid explicit zone and stays uncertain with an invalid zone", () => {
+  const link = parseWeezeventUrl("https://my.weezevent.com/synthetic");
+  for (const timeZone of ["Australia/Sydney", "invalid/zone"]) {
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@context": "https://schema.org", "@type": "Event", name: "Synthetic event",
+      startDate: "2026-07-18T15:00:00Z", timeZone,
+      location: { "@type": "Place", name: "Synthetic Hall", address: {
+        "@type": "PostalAddress", addressLocality: "Newcastle", addressCountry: "AU",
+      } },
+    })}</script>`;
+    const result = weezeventEvent(html, link);
+    assert.equal(result?.kind, "ok");
+    const date = result.event.facts.find((fact) => fact.id === "date");
+    if (timeZone === "Australia/Sydney") {
+      assert.equal(result.event.dateISO, "2026-07-19");
+      assert.equal(date.kept, true);
+    } else {
+      assert.equal(result.event.dateISO, "2026-07-18");
+      assert.equal(date.confidence, 0.5);
+      assert.deepEqual(date.alternatives, ["2026-07-17", "2026-07-18", "2026-07-19"]);
+    }
+  }
+});
+
+test("Hamburg with DE and no country leaves the date unconfirmed", () => {
+  const link = parseWeezeventUrl("https://my.weezevent.com/synthetic-hamburg");
+  const html = `<script type="application/ld+json">${JSON.stringify({
+    "@type": "Event", name: "Synthetic event", startDate: "2026-07-18T23:30:00Z",
+    location: { "@type": "Place", name: "Synthetic Hall", address: {
+      "@type": "PostalAddress", addressLocality: "Hamburg", addressRegion: "DE",
+    } },
+  })}</script>`;
+  const result = weezeventEvent(html, link);
+  assert.equal(result?.kind, "ok");
+  const date = result.event.facts.find((fact) => fact.id === "date");
+  assert.equal(date.confidence, 0.5);
+  assert.deepEqual(date.alternatives, ["2026-07-17", "2026-07-18", "2026-07-19"]);
 });

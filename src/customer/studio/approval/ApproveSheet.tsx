@@ -14,7 +14,7 @@ import { validateOwnAssetsForOutput } from "../assets/assets";
 import { FIELD_LABELS, resolveFieldTypography } from "../stub/fonts";
 import { stubSizeLabel } from "../stub/sizes";
 import { summarizeFactFitWarnings } from "../facts/fit";
-import { useStubLayoutFit, useTypographyFit } from "../facts/fitProof";
+import { useStubLayoutProof, useTypographyProof } from "../facts/fitProof";
 import { blockerMessage, requiredBlockers } from "../facts/corrections";
 import { TYPOGRAPHY_FIELDS, currentVersion, type Stub } from "../types";
 import { versionHash } from "../versions/versions";
@@ -39,9 +39,11 @@ const asSource = (a: ApprovalInfo): ChangeSource => ({ id: a.approval.id, status
 
 /** The sheet's body. It exists only while the sheet is open, so every opening starts from a fresh read of the history. */
 function Review({ stub, onClose, onApproved }: Omit<Props, "open">) {
-  const layoutFit = useStubLayoutFit(stub);
+  const layoutProof = useStubLayoutProof(stub);
+  const layoutFit = layoutProof.status === "ready" ? layoutProof.result : null;
   const layoutSummary = layoutFit ? summarizeFactFitWarnings(layoutFit.facts, layoutFit.backPlan, layoutFit.clipped) : null;
-  const typoFit = useTypographyFit(stub);
+  const typoProof = useTypographyProof(stub);
+  const typoFit = typoProof.status === "ready" ? typoProof.result : null;
   const factFitBlocked = !layoutFit || layoutFit.facts.some((f) => f.state !== "visible");
   const typoFitBlocked = !typoFit || typoFit.approvalBlocked;
   const factBlockers = requiredBlockers(stub);
@@ -86,7 +88,7 @@ function Review({ stub, onClose, onApproved }: Omit<Props, "open">) {
     if (approvalBlocked) return;
     setBusy(true);
     try {
-      await api.approve(stubId, stub.currentVersionId);
+      await api.approve(stubId, stub.currentVersionId, comp);
       setBusy(false);
       onApproved("Approved for print.");
       onClose();
@@ -221,7 +223,13 @@ function Review({ stub, onClose, onApproved }: Omit<Props, "open">) {
       </p>
       <div className={styles.actions}>
         {blockerNote && <p role="status">{blockerNote}</p>}
-        {factFitBlocked && (
+        {layoutProof.status === "failed" && (
+          <div role="status"><p>Could not check the local layout. Try the check again before approving.</p><PaperButton onClick={layoutProof.retry}>Retry layout check</PaperButton></div>
+        )}
+        {typoProof.status === "failed" && (
+          <div role="status"><p>Could not check typography locally. Try the check again before approving.</p><PaperButton onClick={typoProof.retry}>Retry typography check</PaperButton></div>
+        )}
+        {factFitBlocked && layoutProof.status !== "failed" && (
           <p role="status">
             {layoutSummary?.blockingMessage ?? "Checking selected facts against both faces before approval…"}
           </p>
