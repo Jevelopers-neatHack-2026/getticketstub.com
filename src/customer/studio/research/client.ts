@@ -80,7 +80,14 @@ const serverCode = (data: unknown): string | undefined => {
 
 /** The words to show for a caught failure: our own copy (it carries a catalog code), never a raw runtime message. */
 export function failureCopy(e: unknown, fallback: string): string {
-  return e instanceof Error && typeof (e as { code?: unknown }).code === "string" ? e.message : fallback;
+  if (!(e instanceof Error)) return fallback;
+  const code = codeOf(e);
+  if (code === "access_restricted") {
+    const manual = readManualFallback((e as { fallback?: unknown }).fallback);
+    return manual ? restrictedMessageFor(manual.provider) : messageFor(code).message;
+  }
+  const copy = messageFor(code);
+  return copy.code === "unknown" ? fallback : copy.message;
 }
 
 /** An Error whose message is the catalog copy for the server's code, and which carries that code for useProgress. */
@@ -100,11 +107,12 @@ function apiError(data: unknown, fallback: string): Error {
     return Object.assign(new Error(messageFor(code).message), { code, choices });
   }
   if (code === "unknown") {
-    // Older bodies carried a bare string; show it only when it is plain copy, never a code or a stack.
-    const legacy = (data as { error?: unknown } | null)?.error;
-    return Object.assign(new Error(typeof legacy === "string" && legacy ? legacy : fallback), { code });
+    // Legacy strings and unrecognized structured codes are untrusted server content.
+    // Keep the established local operation copy for both shapes.
+    return Object.assign(new Error(fallback), { code });
   }
-  return Object.assign(new Error(messageFor(code).message), { code });
+  const message = messageFor(code);
+  return Object.assign(new Error(message.code === "unknown" ? fallback : message.message), { code });
 }
 
 async function postJson<T>(api: Api, path: string, body: unknown, fallbackError: string, valid?: (data: unknown) => data is T): Promise<T> {
