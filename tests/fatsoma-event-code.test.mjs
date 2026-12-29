@@ -709,6 +709,30 @@ test("redirect aliases group the same performance and retain every copy", () => 
   }
 });
 
+test("same-code copies with different mapped details are ambiguous in either order", () => {
+  const first = html({ url: link.url, startDate: "2026-07-01T23:30:00Z" });
+  for (const fields of [
+    { offers: { priceCurrency: "GBP", price: 10 } },
+    { offers: { priceCurrency: "USD", availability: "SoldOut" } },
+    { organizer: { name: "Different host" } },
+    { eventStatus: "EventCancelled" },
+    { image: "https://example.com/poster.jpg" },
+    { description: "A concert" },
+    { keywords: ["concert"] },
+    { superEvent: { name: "Festival" } },
+    { "@type": ["Event", "MusicEvent"] },
+  ]) {
+    const copy = html({ url: "https://fatsoma.com/e/7724m810/another-slug", startDate: "2026-07-01T23:30:00Z", ...fields });
+    for (const page of [first + copy, copy + first]) {
+      assert.equal(fatsomaEvent(page, link)?.kind, "not_event", JSON.stringify(fields));
+    }
+  }
+  const offer = (currency) => html({ url: link.url, offers: { priceCurrency: currency } });
+  for (const page of [offer("GBP") + offer(" GBP "), offer(" GBP ") + offer("GBP")]) {
+    assert.equal(fatsomaEvent(page, link)?.kind, "not_event");
+  }
+});
+
 test("type-scoped contexts resolve event IDs and remain local to siblings", () => {
   const context = { "@vocab": "https://schema.org/", Event: { "@id": "https://schema.org/Event", "@context": { fs: "https://www.fatsoma.com/e/" } } };
   const show = (id) => html({ "@context": context, "@id": id });

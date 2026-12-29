@@ -486,9 +486,15 @@ function eventIdentities(references: Iterable<IdentityReference>, eventUrlIdenti
 }
 
 function providerPerformanceKey(node: Json, name: string, start: string): string {
-  const details = [name, start, node.location, node.endDate, node.doorTime, node.timeZone, node.eventAttendanceMode, node.performer];
+  // The first copy supplies the mapped event, so all inputs to mapping and
+  // timezone inference must agree before aliases can be treated as one event.
+  const details = [
+    name, start, node.location, node.endDate, node.doorTime, node.timeZone,
+    node.eventAttendanceMode, node.performer, node.offers, node.organizer,
+    node.eventStatus, node.image, node.description, node.keywords, node.superEvent,
+    node["@type"],
+  ];
   return JSON.stringify(details, (_key, value) => {
-    if (typeof value === "string") return value.trim();
     if (!value || typeof value !== "object" || Array.isArray(value)) return value;
     return Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]]));
   });
