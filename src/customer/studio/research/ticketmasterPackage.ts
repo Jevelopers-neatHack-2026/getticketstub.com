@@ -63,7 +63,7 @@ export function buildEventIntelligencePackage(lookup: TmLookupOk, opts: { enviro
   const retrievedAt = lookup.retrievedAt;
   // A keyword match is a guess, so every fact is as unsure as the studio's own facts say.
   const confidence = lookup.confidence ?? 0.95;
-  const ref = (pointer: string) => `source:${sourceId}#${pointer}`;
+  const ref = (pointer: string) => `source:${sourceId}#${lookup.eventPointer ?? ""}${pointer}`;
 
   const facts: PackageFact[] = [];
   const add = (key: string, value: unknown, pointer: string, c = confidence) => {

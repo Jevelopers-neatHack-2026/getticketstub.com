@@ -55,6 +55,12 @@ export interface Correction {
   previousDateAnswerId?: string | null;
   /** Answer that cleared the previous date, or null if it was already missing without an answer. */
   previousDateClearedBy?: string | null;
+  /** True when original captures the initial research. Absent on legacy entries and undos. */
+  researchStart?: boolean;
+  /** Active answer replaced by this edit, independent of device time. */
+  previousEditId?: string;
+  /** This entry created a placeholder because no fact row existed. */
+  createdFact?: true;
   /** The fact as it was before this entry. */
   original: { value: string; label: string; source: string; provenance: Provenance; confidence: number; kept?: boolean };
   /** The fact after this entry. */

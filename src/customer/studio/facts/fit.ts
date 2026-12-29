@@ -1,8 +1,8 @@
-import { activeCorrection } from "./corrections";
+import { activeCorrection, entries, matchesResearch, researchOrigin } from "./corrections";
 import { factKey } from "./identity";
 import { includedExtraFacts } from "./inclusion";
 import { EDITION_META } from "../stub/editions";
-import { currentVersion, type Fact, type Stub, type StubOrientation } from "../types";
+import { currentVersion, type Correction, type Fact, type Stub, type StubOrientation } from "../types";
 
 export type BackOccupiedBy = "setlist" | "score" | "cast" | "programme";
 export type FactPlacement = "front" | "back" | "both" | "none";
@@ -61,6 +61,101 @@ export interface FactFitSummary {
   advisoryMessages: string[];
 }
 
+function displaysResearchWeather(stub: Stub, f: Fact): boolean {
+  const history = entries(stub, factKey(f));
+  if (!history.length) return true;
+  const original = researchOrigin(history)?.original;
+  const active = activeCorrection(stub, factKey(f));
+  const output = (edit: Correction): Correction["original"] => ({ ...edit.original, ...edit.corrected, confidence: 1 });
+  const displayedEdit = active && matchesResearch(f, output(active)) ? active : undefined;
+  // A peer's answer can be active while this copy still displays the research.
+  // If the answer itself matches the display, check its lineage for retyping.
+  if (matchesResearch(f, original) && !displayedEdit) return true;
+  if (original) {
+    // Merge order cannot tell us which answer the winning event displays.
+    // A confirmation may even survive on a peer that missed its undo.
+    if (f.confidence !== 1 || f.source !== original.source || f.provenance !== original.provenance) return false;
+    const edits = history.filter(c => c.kind !== "undo");
+    const byId = new Map(edits.map(c => [c.id, c]));
+    // When the active answer itself matches, follow its lineage so that
+    // retyping a previously confirmed observation cannot borrow its credit.
+    const candidates = displayedEdit ? [displayedEdit] : edits.filter(edit => matchesResearch(output(edit), f));
+    const trace = (edit: Correction, snapshot: Correction["original"], seen: Set<string>): boolean => {
+      if (seen.has(edit.id) || edit.kind !== "confirm" || edit.original.value !== snapshot.value ||
+        !matchesResearch(output(edit), snapshot)) return false;
+      const visited = new Set(seen).add(edit.id);
+      // The active answer at edit time may belong to a losing peer. Only
+      // follow it when it produced the input this confirmation actually saw.
+      const previous = edit.previousEditId ? byId.get(edit.previousEditId) : undefined;
+      if (previous && matchesResearch(output(previous), edit.original)) return trace(previous, edit.original, visited);
+      if (matchesResearch(edit.original, original)) return true;
+      if (edit.previousEditId && !previous) return false;
+      // Device clocks cannot order producers. A confirmation that leaves the
+      // snapshot unchanged adds no evidence about where it came from.
+      const producers = edits.filter(c => c.id !== edit.id && matchesResearch(output(c), edit.original) &&
+        (c.kind !== "confirm" || !matchesResearch(c.original, edit.original)));
+      return producers.length > 0 && producers.every(c => trace(c, edit.original, visited));
+    };
+    // With no matching active answer, a retained snapshot may have more than
+    // one producer. They must all lead back to the live observation.
+    return candidates.length > 0 && candidates.every(candidate => trace(candidate, f, new Set()));
+  }
+
+  let observation: Correction["original"] = f;
+  // Confirmation rewrites the label and confidence. Trace consecutive confirmations
+  // back to the displayed observation, stopping at any customer replacement.
+  if (active) {
+    const byId = new Map(history.map(c => [c.id, c]));
+    let edit: Correction | undefined = active;
+    while (edit) {
+      if (edit.kind !== "confirm" || edit.original.value !== f.value) return false;
+      observation = edit.original;
+      if (!edit.previousEditId) break;
+      byId.delete(edit.id);
+      edit = byId.get(edit.previousEditId);
+      if (!edit) return false;
+    }
+  }
+  // Legacy confirmations can disagree on label and confidence without ever
+  // replacing the observation. Undoing a confirmation preserves it too.
+  const replacements = history.filter(c => c.kind === "correct");
+  if (!replacements.length) {
+    const confirmations = new Set(history.filter(c => c.kind === "confirm").map(c => c.id));
+    return history.some(c => c.kind === "confirm" && c.researchStart === undefined) &&
+      history.every(c => (c.kind === "confirm" || (c.undoes && confirmations.has(c.undoes))) &&
+        c.original.value === f.value && c.corrected.value === f.value &&
+        c.original.source === f.source && c.original.provenance === "live");
+  }
+
+  // Legacy edits also snapshot intermediate answers. A correction always
+  // sets confidence to 1 and supplies its own label, even when the person
+  // types the original value again. Only exclude those full snapshots.
+  const roots = history.filter(c => {
+    if (c.kind === "undo") return false;
+    if (c.researchStart !== undefined) return c.researchStart;
+    return c.original.confidence !== 1 || !replacements.some(({ corrected }) =>
+      corrected.value === c.original.value && corrected.label === c.original.label);
+  });
+  if (!roots.every(c => c.original.value === f.value && c.original.source === f.source &&
+    c.original.provenance === "live")) return false;
+
+  // Undo can restore the observation itself or an earlier confirmation of it.
+  // Match the undo to the snapshot it restored before tracing the confirmation.
+  const undos = history.filter(c => c.kind === "undo");
+  const restored = (edit: Correction) => undos.some(u => u.undoes === edit.id &&
+    u.corrected.value === edit.original.value && u.corrected.label === edit.original.label);
+  if (roots.some(c => c.researchStart === undefined && restored(c) && matchesResearch(observation, c.original))) return true;
+
+  // A retyped value can look like the confirmed snapshot. Require a live
+  // confirmation at the origin and no outstanding replacement.
+  const confirmsDisplay = (c: Correction) => c.kind === "confirm" &&
+    c.corrected.value === f.value && c.corrected.label === f.label;
+  return !!active && confirmsDisplay(active) &&
+    roots.some(c => c.researchStart === undefined && confirmsDisplay(c)) &&
+    replacements.every(c => undos.some(u => u.undoes === c.id)) &&
+    replacements.some(c => restored(c) && matchesResearch(f, c.original));
+}
+
 // Open-Meteo weather is CC BY 4.0: wherever it shows, on screen or in print, its credit sits next to it (#48).
 // "live" matters: demo and pending weather also name Open-Meteo as their source. A value the person typed over the
 // research is theirs, not Open-Meteo's. Public projections carry no correction history, so there it stays credited.
@@ -68,7 +163,7 @@ export const isFromOpenMeteo = (stub: Stub) => (f: Fact): boolean =>
   f.id === "weather" &&
   f.provenance === "live" &&
   f.source.startsWith("Open-Meteo") &&
-  activeCorrection(stub, factKey(f))?.kind !== "correct";
+  displaysResearchWeather(stub, f);
 
 export function backListOccupiedBy(stub: Pick<Stub, "event">): BackOccupiedBy | null {
   const e = stub.event;

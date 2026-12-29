@@ -489,7 +489,12 @@ function slugEvent(link: TicketmasterUrl): EventData | undefined {
     title,
     sourceUrl: link.url,
     dateISO: undefined,
-    facts: [pending("date", "Date: pending"), pending("venue", "Venue: pending"), { id: "weather", label: "Weather: pending", value: "Needs a city and a date", source: "Open-Meteo", confidence: 0.2, provenance: "pending" }],
+    facts: [
+      { ...pending("title", title), value: title },
+      pending("date", "Date: pending"),
+      pending("venue", "Venue: pending"),
+      { id: "weather", label: "Weather: pending", value: "Needs a city and a date", source: "Open-Meteo", confidence: 0.2, provenance: "pending" },
+    ],
   };
 }
 
@@ -682,8 +687,8 @@ export const POST = route(observeRoute("research", async (req: Request) => {
     url = checked.url;
   }
 
-  // Ticketmaster / Live Nation links go to the Discovery API first. Without a key, or on any API failure
-  // (429 included), we fall through to the page parse below and say so in `ticketmaster`.
+  // Ticketmaster-family links go to Discovery first. On a miss, Universe uses manual entry;
+  // the other Discovery platforms can fall through to page parsing with `ticketmaster` metadata.
   // Demo preview (the default) never calls Ticketmaster or fetches pages; only live mode does.
   await recordEvent(req, "intake_validated", { source: "link", valid: true, durationMs: Math.max(0, Date.now() - startedAt) });
   await recordEvent(req, "intake_submitted", { source: "link" });
@@ -732,11 +737,14 @@ export const POST = route(observeRoute("research", async (req: Request) => {
         annotate({ dependency: "ticketmaster", facts: finished.facts.length });
         return NextResponse.json(finished);
       } catch {
-        tmMeta = { status: "error", reason: "bad-response", message: "Ticketmaster sent a response we could not use. Read the page instead." };
+        const nextStep = tmLink.platform === "universe" ? "Enter the event details manually." : "Read the page instead.";
+        tmMeta = { status: "error", reason: "bad-response", message: `Ticketmaster sent a response we could not use. ${nextStep}` };
       }
     } else {
       tmMeta = { status: tm.status, reason: tm.reason, message: tm.message };
     }
+    // A Discovery miss must not turn a Universe page (structured data or shell) into a stub.
+    if (tmLink.platform === "universe") return restricted(req, new URL(tmLink.url), { tmMeta });
   }
   const withTm = <T extends object>(e: T): T | (T & { ticketmaster: TicketmasterMeta }) => (tmMeta ? { ...e, ticketmaster: tmMeta } : e);
 
@@ -818,10 +826,6 @@ export const POST = route(observeRoute("research", async (req: Request) => {
       return intakeRefusal(req, 422, "unsupported_url", "This page lists several events. Open one and copy its link.");
     }
     recordParse({ parser: ex?.parser ?? "none", facts: ex?.event.facts.length ?? 0, date: !!ex?.event.dateISO });
-    if (tmLink?.platform === "universe") {
-      const shell = /Sell Tickets,\s*Create Events/i.test(html);
-      if (!ex || ex.parser !== "schema_org" || !ex.event.dateISO || shell) return restricted(req, url, { tmMeta });
-    }
     if (tmLink?.platform === "frontgate") {
       if (!ex || ex.parser !== "schema_org" || !ex.event.dateISO) {
         const rawT = metaContent(html, "og:title") ?? titleTag(html);
@@ -898,7 +902,7 @@ export const POST = route(observeRoute("research", async (req: Request) => {
       await recordEvent(req, "intake_rejected", { code: "unreadable_link" });
       return errorJson(422, "unreadable_link", `${error.sourceName} is temporarily unavailable. Try again in a moment.`);
     }
-    if (tmLink?.platform === "universe" || tmLink?.platform === "frontgate") return restricted(req, url, { tmMeta });
+    if (tmLink?.platform === "frontgate") return restricted(req, url, { tmMeta });
     const errorHost = providerForUrl(url);
     if (errorHost && !errorHost.attributionOnly && ["network_error", "timeout"].includes(fetchFailure(error))) return restricted(req, url);
     const failure = providerFailure(error);

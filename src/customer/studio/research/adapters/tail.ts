@@ -1,7 +1,9 @@
 import type { EventData, EventType, Fact, ReviewAsset } from "../../types";
 import { analyzeJsonLdEvents, decodeHtmlEntities, type JsonLdAnalysis } from "../jsonLd";
-import { guessDateRangeFromText, isValidTimeZone, localCalendarDate } from "../dates";
+import { guessDateRangeFromText, normalizeTimeZone, localCalendarDate } from "../dates";
 import { cleanEventName } from "../names";
+import { isUsOrAustralianRegion, normalizeEventCountry, resolveEventTimeZone } from "./timezones";
+import { shiftCalendarDay } from "./schemaOrg";
 
 export type Json = Record<string, unknown>;
 
@@ -42,58 +44,63 @@ export function titleFromSlug(slug: string): string {
     .slice(0, 200);
 }
 
-const TAIL_TIMEZONES: Record<string, string> = {
-  AU: "Australia/Sydney",
-  AUSTRALIA: "Australia/Sydney",
-  SYDNEY: "Australia/Sydney",
-  MELBOURNE: "Australia/Melbourne",
-  BRISBANE: "Australia/Brisbane",
-  PERTH: "Australia/Perth",
-  ADELAIDE: "Australia/Adelaide",
-  NZ: "Pacific/Auckland",
-  "NEW ZEALAND": "Pacific/Auckland",
-  AUCKLAND: "Pacific/Auckland",
-  WELLINGTON: "Pacific/Auckland",
-  GB: "Europe/London",
-  UK: "Europe/London",
-  "UNITED KINGDOM": "Europe/London",
-  LONDON: "Europe/London",
-  ZA: "Africa/Johannesburg",
-  "SOUTH AFRICA": "Africa/Johannesburg",
-  JOHANNESBURG: "Africa/Johannesburg",
-  "CAPE TOWN": "Africa/Johannesburg",
-  DURBAN: "Africa/Johannesburg",
-  JP: "Asia/Tokyo",
-  JAPAN: "Asia/Tokyo",
-  TOKYO: "Asia/Tokyo",
-  OSAKA: "Asia/Tokyo",
-  SG: "Asia/Singapore",
-  SINGAPORE: "Asia/Singapore",
-  CA: "America/Toronto",
-  CANADA: "America/Toronto",
-  TORONTO: "America/Toronto",
-  VANCOUVER: "America/Vancouver",
-  US: "America/New_York",
-  USA: "America/New_York",
-  "UNITED STATES": "America/New_York",
-  "NEW YORK": "America/New_York",
-  BROOKLYN: "America/New_York",
-  "LOS ANGELES": "America/Los_Angeles",
-  "SAN FRANCISCO": "America/Los_Angeles",
-  SEATTLE: "America/Los_Angeles",
-  CHICAGO: "America/Chicago",
-  AUSTIN: "America/Chicago",
-  DENVER: "America/Denver",
-  NY: "America/New_York",
-  NJ: "America/New_York",
-  CA_US: "America/Los_Angeles",
-  TX: "America/Chicago",
-  IL: "America/Chicago",
-  WA: "America/Los_Angeles",
-  MA: "America/New_York",
+// Only regions with one civil time zone are safe without a more precise venue.
+const US_REGIONS = new Set([
+  "CA", "CALIFORNIA", "WA", "WASHINGTON", "CO", "COLORADO", "UT", "NM",
+  "IL", "ILLINOIS", "MN", "MINNESOTA", "WI", "MO", "NY", "NEW YORK",
+  "MA", "MASSACHUSETTS", "NJ", "CT", "DC", "GA", "NC", "MD", "OH", "HI",
+]);
+const US = ["US", "USA", "UNITED STATES"];
+const AU = ["AU", "AUSTRALIA"];
+const CANADA = ["CA", "CANADA"];
+const NZ = ["NZ", "NEW ZEALAND"];
+
+// City names shared across time zones need a country or a matching region.
+const CITY_ZONES: Record<string, { countries: string[]; regions: string[]; zone: string; standalone?: boolean }> = {
+  AUCKLAND: { countries: NZ, regions: ["AUK", "AUCKLAND"], zone: "Pacific/Auckland", standalone: true },
+  WELLINGTON: { countries: NZ, regions: ["WGN", "WELLINGTON"], zone: "Pacific/Auckland" },
+  SYDNEY: { countries: AU, regions: ["NSW", "NEW SOUTH WALES"], zone: "Australia/Sydney" },
+  MELBOURNE: { countries: AU, regions: ["VIC", "VICTORIA"], zone: "Australia/Melbourne" },
+  BRISBANE: { countries: AU, regions: ["QLD", "QUEENSLAND"], zone: "Australia/Brisbane" },
+  ADELAIDE: { countries: AU, regions: ["SA", "SOUTH AUSTRALIA"], zone: "Australia/Adelaide" },
+  PERTH: { countries: AU, regions: ["WA", "WESTERN AUSTRALIA"], zone: "Australia/Perth" },
+  EUCLA: { countries: AU, regions: ["WA", "WESTERN AUSTRALIA"], zone: "Australia/Eucla", standalone: true },
+  VANCOUVER: { countries: CANADA, regions: ["BC", "BRITISH COLUMBIA"], zone: "America/Vancouver" },
+  TORONTO: { countries: CANADA, regions: ["ON", "ONTARIO"], zone: "America/Toronto" },
+  OTTAWA: { countries: CANADA, regions: ["ON", "ONTARIO"], zone: "America/Toronto" },
+  MONTREAL: { countries: CANADA, regions: ["QC", "QUEBEC", "QUÉBEC"], zone: "America/Toronto" },
+  "NEW YORK": { countries: US, regions: ["NY", "NEW YORK"], zone: "America/New_York" },
+  BROOKLYN: { countries: US, regions: ["NY", "NEW YORK"], zone: "America/New_York" },
+  "LOS ANGELES": { countries: US, regions: ["CA", "CALIFORNIA"], zone: "America/Los_Angeles" },
+  "SAN FRANCISCO": { countries: US, regions: ["CA", "CALIFORNIA"], zone: "America/Los_Angeles" },
+  SEATTLE: { countries: US, regions: ["WA", "WASHINGTON"], zone: "America/Los_Angeles" },
+  CHICAGO: { countries: US, regions: ["IL", "ILLINOIS"], zone: "America/Chicago" },
+  AUSTIN: { countries: US, regions: ["TX", "TEXAS"], zone: "America/Chicago" },
+  DENVER: { countries: US, regions: ["CO", "COLORADO"], zone: "America/Denver" },
+};
+// These US city names also occur in other US time zones.
+const US_CITIES_REQUIRING_REGION = new Set(["NEW YORK", "BROOKLYN", "LOS ANGELES", "SAN FRANCISCO", "SEATTLE", "CHICAGO", "AUSTIN", "DENVER"]);
+// Perth, Tasmania is in a different time zone from Perth, Western Australia.
+const AU_CITIES_REQUIRING_REGION = new Set(["PERTH"]);
+const ALBERTA = ["AB", "ALBERTA"];
+// All regions in these tables belong to countries outside SINGLE_ZONE_COUNTRIES.
+const VENUE_REGIONS = new Set([...ALBERTA, ...Object.values(CITY_ZONES).flatMap(city => city.regions)]);
+
+const DISTINCTIVE_CITIES: Record<string, { zone: string; countries: string[] }> = {
+  TOKYO: { zone: "Asia/Tokyo", countries: ["JP", "JAPAN"] },
+  OSAKA: { zone: "Asia/Tokyo", countries: ["JP", "JAPAN"] },
+  SINGAPORE: { zone: "Asia/Singapore", countries: ["SG", "SINGAPORE"] },
+  JOHANNESBURG: { zone: "Africa/Johannesburg", countries: ["ZA", "SOUTH AFRICA"] },
+  "CAPE TOWN": { zone: "Africa/Johannesburg", countries: ["ZA", "SOUTH AFRICA"] },
+  DURBAN: { zone: "Africa/Johannesburg", countries: ["ZA", "SOUTH AFRICA"] },
+};
+const SINGLE_ZONE_COUNTRIES: Record<string, string> = {
+  GB: "Europe/London", UK: "Europe/London", "UNITED KINGDOM": "Europe/London",
+  JP: "Asia/Tokyo", JAPAN: "Asia/Tokyo", SG: "Asia/Singapore", SINGAPORE: "Asia/Singapore",
+  ZA: "Africa/Johannesburg", "SOUTH AFRICA": "Africa/Johannesburg",
 };
 
-/** Resolves a best-effort IANA timezone for event regions covered by Wave P-C2. */
+/** Resolves a venue timezone only when the supplied evidence supports it. */
 export function resolveTailTimeZone(opts: {
   explicit?: string;
   country?: string;
@@ -101,21 +108,48 @@ export function resolveTailTimeZone(opts: {
   city?: string;
   fallback?: string;
 }): string | undefined {
-  if (opts.explicit && isValidTimeZone(opts.explicit)) return opts.explicit;
-  const city = opts.city?.trim().toUpperCase();
+  const explicit = opts.explicit && normalizeTimeZone(opts.explicit);
+  if (explicit) return explicit;
+  const country = normalizeEventCountry(opts.country) ?? opts.country?.trim().toUpperCase();
   const region = opts.region?.trim().toUpperCase();
-  const country = opts.country?.trim().toUpperCase();
-  if (city && TAIL_TIMEZONES[city]) return TAIL_TIMEZONES[city];
-  if (region === "CA" && (country === "US" || country === "USA" || country === "UNITED STATES")) {
-    return "America/Los_Angeles";
+  const city = opts.city?.trim().toUpperCase();
+  const match = city && CITY_ZONES[city];
+  const distinctive = city ? DISTINCTIVE_CITIES[city] : undefined;
+  if (match && country && !match.countries.includes(country)) {
+    return undefined;
   }
-  if (region && TAIL_TIMEZONES[region]) return TAIL_TIMEZONES[region];
-  if (country && TAIL_TIMEZONES[country]) return TAIL_TIMEZONES[country];
-  return opts.fallback;
+  if (distinctive && country && !distinctive.countries.includes(country)) return undefined;
+  if (match && (!country || match.countries.includes(country))) {
+    if (region && !match.regions.includes(region)) return undefined;
+    if (!region && city && (US_CITIES_REQUIRING_REGION.has(city) || AU_CITIES_REQUIRING_REGION.has(city))) return undefined;
+    if (country || region || match.standalone) return match.zone;
+  }
+  if (region && country && US.includes(country) && US_REGIONS.has(region)) {
+    return resolveEventTimeZone({ country: "US", region });
+  }
+  if (country && AU.includes(country) && region &&
+      ["ACT", "VIC", "VICTORIA", "QLD", "QUEENSLAND", "SA", "TAS"].includes(region)) {
+    return resolveEventTimeZone({ country: "AU", region });
+  }
+  if (country && CANADA.includes(country) && region && ALBERTA.includes(region)) {
+    return "America/Edmonton";
+  }
+  if (country && SINGLE_ZONE_COUNTRIES[country]) {
+    if (region && (VENUE_REGIONS.has(region) || isUsOrAustralianRegion(region))) return undefined;
+    return SINGLE_ZONE_COUNTRIES[country];
+  }
+  if (city && !country && !region) return distinctive?.zone;
+  // Currency and site defaults cannot disambiguate an incomplete address.
+  if (country || region) return undefined;
+  return opts.fallback ? normalizeTimeZone(opts.fallback) : undefined;
 }
 
 const cleanStr = (v: unknown): string | undefined =>
   typeof v === "string" && v.trim() ? decodeHtmlEntities(v) : undefined;
+
+export function resolveTailExplicitTimeZone(node: Json): string | undefined {
+  return resolveTailTimeZone({ explicit: cleanStr(node.timeZone) });
+}
 
 const first = (v: unknown): unknown => (Array.isArray(v) ? v[0] : v);
 
@@ -146,10 +180,18 @@ function shortDate(iso: string): string {
   return new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 }
 
-function inferType(schemaTypes: string[], text: string, defaultType: EventType = "generic"): EventType {
+export function tailSchemaEventType(raw: unknown): EventType | undefined {
+  const schemaTypes = (Array.isArray(raw) ? raw : [raw])
+    .filter((t): t is string => typeof t === "string")
+    .map((t) => t.replace(/^https?:\/\/schema\.org\//, ""));
   if (schemaTypes.some((t) => /MusicEvent|Festival/.test(t))) return "concert";
   if (schemaTypes.some((t) => /SportsEvent/.test(t))) return "game";
   if (schemaTypes.some((t) => /TheaterEvent|ComedyEvent|DanceEvent|ScreeningEvent/.test(t))) return "show";
+}
+
+function inferType(raw: unknown, text: string, defaultType: EventType = "generic"): EventType {
+  const schemaType = tailSchemaEventType(raw);
+  if (schemaType) return schemaType;
   const t = text.toLowerCase();
   if (/\b(vs\.?|v\.?)\s|\bmatch\b|\bfixture\b|\bstadium\b/.test(t)) return "game";
   if (/\bconcert\b|\btour\b|\bgig\b|\bfestival\b|\blive music\b/.test(t)) return "concert";
@@ -157,9 +199,12 @@ function inferType(schemaTypes: string[], text: string, defaultType: EventType =
   return defaultType;
 }
 
+export function isOnlineAttendanceMode(mode: unknown): boolean {
+  return typeof mode === "string" && /OnlineEventAttendanceMode/i.test(mode);
+}
+
 function isOnlineLocation(node: Json, venue?: string, address?: string): boolean {
-  const mode = typeof node.eventAttendanceMode === "string" ? node.eventAttendanceMode : "";
-  if (/OnlineEventAttendanceMode/i.test(mode)) return true;
+  if (isOnlineAttendanceMode(node.eventAttendanceMode)) return true;
   const loc = first(node.location) as Json | string | undefined;
   const types = loc && typeof loc === "object" ? (Array.isArray(loc["@type"]) ? loc["@type"] : [loc["@type"]]) : [];
   if (types.some((t) => typeof t === "string" && /VirtualLocation/i.test(t))) return true;
@@ -197,10 +242,14 @@ function extractNodeLocation(node: Json): {
   return { online, venue, city, region, country };
 }
 
+export function isTailOnlineEvent(node: Json): boolean {
+  return extractNodeLocation(node).online;
+}
+
 /** Resolves a schema.org Event node's venue timezone using the same location extraction as `mapTailSchemaEvent`. */
 export function resolveTailNodeTimeZone(node: Json, fallback?: string): string | undefined {
   const { country, region, city } = extractNodeLocation(node);
-  return resolveTailTimeZone({ country, region, city, fallback });
+  return resolveTailExplicitTimeZone(node) ?? resolveTailTimeZone({ country, region, city, fallback });
 }
 
 export function mapTailSchemaEvent(
@@ -209,6 +258,7 @@ export function mapTailSchemaEvent(
     sourceName: string;
     canonicalUrl: string;
     defaultTimeZone?: string;
+    timeZoneOverride?: string | null;
     defaultType?: EventType;
     stripTitleSuffixRe?: RegExp;
   },
@@ -218,15 +268,22 @@ export function mapTailSchemaEvent(
   if (title && opts.stripTitleSuffixRe) title = title.replace(opts.stripTitleSuffixRe, "").trim();
   if (!title) return undefined;
 
-  const { online, venue, city, region, country } = extractNodeLocation(node);
+  const { online, venue, city, country } = extractNodeLocation(node);
 
-  const timeZone = resolveTailTimeZone({ country, region, city, fallback: opts.defaultTimeZone });
+  const knownTimeZone = opts.timeZoneOverride === null ? undefined :
+    opts.timeZoneOverride ?? resolveTailNodeTimeZone(node);
+  const timeZone = opts.timeZoneOverride === null ? undefined :
+    knownTimeZone ?? resolveTailNodeTimeZone(node, opts.defaultTimeZone);
   const dateISO = localCalendarDate(node.startDate, timeZone);
   const endISO = localCalendarDate(node.endDate, timeZone);
-  const schemaTypes = (Array.isArray(node["@type"]) ? node["@type"] : [node["@type"]])
-    .filter((t): t is string => typeof t === "string")
-    .map((t) => t.replace(/^https?:\/\/schema\.org\//, ""));
-  const type = inferType(schemaTypes, `${title} ${cleanStr(node.description) ?? ""}`, opts.defaultType);
+  const needsUtcConfirm = !!(dateISO && !knownTimeZone && typeof node.startDate === "string" && /(?:Z|[+-]00:?00)$/i.test(node.startDate.trim()));
+  const uncertainEnd = !!(endISO && !knownTimeZone && typeof node.endDate === "string" && /(?:Z|[+-]00:?00)$/i.test(node.endDate.trim()));
+  const utcDate = needsUtcConfirm ? localCalendarDate(node.startDate) : undefined;
+  const alternatives = dateISO && utcDate ? [...new Set([
+    shiftCalendarDay(utcDate, -1), utcDate, shiftCalendarDay(utcDate, 1),
+    shiftCalendarDay(dateISO, -1), dateISO, shiftCalendarDay(dateISO, 1),
+  ])].sort() : undefined;
+  const type = inferType(node["@type"], `${title} ${cleanStr(node.description) ?? ""}`, opts.defaultType);
 
   const makeFact = (id: string, label: string, value = label, kept?: boolean): Fact => ({
     id,
@@ -240,9 +297,12 @@ export function mapTailSchemaEvent(
   });
 
   const facts: Fact[] = [];
-  if (dateISO) facts.push(makeFact("date", shortDate(dateISO), dateISO, true));
-  if (dateISO && endISO && endISO > dateISO) {
-    facts.push(makeFact("date_range", `${shortDate(dateISO)} – ${shortDate(endISO)}`, `${dateISO} – ${endISO}`));
+  if (dateISO) facts.push({
+    ...makeFact("date", shortDate(dateISO), dateISO, !needsUtcConfirm),
+    ...(needsUtcConfirm ? { confidence: 0.5, alternatives } : {}),
+  });
+  if (dateISO && endISO && (endISO > dateISO || uncertainEnd)) {
+    facts.push({ ...makeFact("date_range", `${shortDate(dateISO)} – ${shortDate(endISO)}`, `${dateISO} – ${endISO}`), ...(needsUtcConfirm || uncertainEnd ? { confidence: 0.5 } : {}) });
   }
   if (online) facts.push(makeFact("attendance", "Online event", "Online"));
   if (venue) facts.push(makeFact("venue", venue));

@@ -780,3 +780,29 @@ for (const original of ["2026-05-01", undefined]) {
     assert.equal(undoCorrection(saved, keys[0]).event.dateISO, original);
   });
 }
+
+test("shared date recovery requires a displayed answer and restores the missing date on undo", () => {
+  const s = makeStub();
+  delete s.event.dateISO;
+  s.event.facts = uniqueFacts([
+    { id: "date", value: "pending", label: "Date", source: "one", confidence: 0, provenance: "pending" },
+    { id: "date", value: "pending", label: "Date", source: "two", confidence: 0, provenance: "pending" },
+  ]);
+  const keys = s.event.facts.map(factKey);
+  const text = applyCorrection(s, { factId: keys[0], value: "late spring", id: "text" });
+  assert.equal(blockers(text).length, 2);
+  const answer = applyCorrection(text, { factId: keys[1], value: "2026-05-20", id: "calendar" });
+  assert.deepEqual(blockers(answer), []);
+  const peerUndo = undoCorrection(answer, keys[1]);
+  const merged = mergePeerStub({ ...answer, updatedAt: 2 }, { ...peerUndo, updatedAt: 1 });
+  const displayed = merged.event.facts[1];
+  assert.equal(factGroup(merged, displayed), "unsure");
+  assert.ok(dates(merged).some(q => questionKey(q) === keys[1]));
+  assert.ok(blockers(merged).length > 0);
+  const stale = structuredClone(answer);
+  stale.event.facts[1].label = "outdated label";
+  assert.ok(blockers(stale).length > 0);
+  const restored = undoCorrection(JSON.parse(JSON.stringify(answer)), keys[1]);
+  assert.equal(restored.event.dateISO, undefined);
+  assert.equal(blockers(restored).length, 2);
+});
