@@ -207,7 +207,7 @@ function Facts({ c, className, sep = " · ", upper }: { c: Ctx; className?: stri
           {run.facts.map((f, i) => <span key={factKey(f)} data-fact-id={factKey(f)}>{i > 0 ? sep : ""}{upper ? f.label.toUpperCase() : f.label}</span>)}
         </Pick>
       ) : (
-        <span key={factKey(run.facts[0])} className={s.chips}>
+        <span key={factKey(run.facts[0])} className={s.chips} data-independent-font="">
           {run.facts.map((f) => (
             <Chip key={factKey(f)} c={c} f={f} />
           ))}

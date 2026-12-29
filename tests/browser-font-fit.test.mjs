@@ -112,3 +112,42 @@ test("a loaded subtitle subset cannot satisfy a failed title in the same family"
   assert.equal(report.approvalBlocked, false);
   assert.deepEqual(report.recordedFallbacks.map((f) => f.field), ["title"]);
 });
+
+test("a failed uppercase subset selects the fallback for the displayed title", async () => {
+  const { stub, title, requests, primary } = browser("loaded");
+  stub.event.title = title.textContent = title.childNodes[0].textContent = "Haÿ";
+  title.clientWidth = 70;
+  const style = globalThis.getComputedStyle;
+  globalThis.getComputedStyle = (element) => ({ ...style(element), textTransform: "uppercase" });
+  const load = document.fonts.load;
+  document.fonts.load = (descriptor, text) => {
+    primary.status = text.includes("Ÿ") ? "error" : "loaded";
+    return load(descriptor, text);
+  };
+  const report = await checkTypographyFit(stub);
+  assert.deepEqual(report.recordedFallbacks.map((f) => f.field), ["title"]);
+  assert.deepEqual(requests.map(([, text]) => text), ["HAŸ", "HAŸ"]);
+  assert.equal(report.approvalBlocked, false);
+});
+
+test("only confirmed facts use the field font alongside independently styled chips", async () => {
+  const { JSDOM } = await import("jsdom");
+  const { createElement } = await import("react");
+  const { StubView } = await import("../src/customer/studio/stub/StubView.tsx");
+  const { loadFieldFonts } = await import("../src/customer/studio/facts/browser-fonts.ts");
+  const { stub, requests } = browser("loaded");
+  stub.personal.typography.defaults = { facts: { familyId: "fraunces", fallbackFamilyId: "playfair-display" } };
+  const chip = { id: "opener", label: "Maybe", value: "Maybe", kept: true, confidence: 0.5 };
+  stub.event.facts = [chip];
+  async function probe(onChipTap) {
+    const html = renderToStaticMarkup(createElement(StubView, { stub, onChipTap }));
+    const figure = JSDOM.fragment(html).querySelector("figure");
+    assert.match(figure.querySelector('[data-typo-field="facts"]').textContent, /Maybe\?/);
+    requests.length = 0;
+    return (await loadFieldFonts(stub, figure)).facts;
+  }
+  assert.equal(await probe(), undefined);
+  stub.event.facts.push({ ...chip, id: "score", label: "Final", value: "Final", confidence: 1 });
+  assert.deepEqual(await probe(() => {}), { fraunces: "missing", "playfair-display": "ready" });
+  assert.deepEqual(requests.map(([, text]) => text).filter((text) => text !== "Proof"), ["Final", "Final"]);
+});

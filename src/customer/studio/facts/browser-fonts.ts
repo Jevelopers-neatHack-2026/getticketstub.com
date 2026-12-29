@@ -78,11 +78,14 @@ export async function loadFieldFonts(stub: Stub, figure: HTMLElement): Promise<F
     const elements = Array.from(figure.querySelectorAll<HTMLElement>(`[data-typo-field="${field}"]`));
     const runs: { element: HTMLElement; text: string }[] = [];
     function collect(element: HTMLElement) {
+      if (element.dataset?.independentFont !== undefined) return;
       const style = getComputedStyle(element);
       if (style.display === "none") return;
       for (const node of Array.from(element.childNodes)) {
         if (node.nodeType === 3 && node.textContent?.trim() && style.visibility !== "hidden" && style.visibility !== "collapse") {
-          runs.push({ element, text: node.textContent });
+          // Stub styles use uppercase or none, including overrides on child runs.
+          const text = style.textTransform === "uppercase" ? node.textContent.toUpperCase() : node.textContent;
+          runs.push({ element, text });
         } else if (node.nodeType === 1) {
           collect(node as HTMLElement);
         }
