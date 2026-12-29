@@ -145,25 +145,40 @@ function completeLocation(node: Json, fallback?: Json) {
   };
 }
 
+function isPerformanceLabel(name: string) {
+  const label = name.replace(/^(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+/, "");
+  return label === "performance" || (label !== name && label === "show")
+    || /^(?:morning|afternoon|evening|matin[ée]e|opening|closing)(?:\s+(?:night|show|performance|matin[ée]e))?$/.test(label);
+}
+
 function showTitle(node: Json) {
   const name = normalized(node.name);
-  const label = name.replace(/^(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+/, "");
-  if (label === "performance" || (label !== name && label === "show")) return "";
-  return /^(?:morning|afternoon|evening|matin[ée]e|opening|closing)(?:\s+(?:night|show|performance|matin[ée]e))?$/.test(label)
-    ? "" : name;
+  if (isPerformanceLabel(name)) return "";
+  const parts = name.match(/^(.+)[-–—:]\s*(.+)$/);
+  return parts && isPerformanceLabel(parts[2]) ? parts[1].trim() : name;
 }
 
-// A fragment or query identifies something on this page, not the production.
-function explicitLink(value: unknown) {
-  return typeof value === "string" && /^[^?#]/.test(value.trim()) ? value.trim() : undefined;
-}
-
-function showId(node: Json, base: string) {
-  for (const raw of [explicitLink(node.url), explicitLink(node["@id"])]) {
-    if (typeof raw !== "string" || !URL.canParse(raw, base)) continue;
-    const parsed = parseOnTheStageUrl(new URL(raw, base));
-    if (parsed?.kind === "event") return parsed.canonicalId;
+// A page-local reference can identify a performance without identifying
+// the production. Keep checking the other field for an explicit show link.
+function showIdentity(node: Json, link: OnTheStageShowLink, matches: (node: Json) => boolean) {
+  let page = false;
+  let anchor = false;
+  let id: string | undefined;
+  for (const raw of [node.url, node["@id"]]) {
+    if (typeof raw !== "string" || !raw.trim() || !URL.canParse(raw, link.canonicalUrl)) continue;
+    const url = new URL(raw, link.canonicalUrl);
+    const parsed = parseOnTheStageUrl(url);
+    const show = parsed?.kind === "event" ? parsed.canonicalId : undefined;
+    const local = show === link.canonicalId || matches({ url: url.href });
+    page ||= local;
+    if (show && show !== link.canonicalId) {
+      id = show;
+    } else if (local && !url.href.includes("#") && !raw.trim().startsWith("?")) {
+      anchor = true;
+      id ??= show;
+    }
   }
+  return { page, anchor, id };
 }
 
 interface Start {
@@ -174,12 +189,7 @@ interface Start {
 function compatibleTitle(a: Json, b: Json) {
   const left = showTitle(a);
   const right = showTitle(b);
-  const qualified = (title: string, production: string) => {
-    if (!title.startsWith(production)) return false;
-    const suffix = title.slice(production.length).match(/^\s*[-–—:]\s*(.+)$/)?.[1];
-    return !!suffix && !showTitle({ name: suffix });
-  };
-  return !left || !right || left === right || qualified(left, right) || qualified(right, left);
+  return !left || !right || left === right;
 }
 
 // Compare donors with the original record, then require them to agree with
@@ -196,7 +206,9 @@ function performanceDetails({ node, id }: Start, donors: Iterable<Start>) {
     sourceId ??= other;
     const sourceTitle = showTitle(source);
     const candidateTitle = showTitle(candidate);
-    if (candidateTitle && (!sourceTitle || candidateTitle.length < sourceTitle.length)) source = candidate;
+    // Prefer a bare production name, never another start's qualifier.
+    const bare = candidateTitle === normalized(candidate.name);
+    if (candidateTitle && (!sourceTitle || (bare && sourceTitle !== normalized(source.name)))) source = candidate;
     if (!candidate.location || extractNodeLocation(candidate).online) continue;
     if (venue && !compatibleVenue(venue, candidate)) conflictingVenues = true;
     else venue = { location: completeLocation(candidate, venue) };
@@ -248,14 +260,12 @@ function showSchedule(html: string, link: OnTheStageShowLink) {
   }
   const roots = [...nodes].filter((node) => !parents.has(node));
   const matches = pageEventMatcher(html, link.canonicalUrl);
+  const identities = new Map([...nodes].map((node) => [node, showIdentity(node, link, matches)]));
   const anchors = new Map<Json, Json[]>();
   let hasPageMatch = false;
-  for (const node of nodes) {
-    const id = showId(node, link.canonicalUrl);
-    if (!matches(node) && id !== link.canonicalId) continue;
-    // A fragment can match the page even when the URL names another show.
-    hasPageMatch = true;
-    if (!id && !matches({ url: explicitLink(node.url), "@id": explicitLink(node["@id"]) })) continue;
+  for (const [node, { page, anchor, id }] of identities) {
+    hasPageMatch ||= page;
+    if (!anchor) continue;
     let root = node;
     let rootId = id;
     while (!rootId || rootId === link.canonicalId) {
@@ -267,12 +277,12 @@ function showSchedule(html: string, link: OnTheStageShowLink) {
         break;
       }
       root = parent;
-      rootId = showId(root, link.canonicalUrl);
+      rootId = identities.get(root)?.id;
     }
   }
 
   const shows = roots.filter((node) => {
-    const id = showId(node, link.canonicalUrl);
+    const id = identities.get(node)?.id;
     if (hasPageMatch && id && id !== link.canonicalId) return false;
     if (!anchors.size || anchors.has(node)) return true;
     return [...anchors].some(([anchor, evidence]) =>
@@ -286,9 +296,9 @@ function showSchedule(html: string, link: OnTheStageShowLink) {
     const children = scheduledChildren(node);
     if (!children.length) starts.push({ node, id });
     for (const child of children) {
-      const childId = showId(child, link.canonicalUrl);
+      const { id: childId, page } = identities.get(child)!;
       if (hasPageMatch && childId && childId !== link.canonicalId) continue;
-      if (evidence && !childId && matches(child)
+      if (evidence && !childId && page
         && (!compatibleTitle(node, child) || !compatibleVenue(node, child)
           || !evidence.some((match) => compatibleTitle(match, child) && compatibleVenue(match, child)))) continue;
       const sameShow = !childId || !id || childId === id;
@@ -305,13 +315,13 @@ function showSchedule(html: string, link: OnTheStageShowLink) {
       }, childId ?? id, evidence);
     }
   }
-  shows.forEach((show) => expand(show, showId(show, link.canonicalUrl)));
+  shows.forEach((show) => expand(show, identities.get(show)?.id));
 
   // Repeated dates for the same show and location provide the same evidence.
   const donors = new Map<string, Start>();
   for (const entry of starts) {
     const { node, id } = entry;
-    donors.set(JSON.stringify([id, showTitle(node), node.location, node.eventAttendanceMode]), entry);
+    donors.set(JSON.stringify([id, normalized(node.name), node.location, node.eventAttendanceMode]), entry);
   }
 
   const distinct = new Map<string, (Performance & { priority: number; id?: string })[]>();

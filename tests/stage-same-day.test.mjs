@@ -81,6 +81,44 @@ test("standalone production-qualified labels share a title and equivalent starts
   }
 });
 
+test("two qualified standalone titles identify one production across distinct and equivalent starts", () => {
+  const matinee = event("2026-11-13T14:00", "Hadestown - Matinee", { url: link.canonicalUrl, location: place });
+  const evening = event("2026-11-13T19:30", "Hadestown - Evening Performance", { "@id": "#evening", location: place });
+  const nextDay = { ...evening, startDate: "2026-11-14T19:30" };
+  assert.equal(outcome([matinee, nextDay], "2026-11-14").event?.title, evening.name);
+  const duplicate = { ...evening, name: "Hadestown: Friday Show", startDate: "2026-11-13T20:00Z" };
+  for (const date of [undefined, "2026-11-13"]) {
+    for (const shows of [[matinee, evening], [evening, matinee]]) {
+      const result = outcome(shows, date);
+      assert.equal(result.kind, "not_event");
+      assert.match(result.message, /multiple performances/);
+    }
+    for (const shows of [[matinee, duplicate], [duplicate, matinee]]) {
+      assert.equal(outcome(shows, date).kind, "ok");
+    }
+  }
+});
+
+test("resolved page fragments require compatible production and venue evidence", () => {
+  const show = event("2026-11-13", "Hadestown", { url: link.canonicalUrl, location: place });
+  for (const prefix of ["", "/show/civic-theatre/hadestown", link.canonicalUrl]) {
+    const fragment = prefix + "#recommendation";
+    const sibling = event("2026-11-14", "Hadestown", { "@id": fragment, location: place });
+    assert.equal(outcome([show, sibling], sibling.startDate).kind, "ok");
+    for (const other of [
+      { ...sibling, name: "Hamlet" },
+      { ...sibling, location: "Other Theatre" },
+      { ...sibling, url: fragment, "@id": "/show/other/hadestown#evening" },
+    ]) {
+      assert.equal(outcome([show, other], sibling.startDate).kind, "not_event");
+      assert.equal(outcome([other, show]).event?.title, "Hadestown");
+      const undated = { ...show, startDate: undefined };
+      assert.equal(outcome([undated, other]).kind, "not_event");
+      assert.equal(outcome({ ...undated, subEvent: other }).kind, "not_event");
+    }
+  }
+});
+
 test("an unnamed container uses its canonical child's title and venue to filter fragments", () => {
   const own = event("2026-11-13T19:00", "Hadestown", { url: link.canonicalUrl, location: place });
   for (const other of [
