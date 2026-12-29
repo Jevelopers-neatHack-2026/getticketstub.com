@@ -79,7 +79,7 @@ test("TicketWeb keeps January 1 for a single performance", async (t) => {
   assert.deepEqual(requiredBlockers(newStub(event)), []);
 });
 
-for (const qualifier of ["Season Pass Holders Only", "Season Ticket Holders Only"]) {
+for (const qualifier of ["Season Pass Holders Only", "Season Ticket Holders Only", "Season Pass Members Only", "Season Ticket Member-Only", "Season Pass and Ticket Members Only"]) {
   test(`TicketWeb keeps the single performance date for New Year Matinee – ${qualifier}`, async (t) => {
     const event = await research(t, "https://www.ticketweb.com/event/new-year-matinee/123457", `
       <script type="application/ld+json">
@@ -120,6 +120,8 @@ for (const title of [
   "Lantern Hall 2026 Season Pass Renewal – Season Pass Holders Only",
   "Lantern Hall Season Tickets – Season Pass & Ticket Holders Only",
   "Season Pass Holders Only – Lantern Hall Season Pass Renewal",
+  "Lantern Hall Season Pass Renewal – Season Pass Members Only",
+  "Season Ticket Members Only – Lantern Hall Season Tickets",
 ]) {
   test(`TicketWeb leaves the product date pending for ${title}`, async (t) => {
     const event = await research(t, "https://www.ticketweb.com/event/season-renewal/123460", `

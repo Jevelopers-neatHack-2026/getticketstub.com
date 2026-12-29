@@ -298,8 +298,8 @@ function extract(html: string, url: string, adapter?: MatchedEventAdapter, docum
     const city = typeof addr === "string" ? str(addr.split(",").slice(-2, -1)[0] ?? addr) : str((addr as Json | undefined)?.addressLocality);
     // TicketWeb season products can list the start of validity, not a performance date.
     // Remove eligibility phrases before looking for an independent product name.
-    const withoutHolderRestrictions = (name ?? "").replace(/\bseason[\s-]+(?:pass(?:es)?|tickets?)(?:(?:[\s-]+(?:and|or)[\s-]+|\s*&\s*)(?:season[\s-]+)?(?:pass(?:es)?|tickets?))?[\s-]+holders?\b/gi, "");
-    const seasonProductName = /\bseason[\s-]+(?:pass(?:es)?|tickets?)\b/i.test(withoutHolderRestrictions);
+    const withoutEligibilityRestrictions = (name ?? "").replace(/\bseason[\s-]+(?:pass(?:es)?|tickets?)(?:(?:[\s-]+(?:and|or)[\s-]+|\s*&\s*)(?:season[\s-]+)?(?:pass(?:es)?|tickets?))?[\s-]+(?:holders?|members?)\b/gi, "");
+    const seasonProductName = /\bseason[\s-]+(?:pass(?:es)?|tickets?)\b/i.test(withoutEligibilityRestrictions);
     const seasonProduct = seasonProductName && isTicketWebHost(new URL(url).hostname);
     const dateISO = seasonProduct ? undefined : localCalendarDate(node.startDate);
     const endISO = localCalendarDate(node.endDate);
