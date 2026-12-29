@@ -545,6 +545,7 @@ const fatsomaAdapter: ResearchAdapter = {
         id: "fatsoma",
         url: parsed.url,
         sourceName: "Fatsoma",
+        failOnOversize: true,
         destinationAllowed: (destination) => {
           const next = parseFatsomaUrl(destination);
           return next?.kind === "event" && next.code === parsed.code;
@@ -553,7 +554,7 @@ const fatsomaAdapter: ResearchAdapter = {
           const next = parseFatsomaUrl(destination);
           return next && next.kind !== "event" ? next.message : undefined;
         },
-        extract: (html) => fatsomaEvent(html, parsed),
+        extract: (html, _url, documentUrl) => fatsomaEvent(html, parsed, documentUrl),
       },
     };
   },
@@ -785,15 +786,17 @@ const eplusAdapter: ResearchAdapter = {
         id: "eplus",
         url: parsed.url,
         sourceName: "eplus",
+        failOnOversize: true,
         destinationAllowed: (destination) => {
           const next = parseEplusUrl(destination);
-          return next?.kind === "event" && next.code === parsed.code;
+          return next?.kind === "event" && next.code === parsed.code &&
+            (!parsed.perf || next.perf === parsed.perf);
         },
         redirectNotEventMessage: (destination) => {
           const next = parseEplusUrl(destination);
           return next?.kind === "not_event" ? next.message : undefined;
         },
-        extract: (html) => eplusEvent(html, parsed),
+        extract: (html, url, documentUrl) => eplusEvent(html, parsed, documentUrl ?? url),
       },
     };
   },

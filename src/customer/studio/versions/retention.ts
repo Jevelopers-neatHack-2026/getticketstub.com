@@ -3,6 +3,7 @@
 // copy of the same version that still has its picture (the account's wall, another tab) or an authorized server
 // artifact ref (/api/files/<sha256>.<ext> or /api/creative) is used to fill it back in safely.
 import type { ArtLayer, DesignVersion, Stub } from "../types";
+import { historyArt } from "./history-art";
 import { dataUrlFileName, sha256Hex } from "../generation/art-identity";
 
 const isInline = (src: string | undefined): src is string => !!src && src.startsWith("data:");
@@ -182,7 +183,10 @@ export function versionsShareIdentity(local: DesignVersion, remote: DesignVersio
     local.edition === remote.edition &&
     local.createdAt === remote.createdAt &&
     local.art.seed === remote.art.seed &&
-    (local.art.vibe ?? "") === (remote.art.vibe ?? "")
+    (local.art.vibe ?? "") === (remote.art.vibe ?? "") &&
+    local.art.provenance === remote.art.provenance &&
+    local.art.assetId === remote.art.assetId &&
+    local.art.assetVersion === remote.art.assetVersion
   );
 }
 
@@ -216,6 +220,8 @@ export type ArtifactRefStatus =
   | "invalid"
   | "error";
 
+export type ArtifactResolutions = Readonly<Record<string, ResolvedArtifactRef>>;
+
 export interface ResolvedArtifactRef {
   stubId: string;
   versionId: string;
@@ -241,6 +247,8 @@ export interface CreativeVersionListResult {
 
 export interface ResolveArtifactOptions {
   signedIn?: boolean;
+  /** Resolve only these versions while retaining the full history for ancestry checks. */
+  versionIds?: ReadonlySet<string>;
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
   /** Optional explicit candidate server refs keyed by versionId (always validated and fetched with auth). */
@@ -383,13 +391,13 @@ export async function resolveStubVersionArtifacts(
   const fetchImpl = options.fetchImpl ?? fetch;
   const signedIn = options.signedIn === true;
   const signal = options.signal;
-  const versions = stub.versions.filter((v) => !v.id.startsWith("preview-"));
+  const versions = stub.versions.filter((v) => !v.id.startsWith("preview-") && (!options.versionIds || options.versionIds.has(v.id)));
   const out: Record<string, ResolvedArtifactRef> = {};
   const needsServerRef: DesignVersion[] = [];
   const directFileFetch: { version: DesignVersion; ref: string }[] = [];
 
   for (const v of versions) {
-    if (!artUnavailable(v.art)) {
+    if (!artUnavailable(historyArt(stub, v))) {
       if (v.art.kind === "procedural") {
         out[v.id] = { stubId: stub.id, versionId: v.id, status: "inline" };
         continue;
@@ -600,7 +608,13 @@ export function applyResolvedArtifacts(stub: Stub, resolved: Readonly<Record<str
   let changed = false;
   const versions = stub.versions.map((v) => {
     const r = resolved[v.id];
-    if (!r || r.stubId !== stub.id || r.versionId !== v.id) return v;
+    if (!r || r.stubId !== stub.id || r.versionId !== v.id) {
+      // Until verification finishes, matching server URLs are not evidence of matching pictures.
+      const src = v.art.src;
+      if (!src || isInline(src) || isStaticBrandAsset(src)) return v;
+      changed = true;
+      return releaseArt(v);
+    }
     if (r.status === "resolved" && r.src) {
       if (v.art.kind === "image" && v.art.src === r.src && !v.art.unavailable) return v;
       changed = true;

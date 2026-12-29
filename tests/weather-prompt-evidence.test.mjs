@@ -215,6 +215,27 @@ test('research validates performance cards and keeps them when remixing correcte
   assert.equal(prompt(facts), prompt([fact('Rain')]));
 });
 
+test('quota fallback preserves corrected weather and removes upload markers from new art', async t => {
+  const { applyCorrection } = await import('../src/customer/studio/facts/corrections.ts');
+  const { remixArtNoted } = await import('../src/customer/studio/research/client.ts');
+  const weather = fact('Not known yet', { provenance: 'pending', clientEntityKey: 'ce_weather' });
+  const stub = { event: { type: 'game', facts: [weather] }, versions: [] };
+  const corrected = applyCorrection(stub, { factId: 'ce_weather', value: 'Rain' });
+  let requestBody;
+  t.mock.method(globalThis, 'fetch', async (_, request) => {
+    requestBody = JSON.parse(request.body);
+    return Response.json({ error: { code: 'art_limit' } }, { status: 429 });
+  });
+  const result = await remixArtNoted(corrected, 'own-asset');
+  assert.equal(requestBody.vibe, 'own-asset');
+  assert.equal(prompt(requestBody.event.facts), prompt([fact('Rain')]));
+  assert.equal(requestBody.event.facts[0].provenance, 'customer');
+  assert.equal(result.art.kind, 'procedural');
+  assert.notEqual(result.art.vibe, 'own-asset');
+  assert.equal(result.art.provenance, 'simulated');
+  assert.ok(result.limitNote);
+});
+
 test('remix uses only the corrected pending row until undo', async t => {
   const { applyCorrection, undoCorrection } = await import('../src/customer/studio/facts/corrections.ts');
   const { remixArtNoted } = await import('../src/customer/studio/research/client.ts');

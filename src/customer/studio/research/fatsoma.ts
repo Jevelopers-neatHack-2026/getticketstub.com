@@ -1,5 +1,5 @@
 import type { EventData } from "../types";
-import { analyzeJsonLdEvents } from "./jsonLd";
+import { analyzeJsonLdEvents, jsonLdIdentityReferences } from "./fatsomaJsonLd";
 import { cleanStr, coerceHttpUrl, mapSchemaOrgEvent, physicalLocation, type Json } from "./adapters/schemaOrg";
 import { isUSCountry, resolveEventTimeZone } from "./adapters/timezones";
 
@@ -120,12 +120,27 @@ function inferFatsomaTimeZone(node: Json): string | undefined {
  * Live capture verification (2026-12-24): Fatsoma emits true UTC `Z` instants (`22:00Z` matching `22:00 GMT`),
  * so converting `Z` into UK (`Europe/London`) or US (`America/New_York`) prevents off-by-one UTC day bugs.
  */
-export function fatsomaEvent(html: string, link: FatsomaEventLink): FatsomaExtractResult {
-  const analysis = analyzeJsonLdEvents(html, link.url);
+export function fatsomaEvent(html: string, link: FatsomaEventLink, pageUrl = link.url): FatsomaExtractResult {
+  const analysis = analyzeJsonLdEvents(html, pageUrl, {
+    resolveLocalBases: true,
+    requestedUrl: link.url,
+    eventUrlIdentity: (url) => {
+      const match = parseFatsomaUrl(url);
+      return match?.kind === "event" ? match.canonicalId : undefined;
+    },
+  });
   if (analysis.kind === "multi_event") {
     return { kind: "not_event", message: FATSOMA_NOT_EVENT_MESSAGE };
   }
   if (analysis.kind !== "event") return undefined;
+
+  for (const { raw, base } of jsonLdIdentityReferences(analysis.copies, analysis.documentBase)) {
+    const url = URL.parse(raw, base);
+    const identity = url && parseFatsomaUrl(url);
+    if (identity?.kind === "event" && identity.code !== link.code) {
+      return { kind: "not_event", message: FATSOMA_NOT_EVENT_MESSAGE };
+    }
+  }
 
   const timeZone = inferFatsomaTimeZone(analysis.node);
   const event = mapSchemaOrgEvent(analysis.node, {

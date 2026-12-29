@@ -1,10 +1,13 @@
 import "server-only";
+import { clampPlacement } from "@/customer/studio/assets/assets";
 import { publicFactDefaults } from "@/customer/studio/facts/public";
-import { EDITIONS } from "@/customer/studio/types";
-import { publicVersionHistory, uniquePublicVersions } from "@/customer/studio/versions/public-history";
 import { validateTypographySettings } from "@/customer/studio/stub/fonts";
 import { isValidStubSizeSpec, presetSizeSpec, validateCustomSize } from "@/customer/studio/stub/sizes";
-import type { DesignVersion, EventData, Fact, OwnAssetRecord, Stub } from "@/customer/studio/types";
+import { publicVersionHistory } from "@/customer/studio/versions/public-history";
+import { artUnavailable, SERVER_FILE_REF_RE } from "@/customer/studio/versions/retention";
+import { EDITIONS, type ArtLayer, type DesignVersion, type EventData, type Fact, type OwnAssetPlacement, type OwnAssetRecord, type Provenance, type Stub } from "@/customer/studio/types";
+import { BRAND_IMAGES } from "./brand-images";
+import { storedFileAvailable } from "./files";
 
 // Public projections. A share link or a public wall is readable by anyone holding the URL, so what they
 // see is rebuilt from a whitelist of fields on the way in and again on the way out (old rows were stored
@@ -72,30 +75,55 @@ function event(e: EventData): EventData {
   return out;
 }
 
+const ART_PROVENANCES: readonly Provenance[] = ["live", "sandbox", "simulated", "estimated", "pending", "customer"];
+
+function publicArtSource(a: DesignVersion["art"]) {
+  // Public artwork can use a stored file, a bundled image or a credential-free HTTPS URL.
+  const { src } = a;
+  if (typeof src !== "string") return undefined;
+  if (src.startsWith("/")) {
+    // Match the raw pathname so URL normalization cannot turn traversal into a valid reference.
+    const [path] = src.split(/[?#]/, 1);
+    if (SERVER_FILE_REF_RE.test(path)) return path;
+    return BRAND_IMAGES.has(path) && !/[\t\r\n]/.test(src) ? src : undefined;
+  }
+  // Require an explicit host because URL.parse("https:///art.png") treats the filename as a host.
+  const [path] = src.split(/[?#]/, 1);
+  if (!/^https:\/\/[^/?#\\\s]+(?:[/?#]|$)/.test(src) || /\\/.test(path) || /[\t\r\n]/.test(src)) return undefined;
+  const url = URL.parse(src);
+  return url && !url.username && !url.password ? src : undefined;
+}
+
+function versionId(id: unknown): string {
+  return typeof id === "string" ? id : String(num(id) ?? "");
+}
+
 function version(v: DesignVersion): DesignVersion {
   const a = v.art;
-  // Art is a stored file, a bundled image or a procedural seed. Never an inline data URL.
-  const src = typeof a.src === "string" && /^(\/api\/files\/|\/brand\/|https:\/\/)/.test(a.src) ? a.src : undefined;
-  return {
-    id: v.id,
+  const unavailable = artUnavailable(a);
+  const src = a.kind === "image" && !unavailable ? publicArtSource(a) : undefined;
+  const projected: DesignVersion = {
+    id: versionId(v.id) || "legacy",
     ...(typeof v.parentId === "string" ? { parentId: v.parentId } : {}),
     edition: v.edition,
     art: {
-      kind: src ? a.kind : "procedural",
+      kind: src ? "image" : "procedural",
       ...(src ? { src } : {}),
       seed: num(a.seed) ?? 0,
       ...(str(a.vibe, 120) ? { vibe: str(a.vibe, 120) } : {}),
-      provenance: a.provenance,
+      provenance: ART_PROVENANCES.includes(a.provenance) ? a.provenance : "simulated",
       ...(str(a.assetId, 128) ? { assetId: str(a.assetId, 128) } : {}),
       ...(num(a.assetVersion) !== undefined ? { assetVersion: num(a.assetVersion) } : {}),
-      ...(a.unavailable === true ? { unavailable: true } : {}),
     },
-    createdAt: String(v.createdAt ?? "").slice(0, 40),
+    createdAt: str(v.createdAt, 40) ?? "",
   };
+  // Removing a source can turn live or photo art into a released version on the next read.
+  if (unavailable || artUnavailable(projected.art)) projected.art.unavailable = true;
+  return projected;
 }
 
 function publicOwnAsset(a: OwnAssetRecord): OwnAssetRecord | null {
-  if (a.status !== "active") return null;
+  if (a?.status !== "active") return null;
   const src = typeof a.src === "string" && /^(\/api\/files\/|\/brand\/)/.test(a.src) ? a.src : undefined;
   if (!src) return null;
   return {
@@ -123,6 +151,38 @@ function publicOwnAsset(a: OwnAssetRecord): OwnAssetRecord | null {
   };
 }
 
+function assetPath(src: unknown) {
+  return typeof src === "string" ? src.split(/[?#]/, 1)[0] : undefined;
+}
+
+const PUBLIC_ASSET_LIMIT = 20;
+
+function publicAssetPlacement(assets: OwnAssetRecord[], placement: OwnAssetPlacement | undefined, art: ArtLayer | undefined) {
+  const placedIndex = placement && (placement.role === "artwork" || placement.role === "background" || placement.role === "overlay")
+    ? assets.findIndex((a) => {
+        if (a?.status !== "active" || a.id !== placement.assetId || (placement.assetHash && a.assetHash !== placement.assetHash)) return false;
+        const version = num(a.version) ?? 1;
+        if (version !== (num(placement.assetVersion) ?? 1)) return false;
+        return placement.role !== "artwork" || (art?.kind === "image" && !!art.src
+          && assetPath(art.src) === assetPath(a.src) && (!art.assetId || art.assetId === str(a.id, 128))
+          && (art.assetVersion === undefined || art.assetVersion === version));
+      })
+    : -1;
+  const placedAsset = placedIndex >= 0 ? publicOwnAsset(assets[placedIndex]) : null;
+  const ownAssets = assets.slice(0, PUBLIC_ASSET_LIMIT).map(publicOwnAsset)
+    .filter((asset, index): asset is OwnAssetRecord => asset !== null
+      && (!placedAsset || asset.id !== placedAsset.id || index === placedIndex));
+  // The placement may refer to an upload beyond the public metadata budget.
+  if (placedAsset && placedIndex >= PUBLIC_ASSET_LIMIT) ownAssets.splice(PUBLIC_ASSET_LIMIT - 1, 1, placedAsset);
+  const overlay = placement && placedAsset ? clampPlacement({
+    ...placement,
+    assetId: placedAsset.id,
+    assetVersion: placedAsset.version,
+    assetHash: placedAsset.assetHash,
+  }) : undefined;
+  return { ownAssets, overlay };
+}
+
 function publicSize(size: unknown) {
   if (!isValidStubSizeSpec(size)) return undefined;
   const { widthIn, heightIn, orientation, perforation } = size;
@@ -135,24 +195,156 @@ function publicSize(size: unknown) {
 }
 
 /** The part of a stub a link holder may see. No friends, note, photos or claim set. */
-export function publicStub(s: Stub): Stub {
+export async function publicStub(s: Stub): Promise<Stub> {
+  return projectStub(s, false);
+}
+
+/** Keep the selected edition visible to the wall's validation. */
+export async function publicWallStub(s: Stub): Promise<Stub> {
+  return projectStub(s, true);
+}
+
+async function projectStub(s: Stub, forWall: boolean): Promise<Stub> {
   const p = s.personal;
-  const versions = uniquePublicVersions((Array.isArray(s.versions) ? s.versions : []).filter(
-    (v): v is DesignVersion => !!v && typeof v === "object" && typeof v.id === "string" && v.id.length > 0
-      && !!v.art && typeof v.art === "object",
-  ));
-  // Legacy sync accepts stale selections. Match the studio's first-design fallback before remapping IDs.
-  const selected = versions.find((v) => v.id === s.currentVersionId) ?? versions[0];
-  const limited = versions.filter((v) => v === selected || EDITIONS.includes(v.edition)).slice(0, 50);
-  if (selected && !limited.includes(selected)) limited[limited.length - 1] = selected;
-  const { versions: baseVersions, currentVersionId } = publicVersionHistory(limited.map(version), selected?.id ?? "");
+  const requestedId = versionId(s.currentVersionId);
+  const source = Array.isArray(s.versions) ? s.versions : [];
+  const assets = Array.isArray(s.ownAssets) ? s.ownAssets : [];
+  const fileAvailability = new Map<string, boolean>();
+  const inactiveAssets = assets.filter((a) => a && (a.status === "removed" || a.status === "revoked"));
+  // The studio resolves exact IDs against the whole history, even if that first
+  // record later proves unusable. Do not allow a duplicate to replace it.
+  const seen = new Set<unknown>();
+  const firstRecords = source.filter((v) => {
+    if (!v || typeof v !== "object" || Array.isArray(v)) return false;
+    if (!versionId(v.id)) return true;
+    if (seen.has(v.id)) return false;
+    seen.add(v.id);
+    return true;
+  });
+  const versionRecords = firstRecords.filter((v) =>
+    !!v.art && typeof v.art === "object" && !Array.isArray(v.art));
+  const activeRecords = versionRecords.filter(({ art }) => {
+    const { assetId, assetVersion } = art;
+    if (typeof assetId === "string" && inactiveAssets.some((a) => a.id === assetId)) return false;
+    const path = assetPath(art.src);
+    if (path === undefined || !inactiveAssets.some((a) => assetPath(a.src) === path)) return true;
+    // Reuploading identical bytes reuses the file path but creates a new asset ID.
+    return typeof assetId === "string" && assetId.length > 0 && num(assetVersion) !== undefined
+      && assets.some((a) => a?.status === "active" && a.id === assetId
+        && a.version === assetVersion && assetPath(a.src) === path);
+  });
+  const paths = [...new Set(activeRecords.flatMap(({ art }) => {
+    const path = assetPath(art.src);
+    return art.kind === "image" && path && SERVER_FILE_REF_RE.test(path) ? [path] : [];
+  }))];
+  // Bound queued work even for malformed legacy histories with arbitrarily many entries.
+  let nextPath = 0;
+  await Promise.all(Array.from({ length: Math.min(8, paths.length) }, async () => {
+    while (nextPath < paths.length) {
+      const path = paths[nextPath++];
+      fileAvailability.set(path, await storedFileAvailable(path.slice("/api/files/".length)));
+    }
+  }));
+  const records = activeRecords
+    // Keep the original ID and seed presence until selection, before defaults and truncation.
+    .map((v) => {
+      const projected = version(v);
+      const path = assetPath(v.art.src);
+      if (v.art.kind === "image" && path && SERVER_FILE_REF_RE.test(path)) {
+        if (!fileAvailability.get(path)) {
+          projected.art = { kind: "procedural", seed: 0, provenance: "simulated", unavailable: true };
+        }
+      }
+      return { id: v.id, hasSeed: num(v.art.seed) !== undefined, projected };
+    });
+  const available = records.filter((v) => !v.projected.art.unavailable);
+  const withArt = available.filter((v) => v.projected.art.kind === "image" || v.hasSeed);
+  const usableVersions = withArt.filter((v) => versionId(v.id) !== "");
+  // Only match across ID types when the source has no exact ID, even among unusable records.
+  const hasExactId = requestedId !== "" && source.some((v) => v?.id === s.currentVersionId);
+  const matchesSelection = ({ id }: Pick<DesignVersion, "id">) => requestedId !== ""
+    && (hasExactId ? id === s.currentVersionId : versionId(id) === requestedId);
+  const unique = usableVersions;
+  const selected = unique.find(matchesSelection)
+    ?? unique.find((v) => !forWall || EDITIONS.includes(v.projected.edition));
+  const eligible = unique.filter((v) => v === selected || EDITIONS.includes(v.projected.edition));
+  // Distinct source IDs (such as 42 and "42") need distinct public IDs.
+  // Reserve IDs and references from the entire source, including excluded records.
+  const reserved = new Set(firstRecords.flatMap((v) => [versionId(v.id), ...(typeof v.parentId === "string" ? [v.parentId] : [])]));
+  const used = new Set<string>(selected ? [selected.projected.id] : []);
+  for (const v of eligible) {
+    const original = v.projected.id;
+    let id = original;
+    if (v !== selected && used.has(id)) {
+      let n = 1;
+      do {
+        id = `${original}-${n++}`;
+      } while (used.has(id) || reserved.has(id));
+    }
+    used.add(id);
+    if (id !== original) v.projected = { ...v.projected, id };
+  }
+  const publicIds = new Map(eligible.map((v) => [v.id, v.projected.id]));
+  const missingParents = new Map<string, string>();
+  const exactParents = new Map(firstRecords.map((v) => [v.id, v]));
+  const normalizedParents = new Map<string, DesignVersion>();
+  for (const v of firstRecords) {
+    const id = versionId(v.id);
+    if (!normalizedParents.has(id)) normalizedParents.set(id, v);
+  }
+  const candidates = eligible.map((v) => {
+    const parentId = v.projected.parentId;
+    if (parentId === undefined) return v.projected;
+    const parent = exactParents.get(parentId) ?? normalizedParents.get(parentId);
+    const mapped = parent ? publicIds.get(parent.id) : undefined;
+    if (mapped !== undefined) return { ...v.projected, parentId: mapped };
+    let missing = missingParents.get(parentId);
+    if (missing === undefined) {
+      missing = parentId;
+      if (used.has(missing)) {
+        let n = 1;
+        do {
+          missing = `${parentId}-${n++}`;
+        } while (used.has(missing) || reserved.has(missing));
+      }
+      missingParents.set(parentId, missing);
+      used.add(missing);
+    }
+    return { ...v.projected, parentId: missing };
+  });
+  const retained = candidates.slice(0, 50);
+  const selectedCandidate = selected ? candidates[eligible.indexOf(selected)] : undefined;
+  if (selectedCandidate && !retained.includes(selectedCandidate)) retained.splice(49, 1, selectedCandidate);
+  let selectedId = selected?.projected.id ?? requestedId;
+  // Prefer real artwork without an ID, then a seed-zero preview, then an unavailable marker.
+  if (!retained.length) {
+    const fallbackEligible = <T extends { projected: DesignVersion }>(v: T) => !forWall || EDITIONS.includes(v.projected.edition);
+    const legacy = withArt.find((v) => fallbackEligible(v) && v.projected.art.kind === "image")
+      ?? withArt.find(fallbackEligible) ?? available.find(fallbackEligible) ?? records.find(fallbackEligible);
+    if (legacy) retained.push(legacy.projected);
+    else if (forWall) {
+      // A wall tile still needs a selection. Give the placeholder its own ID so legacy IDs and parents cannot carry file paths.
+      const fallback = versionRecords.find(matchesSelection) ?? versionRecords[0];
+      if (fallback) retained.push({
+        id: "unavailable",
+        edition: EDITIONS.includes(fallback.edition) ? fallback.edition : "researched",
+        createdAt: str(fallback.createdAt, 40) ?? "",
+        art: { kind: "procedural", seed: 0, provenance: "simulated", unavailable: true },
+      });
+    }
+    selectedId = retained[0]?.id ?? selectedId;
+  }
+  // Normalize the retained editions after filtering so retired designs cannot take history slots.
+  const { versions: baseVersions, currentVersionId } = publicVersionHistory(
+    retained.map((v) => EDITIONS.includes(v.edition) || (forWall && typeof v.edition === "string")
+      ? v : { ...v, edition: "researched" }),
+    selectedId,
+  );
   const stubSize = publicSize(p?.stubSize);
   const stubStub = { versions: baseVersions, currentVersionId, personal: { stubSize } } as Pick<Stub, "versions" | "currentVersionId" | "personal">;
   const validTypo = p?.typography !== undefined ? validateTypographySettings(p.typography, stubStub, { clampSizes: true }) : null;
-  const ownAssets = Array.isArray(s.ownAssets)
-    ? s.ownAssets.slice(0, 20).map(publicOwnAsset).filter((x): x is OwnAssetRecord => x !== null)
-    : [];
-  const overlay = p?.assetOverlay && ownAssets.some((a) => a.id === p.assetOverlay?.assetId) ? p.assetOverlay : undefined;
+  const art = baseVersions.find((v) => v.id === currentVersionId)?.art;
+  const { ownAssets, overlay } = publicAssetPlacement(assets, p?.assetOverlay, art);
   return {
     id: s.id,
     createdAt: String(s.createdAt ?? "").slice(0, 40),

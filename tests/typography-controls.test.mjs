@@ -347,7 +347,7 @@ test("server validate, public projection, and syncWall enforce font catalog, pt 
   const validated = readStub(valid, now);
   assert.equal(validated.personal.typography.fields.title.familyId, "libre-baskerville");
   assert.equal(validated.personal.typography.fields.title.sizePt, 15);
-  assert.deepEqual(publicStub(validated).personal.typography.lockedFields, ["title"]);
+  assert.deepEqual((await publicStub(validated)).personal.typography.lockedFields, ["title"]);
 
   // Invalid catalog font & out-of-range size rejected by readStub
   const badFont = {

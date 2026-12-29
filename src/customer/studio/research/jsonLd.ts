@@ -301,6 +301,10 @@ function walkNodes(value: unknown, visit: (node: Json, children: unknown[]) => v
   }
 }
 
+export function isJsonLdEvent(node: Json): boolean {
+  return hasSchemaType(node, EVENT_TYPES);
+}
+
 function collectNodes(value: unknown, out: Json[], itemListOut?: Json[]): void {
   walkNodes(value, (node, children) => {
     const listing = itemListOut && hasSchemaType(node, ITEM_LIST_TYPE);
@@ -358,8 +362,12 @@ export function parseJsonLdBlocks(html: string): unknown[] {
 
 /** Entity-encoded MIME attributes occur on TICKETINO and are valid HTML. */
 export function findJsonLdEvents(html: string): Json[] {
+  return jsonLdEventsFromBlocks(parseJsonLdBlocks(html));
+}
+
+export function jsonLdEventsFromBlocks(blocks: unknown[]): Json[] {
   const nodes: Json[] = [];
-  for (const block of parseJsonLdBlocks(html)) collectNodes(block, nodes);
+  for (const block of blocks) collectNodes(block, nodes);
   return nodes.filter((node) => hasSchemaType(node, EVENT_TYPES));
 }
 

@@ -309,13 +309,15 @@ function ArtLayers({ art, edition, overlay }: { art: ArtLayer; edition: Edition;
 }
 
 function ArtBox({ c }: { c: Ctx }) {
-  const art = currentVersion(c.stub).art;
+  const art = currentVersion(c.stub)?.art;
+  const unavailable = !art || art.unavailable === true;
   const selected = c.selected === "art";
   return (
     <div className={s.artBox}>
       <div className={s.artInner}>
-        <ArtLayers art={art} edition={c.edition} overlay={c.stub.personal.assetOverlay} />
+        {!unavailable && <ArtLayers art={art} edition={c.edition} overlay={c.stub.personal.assetOverlay} />}
       </div>
+      {unavailable && <div className={s.artStatus}>Art unavailable</div>}
       {c.onSelect && (
         <button
           type="button"
