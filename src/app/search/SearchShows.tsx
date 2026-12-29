@@ -51,6 +51,7 @@ export function SearchShows() {
           const found = await searchEvents(q);
           if (live && current.current.revision === owner) {
             setSettled({ revision: owner, results: found, error: null });
+            setFilter((selected) => selected === "all" || found.some((result) => result.type === selected) ? selected : "all");
             // one event per settled search (the 250 ms debounce, and only the latest query), never per keystroke or with the words
             flow("search_results", { result: found.length ? "results" : "zero", result_count: found.length, query_kind: q ? "text" : "empty" });
           }
@@ -58,6 +59,7 @@ export function SearchShows() {
           if (live && current.current.revision === owner) {
             flow("search_results", { result: "error", result_count: 0, query_kind: q ? "text" : "empty", error_code: errorCode(e) });
             setSettled({ revision: owner, results: [], error: e instanceof Error ? e.message : "Search isn't working right now. Paste the link instead." });
+            setFilter("all");
           }
         }
       },

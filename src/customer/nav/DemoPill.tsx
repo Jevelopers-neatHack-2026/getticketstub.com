@@ -54,6 +54,7 @@ export function DemoPill() {
   return (
     <aside
       className={p.pill}
+      data-demo-pill
       data-open={open || undefined}
       aria-label="Demo preview"
       onPointerEnter={(e) => e.pointerType === "mouse" && toggle(true)}

@@ -1,8 +1,8 @@
-import { sourceEvent } from "../facts/identity";
+import { activeCorrection } from "../facts/corrections";
 // Browser-side calls to the research, art and agent routes. Errors carry user-facing copy.
 import type { ArtLayer, EventData, Stub } from "../types";
 import { currentVersion, readablePerformances } from "../types";
-import { normalizeEventFacts } from "../facts/identity";
+import { factKey, normalizeEventFacts, sourceEvent } from "../facts/identity";
 import { codeOf, messageFor } from "@/customer/feedback-messages/messages";
 import { track, type EventParams } from "@/customer/analytics/track";
 import { AGENT_SCHEMA, parsePlan, type AgentRequest, type AgentResponse } from "../agent/protocol";
@@ -10,6 +10,11 @@ import { readManualFallback, restrictedMessageFor } from "./access";
 import type { ManualDetails } from "./manual";
 
 const READ_ERROR = "We couldn't read that link.";
+const localResponseFailure = Symbol("localResponseFailure");
+
+function invalidResponse(message: string): Error {
+  return Object.assign(new Error(message), { code: "unavailable", [localResponseFailure]: true });
+}
 
 type Api = "research" | "art" | "agent";
 type ApiCall = EventParams<"api_call">;
@@ -80,7 +85,15 @@ const serverCode = (data: unknown): string | undefined => {
 
 /** The words to show for a caught failure: our own copy (it carries a catalog code), never a raw runtime message. */
 export function failureCopy(e: unknown, fallback: string): string {
-  return e instanceof Error && typeof (e as { code?: unknown }).code === "string" ? e.message : fallback;
+  if (!(e instanceof Error)) return fallback;
+  if (localResponseFailure in e) return fallback;
+  const code = codeOf(e);
+  if (code === "access_restricted") {
+    const manual = readManualFallback((e as { fallback?: unknown }).fallback);
+    return manual ? restrictedMessageFor(manual.provider) : messageFor(code).message;
+  }
+  const copy = messageFor(code);
+  return copy.code === "unknown" ? fallback : copy.message;
 }
 
 /** An Error whose message is the catalog copy for the server's code, and which carries that code for useProgress. */
@@ -100,11 +113,12 @@ function apiError(data: unknown, fallback: string): Error {
     return Object.assign(new Error(messageFor(code).message), { code, choices });
   }
   if (code === "unknown") {
-    // Older bodies carried a bare string; show it only when it is plain copy, never a code or a stack.
-    const legacy = (data as { error?: unknown } | null)?.error;
-    return Object.assign(new Error(typeof legacy === "string" && legacy ? legacy : fallback), { code });
+    // Legacy strings and unrecognized structured codes are untrusted server content.
+    // Keep the established local operation copy for both shapes.
+    return Object.assign(new Error(fallback), { code });
   }
-  return Object.assign(new Error(messageFor(code).message), { code });
+  const message = messageFor(code);
+  return Object.assign(new Error(message.code === "unknown" ? fallback : message.message), { code });
 }
 
 async function postJson<T>(api: Api, path: string, body: unknown, fallbackError: string, valid?: (data: unknown) => data is T): Promise<T> {
@@ -121,7 +135,7 @@ async function postJson<T>(api: Api, path: string, body: unknown, fallbackError:
     data = await res.json();
   } catch {
     reportCall(api, started, { status: res.status, result: "failure", parse: res.ok });
-    throw Object.assign(new Error(fallbackError), { code: "unavailable" });
+    throw invalidResponse(fallbackError);
   }
   const hasError = record(data) && "error" in data;
   const structuredError = record(data) && hasError && record(data.error) && typeof data.error.code === "string" && !!data.error.code && typeof data.error.message === "string";
@@ -131,7 +145,7 @@ async function postJson<T>(api: Api, path: string, body: unknown, fallbackError:
   }
   if (valid && (hasError || !valid(data))) {
     reportCall(api, started, { status: res.status, result: "failure", parse: true });
-    throw Object.assign(new Error(fallbackError), { code: "unavailable" });
+    throw invalidResponse(fallbackError);
   }
   const results = (data as { results?: unknown } | null)?.results;
   reportCall(api, started, { status: res.status, result: Array.isArray(results) && results.length === 0 ? "empty" : "success" });
@@ -240,10 +254,17 @@ export async function remixArtNoted(stub: Stub, vibe?: string, opts: { simulate?
   const started = performance.now();
   let res: Response;
   try {
+    // Resolve corrections before sourceEvent strips local keys. Keep research intact for undo.
+    const facts = stub.event.facts.map(fact =>
+      fact.id === "weather" && activeCorrection(stub, factKey(fact))
+        ? { ...fact, provenance: "customer" as const }
+        : fact
+    );
+    const event = sourceEvent({ ...stub.event, facts });
     res = await fetch("/api/art", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ event: sourceEvent(stub.event), vibe, seed, edition: v?.edition, first: false, ...(opts.simulate ? { simulate: opts.simulate } : {}) }),
+      body: JSON.stringify({ event, vibe, seed, edition: v?.edition, first: false, ...(opts.simulate ? { simulate: opts.simulate } : {}) }),
       ...(opts.signal ? { signal: opts.signal } : {}),
 
     });
@@ -258,7 +279,7 @@ export async function remixArtNoted(stub: Stub, vibe?: string, opts: { simulate?
     data = await res.json();
   } catch {
     reportCall("art", started, { status: res.status, result: "failure", parse: res.ok });
-    throw Object.assign(new Error("We couldn't remix the art. Try again in a moment."), { code: "unavailable" });
+    throw invalidResponse("We couldn't remix the art. Try again in a moment.");
   }
   if (res.status === 429 && (data as { error?: { code?: string } })?.error?.code === "art_limit") {
     const d = data as { art?: ArtLayer; retryAt?: number };
@@ -316,6 +337,6 @@ export async function askAgent(stub: Stub, message: string): Promise<{ reply: st
 export async function planAgent(req: AgentRequest): Promise<AgentResponse> {
   const data = await postJson<Record<string, unknown>>("agent", "/api/agent", req, "The agent is unavailable. Try again in a moment.");
   const plan = parsePlan({ reply: data.reply, actions: data.actions }, { allowSimulate: true });
-  if (!plan.ok) throw Object.assign(new Error("The agent sent something we could not use. Try again in a moment."), { code: "unavailable" });
+  if (!plan.ok) throw invalidResponse("The agent sent something we could not use. Try again in a moment.");
   return { schema: AGENT_SCHEMA, ...plan.value, provenance: data.provenance === "live" ? "live" : "rules" };
 }
