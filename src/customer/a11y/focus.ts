@@ -50,11 +50,12 @@ let insertionOrder = 0;
 function rememberInsertions(records: MutationRecord[]) {
   for (const record of records) {
     for (const node of record.addedNodes) {
-      if (node instanceof Element) insertions.set(node, ++insertionOrder);
+      if (node.nodeType === 1) insertions.set(node as Element, ++insertionOrder);
     }
   }
 }
-const insertionObserver = typeof document === "undefined" ? undefined : new MutationObserver(rememberInsertions);
+const insertionObserver = typeof document === "undefined" || !document.defaultView
+  ? undefined : new document.defaultView.MutationObserver(rememberInsertions);
 insertionObserver?.observe(document, { childList: true, subtree: true });
 
 function mountedAt(dialog: HTMLElement) {
