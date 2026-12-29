@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useDialogFocus } from "@/customer/a11y/focus";
 import { api } from "@/customer/account/api";
 import { messageForError } from "@/customer/feedback-messages/messages";
@@ -9,7 +9,7 @@ import { MarkLegend, PaperButton, Rule, SourceMark, Stamp, Stamped, Tool, Tools 
 import { FlipIcon } from "@/customer/desk/icons";
 import { StubView } from "@/customer/studio/stub/StubView";
 import { play, haptic } from "@/customer/studio/feedback";
-import { decodeStub, getStub, upsertStub } from "@/customer/studio/store";
+import { decodeStub, readStoredStub, readWallSyncSnapshot, upsertStub } from "@/customer/studio/store";
 import { formatMoney, type Stub } from "@/customer/studio/types";
 import { FINISHES, materialPrice } from "@/customer/pages/commerce";
 import { PageShell, FriendlyError, OnDesk, PaperLink, StampLink, TearAnchor, ui } from "@/customer/pages/ui";
@@ -20,12 +20,38 @@ import { DownloadStub } from "@/customer/studio/download/DownloadStub";
 import { renderStoryPng, downloadBlob, photoToDataUrl } from "@/customer/pages/storyImage";
 import { useMounted } from "@/customer/pages/useMounted";
 import { EventContent, Facts } from "./EventContent";
+import { createPhotoActions, photosChangedMessage, samePhotos, type PhotoRetry } from "./memory-photos";
 import s from "./memory.module.css";
 
 /** What printing costs: the stock plus the finish add-on, the same sum checkout shows. */
 function printMinor(st: Stub): number {
   const physical = st.material !== "digital";
   return materialPrice(st.material) + (physical ? (FINISHES.find((f) => f.id === st.finish)?.upchargeMinor ?? 0) : 0);
+}
+
+function readPhotoRow(id: string) {
+  const snapshot = readWallSyncSnapshot();
+  if (snapshot.status !== "known") return null;
+  const stub = snapshot.stubs.find((item) => item.id === id);
+  return stub ? { stub, incarnation: snapshot.meta.incarnations[id] ?? 1 } : undefined;
+}
+
+function reopenStatus(token: string, replaced: boolean) {
+  return {
+    reopenFor: token,
+    text: replaced ? "This memory changed. Reopen it and try again." : "Your saved memory is gone. Reopen it to continue.",
+  };
+}
+
+type OwnedState = { id: string; stub?: Stub; incarnation?: number; wallUnavailable?: boolean; retiredFor?: string };
+
+function readOwnership({ id, stub, incarnation }: OwnedState): OwnedState {
+  const row = readPhotoRow(id);
+  if (row !== null) return { id, ...row };
+  // Deletion records can block sync even when the saved stub is readable.
+  const stored = readStoredStub(id);
+  if (stored.status === "absent") return { id };
+  return { id, stub: stored.status === "present" ? stored.stub : stub, incarnation, wallUnavailable: true };
 }
 
 export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true }: { token: string; gift: boolean; giftTo?: string; giftToken?: string; wrap?: boolean }) {
@@ -66,10 +92,11 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
     const dec = decodeStub(token);
     return isStub(dec) ? dec : null;
   }, [mounted, token, remote]);
-  const [ownedState, setOwnedState] = useState<{ id: string; stub?: Stub } | null>(null);
-  if (decoded && ownedState?.id !== decoded.id) setOwnedState({ id: decoded.id, stub: getStub(decoded.id) });
+  const [ownedState, setOwnedState] = useState<OwnedState | null>(null);
+  if (decoded && (ownedState?.id !== decoded.id || (ownedState.retiredFor && ownedState.retiredFor !== token))) {
+    setOwnedState(readOwnership({ id: decoded.id }));
+  }
   const owned = ownedState?.stub;
-  const setOwned = (next: Stub) => setOwnedState({ id: next.id, stub: next });
   const [flipped, setFlipped] = useState(false);
   const [torn, setTorn] = useState(false);
   const giftRef = useRef<HTMLDivElement>(null);
@@ -78,11 +105,69 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
   useDialogFocus(giftRef, wrapped, "button");
   const [opening, setOpening] = useState(false);
   const [leaving, setLeaving] = useState(false);
-  const [status, setStatus] = useState<{ text: string; ok?: boolean }>({ text: "" });
+  const [status, setStatus] = useState<{ text: string; ok?: boolean; reopenFor?: string; photo?: { token: string; id: string; incarnation: number } }>({ text: "" });
   const [stampKey, setStampKey] = useState(0);
   const [busy, setBusy] = useState(false);
   const [confirmStop, setConfirmStop] = useState(false);
   const [stopped, setStopped] = useState(false);
+
+  const [photoFailures, setPhotoFailures] = useState<{ operation: number; text: string; retry: PhotoRetry; token: string; id: string; incarnation: number }[]>([]);
+  const photoScope = useRef<ReturnType<typeof createPhotoActions<File>> | null>(null);
+  const photoId = decoded && owned?.id === decoded.id && remote?.token === token && remote.stub ? owned.id : undefined;
+  const photoIncarnation = ownedState?.incarnation;
+  const belongsToScope = (failure: { token: string; id: string; incarnation: number }) =>
+    failure.token === token && failure.id === photoId && failure.incarnation === photoIncarnation;
+  if (photoFailures.some((failure) => !belongsToScope(failure))) {
+    setPhotoFailures(photoFailures.filter(belongsToScope));
+  }
+  if ((status.photo && !belongsToScope(status.photo)) || (status.reopenFor && status.reopenFor !== token)) {
+    setStatus({ text: "" });
+  }
+  useLayoutEffect(() => {
+    if (!photoId || photoIncarnation === undefined) return;
+    let active = true;
+    photoScope.current = createPhotoActions<File>({
+      id: photoId,
+      incarnation: photoIncarnation,
+      isActive: () => active,
+      read: () => {
+        const row = readPhotoRow(photoId);
+        // Pause editing without cancelling other decodes for this incarnation.
+        if (row === null) setOwnedState((prev) => prev && { ...prev, wallUnavailable: true });
+        return row;
+      },
+      retire: (replaced) => {
+        active = false;
+        setOwnedState({ id: photoId, retiredFor: token });
+        setStatus(reopenStatus(token, replaced));
+      },
+      write: upsertStub,
+      display: (next) => setOwnedState({ id: next.id, stub: next, incarnation: photoIncarnation }),
+      updateRemovals: (before, after, fromIndex) => setPhotoFailures((prev) => prev.flatMap((failure) => {
+        const { retry } = failure;
+        if (failure.token !== token || failure.id !== photoId || failure.incarnation !== photoIncarnation ||
+            retry.kind !== "remove") return [failure];
+        // Carry a selection forward only across our own edits that leave its position intact.
+        if (retry.index >= fromIndex || !samePhotos(retry.expected, before)) return [];
+        return [{ ...failure, retry: { ...retry, expected: after } }];
+      })),
+      say: (text, ok = false, retry, operation) => {
+        if (operation !== undefined) setPhotoFailures((prev) => {
+          if (!retry) return prev.filter((failure) => failure.operation !== operation);
+          const index = prev.findIndex((failure) => failure.operation === operation);
+          const failure = { operation, text, retry, token, id: photoId, incarnation: photoIncarnation };
+          return index === -1 ? [...prev, failure] : prev.with(index, failure);
+        });
+        setStatus(retry ? { text: "" } : { text, ok, photo: { token, id: photoId, incarnation: photoIncarnation } });
+        setStampKey((k) => k + 1);
+      },
+      addedEvent: (result, photo_count) => flow("photo_add", { via: "memory_page", result, photo_count }),
+      removedEvent: (storage, photo_count) => flow("memory_photo_remove", { storage, photo_count }),
+      added: () => play("drop"),
+      decode: photoToDataUrl,
+    });
+    return () => { active = false; photoScope.current = null; };
+  }, [token, photoId, photoIncarnation]);
 
   // The landing, once the link is read (server snapshot, encoded stub, or nothing): once per link, never its contents.
   const landed = useRef<string | null>(null);
@@ -122,6 +207,27 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
   function say(text: string, ok = false) {
     setStatus({ text, ok });
     setStampKey((k) => k + 1);
+  }
+
+  function recoverWall(state: OwnedState) {
+    const next = readOwnership(state);
+    if (!next.stub || (photoIncarnation !== undefined && next.incarnation !== photoIncarnation)) {
+      setOwnedState({ id: state.id, retiredFor: token });
+      setStatus(reopenStatus(token, !!next.stub));
+      return;
+    }
+    setOwnedState(next);
+    if (!next.wallUnavailable && next.incarnation !== undefined) {
+      const photos = next.stub.photos ?? [];
+      const staleRemoval = ({ retry }: { retry: PhotoRetry }) =>
+        retry.kind === "remove" && !samePhotos(retry.expected, photos);
+      if (photoFailures.some(staleRemoval)) {
+        setPhotoFailures((prev) => prev.filter((failure) => !staleRemoval(failure)));
+        setStatus({ text: photosChangedMessage, photo: { token, id: next.id, incarnation: next.incarnation } });
+        return;
+      }
+    }
+    say("");
   }
 
   function flip() {
@@ -169,26 +275,6 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
     say("Story saved", true);
   }
 
-  async function addPhotos(files: FileList | null) {
-    if (!files || !owned) return;
-    say("Adding photos…");
-    const urls = (await Promise.all(Array.from(files).slice(0, 6).map((f) => photoToDataUrl(f)))).filter((u): u is string => !!u);
-    const next = { ...owned, photos: [...owned.photos, ...urls].slice(-12) };
-    upsertStub(next);
-    flow("photo_add", { via: "memory_page", result: urls.length ? "success" : "error", photo_count: next.photos.length });
-    setOwned(next);
-    play("drop");
-    if (urls.length) say(`${urls.length} ${urls.length === 1 ? "photo" : "photos"} added`, true);
-    else say("We couldn't read those photos. Try a JPG or PNG.");
-  }
-
-  function removePhoto(i: number) {
-    if (!owned) return;
-    const next = { ...owned, photos: owned.photos.filter((_, j) => j !== i) };
-    flow("memory_photo_remove", { photo_count: next.photos.length, storage: upsertStub(next) ? "ok" : "failed" });
-    setOwned(next);
-  }
-
   function tearOpen() {
     play("tear");
     haptic([4, 30, 4, 30, 18]);
@@ -209,7 +295,10 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
     }, 650);
   }
 
-  const noPhotos = stub.photos.length === 0;
+  const visibleStatus = status.photo && !belongsToScope(status.photo) ? { text: "" } : status;
+  const photos = stub.photos ?? [];
+  const noPhotos = photos.length === 0;
+  const canEditPhotos = isOwner && photoIncarnation !== undefined && !ownedState.wallUnavailable;
 
   return (
     <>
@@ -252,7 +341,7 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
               </div>
             ) : null}
             <div className={`${ui.status} ${s.status}`} data-announce>
-              {status.ok ? <Stamped key={stampKey}>{status.text}</Stamped> : status.text}
+              {visibleStatus.ok ? <Stamped key={stampKey}>{visibleStatus.text}</Stamped> : visibleStatus.text}
             </div>
           </div>
 
@@ -330,14 +419,14 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
                 </header>
                 {!noPhotos ? (
                   <ul className={s.photos}>
-                    {stub.photos.map((p, i) => (
+                    {photos.map((p, i) => (
                       <li key={i} className={s.photo}>
                         <div className={s.photoFrame}>
                           {/* eslint-disable-next-line @next/next/no-img-element */}
                           <img src={p} alt={`Photo ${i + 1} from ${e.title}`} />
                         </div>
-                        {isOwner ? (
-                          <button type="button" className={d.tearLink} onClick={() => removePhoto(i)} aria-label={`Remove photo ${i + 1}`}>
+                        {canEditPhotos ? (
+                          <button type="button" className={d.tearLink} onClick={() => photoScope.current?.remove(i, photos)} aria-label={`Remove photo ${i + 1}`}>
                             Remove
                           </button>
                         ) : null}
@@ -345,14 +434,29 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
                     ))}
                   </ul>
                 ) : null}
-                {isOwner ? (
+                {isOwner && !canEditPhotos ? (
+                  <div className={s.emptyPhotos}>
+                    <p className={ui.muted}>We can&apos;t edit photos until we can read your wall. Check your browser storage settings and try again.</p>
+                    <PaperButton type="button" onClick={() => recoverWall(ownedState)}>
+                      Try again
+                    </PaperButton>
+                  </div>
+                ) : null}
+                {canEditPhotos ? (
                   <div className={s.emptyPhotos}>
                     <p className={ui.muted}>
                       {noPhotos ? "Add the photos from that night. They'll sit beside the stub." : "Photos stay on this device. They aren't in the share link."}
                     </p>
+                    {photoFailures.filter(belongsToScope).map(({ operation, text, retry }) => (
+                      <div key={operation} className={ui.status} data-announce>
+                        <p>{text}</p>
+                        <PaperButton type="button" onClick={() => photoScope.current?.retry(retry, operation)}>Try again</PaperButton>{" "}
+                        <PaperButton type="button" onClick={() => setPhotoFailures((prev) => prev.filter((failure) => failure.operation !== operation))}>Cancel</PaperButton>
+                      </div>
+                    ))}
                     <label className={`${d.paper} ${s.filePick}`}>
                       {noPhotos ? "Add photos" : "Add more photos"}
-                      <input type="file" accept="image/*" multiple onChange={(ev) => addPhotos(ev.currentTarget.files)} />
+                      <input type="file" accept="image/*" multiple onChange={(ev) => { const files = Array.from(ev.currentTarget.files ?? []); ev.currentTarget.value = ""; void photoScope.current?.add(files); }} />
                     </label>
                     {noPhotos ? <p className={ui.status}>Photos stay on this device. They aren&apos;t in the share link.</p> : null}
                   </div>

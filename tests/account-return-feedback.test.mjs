@@ -11,23 +11,30 @@ const compile = file => ts.transpileModule(readFileSync(new URL(`../src/customer
 const code = compile("AccountRoot.tsx");
 const organizerCode = compile("organizerSignIn.ts");
 const clientCode = compile("../../app/organizer/OrganizerClient.tsx");
+const publicationCode = compile("../../app/organizer/useClaimPublication.ts");
 const sheetCode = compile("SignInSheet.tsx");
 const signinCode = compile("signin.ts");
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
-const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
+const flush = async () => { for (let i = 0; i < 16; i++) await Promise.resolve(); };
 function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock = Date, tabStorage = new Map()) {
-  const cells = [], effects = [], events = [], opens = [], listeners = new Map();
+  const cells = [], effects = [], events = [], opens = [], accepted = [], listeners = new Map();
   let refreshCalls = 0, resumes = 0, index = 0, state = { status: "loading" }, savingOff = false, syncCalls = 0;
-  let session, publishFailure, progressError, publishWait;
+  let session, publishFailure, progressError, publishWait, linkWait, refreshWait, pendingRefresh;
   const refresh = deferred(), sync = deferred(), exports = {};
   const jsx = (type, props) => ({ type, props: props ?? {} });
   const react = {
     useSyncExternalStore: (_, snapshot) => snapshot(),
-    useMemo: fn => fn(), useId: () => "id",
+    useMemo(fn, deps) {
+      const i = index++, old = cells[i];
+      if (!old || deps.some((v, j) => v !== old.deps[j])) cells[i] = { deps, value: fn() };
+      return cells[i].value;
+    },
+    useId: () => "id",
     useState(init) { const i = index++; if (!(i in cells)) cells[i] = typeof init === "function" ? init() : init; return [cells[i], value => { cells[i] = typeof value === "function" ? value(cells[i]) : value; }]; },
     useRef(value) { const i = index++; return cells[i] ??= { current: value }; },
     useEffect(fn, deps) { const i = index++, old = cells[i]; if (!old || deps.some((v, j) => v !== old.deps[j])) effects.push(() => { old?.cleanup?.(); cells[i] = { deps, cleanup: fn() }; }); },
   };
+  react.useLayoutEffect = react.useEffect;
   const location = new URL(`https://example.test${pathname}${query}#x`);
   const window = { location, history: { replaceState(_state, _title, url) { location.href = new URL(url, location.href).href; } }, addEventListener(k, fn) { listeners.set(k, fn); }, removeEventListener(k) { listeners.delete(k); } };
   const modules = {
@@ -41,14 +48,23 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock
     "./useAccount": {
       useAccount: () => ({ status: state.status, account: state.account ?? null, savingOff }),
       getAccountState: () => state,
+      pendingAccountRefresh: () => pendingRefresh,
       refreshAccount: () => {
         refreshCalls++;
-        if (session) return Promise.resolve().then(() => { state = session; });
-        return refresh.promise;
+        if (refreshWait) {
+          pendingRefresh = refreshWait.promise.then(value => { state = value; return true; })
+            .finally(() => { pendingRefresh = undefined; });
+          return pendingRefresh;
+        }
+        if (session) return Promise.resolve().then(() => { state = session; return true; });
+        return refresh.promise.then(() => true);
       },
     },
     "./saving": { isSavingOff: () => savingOff, SAVING_OFF_LINE: "Saving is off on this preview. Your stubs stay on this device." },
-    "@/customer/flows/events": { storageFailure() {}, errorCode: () => "offline", flow: (name, data) => name === "sign_in_return" && events.push([name, data.result]) }, "./account.module.css": { default: {} },
+    "@/customer/flows/events": { storageFailure() {}, errorCode: () => "offline", flow(name, data) {
+      if (name === "sign_in_return") events.push([name, data.result]);
+      if (name === "organizer_publish" && data.result === "server") accepted.push(data);
+    } }, "./account.module.css": { default: {} },
   };
   const signin = {};
   vm.runInNewContext(signinCode, { exports: signin, require: name => modules[name], window, URL, URLSearchParams });
@@ -61,12 +77,14 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock
   const lostResponse = new Error("offline");
   let loseResponse = false;
   modules["./api"] = {
+    ApiError: class extends Error {},
     EMAIL_RE: /.+@.+/,
     api: {
       async link(email, reason, returnTo) {
         links.push({ email, reason, returnTo });
         if (loseResponse) throw lostResponse;
-        return {};
+        if (linkWait) return linkWait.promise;
+        return { ok: true };
       },
     },
   };
@@ -74,7 +92,7 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock
   modules["@/customer/feedback-messages/progress"] = { useProgress: () => {
     const generation = react.useRef(0);
     return {
-      run: async fn => { const mine = ++generation.current; try { const value = await fn(); return mine === generation.current ? value : undefined; } catch (e) { if (mine !== generation.current) return; if (e === publishFailure) { progressError = e.code; return; } if (e !== lostResponse) throw e; } },
+      run: async fn => { const mine = ++generation.current; try { const value = await fn(); return mine === generation.current ? value : undefined; } catch (e) { if (mine !== generation.current) return; if (e === publishFailure) { progressError = e.code; return; } if (e !== lostResponse && e?.code !== "signin_link_unconfirmed") throw e; } },
       reset() { generation.current++; progressError = undefined; }, state: progressError ? { phase: "failed", code: progressError } : { phase: "idle" },
     };
   } };
@@ -96,29 +114,44 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock
   const document = { addEventListener: window.addEventListener, removeEventListener: window.removeEventListener };
   vm.runInNewContext(organizerCode, { exports: organizer, document, require: name => modules[name], localStorage, sessionStorage, window, URL, Date: clock, crypto: { randomUUID } });
   modules["./organizerSignIn"] = organizer;
-  vm.runInNewContext(sheetCode, { exports: sheet, require: name => modules[name] ?? { default: {} } });
+  vm.runInNewContext(sheetCode, { exports: sheet, window, URL, require: name => modules[name] ?? { default: {} } });
   const client = {}, publications = [];
   if (clientStorage) {
     const defaults = () => ({ setId: "same", locks: {}, allowed: [] });
+    const publication = {};
+    const roster = (rows, map) => rows.map((row, i) => ({
+      rowId: String(i), name: row[map.name], seat: row[map.seat], quantity: 1, included: true, address: {}, fieldSources: {},
+    }));
     Object.assign(modules, {
       "@/customer/account/organizerSignIn": organizer,
+      "@/customer/account/signin": modules["./signin"],
+      "./useClaimPublication": publication,
       "@/customer/account/useAccount": modules["./useAccount"],
       "@/customer/account/api": { api: { async publishEvent(...args) { publications.push(args); if (publishFailure) throw publishFailure; if (publishWait) return publishWait.promise; return { claims: args[2] }; } } },
       "@/customer/pages/useMounted": { useMounted: () => true },
       "@/customer/pages/ui": { ui: {} },
       "@/customer/pages/organizer": {
-        defaultDesign: defaults, reportOpeningStep() {}, reportStepMove() {}, designStub: defaults, encodeDesign: () => "",
-        buildBulkOrderQuote: () => ({ shipments: [] }), parseCsv: () => claimDraft.list, autoMatch: () => claimDraft.map,
-        autoMatchBulkColumns: defaults, extractRosterParticipants: () => [], csvSummary: defaults, mappedCounts: defaults,
+        defaultDesign: defaults, reportOpeningStep(seen) { seen.current = true; }, reportStepMove() {}, designStub: defaults, encodeDesign: () => "",
+        buildBulkOrderQuote: () => ({ shipments: [], rowErrors: [] }), parseCsv: () => claimDraft.list, autoMatch: () => claimDraft.map,
+        autoMatchBulkColumns: defaults, extractRosterParticipants: roster, csvSummary: defaults, mappedCounts: defaults,
+        initialRosterMapping: (_, rows) => ({ map: claimDraft.map, bulkMap: claimDraft.map, participants: roster(rows, claimDraft.map) }),
+      },
+      "@/customer/pages/roster-preview": {
+        projectRoster: rows => rows.filter(row => row.included).map(row => ({ ...row, id: row.rowId })),
+        previewIndex: () => -1, claimGuestError: () => null, batchRowLabel: () => "",
+      },
+      "@/customer/pages/organizer-run": {
+        createRunTracker: () => ({ invalidate() {} }), runPlayback: () => null,
       },
       "@/customer/pages/commerce": { FINISHES: [], finishPrices: defaults, finishMarks: defaults, sizesFor: () => [], defaultSize: () => "", quote: defaults, gateFor: defaults },
       "@/customer/pages/capabilities": { statusMark: () => null, SIZE_COPY: { "": {} } },
       "@/customer/pages/ticket-stickers": { evaluateTicketStickerAvailability: defaults, estimateUnverifiedStickerUnits: defaults, comparePaperVsStickerQuotes: defaults },
       "@/customer/studio/stub/fonts": { checkBatchTypography: () => ({ ok: true }) },
-      "@/customer/studio/assets/assets": { validateBatchOwnAssets: () => ({ ok: true, warnings: [] }) },
+      "@/customer/studio/assets/assets": { validateBatchOwnAssets: () => ({ ok: true, warnings: [] }), validateOwnAssetsForOutput: () => ({ ok: true }) },
     });
     modules["@/customer/desk/Desk"].Stamp = "button";
     modules["@/customer/desk/Desk"].PaperButton = "button";
+    vm.runInNewContext(publicationCode, { exports: publication, require: name => modules[name] });
     vm.runInNewContext(clientCode, { exports: client, require: name => modules[name] ?? { default: {} } });
   }
   let draft, pendingPublish = false;
@@ -139,18 +172,25 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock
     setSession(value) { session = value; },
     failPublish(value) { publishFailure = value; },
     delayPublish(value) { publishWait = value; },
+    delayRefresh(value) { refreshWait = value; },
+    delayLink(value) { linkWait = value; },
     sheetText: () => JSON.stringify(sheetBody()),
-    async sendLink(email, lost = false) {
+    beginLink(email, lost = false) {
       render();
       loseResponse = lost;
       all(sheetBody()).find(n => n.props.id === "signin-email").props.onChange({ target: { value: email } });
       sheetBody().props.onSubmit({ preventDefault() {} });
-      await flush();
       render();
       return links.at(-1).returnTo;
     },
+    async sendLink(email, lost = false) {
+      const link = this.beginLink(email, lost);
+      await flush();
+      render();
+      return link;
+    },
     changeEmail() { all(sheetBody()).find(n => n.props.children === "Use a different email").props.onClick(); render(); },
-    signin, listeners, publications, controls: () => all(render()), get refreshCalls() { return refreshCalls; }, get resumes() { return resumes; },
+    signin, listeners, publications, accepted, controls: () => all(render()), get refreshCalls() { return refreshCalls; }, get resumes() { return resumes; },
     organizer, storage, tabStorage, goReturn: (url = opens.at(-1).returnTo) => { location.href = new URL(url, location.href).href; }, setDraft: (value, pending = false) => { draft = value; pendingPublish = pending; }, render, text, refresh, sync, events, opens, get syncCalls() { return syncCalls; }, setState: v => { state = v; }, setOff: v => { savingOff = v; }, cleanup: () => cells.forEach(c => c?.cleanup?.()), buttons: () => all(render()).filter(n => n.type === "button") };
 }
 const account = (id, email = "example@example.test") => ({ status: "in", account: { id, email } });
@@ -473,8 +513,7 @@ for (const failure of ["draft limit", "write error"]) {
     assert.equal(f.opens[0].returnTo, "/organizer");
     assert.match(f.opens[0].lede, /couldn't save/i);
     assert.equal(f.listeners.has("focus"), false);
-    f.signin.updateSignIn({ sent: { email: "guest@example.test" } });
-    f.render();
+    await f.sendLink("guest@example.test");
     assert.ok(f.listeners.has("focus"));
     f.listeners.get("focus")();
     f.refresh.resolve(); await flush(); f.render();
@@ -554,8 +593,7 @@ for (const dismiss of [false, true]) {
     const button = label => f.buttons().find(b => b.props.children === label);
     button(dismiss ? "Sign in" : "Sign in to publish").props.onClick();
     assert.equal(f.opens.at(-1).unsavedPublish, true);
-    f.signin.updateSignIn({ sent: { email: "Guest@Example.test" } });
-    f.render();
+    await f.sendLink("Guest@Example.test");
     if (dismiss) { f.signin.closeSignIn(); f.render(); }
     f.setSession(account("b", "other@example.test"));
     f.listeners.get("focus")();
@@ -582,13 +620,16 @@ for (const dismiss of [false, true]) {
   });
 }
 
-test("only an unsaved publish asks the organizer to return and opens sandbox sign-in in another tab", () => {
+test("only an unsaved publish asks the organizer to return and opens sandbox sign-in in another tab", async () => {
   for (const unsaved of [true, false]) {
     const storage = new Map();
     if (unsaved) storage.set = () => { throw new Error("quota"); };
     const f = startPublish(storage);
-    f.signin.updateSignIn({ sent: { email: "guest@example.test", devLink: "/sandbox-link" } });
-    f.render();
+    const delivery = deferred();
+    f.delayLink(delivery);
+    f.beginLink("guest@example.test");
+    delivery.resolve({ ok: true, sandbox: true, devLink: "/signin/confirm?token=sandbox" });
+    await flush(); f.render();
     const sheet = f.sheetText();
     assert.equal(sheet.includes("return here to publish"), unsaved);
     assert.equal(sheet.includes('"target":"_blank"'), unsaved);
@@ -606,8 +647,7 @@ test("a stale account from a failed publish cannot close the unsaved sign-in she
   f.signin.closeSignIn();
   f.setState(account("old", "guest@example.test"));
   f.controls().find(c => c.props.onSignIn).props.onSignIn();
-  f.signin.updateSignIn({ sent: { email: "guest@example.test" } });
-  f.render();
+  await f.sendLink("guest@example.test");
   assert.ok(f.signin.useSignInRequest());
   f.setSession(account("new", "guest@example.test"));
   f.listeners.get("focus")();
@@ -616,12 +656,11 @@ test("a stale account from a failed publish cannot close the unsaved sign-in she
   assert.equal(f.publications.length, 0);
 });
 
-test("switching to print after closing the sheet stops unsaved publish recovery", () => {
+test("switching to print after closing the sheet stops unsaved publish recovery", async () => {
   const storage = new Map();
   storage.set = () => { throw new Error("quota"); };
   const f = startPublish(storage);
-  f.signin.updateSignIn({ sent: { email: "guest@example.test" } });
-  f.render();
+  await f.sendLink("guest@example.test");
   f.signin.closeSignIn(); f.render();
   f.listeners.get("visibilitychange")();
   assert.equal(f.refreshCalls, 1);
@@ -816,7 +855,7 @@ test("sync event identifies the account that started an acknowledged local failu
   };
   const window = { dispatchEvent: event => seen.push(event) };
   class CustomEvent { constructor(type, options) { this.type = type; this.detail = options.detail; } }
-  vm.runInNewContext(compile("sync.ts"), { exports: syncExports, require: name => dependencies[name], window, CustomEvent, setTimeout, clearTimeout });
+  vm.runInNewContext(compile("sync.ts"), { exports: syncExports, require: name => dependencies[name], window, CustomEvent, AbortController, setTimeout, clearTimeout });
   const pending = syncExports.syncNow();
   state = account("b");
   response.resolve({ stubs: [], deleted: [] });
@@ -840,8 +879,7 @@ test("confirmed unsaved recovery refreshes again after another tab changes the s
   const storage = new Map();
   storage.set = () => { throw new Error("quota"); };
   const f = startPublish(storage);
-  f.signin.updateSignIn({ sent: { email: "guest@example.test" } });
-  f.render();
+  await f.sendLink("guest@example.test");
   f.setSession(account("a", "guest@example.test"));
   f.listeners.get("focus")(); await flush(); f.render();
   assert.ok(f.buttons().find(b => b.props.children === "Publish 1 guest link"));
@@ -1215,10 +1253,191 @@ test("replacing a list alone invalidates a pending publication", async () => {
 test("retiring a captured draft leaves a newer same-set request intact", () => {
   const f = fixture("", "/organizer", new Map());
   f.organizer.signInToPublish(claimDraft);
-  const old = f.organizer.publishDraftKey("same");
+  const old = f.organizer.recoverableDraft().key;
   f.organizer.signInToPublish(claimDraft);
   const next = f.opens.at(-1).returnTo;
   f.organizer.discardPublishDraft("same", old);
   f.goReturn(next);
   assert.ok(f.organizer.takeDraft());
+});
+
+for (const alreadyPublished of [false, true]) {
+  test(`switching accounts hides the initiating account's links (already published: ${alreadyPublished})`, async () => {
+    const storage = new Map(), response = deferred();
+    storage.set = () => { throw new Error("quota"); };
+    const f = startPublish(storage);
+    await f.sendLink("guest@example.test");
+    f.setSession(account("a", "guest@example.test"));
+    f.listeners.get("focus")();
+    await flush(); f.render();
+
+    f.delayPublish(response);
+    f.buttons().find(b => b.props.children === "Publish 1 guest link").props.onClick();
+    f.render();
+    const result = { claims: [{ name: "Private guest", token: "private-claim-link" }] };
+    if (alreadyPublished) {
+      response.resolve(result);
+      await flush();
+      assert.match(f.text(), /private-claim-link/);
+    }
+    f.setSession(account("b", "other@example.test"));
+    f.listeners.get("focus")();
+    await flush();
+    if (!alreadyPublished) {
+      response.resolve(result);
+      await flush();
+      assert.equal(f.accepted.length, 0);
+    }
+    assert.doesNotMatch(f.text(), /Published|Private guest|private-claim-link/);
+    f.setState(account("a", "guest@example.test"));
+    assert.doesNotMatch(f.text(), /Published|private-claim-link/);
+    assert.deepEqual(f.publications.map(args => args[3]), ["a"]);
+  });
+}
+
+for (const lost of [false, true]) {
+  test(`unsaved submission survives ${lost ? "a lost reply" : "dismissal during delivery"} and requires a fresh matching account`, async () => {
+    const storage = new Map(), delivery = deferred();
+    storage.set = () => { throw new Error("quota"); };
+    const f = startPublish(storage);
+    f.setState(account("cached", "guest@example.test"));
+    f.refresh.resolve();
+    if (!lost) f.delayLink(delivery);
+    assert.equal(f.beginLink("guest@example.test", lost), "/organizer");
+    assert.ok(f.listeners.has("focus"));
+    if (!lost) f.signin.closeSignIn();
+    await flush(); f.render();
+    assert.equal(f.signin.useSignInRequest()?.sent, undefined);
+    f.listeners.get("focus")();
+    await flush();
+    assert.equal(f.buttons().some(b => b.props.children === "Publish 1 guest link"), false);
+
+    if (!lost) delivery.resolve({ ok: true });
+    f.setSession(account("other", "other@example.test"));
+    f.listeners.get("visibilitychange")();
+    await flush();
+    assert.equal(f.buttons().some(b => b.props.children === "Publish 1 guest link"), false);
+    f.setSession(account("guest", "guest@example.test"));
+    f.listeners.get("focus")();
+    await flush(); f.render();
+    assert.equal(f.signin.useSignInRequest(), null);
+    assert.equal(f.publications.length, 0);
+    f.buttons().find(b => b.props.children === "Publish 1 guest link").props.onClick();
+    await flush();
+    assert.deepEqual(f.publications.map(args => args[3]), ["guest"]);
+  });
+}
+
+for (const failed of [false, true]) {
+  test(`a sent link cannot publish while a manual POST is pending (failure: ${failed})`, async () => {
+    const storage = new Map(), response = deferred();
+    const f = startPublish(storage);
+    const link = await f.sendLink("guest@example.test");
+    f.signin.closeSignIn();
+    f.setState(account("a", "guest@example.test"));
+    f.delayPublish(response);
+    f.buttons().find(b => b.props.children === "Publish 1 guest link").props.onClick();
+    assert.equal(f.publications.length, 1);
+
+    const returned = fixture("", "/organizer", storage);
+    returned.goReturn(link);
+    returned.setState(account("a", "guest@example.test"));
+    returned.render(); returned.render(); await flush();
+    assert.equal(returned.publications.length, 0);
+    assert.ok(f.organizer.recoverableDraft());
+
+    if (failed) {
+      const offline = { code: "offline" };
+      f.failPublish(offline);
+      response.reject(offline);
+      await flush();
+      const reload = fixture("", "/organizer", storage, Date, f.tabStorage);
+      reload.setState(account("a", "guest@example.test"));
+      reload.render();
+      reload.buttons().find(b => b.props.children === "Restore guest list").props.onClick();
+      await flush();
+      assert.equal(reload.publications.length, 0);
+      assert.ok(reload.buttons().some(b => b.props.children === "Publish 1 guest link"));
+    } else {
+      response.resolve({ claims: [{ name: "Guest", token: "only-link" }] });
+      await flush();
+      assert.equal(f.organizer.recoverableDraft(), null);
+      assert.match(f.text(), /only-link/);
+    }
+  });
+}
+
+test("a saved draft edit requires manual review when the emailed link is opened", async () => {
+  const f = startPublish(new Map());
+  const link = await f.sendLink("guest@example.test");
+  f.signin.closeSignIn();
+  for (let step = 0; step < 3; step++) f.buttons().find(b => b.props.children === "Back").props.onClick();
+  f.controls().find(c => c.props.id === "org-title").props.onChange({ target: { value: "Edited title" } });
+  f.render();
+  const returned = fixture("", "/organizer", f.storage);
+  returned.goReturn(link);
+  returned.setState(account("a", "guest@example.test"));
+  returned.render(); returned.render(); await flush();
+  assert.equal(returned.publications.length, 0);
+  returned.buttons().find(b => b.props.children === "Publish 1 guest link").props.onClick();
+  await flush();
+  assert.equal(returned.publications[0][0], "Edited title");
+});
+
+test("manual publication waits when the saved link cannot be disarmed", async () => {
+  const storage = new Map(), f = startPublish(storage);
+  const link = await f.sendLink("guest@example.test");
+  f.signin.closeSignIn();
+  f.setState(account("a", "guest@example.test"));
+  storage.set = () => { throw new Error("storage blocked"); };
+  f.buttons().find(b => b.props.children === "Publish 1 guest link").props.onClick();
+  await flush();
+  assert.equal(f.publications.length, 0);
+  assert.match(f.text(), /couldn't update your saved draft/);
+  delete storage.set;
+  f.buttons().find(b => b.props.children === "Publish 1 guest link").props.onClick();
+  await flush();
+  assert.equal(f.publications.length, 1);
+  f.goReturn(link);
+  assert.equal(f.organizer.takeDraft(), null);
+});
+
+test("a successful POST retires only the draft it published", async () => {
+  const f = startPublish(new Map()), response = deferred();
+  await f.sendLink("guest@example.test");
+  f.signin.closeSignIn();
+  f.setState(account("a", "guest@example.test"));
+  f.delayPublish(response);
+  f.buttons().find(b => b.props.children === "Publish 1 guest link").props.onClick();
+
+  for (let step = 0; step < 3; step++) f.buttons().find(b => b.props.children === "Back").props.onClick();
+  f.controls().find(c => c.props.id === "org-title").props.onChange({ target: { value: "New draft edit" } });
+  f.render();
+  response.resolve({ claims: [{ name: "Guest", token: "old-link" }] });
+  await flush();
+
+  assert.doesNotMatch(f.text(), /old-link/);
+  const draft = f.organizer.takeRecoverableDraft(f.organizer.recoverableDraft());
+  assert.equal(draft.design.title, "New draft edit");
+  assert.equal(draft.manualOnly, true);
+});
+
+test("publication feedback waits for an account refresh already in progress", async () => {
+  const f = startPublish(new Map()), publish = deferred(), refresh = deferred();
+  await f.sendLink("guest@example.test");
+  f.signin.closeSignIn();
+  f.setState(account("a", "guest@example.test"));
+  f.delayPublish(publish);
+  f.buttons().find(b => b.props.children === "Publish 1 guest link").props.onClick();
+  f.render();
+
+  f.delayRefresh(refresh);
+  f.listeners.get("focus")();
+  publish.resolve({ claims: [{ name: "Private guest", token: "private-claim-link" }] });
+  await flush();
+  assert.doesNotMatch(f.text(), /Published|private-claim-link/);
+  refresh.resolve(account("b", "other@example.test"));
+  await flush();
+  assert.doesNotMatch(f.text(), /Published|private-claim-link/);
+  assert.equal(f.accepted.length, 0);
 });

@@ -8,7 +8,7 @@ import d from "@/customer/desk/Desk.module.css";
 import { LeavesMark } from "@/customer/pages/ui";
 import { ProgressNote, useProgress } from "@/customer/feedback-messages/progress";
 import { play } from "@/customer/studio/feedback";
-import { EMAIL_RE, api, type LinkReason } from "./api";
+import { ApiError, EMAIL_RE, api, type LinkReason } from "./api";
 import { preparePublishLink } from "./organizerSignIn";
 import { SAVING_OFF_LINE, useSavingOff } from "./saving";
 import { closeSignIn, isPaySignIn, updateSignIn, type SignInRequest } from "./signin";
@@ -24,8 +24,8 @@ const COPY: Record<LinkReason, { title: string; lede: string }> = {
 export function SignInSheet({ request }: { request: SignInRequest | null }) {
   const off = useSavingOff();
   return (
-    <PaperSheet open={!!request} onClose={closeSignIn} title={request ? (off ? "Saving is off" : request.sent ? "Check your email" : (request.title ?? COPY[request.reason].title)) : ""}>
-      {request ? <Body key={`${request.reason}-${request.formKey ?? request.returnTo ?? ""}`} request={request} /> : null}
+    <PaperSheet open={!!request} onClose={closeSignIn} title={request ? (off ? "Saving is off" : request.sent ? (request.sent.devLink ? "Open your link" : "Check your email") : (request.title ?? COPY[request.reason].title)) : ""}>
+      {request ? <Body key={request.instance} request={request} /> : null}
     </PaperSheet>
   );
 }
@@ -46,6 +46,19 @@ function Body({ request }: { request: SignInRequest }) {
     );
   }
   return <Form request={request} />;
+}
+
+function isConfirmationLink(value: unknown): boolean {
+  if (typeof value !== "string" || !value.trim()) return false;
+  try {
+    const url = new URL(value, window.location.href);
+    if (url.origin !== window.location.origin || url.pathname !== "/signin/confirm") return false;
+    // ConfirmPage reads the first token, and lookupLink limits its decoded length.
+    const token = url.searchParams.get("token");
+    return !!token?.trim() && token.length <= 200;
+  } catch {
+    return false;
+  }
 }
 
 function Form({ request }: { request: SignInRequest }) {
@@ -79,31 +92,43 @@ function Form({ request }: { request: SignInRequest }) {
     setError("");
     // a link sent is not a sign-in: the session only exists once the emailed link is opened
     const prepared = preparePublishLink(request, to);
-    if (prepared !== request) updateSignIn(prepared);
-    const res = await progress.run(() =>
-      api.link(to, prepared.reason, prepared.returnTo).then(
-        (r) => (flow("sign_in_link", { reason: request.reason, result: r.sandbox || r.devLink ? "sandbox" : "sent" }), r),
-        (e: unknown) => {
-          flow("sign_in_link", { reason: request.reason, result: "error", error_code: errorCode(e) });
-          throw e;
-        },
-      ),
-    );
+    if (prepared !== request && !updateSignIn(prepared, request.instance)) return;
+    const res = await progress.run(async () => {
+      try {
+        const r = await api.link(to, prepared.reason, prepared.returnTo);
+        if (!r || r.ok !== true || (r.sandbox !== undefined && r.sandbox !== true) ||
+            (r.devLink !== undefined && !isConfirmationLink(r.devLink)) ||
+            (r.sandbox === true && !r.devLink)) {
+          throw { code: "signin_link_unconfirmed" };
+        }
+        flow("sign_in_link", { reason: request.reason, result: r.sandbox || r.devLink ? "sandbox" : "sent" });
+        return r;
+      } catch (e: unknown) {
+        // The client rejects unreadable or non-object bodies before we can validate them.
+        const failure = e instanceof ApiError && e.status >= 200 && e.status < 300
+          ? { code: "signin_link_unconfirmed" }
+          : e;
+        flow("sign_in_link", { reason: request.reason, result: "error", error_code: errorCode(failure) });
+        throw failure;
+      }
+    });
     if (res) {
-      play("success", { emphasis: "subtle" });
-      updateSignIn({ sent: { email: to, devLink: res.devLink } });
-      progress.reset();
+      if (updateSignIn({ sent: { email: to, devLink: res.devLink } }, request.instance)) {
+        play("success", { emphasis: "subtle" });
+        progress.reset();
+      }
     }
   }
 
   if (sent) {
     const instructions = request.unsavedPublish
       ? "Keep this tab open. Open the link in another tab in this browser, then return here to publish."
-      : isPaySignIn(request) ? "Open it on this device to come back here and finish paying." : "Open it on this device to save your wall.";
+      : isPaySignIn(request) ? "Open it on this device to come back here and finish paying."
+      : request.returnTo?.startsWith("/organizer") ? "Open it on this device to return to your guest links." : "Open it on this device to save your wall.";
     return (
       <div className={s.body}>
         <p className={s.lede} data-announce>
-          We sent a link to <strong className={s.addr}>{sent.email}</strong>. {instructions} It works once and lasts 15 minutes.
+          {sent.devLink ? <>Nothing was emailed to <strong className={s.addr}>{sent.email}</strong>. {request.unsavedPublish ? instructions : "Use the link below on this device."}</> : <>We sent a link to <strong className={s.addr}>{sent.email}</strong>. {instructions}</>} It works once and lasts 15 minutes.
         </p>
         {sent.devLink ? (
           <div className={s.sandbox}>
@@ -125,7 +150,7 @@ function Form({ request }: { request: SignInRequest }) {
           <TearLink
             type="button"
             onClick={() => {
-              updateSignIn({ ...preparePublishLink(request), sent: undefined, email: sent.email });
+              updateSignIn({ ...preparePublishLink(request), sent: undefined, email: sent.email }, request.instance);
               setError("");
               progress.reset();
             }}

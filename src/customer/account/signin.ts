@@ -2,14 +2,15 @@
 // Who asked for the sign-in sheet and why. Screens call openSignIn(); AccountRoot renders the one sheet.
 import { useSyncExternalStore } from "react";
 import type { LinkReason } from "./api";
+import type { UnsavedPublishSubmission } from "./organizerSignIn";
 import { flow } from "@/customer/flows/events";
 
 export interface SignInRequest {
   reason: LinkReason;
+  /** Unique to each opening, including replacements with the same destination. */
+  instance?: number;
   /** Where the emailed link lands. Defaults to the wall. Must be a relative path. */
   returnTo?: string;
-  /** Keep the form mounted when a send rotates the organizer return URL. */
-  formKey?: string;
   email?: string;
   /** Replace the sheet's title and lede when the default copy for `reason` doesn't fit the place. */
   title?: string;
@@ -19,25 +20,27 @@ export interface SignInRequest {
   /** Only the original organizer tab has this draft and can publish it after sign-in. */
   unsavedPublish?: boolean;
   /** Bind the open organizer tab to the requested address before sending the link. */
-  onPublishEmail?: (email: string) => void;
+  onPublishEmail?: (email: string, submission: UnsavedPublishSubmission | null) => void;
   /** Set once the link is sent: the sheet then shows where it went. */
   sent?: { email: string; devLink?: string };
 }
 
 let current: SignInRequest | null = null;
+let nextInstance = 0;
 const listeners = new Set<() => void>();
 
 export function openSignIn(req: SignInRequest) {
   // a choice to start signing in, never a sign-in: that is only known when the emailed link comes back
   if (!current) flow("signin_choice", { choice: "sign_in", reason: req.reason });
-  current = req;
+  current = { ...req, instance: ++nextInstance };
   listeners.forEach((l) => l());
 }
 /** Change the open request in place (the sheet stays open). */
-export function updateSignIn(patch: Partial<SignInRequest>) {
-  if (!current) return;
+export function updateSignIn(patch: Partial<SignInRequest>, expectedInstance?: number): boolean {
+  if (!current || (expectedInstance !== undefined && current.instance !== expectedInstance)) return false;
   current = { ...current, ...patch };
   listeners.forEach((l) => l());
+  return true;
 }
 export function closeSignIn() {
   current = null;

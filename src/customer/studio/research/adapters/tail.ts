@@ -120,12 +120,20 @@ const cleanStr = (v: unknown): string | undefined =>
 const first = (v: unknown): unknown => (Array.isArray(v) ? v[0] : v);
 
 export function extractMeta(html: string, key: string): string | undefined {
-  const esc = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const active = html.replace(/<!--[\s\S]*?(?:-->|$)/g, "");
-  const r1 = new RegExp(`<meta[^>]+(?:property|name)=["']${esc}["'][^>]*content=["']([^"']*)["']`, "i");
-  const r2 = new RegExp(`<meta[^>]+content=["']([^"']*)["'][^>]*(?:property|name)=["']${esc}["']`, "i");
-  const m = active.match(r1) ?? active.match(r2);
-  return m?.[1] ? decodeHtmlEntities(m[1]) : undefined;
+  for (const tag of active.matchAll(/<meta(?=\s|\/?>)(?:[^>"']|"[^"]*"|'[^']*')*>/gi)) {
+    const attrs = new Map<string, string>();
+    const body = tag[0].slice(5, -1);
+    for (const attr of body.matchAll(/([^\s=/'"<>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g)) {
+      const name = attr[1].toLowerCase();
+      if (!attrs.has(name)) attrs.set(name, attr[2] ?? attr[3] ?? attr[4] ?? "");
+    }
+    if ((attrs.get("property") ?? "").toLowerCase() !== key.toLowerCase() &&
+        (attrs.get("name") ?? "").toLowerCase() !== key.toLowerCase()) continue;
+    const content = attrs.get("content");
+    if (content) return decodeHtmlEntities(content);
+  }
+  return undefined;
 }
 
 export function extractTitle(html: string): string | undefined {

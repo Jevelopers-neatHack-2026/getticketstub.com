@@ -9,7 +9,9 @@ import { flow } from "@/customer/flows/events";
 export type AccountState = { status: "loading" } | { status: "out" } | { status: "in"; account: Account };
 
 let state: AccountState = { status: "loading" };
-let inflight: Promise<void> | null = null;
+let inflight: Promise<boolean> | null = null;
+let generation = 0;
+let pendingSignOuts = 0;
 let started = false;
 const listeners = new Set<() => void>();
 
@@ -18,29 +20,49 @@ function set(next: AccountState) {
   listeners.forEach((l) => l());
 }
 
-/** Ask the server who is signed in. A network failure keeps what we already knew (or settles on signed out). */
-export function refreshAccount(): Promise<void> {
-  inflight ??= api
+/** Return true only for a current server reply. Network failures keep the cached account. */
+export function refreshAccount(): Promise<boolean> {
+  if (pendingSignOuts > 0) return Promise.resolve(false);
+  if (inflight) return inflight;
+  const readGeneration = generation;
+  const request = api
     .me()
-    .then((account) => set(account ? { status: "in", account } : { status: "out" }))
+    .then((account) => {
+      if (inflight === request) set(account ? { status: "in", account } : { status: "out" });
+      return true;
+    })
     .catch(() => {
-      if (state.status === "loading") set({ status: "out" });
+      if (inflight === request && state.status === "loading") set({ status: "out" });
+      return false;
     })
     .finally(() => {
-      inflight = null;
-    });
-  return inflight;
+      if (inflight === request) inflight = null;
+    })
+    .then((confirmed) => confirmed && generation === readGeneration);
+  inflight = request;
+  return request;
 }
 
 export async function signOut(): Promise<void> {
+  // Block reads until every sign-out finishes, including when one fails offline.
+  pendingSignOuts++;
+  generation++;
+  inflight = null;
   try {
     await api.signOut();
     flow("sign_out", { result: "done" });
   } catch {
     /* offline: the cookie stays, but this device forgets for now */
     flow("sign_out", { result: "offline" });
+  } finally {
+    generation++;
+    inflight = null;
+    try {
+      set({ status: "out" });
+    } finally {
+      pendingSignOuts--;
+    }
   }
-  set({ status: "out" });
 }
 
 function subscribe(cb: () => void) {
@@ -62,3 +84,4 @@ export function useAccount() {
 }
 
 export const getAccountState = () => state;
+export const pendingAccountRefresh = () => inflight;

@@ -13,7 +13,6 @@ import { getAccountState, refreshAccount, useAccount } from "./useAccount";
 import { isSavingOff, SAVING_OFF_LINE } from "./saving";
 import { flow } from "@/customer/flows/events";
 import s from "./account.module.css";
-import { WallRecovery } from "./WallRecovery";
 
 /** The emailed link's return is reported once per page load, even when a remount (Strict Mode) runs the effect again. */
 let returnReported = false;
@@ -36,7 +35,8 @@ function landed(): "signedIn" | "expired" | null {
 
 export function AccountRoot() {
   const request = useSignInRequest();
-  const { status, savingOff } = useAccount();
+  const { status, account, savingOff } = useAccount();
+  const signedInAccountId = account?.id;
   const [slip, setSlip] = useState<Slip | null>(null);
   const [leavingId, setLeavingId] = useState<number | null>(null);
   const leaving = !!slip && leavingId === slip.id;
@@ -71,7 +71,7 @@ export function AccountRoot() {
     }
     void (async () => {
       let refreshed = true;
-      try { await refreshAccount(); } catch { refreshed = false; }
+      try { refreshed = await refreshAccount(); } catch { refreshed = false; }
       // signed in only when the server's /api/auth/me says so, not because the address carries ?signedIn=1
       const current = getAccountState();
       const confirmed = refreshed && current.status === "in";
@@ -89,7 +89,7 @@ export function AccountRoot() {
       const accountId = current.account.id;
       const r = await syncNow();
       const latest = getAccountState();
-      if (!live || latest.status !== "in" || latest.account.id !== accountId || r.accountId !== accountId) return;
+      if (!live || r.cancelled || latest.status !== "in" || latest.account.id !== accountId || r.accountId !== accountId) return;
       if (isSavingOff()) {
         setSlip({ id: Date.now(), kind: "savingOff" });
         return;
@@ -120,7 +120,7 @@ export function AccountRoot() {
     void syncNow();
     const stop = startSync();
     return () => { active = false; stop(); window.removeEventListener(WALL_SYNC_RESULT, result); };
-  }, [status]);
+  }, [status, signedInAccountId]);
 
   // Link sent from a pay step, opened in another tab of this browser: the cookie is shared, so ask the server on focus
   // and every few seconds, and when it says signed in, hand the person back to the pay step they left. A link opened
@@ -160,7 +160,6 @@ export function AccountRoot() {
   return (
     <>
       <SignInSheet request={request} />
-      <WallRecovery />
       {slip ? (
         <div className={s.toast} data-leaving={leaving} data-persistence={slip.kind === "local"} key={slip.id}>
           {slip.kind === "saved" ? (
