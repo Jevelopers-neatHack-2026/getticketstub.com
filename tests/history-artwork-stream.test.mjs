@@ -40,6 +40,83 @@ const fetchResult = (bytes, headers) => retention.fetchAuthorizedArtifactFile(
 );
 
 describe("authorized artwork streamed byte limits", () => {
+  test("allocates stream storage in proportion to received bytes", async () => {
+    const OriginalUint8Array = globalThis.Uint8Array;
+    const allocations = [];
+    globalThis.Uint8Array = new Proxy(OriginalUint8Array, {
+      construct(target, args) {
+        if (typeof args[0] === "number") allocations.push(args[0]);
+        return Reflect.construct(target, args);
+      },
+    });
+    let result;
+    try {
+      result = await fetchResult(validPng);
+    } finally {
+      globalThis.Uint8Array = OriginalUint8Array;
+    }
+    assert.equal(result.status, "resolved", result.reason);
+    assert.ok(Math.max(...allocations) <= 8192, `unexpected allocation: ${Math.max(...allocations)}`);
+  });
+
+  test("limits concurrent artwork downloads and resolves every version", async () => {
+    const count = 30;
+    const stub = {
+      id: "concurrent-stub",
+      versions: Array.from({ length: count }, (_, i) => ({
+        id: `v${i}`, art: { kind: "image", src: refFor(validPng) },
+      })),
+    };
+    let active = 0;
+    let peak = 0;
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const pending = retention.resolveStubVersionArtifacts(stub, {
+      fetchImpl: async () => {
+        active++;
+        peak = Math.max(peak, active);
+        await gate;
+        active--;
+        return responseStream(validPng);
+      },
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    release();
+    const result = await pending;
+    assert.ok(peak > 1 && peak <= 4, `peak downloads: ${peak}`);
+    assert.equal(Object.keys(result).length, count);
+    for (const item of Object.values(result)) assert.equal(item.status, "resolved", item.reason);
+  });
+
+  test("aborting cancels active streams without starting queued downloads", async () => {
+    const controller = new AbortController();
+    const stub = {
+      id: "aborted-stub",
+      versions: Array.from({ length: 12 }, (_, i) => ({
+        id: `v${i}`, art: { kind: "image", src: refFor(validPng) },
+      })),
+    };
+    let started = 0;
+    let cancelled = 0;
+    const pending = retention.resolveStubVersionArtifacts(stub, {
+      signal: controller.signal,
+      fetchImpl: async () => {
+        started++;
+        return new Response(new ReadableStream({
+          pull() { return new Promise(() => {}); },
+          cancel() { cancelled++; },
+        }), { headers: { "content-type": "image/png" } });
+      },
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    controller.abort();
+    const result = await pending;
+    assert.equal(started, 4);
+    assert.equal(cancelled, 4);
+    assert.equal(Object.keys(result).length, 12);
+    for (const item of Object.values(result)) assert.equal(item.status, "error");
+  });
+
   test("copies tiny and empty chunks before the source reuses its buffer", async () => {
     const bytes = png(4096);
     const shared = new Uint8Array(1);

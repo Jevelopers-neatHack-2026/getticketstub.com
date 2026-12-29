@@ -315,7 +315,7 @@ export async function fetchAuthorizedArtifactFile(
       bytes = new Uint8Array(await res.arrayBuffer());
     } else {
       const reader = res.body.getReader();
-      const buffer = new Uint8Array(MAX_ARTIFACT_BYTES);
+      let buffer = new Uint8Array(0);
       let total = 0;
       const cancelOnAbort = () => { void reader.cancel().catch(() => undefined); };
       signal?.addEventListener("abort", cancelOnAbort, { once: true });
@@ -328,8 +328,15 @@ export async function fetchAuthorizedArtifactFile(
             await reader.cancel().catch(() => undefined);
             return { stubId, versionId, status: "invalid", serverRef: parsed.url, reason: "Saved artwork size is outside safe bounds." };
           }
+          const needed = total + value.byteLength;
+          if (needed > buffer.byteLength) {
+            const capacity = Math.min(MAX_ARTIFACT_BYTES, Math.max(needed, buffer.byteLength * 2, 1024));
+            const grown = new Uint8Array(capacity);
+            grown.set(buffer.subarray(0, total));
+            buffer = grown;
+          }
           buffer.set(value, total);
-          total += value.byteLength;
+          total = needed;
         }
       } finally {
         signal?.removeEventListener("abort", cancelOnAbort);
@@ -564,9 +571,18 @@ export async function resolveStubVersionArtifacts(
   }
 
   if (directFileFetch.length > 0) {
-    const settled = await Promise.all(
-      directFileFetch.map(({ version, ref }) => fetchAuthorizedArtifactFile(ref, stub.id, version.id, fetchImpl, signal)),
-    );
+    const settled: ResolvedArtifactRef[] = new Array(directFileFetch.length);
+    let next = 0;
+    const worker = async () => {
+      while (next < directFileFetch.length) {
+        const index = next++;
+        const { version, ref } = directFileFetch[index];
+        settled[index] = signal?.aborted
+          ? { stubId: stub.id, versionId: version.id, status: "error", serverRef: ref, reason: "Artwork request was cancelled." }
+          : await fetchAuthorizedArtifactFile(ref, stub.id, version.id, fetchImpl, signal);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, directFileFetch.length) }, () => worker()));
     for (const res of settled) {
       if (res.status === "resolved" && res.serverRef) rememberArtifactRef(stub.id, res.versionId, res.serverRef);
       out[res.versionId] = res;
