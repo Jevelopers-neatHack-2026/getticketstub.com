@@ -289,7 +289,7 @@ export function syncNow(): Promise<SyncResult> {
     if (!owned()) return retired();
     let count = 0;
     try {
-      const local = readWallSyncSnapshot();
+      const local = readWall();
       if (local.status === "known") count = local.stubs.length;
     } catch {
       // A lock failure still settles syncNow when the local count cannot be read.

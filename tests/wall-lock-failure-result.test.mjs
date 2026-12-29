@@ -62,3 +62,19 @@ test("cleanup before a lock rejection retires the failed result", async () => {
   assert.deepEqual(await old, { ok: false, count: 0, cancelled: true });
   delete globalThis.navigator;
 });
+
+test("a rejected lock counts a readable wall even with malformed deletions", async () => {
+  const h = setup();
+  h.bytes.set("ticketstub.wall.deleted.v1", "{}");
+  const before = new Map(h.bytes);
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks: { request: () => Promise.reject(new Error("lock denied")) } } });
+  const stop = sync.startSync();
+  try {
+    assert.deepEqual(await sync.syncNow(), { ok: false, count: 1 });
+    assert.deepEqual(h.events, [{ ok: false, count: 1 }]);
+    assert.deepEqual(h.bytes, before);
+  } finally {
+    stop();
+    delete globalThis.navigator;
+  }
+});
