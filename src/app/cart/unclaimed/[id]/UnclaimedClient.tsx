@@ -143,6 +143,7 @@ export default function UnclaimedClient({ id, seatIndex }: { id: string; seatInd
               tabIndex={choice === o.id ? 0 : -1}
               className={s.choice}
               onKeyDown={(event) => {
+                if (event.altKey || event.ctrlKey || event.metaKey) return;
                 if (event.key !== "ArrowRight" && event.key !== "ArrowDown" && event.key !== "ArrowLeft" && event.key !== "ArrowUp") return;
                 event.preventDefault();
                 const direction = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : -1;

@@ -40,9 +40,16 @@ function host() {
   };
   const radios = () => nodes(render()).filter((node) => node.props?.role === 'radio');
   const click = (title) => radios().find((radio) => radio.props.children.some((child) => child?.props?.children === title)).props.onClick();
-  const key = (index, key) => {
+  const key = (index, key, modifiers = {}) => {
     const group = radios();
-    group[index].props.onKeyDown({ key, preventDefault() {}, currentTarget: { parentElement: { querySelectorAll: () => group.map((_radio, i) => ({ focus: () => focused.push(i) })) } } });
+    let defaultPrevented = false;
+    group[index].props.onKeyDown({
+      key,
+      ...modifiers,
+      preventDefault() { defaultPrevented = true; },
+      currentTarget: { parentElement: { querySelectorAll: () => group.map((_radio, i) => ({ focus: () => focused.push(i) })) } },
+    });
+    return defaultPrevented;
   };
   return { render, radios, click, key, paths, writes, sounds, events, focused, stored: () => stored };
 }
@@ -61,9 +68,22 @@ test('only the selected radio is tabbable and forward arrows move focus and chec
   assert.equal(h.paths.length + h.writes.length, 0);
 });
 
+for (const modifier of ['altKey', 'ctrlKey', 'metaKey']) {
+  test(`arrow shortcuts with ${modifier} keep their default action and leave Print focused and selected`, () => {
+    const h = host();
+    for (const arrow of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']) {
+      assert.equal(h.key(0, arrow, { [modifier]: true }), false, arrow);
+      assert.deepEqual(h.focused, []);
+      const radios = h.radios();
+      assert.deepEqual(radios.map((item) => item.props['aria-checked']), [true, false, false]);
+      assert.deepEqual(radios.map((item) => item.props.tabIndex), [0, -1, -1]);
+    }
+  });
+}
+
 test('reverse arrows move focus and checked state, wrapping to the final choice', () => {
   const h = host();
-  h.key(0, 'ArrowLeft');
+  assert.equal(h.key(0, 'ArrowLeft'), true);
   const radio = h.radios();
   assert.deepEqual(radio.map((item) => item.props['aria-checked']), [false, false, true]);
   assert.deepEqual(radio.map((item) => item.props.tabIndex), [-1, -1, 0]);
