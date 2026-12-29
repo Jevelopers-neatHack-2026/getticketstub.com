@@ -3,10 +3,11 @@ import { clampPlacement } from "@/customer/studio/assets/assets";
 import { publicFactDefaults } from "@/customer/studio/facts/public";
 import { validateTypographySettings } from "@/customer/studio/stub/fonts";
 import { isValidStubSizeSpec, presetSizeSpec, validateCustomSize } from "@/customer/studio/stub/sizes";
-import { publicVersionHistory, uniquePublicVersions } from "@/customer/studio/versions/public-history";
+import { publicVersionHistory } from "@/customer/studio/versions/public-history";
 import { artUnavailable, SERVER_FILE_REF_RE } from "@/customer/studio/versions/retention";
 import { EDITIONS, type ArtLayer, type DesignVersion, type EventData, type Fact, type OwnAssetPlacement, type OwnAssetRecord, type Provenance, type Stub } from "@/customer/studio/types";
 import { BRAND_IMAGES } from "./brand-images";
+import { readStoredFile } from "./files";
 
 // Public projections. A share link or a public wall is readable by anyone holding the URL, so what they
 // see is rebuilt from a whitelist of fields on the way in and again on the way out (old rows were stored
@@ -208,6 +209,7 @@ function projectStub(s: Stub, forWall: boolean): Stub {
   const requestedId = versionId(s.currentVersionId);
   const source = Array.isArray(s.versions) ? s.versions : [];
   const assets = Array.isArray(s.ownAssets) ? s.ownAssets : [];
+  const fileAvailability = new Map<string, boolean>();
   const inactiveAssets = assets.filter((a) => a && (a.status === "removed" || a.status === "revoked"));
   const versionRecords = source.filter((v) => !!v && typeof v === "object" && !Array.isArray(v)
     && !!v.art && typeof v.art === "object" && !Array.isArray(v.art));
@@ -223,7 +225,17 @@ function projectStub(s: Stub, forWall: boolean): Stub {
           && a.version === assetVersion && assetPath(a.src) === path);
     })
     // Keep the original ID and seed presence until selection, before defaults and truncation.
-    .map((v) => ({ id: v.id, hasSeed: num(v.art.seed) !== undefined, projected: version(v) }));
+    .map((v) => {
+      const projected = version(v);
+      const path = assetPath(v.art.src);
+      if (v.art.kind === "image" && path && SERVER_FILE_REF_RE.test(path)) {
+        if (!fileAvailability.has(path)) fileAvailability.set(path, readStoredFile(path.slice("/api/files/".length)) !== null);
+        if (!fileAvailability.get(path)) {
+          projected.art = { kind: "procedural", seed: 0, provenance: "simulated", unavailable: true };
+        }
+      }
+      return { id: v.id, hasSeed: num(v.art.seed) !== undefined, projected };
+    });
   const available = records.filter((v) => !v.projected.art.unavailable);
   const withArt = available.filter((v) => v.projected.art.kind === "image" || v.hasSeed);
   const usableVersions = withArt.filter((v) => versionId(v.id) !== "");
@@ -231,19 +243,35 @@ function projectStub(s: Stub, forWall: boolean): Stub {
   const hasExactId = requestedId !== "" && source.some((v) => v?.id === s.currentVersionId);
   const matchesSelection = ({ id }: Pick<DesignVersion, "id">) => requestedId !== ""
     && (hasExactId ? id === s.currentVersionId : versionId(id) === requestedId);
-  const selected = usableVersions.find(matchesSelection) ?? usableVersions[0];
-  // Keep the selected original ID when a numeric and a string ID normalize to the same value.
-  const candidates = uniquePublicVersions(usableVersions
-    .filter((v) => v === selected || v.projected.id !== selected?.projected.id)
-    .map((v) => v.projected))
-    .filter((v) => v === selected?.projected || EDITIONS.includes(v.edition));
+  // Exact source IDs retain first-match behavior, even when the first edition is retired.
+  const seen = new Set<unknown>();
+  const unique = usableVersions.filter((v) => !seen.has(v.id) && !!seen.add(v.id));
+  const selected = unique.find(matchesSelection)
+    ?? unique.find((v) => !forWall || EDITIONS.includes(v.projected.edition));
+  const eligible = unique.filter((v) => v === selected || EDITIONS.includes(v.projected.edition));
+  // Distinct source IDs (such as 42 and "42") need distinct public IDs.
+  const reserved = new Set(eligible.map((v) => v.projected.id));
+  const used = new Set<string>(selected ? [selected.projected.id] : []);
+  const candidates = eligible.map((v) => {
+    const original = v.projected.id;
+    let id = original;
+    for (let n = 1; v !== selected && used.has(id); n++) {
+      id = `${original}-${n}`;
+      if (reserved.has(id)) continue;
+      break;
+    }
+    used.add(id);
+    if (id !== original) v.projected = { ...v.projected, id };
+    return v.projected;
+  });
   const retained = candidates.slice(0, 50);
   if (selected && !retained.includes(selected.projected)) retained.splice(49, 1, selected.projected);
   let selectedId = selected?.projected.id ?? requestedId;
   // Prefer real artwork without an ID, then a seed-zero preview, then an unavailable marker.
   if (!retained.length) {
-    const legacy = withArt.find((v) => v.projected.art.kind === "image")
-      ?? withArt[0] ?? available[0] ?? records[0];
+    const fallbackEligible = <T extends { projected: DesignVersion }>(v: T) => !forWall || EDITIONS.includes(v.projected.edition);
+    const legacy = withArt.find((v) => fallbackEligible(v) && v.projected.art.kind === "image")
+      ?? withArt.find(fallbackEligible) ?? available.find(fallbackEligible) ?? records.find(fallbackEligible);
     if (legacy) retained.push(legacy.projected);
     else if (forWall) {
       // A wall tile still needs a selection. Give the placeholder its own ID so legacy IDs and parents cannot carry file paths.

@@ -16,6 +16,7 @@ const compile = (path, imports) => {
 registerHooks({
   resolve(specifier, context, next) {
     if (specifier === 'server-only') return { url: 'data:text/javascript,export{}', shortCircuit: true };
+    if (specifier === 'next/server') return next('next/server.js', context);
     if (specifier.startsWith('@/')) {
       const path = fileURLToPath(new URL(`../src/${specifier.slice(2)}.ts`, import.meta.url));
       if (existsSync(path)) return { url: pathToFileURL(path).href, shortCircuit: true };
@@ -41,6 +42,43 @@ const { publicWallStub } = await import('../src/server/project.ts');
 const share = await import('../src/customer/pages/share.ts');
 const result = () => compile('../src/app/u/[token]/wall-result.ts', { '@/customer/studio/types': { currentVersion, EDITIONS }, '@/customer/studio/stub/sizes': sizes, '@/customer/studio/store': { readableWall }, '@/customer/studio/stub/fonts': { validateTypographySettings } });
 const stub = () => ({ id: 's', event: { title: 'Concert', facts: [], city: 'Paris' }, personal: { hiddenFields: [], friends: [] }, versions: [{ id: 'v', edition: 'classic', createdAt: '', art: { seed: 1, kind: 'procedural', provenance: 'simulated' } }], currentVersionId: 'v', finish: 'matte' });
+
+test('unavailable selection falls back to supported artwork on a mixed wall', () => {
+  const row = { ...stub(), id: 'fallback' };
+  row.versions = [
+    { ...stub().versions[0], id: 'retired', edition: 'retired' },
+    { ...stub().versions[0], id: 'selected', art: { kind: 'image', provenance: 'live', unavailable: true } },
+    { ...stub().versions[0], id: 'healthy', art: { kind: 'procedural', seed: 42 } },
+  ];
+  row.currentVersionId = 'selected';
+  const projected = publicWallStub(row);
+  const wall = result().wallResult({ stubs: [projected, publicWallStub(stub())] });
+  assert.equal(wall.status, 'success');
+  assert.equal(currentVersion(projected).id, 'healthy');
+  assert.deepEqual(publicWallStub(projected), projected);
+  row.versions.pop();
+  const placeholder = publicWallStub(row);
+  assert.equal(result().wallResult({ stubs: [placeholder, publicWallStub(stub())] }).status, 'success');
+  assert.equal(currentVersion(placeholder).art.unavailable, true);
+  assert.ok(EDITIONS.includes(currentVersion(placeholder).edition));
+});
+
+test('numeric and string IDs survive eligibility and have distinct public IDs', () => {
+  const row = stub();
+  row.versions = [
+    { ...stub().versions[0], id: 42, edition: 'retired', art: { kind: 'procedural', seed: 2 } },
+    { ...stub().versions[0], id: '42', art: { kind: 'procedural', seed: 3 } },
+    { ...stub().versions[0], id: 'selected' },
+  ];
+  row.currentVersionId = 'selected';
+  let projected = publicWallStub(row);
+  assert.deepEqual(projected.versions.map(v => v.art.seed), [3, 1]);
+  row.versions[0].edition = 'classic';
+  projected = publicWallStub(row);
+  assert.deepEqual(projected.versions.map(v => v.art.seed), [2, 3, 1]);
+  assert.equal(new Set(projected.versions.map(v => v.id)).size, 3);
+  assert.deepEqual(publicWallStub(projected), projected);
+});
 
 test('legacy duplicate IDs preserve first artwork and references on mixed public walls', () => {
   const row = { ...stub(), id: 'legacy', torn: true };
@@ -585,6 +623,6 @@ test('public walls omit inactive unknown editions but reject an unknown selectio
   assert.equal(row.versions.length, 2);
   for (const currentVersionId of ['old', 'stale']) {
     const selected = publicWallStub({ ...row, currentVersionId });
-    assert.equal(wallResult({ stubs: [selected, publicWallStub(stub())] }).status, 'error');
+    assert.equal(wallResult({ stubs: [selected, publicWallStub(stub())] }).status, currentVersionId === 'old' ? 'error' : 'success');
   }
 });

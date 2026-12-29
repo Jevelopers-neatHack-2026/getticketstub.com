@@ -1,9 +1,17 @@
 import assert from "node:assert/strict";
-import { globSync, readFileSync } from "node:fs";
+import { globSync, readFileSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { registerHooks } from "node:module";
-import { sep } from "node:path";
-import { test } from "node:test";
+import { sep, join } from "node:path";
+import { tmpdir } from "node:os";
+import { test, after } from "node:test";
 import "./analytics-hooks.mjs";
+
+const filesDir = mkdtempSync(join(tmpdir(), "public-art-"));
+process.env.TICKETSTUB_FILES = filesDir;
+for (const name of ["ab".repeat(32) + ".png", "ab".repeat(32) + ".jpg", "ab".repeat(32) + ".webp", "cd".repeat(32) + ".png"]) {
+  writeFileSync(join(filesDir, name), "stored image");
+}
+after(() => rmSync(filesDir, { recursive: true, force: true }));
 
 registerHooks({
   resolve(spec, ctx, next) {
@@ -31,6 +39,18 @@ function makeStub(selected = 0) {
     material: "paper", finish: "matte", torn: false, wallAngle: 0, photos: ["secret photo"],
   };
 }
+
+test("missing stored selection cannot evict an intact image", () => {
+  const stub = makeStub(50);
+  stub.versions.length = 51;
+  stub.versions[50].art = { kind: "image", src: `/api/files/${"ef".repeat(32)}.png`, seed: 50, provenance: "live" };
+  const before = structuredClone(stub);
+  const projected = publicStub(stub);
+  assert.deepEqual(projected.versions.map(v => v.id), stub.versions.slice(0, 50).map(v => v.id));
+  assert.equal(currentVersion(projected).art.src, stub.versions[0].art.src);
+  assert.deepEqual(publicStub(projected), projected);
+  assert.deepEqual(stub, before);
+});
 
 for (const selected of [0, 49, 50, 74]) {
   test(`retains selection ${selected} in a capped public history`, () => {
