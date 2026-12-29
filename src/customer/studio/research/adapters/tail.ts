@@ -2,6 +2,7 @@ import type { EventData, EventType, Fact, ReviewAsset } from "../../types";
 import { analyzeJsonLdEvents, decodeHtmlEntities, type JsonLdAnalysis } from "../jsonLd";
 import { guessDateRangeFromText, isValidTimeZone, localCalendarDate } from "../dates";
 import { cleanEventName } from "../names";
+import { resolveEventTimeZone } from "./timezones";
 
 export type Json = Record<string, unknown>;
 
@@ -198,9 +199,11 @@ function extractNodeLocation(node: Json): {
 }
 
 /** Resolves a schema.org Event node's venue timezone using the same location extraction as `mapTailSchemaEvent`. */
-export function resolveTailNodeTimeZone(node: Json, fallback?: string): string | undefined {
+export function resolveTailNodeTimeZone(node: Json, fallback?: string, reliableOnly = false): string | undefined {
   const { country, region, city } = extractNodeLocation(node);
-  return resolveTailTimeZone({ country, region, city, fallback });
+  return reliableOnly
+    ? resolveEventTimeZone({ country, region, city }) ?? fallback
+    : resolveTailTimeZone({ country, region, city, fallback });
 }
 
 export function mapTailSchemaEvent(
@@ -211,6 +214,7 @@ export function mapTailSchemaEvent(
     defaultTimeZone?: string;
     defaultType?: EventType;
     convertOffsets?: boolean;
+    reliableTimeZoneOnly?: boolean;
     stripTitleSuffixRe?: RegExp;
   },
 ): EventData | undefined {
@@ -221,7 +225,9 @@ export function mapTailSchemaEvent(
 
   const { online, venue, city, region, country } = extractNodeLocation(node);
 
-  const timeZone = resolveTailTimeZone({ country, region, city, fallback: opts.defaultTimeZone });
+  const timeZone = opts.reliableTimeZoneOnly
+    ? resolveEventTimeZone({ country, region, city }) ?? opts.defaultTimeZone
+    : resolveTailTimeZone({ country, region, city, fallback: opts.defaultTimeZone });
   const dateISO = localCalendarDate(node.startDate, timeZone, opts);
   const endISO = localCalendarDate(node.endDate, timeZone, opts);
   const schemaTypes = (Array.isArray(node["@type"]) ? node["@type"] : [node["@type"]])

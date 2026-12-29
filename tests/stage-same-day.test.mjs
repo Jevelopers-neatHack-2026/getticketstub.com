@@ -176,3 +176,42 @@ test("a canonical show with equivalent untyped children maps the performance dat
   assert.equal(result.event.dateISO, "2026-11-13");
   assert.equal(result.event.title, show.name);
 });
+
+test("uncertain multi-zone venues preserve local offsets for selection and facts", () => {
+  for (const address of [
+    { addressLocality: "Phoenix", addressRegion: "AZ", addressCountry: "US" },
+    { addressLocality: "Unknown", addressRegion: "AZ", addressCountry: "US" },
+    { addressLocality: "Unknown", addressCountry: "CA" },
+    { addressLocality: "Unknown", addressCountry: "AU" },
+  ]) {
+    const first = event("2026-11-13T22:30:00-07:00", "Show", {
+      location: { name: "Theatre", address }, endDate: "2026-11-14T00:30:00-07:00",
+    });
+    const shows = [first, event("2026-11-15T19:00:00-07:00")];
+    assert.deepEqual(outcome(shows).message.match(/2026-11-\d\d/g), ["2026-11-13", "2026-11-15"]);
+    const result = outcome(shows, "2026-11-13");
+    assert.equal(result.kind, "ok");
+    assert.equal(result.event.dateISO, "2026-11-13");
+    assert.equal(result.event.facts.find((fact) => fact.id === "date").value, "2026-11-13");
+    assert.equal(result.event.facts.find((fact) => fact.id === "date_range").value, "2026-11-13 – 2026-11-14");
+  }
+});
+
+test("a scheduled child inherits show metadata but not its date range", () => {
+  const show = event("2026-11-12", "Hadestown", {
+    url: link.canonicalUrl, location: place,
+    endDate: "2026-12-30", image: "https://example.com/show.jpg",
+    organizer: { name: "Theatre Company" },
+    subEvent: [{ startDate: "2026-11-13T19:30" }],
+  });
+  const result = outcome(show, "2026-11-13");
+  assert.equal(result.kind, "ok");
+  assert.equal(result.event.dateISO, "2026-11-13");
+  assert.equal(result.event.assets[0].sourceUrl, show.image);
+  assert.equal(result.event.facts.find((fact) => fact.id === "organizer").value, "Theatre Company");
+  assert.equal(result.event.facts.some((fact) => fact.id === "date_range"), false);
+  const child = { startDate: "2026-11-13T19:30", image: "https://example.com/child.jpg", organizer: "Guest Company" };
+  const overridden = outcome({ ...show, subEvent: [child] });
+  assert.equal(overridden.event.assets[0].sourceUrl, child.image);
+  assert.equal(overridden.event.facts.find((fact) => fact.id === "organizer").value, child.organizer);
+});

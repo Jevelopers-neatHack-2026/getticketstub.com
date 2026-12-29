@@ -130,11 +130,11 @@ function showSchedule(candidates: Json[]) {
   const locationNode = [...nodes].find((node) => node.location);
   parent ??= locationNode;
   const location = parent?.location ?? locationNode?.location;
-  const venueTimeZone = resolveTailNodeTimeZone({ location }) ??
-    [...nodes].map((node) => resolveTailNodeTimeZone(node)).find(Boolean);
+  const venueTimeZone = resolveTailNodeTimeZone({ location }, undefined, true) ??
+    [...nodes].map((node) => resolveTailNodeTimeZone(node, undefined, true)).find(Boolean);
   const distinct = new Map<string, Performance>();
   for (const node of starts) {
-    const timeZone = resolveTailNodeTimeZone(node, venueTimeZone);
+    const timeZone = resolveTailNodeTimeZone(node, venueTimeZone, true);
     const date = localCalendarDate(node.startDate, timeZone, { convertOffsets: true });
     if (!date || typeof node.startDate !== "string") continue;
     const key = `${date}:${performanceStartKey(node.startDate.trim(), timeZone)}`;
@@ -166,12 +166,22 @@ export function onTheStageEvent(html: string, link: OnTheStageShowLink): TailExt
       canonicalUrl: link.canonicalUrl,
       defaultType: "show",
       convertOffsets: true,
+      reliableTimeZoneOnly: true,
     } as const;
     const matching = link.selectedDate ? perfs.filter((perf) => perf.date === link.selectedDate) : perfs;
     if (matching.length === 1) {
       const { node, timeZone } = matching[0];
       const event = mapTailSchemaEvent(
-        { ...node, name: parent?.name ?? node.name, location: node.location ?? location },
+        {
+          ...node,
+          name: parent?.name ?? node.name,
+          location: node.location ?? location,
+          image: node.image ?? parent?.image,
+          organizer: node.organizer ?? parent?.organizer,
+          description: node.description ?? parent?.description,
+          "@type": node["@type"] ?? parent?.["@type"],
+          eventAttendanceMode: node.eventAttendanceMode ?? parent?.eventAttendanceMode,
+        },
         { ...options, defaultTimeZone: timeZone },
       );
       if (event) return { kind: "ok", event };
