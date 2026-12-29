@@ -296,7 +296,7 @@ function extract(html: string, url: string, adapter?: MatchedEventAdapter, docum
     // TicketWeb season products can list the start of validity, not a performance date.
     // “Season Pass Holders Only” describes who can attend a show, not a pass for sale.
     const seasonProductName = /\bseason[\s-]+(?:pass(?:es)?|tickets?)\b/i.test(name ?? "");
-    const seasonHolderRestriction = /\bseason[\s-]+(?:pass(?:es)?|tickets?)(?:[\s-]+and[\s-]+season[\s-]+(?:pass(?:es)?|tickets?))?[\s-]+holders?\b/i.test(name ?? "");
+    const seasonHolderRestriction = /\bseason[\s-]+(?:pass(?:es)?|tickets?)(?:[\s-]+(?:and|or)[\s-]+season[\s-]+(?:pass(?:es)?|tickets?))?[\s-]+holders?\b/i.test(name ?? "");
     const seasonProduct = seasonProductName && !seasonHolderRestriction && isTicketWebHost(new URL(url).hostname);
     const dateISO = seasonProduct ? undefined : localCalendarDate(node.startDate);
     const endISO = localCalendarDate(node.endDate);
