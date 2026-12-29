@@ -15,7 +15,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 registerHooks({
   resolve(specifier, context, next) {
     if (specifier === '@/customer/desk/Desk') return { url: 'data:text/javascript,export const PaperButton="button",Stamp="button";', shortCircuit: true };
-    if (specifier === '@/customer/studio/research/client') return { url: 'data:text/javascript,export const createManualEvent=()=>Promise.resolve({}),failureCopy=()=>"Save failed.";', shortCircuit: true };
+    if (specifier === '@/customer/studio/research/client') return { url: 'data:text/javascript,export const createManualEvent=async details=>details,failureCopy=()=>"Save failed.";', shortCircuit: true };
     if (specifier.endsWith('.css')) return { url: 'data:text/javascript,export default {};', shortCircuit: true };
     if (specifier.startsWith('@/')) {
       const path = fileURLToPath(new URL(`../src/${specifier.slice(2)}.ts`, import.meta.url));
@@ -32,14 +32,13 @@ const React = await import('react');
 const { createRoot } = await import('react-dom/client');
 const { ManualEvent } = await import('../src/customer/start/ManualEvent.tsx');
 
-async function renderForm(t) {
+async function renderForm(t, fallback = { provider: 'ticketmaster', url: 'https://example.com/event', title: '' }, onDone = () => {}) {
   const root = createRoot(document.getElementById('root'));
   t.after(async () => { await React.act(() => root.unmount()); });
-  const fallback = { provider: 'ticketmaster', url: 'https://example.com/event', title: '' };
-  await React.act(() => root.render(React.createElement(ManualEvent, { fallback, onDone() {}, onCancel() {} })));
+  await React.act(() => root.render(React.createElement(ManualEvent, { fallback, onDone, onCancel() {} })));
   const form = document.querySelector('form');
   const field = name => form.elements.namedItem(name);
-  const submit = () => React.act(() => form.querySelector('button[type="submit"]').click());
+  const submit = () => React.act(async () => form.querySelector('button[type="submit"]').click());
   const edit = (name, value) => React.act(() => {
     const input = field(name);
     // Use the native setter so React observes the edit on the input event.
@@ -62,6 +61,24 @@ function assertCorrected(input, message) {
   assert.equal(input.hasAttribute('aria-describedby'), false);
   assert.equal(message.isConnected, false);
 }
+
+test('the SeatGeek date is an editable suggestion and only the submitted date is used', async t => {
+  const fallback = {
+    kind: 'manual_event', provider: 'seatgeek', title: 'Our night',
+    url: 'https://seatgeek.ca/our-night-tickets/toronto-2026-10-15-8-pm/concert/987654',
+  };
+  let saved;
+  const { field, edit, submit } = await renderForm(t, fallback, details => { saved = details; });
+  assert.equal(field('dateISO').value, '2026-10-15');
+  assert.match(field('dateISO').labels[0].textContent, /suggested from your link/i);
+  await edit('dateISO', '');
+  await submit();
+  linkedError(field('dateISO'));
+  assert.equal(saved, undefined);
+  await edit('dateISO', '2026-10-16');
+  await submit();
+  assert.equal(saved.dateISO, '2026-10-16');
+});
 
 test('correcting a blank form clears each error before resubmission', async t => {
   const { field, submit, edit, status } = await renderForm(t);

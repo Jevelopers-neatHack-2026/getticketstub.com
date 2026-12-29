@@ -90,7 +90,7 @@ export function failureCopy(e: unknown, fallback: string): string {
   const code = codeOf(e);
   if (code === "access_restricted") {
     const manual = readManualFallback((e as { fallback?: unknown }).fallback);
-    return manual ? restrictedMessageFor(manual.provider) : messageFor(code).message;
+    return manual ? restrictedMessageFor(manual) : messageFor(code).message;
   }
   const copy = messageFor(code);
   return copy.code === "unknown" ? fallback : copy.message;
@@ -101,7 +101,7 @@ function apiError(data: unknown, fallback: string): Error {
   const code = codeOf(data);
   if (code === "access_restricted") {
     const manual = readManualFallback((data as { fallback?: unknown })?.fallback);
-    const message = manual ? restrictedMessageFor(manual.provider) : messageFor(code).message;
+    const message = manual ? restrictedMessageFor(manual) : messageFor(code).message;
     return Object.assign(new Error(message), { code, fallback: manual });
   }
   if (code === "multiple_events") {

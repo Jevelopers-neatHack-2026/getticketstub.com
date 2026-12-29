@@ -421,9 +421,13 @@ function isDescendant(entry: SheetEntry, ancestor: SheetEntry) {
   return false;
 }
 
+/** Optional content shared by sheets in a particular workflow. */
+export const SheetNoticeContext = createContext<ReactNode>(null);
+
 /** A sheet of paper that slides up (phone) or in from the side (desktop). */
 export function PaperSheet({ open, onClose, title, wide, children }: { open: boolean; onClose: () => void; title: string; /** A wider sheet on desktop, for two things side by side. */ wide?: boolean; children: ReactNode }) {
   const parent = useContext(SheetContext);
+  const notice = useContext(SheetNoticeContext);
   const entry = useMemo<SheetEntry>(() => ({ parent }), [parent]);
   const mounted = useSyncExternalStore(subscribeToMount, clientMounted, serverMounted);
   const opened = useRef(false);
@@ -478,6 +482,7 @@ export function PaperSheet({ open, onClose, title, wide, children }: { open: boo
             <CloseIcon />
           </button>
         </header>
+        {notice}
         {children}
       </section>
     </SheetContext.Provider>,

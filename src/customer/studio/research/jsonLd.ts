@@ -95,7 +95,11 @@ function applyContext(context: Json, result: LocalContext): void {
   }
   const vocab = context["@vocab"];
   if (vocab === null) result.vocab = undefined;
-  if (typeof vocab === "string") result.vocab = expandCompactIri(vocab, result);
+  if (typeof vocab === "string") {
+    result.vocab = vocab.includes(":") ? expandCompactIri(vocab, result)
+      : result.vocab !== undefined ? result.vocab + vocab
+      : URL.parse(vocab, result.base ?? result.documentBase)?.href;
+  }
   // Resolve chains once, consuming local definitions so cycles terminate.
   const pending = new Set(keys);
   for (const key of pending) {
@@ -329,7 +333,7 @@ function collectItemListEvents(value: unknown, out: Json[]): void {
   });
 }
 
-function parseJsonLdBlocks(html: string): unknown[] {
+export function parseJsonLdBlocks(html: string): unknown[] {
   const blocks: unknown[] = [];
   // Comments cannot contribute live page evidence. Consume each attribute as a
   // whole so a string such as data-note="type=..." cannot masquerade as MIME.
@@ -552,18 +556,32 @@ export type JsonLdAnalysis =
   | { kind: "multi_event" }
   | { kind: "none"; declarations: Json[] };
 
+interface EventIdentity {
+  subject?: string;
+  urls: ReadonlySet<string>;
+}
+
+interface JsonLdEventOptions {
+  blocks?: unknown[];
+  documentBase?: string;
+  identify?: (node: Json) => EventIdentity | undefined;
+  matchesRequested?: (url: string) => boolean;
+}
+
 /**
- * Analyze JSON-LD blocks on a generic event page:
- * - Rejects multi-event pages and ItemList event listings unless exactly one standalone
- *   Event matches the page URL / canonical URL / @id.
+ * Select a standalone Event after deduplication. On pages with several events,
+ * a unique requested identity takes priority over a unique page URL match.
  */
-export function analyzeJsonLdEvents(html: string, pageUrl: string, requestedUrl = pageUrl, matchesRequested?: (url: string) => boolean | undefined): JsonLdAnalysis {
+export function analyzeJsonLdEvents(html: string, pageUrl: string, requestedOrOptions: string | JsonLdEventOptions = pageUrl, providerMatches?: (url: string) => boolean | undefined): JsonLdAnalysis {
+  const options = typeof requestedOrOptions === "string" ? undefined : requestedOrOptions;
+  const requestedUrl = typeof requestedOrOptions === "string" ? requestedOrOptions : pageUrl;
+  const matchesRequested = options?.matchesRequested ?? providerMatches;
   const standalone: Json[] = [];
   const itemListEvents: Json[] = [];
   const byResolvedId = new Map<string, Json[]>();
-  const blocks = parseJsonLdBlocks(html);
+  const blocks = options?.blocks ?? parseJsonLdBlocks(html);
   // Index every declaration separately from selection, including nested entities.
-  const initial = initialContext(htmlDocumentBase(html, pageUrl));
+  const initial = initialContext(options?.documentBase ?? htmlDocumentBase(html, pageUrl));
   const entities: Json[] = [];
   const pending: { value: unknown; context: LocalContext; property?: Term | null; nested?: boolean }[] = blocks.map((value) => ({ value, context: initial }));
   while (pending.length) {
@@ -602,12 +620,16 @@ export function analyzeJsonLdEvents(html: string, pageUrl: string, requestedUrl 
   const distinct = new Map<string, Json[]>();
   for (const node of standalone) {
     if (!hasSchemaType(node, EVENT_TYPES)) continue;
-    const key = eventDistinctKey(node, pageUrl);
+    const identity = options?.identify?.(node);
+    const key = options?.identify
+      ? JSON.stringify([identity?.subject ?? (identity ? [...identity.urls].sort() : null), eventField(node, "name"), eventField(node, "startDate")])
+      : eventDistinctKey(node, pageUrl);
     const group = distinct.get(key) ?? [];
     group.push(node);
     distinct.set(key, group);
+
   }
-  const events = [...distinct.values()].flatMap((group) => splitDistinctEvents(group, pageUrl));
+  const events = options?.identify ? [...distinct.values()] : [...distinct.values()].flatMap((group) => splitDistinctEvents(group, pageUrl));
 
   if (events.length === 0) {
     if (itemListEvents.length > 0) return { kind: "multi_event" };
@@ -619,7 +641,7 @@ export function analyzeJsonLdEvents(html: string, pageUrl: string, requestedUrl 
     // Provider identities take priority; generic selection prioritizes a redirected request.
     let matches: Json[][] = [];
     if (matchesRequested) {
-      matches = events.filter(([node]) => {
+      matches = options?.identify ? events.filter(([node]) => [...(options.identify!(node)?.urls ?? [])].some(matchesRequested)) : events.filter(([node]) => {
         for (const { raw, owner, isId, resolved } of jsonLdEventIdentities(node, pageUrl)) {
           if (!resolved || (raw.startsWith("#") && resolveJsonLdUrl("", owner, pageUrl, isId) === pageUrl)) continue;
           const match = matchesRequested(resolved);
@@ -627,14 +649,16 @@ export function analyzeJsonLdEvents(html: string, pageUrl: string, requestedUrl 
         }
         return false;
       });
-      matches = mergeProviderAliases(matches, pageUrl, requestedTarget);
+      if (!options?.identify) matches = mergeProviderAliases(matches, pageUrl, requestedTarget);
     } else if (requestedTarget && requestedTarget !== normalizePathUrl(pageUrl, pageUrl)) {
       const requestedTargets = new Set([requestedTarget]);
       matches = events.filter(([node]) => nodeMatchesTargets(node, pageUrl, requestedTargets));
     }
     if (matches.length === 0) {
       const targets = extractPageIdentityUrls(html, pageUrl, initial.documentBase);
-      matches = events.filter(([node]) => nodeMatchesTargets(node, pageUrl, targets));
+      matches = options?.identify
+        ? events.filter(([node]) => [...(options.identify!(node)?.urls ?? [])].some((url) => targets.has(normalizePathUrl(url, pageUrl) ?? "")))
+        : events.filter(([node]) => nodeMatchesTargets(node, pageUrl, targets));
     }
     if (matches.length !== 1) return { kind: "multi_event" };
     selected = matches[0];
@@ -644,4 +668,5 @@ export function analyzeJsonLdEvents(html: string, pageUrl: string, requestedUrl 
   // Include those declarations for validation without changing which node supplies facts.
   const declarations = linkedDeclarations(selected, byResolvedId, pageUrl);
   return { kind: "event", node: selected[0], declarations, primaryDeclarations: primaryEventDeclarations(standalone, byResolvedId, pageUrl) };
+
 }

@@ -6,11 +6,12 @@
  * A negative summary can reveal omitted results, but cannot erase result lines
  * or double-count the same failure/skip. TODO and cancelled checks are unfinished.
  */
-export function summarizeCheckResult(exitCode, output) {
+export function summarizeCheckResult(exitCode, output, { ignoreNamePatternSkips = false } = {}) {
   const lines = typeof output === "string" ? output.split(/\r?\n/) : [];
   let passed = 0;
   let failed = 0;
   let skipped = 0;
+  let ignoredNamePatternSkips = 0;
   const summaries = { failed: 0, skipped: 0, cancelled: 0, todo: 0 };
   let unknownFailureCount = false;
   for (const raw of lines) {
@@ -33,7 +34,9 @@ export function summarizeCheckResult(exitCode, output) {
     }
     // A TAP-style directive is a skipped required check even on an `ok` line.
     // In contrast, an ordinary passing label may describe a safe skip outcome.
-    if (/^(?:skip(?:ped)?|todo)\b/i.test(line) || /\s#\s*(?:SKIP|TODO)\b/i.test(line)) {
+    if (ignoreNamePatternSkips && /\s#\s*SKIP\s+test name does not match pattern\b/i.test(line)) {
+      ignoredNamePatternSkips++;
+    } else if (/^(?:skip(?:ped)?|todo)\b/i.test(line) || /\s#\s*(?:SKIP|TODO)\b/i.test(line)) {
       skipped++;
     } else if (/^(?:FAIL|not ok)\b/.test(line)) {
       failed++;
@@ -42,7 +45,7 @@ export function summarizeCheckResult(exitCode, output) {
     }
   }
   failed = Math.max(failed, summaries.failed);
-  skipped = Math.max(skipped, summaries.skipped + summaries.cancelled + summaries.todo);
+  skipped = Math.max(skipped, Math.max(0, summaries.skipped - ignoredNamePatternSkips) + summaries.cancelled + summaries.todo);
   return {
     exitCode, passed, failed, skipped,
     ...(unknownFailureCount ? { detail: "summary declares failures without a count" } : {}),

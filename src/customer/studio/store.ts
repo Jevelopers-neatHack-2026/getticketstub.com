@@ -238,12 +238,17 @@ export function restoreInterruptedWall(snapshot: WallRecoverySnapshot, exclusive
   if (ok) changed();
   return ok;
 }
+
+// Keep the exact normalized rows that fit, including any artwork released for quota.
+type WallWriteSuccess = { ok: true; released: number; stubs: Stub[] };
+type WallWrite = WallWriteSuccess | { ok: false; released: 0 };
+
 /** Reserve recovery bytes BEFORE any primary key changes. If reservation fails, change no key. */
 function writeWallAndDeletedDetailed(
   stubs: Stub[],
   ids: string[],
   opts?: { nextMeta?: WallMeta; expectedRaw?: WallRawSnapshot },
-): { ok: boolean; casMismatch?: boolean } {
+): WallWriteSuccess | { ok: false; casMismatch?: boolean } {
   try {
     if (pendingWallMutation() || !readableWall(stubs)) return { ok: false };
     const beforeWall = localStorage.getItem(KEY);
@@ -274,12 +279,13 @@ function writeWallAndDeletedDetailed(
     const prepared = JSON.stringify(p);
     localStorage.setItem(WALL_MUTATION_KEY, prepared);
     try {
-      if (!writeWallRaw(stubs).ok) throw new Error("wall write refused");
+      const written = writeWallRaw(stubs);
+      if (!written.ok) throw new Error("wall write refused");
       localStorage.setItem(DELETED_KEY, p.afterDeleted);
       localStorage.setItem(WALL_META_KEY, p.afterMeta!);
       if (localStorage.getItem(WALL_MUTATION_KEY) !== prepared) throw new Error("wall preparation changed");
       localStorage.removeItem(WALL_MUTATION_KEY);
-      return { ok: true };
+      return written;
     } catch (e) {
       storageFailure("wall", "write", e);
       // If compensation fails, the durable preparation remains and all cooperating reads/sync refuse it.
@@ -305,12 +311,17 @@ function normalizedWall(raw: string | null, stubs: Stub[]): Stub[] {
 }
 /** Null alone means first use. An exception, empty string or malformed row/history is unknown. */
 export function readWall(): WallRead {
+  const read = readWallWithMeta();
+  return read.status === "known" ? { status: "known", stubs: read.stubs } : read;
+}
+
+function readWallWithMeta(): { status: "known"; stubs: Stub[]; meta: WallMeta } | { status: "unknown" } {
   try {
     if (pendingWallMutation()) throw new Error("pending wall mutation");
-    metaFromValue(localStorage.getItem(WALL_META_KEY));
+    const meta = metaFromValue(localStorage.getItem(WALL_META_KEY));
     const raw = localStorage.getItem(KEY);
     const read = wallFromValue(raw); // Validate exact stored bytes before allocating local identities.
-    return { status: "known", stubs: normalizedWall(raw, read.stubs) };
+    return { status: "known", stubs: normalizedWall(raw, read.stubs), meta };
   }
   catch (e) { storageFailure("wall", "read", e); return { status: "unknown" }; }
 }
@@ -343,14 +354,15 @@ export function writeWallDetailed(stubs: Stub[]): { ok: boolean; released: numbe
   }
   const metaRead = readWallMeta();
   if (readWall().status !== "known" || metaRead.status !== "known" || !readableWall(stubs)) return { ok: false, released: 0 };
-  return writeWallWithMeta(stubs, metaRead.meta, { wall: rawWall, meta: rawMeta });
+  const { ok, released } = writeWallWithMeta(stubs, metaRead.meta, { wall: rawWall, meta: rawMeta });
+  return { ok, released };
 }
 
 function writeWallWithMeta(
   stubs: Stub[],
   nextMeta: WallMeta,
   expectedRaw?: { wall: string | null; meta: string | null },
-): { ok: boolean; released: number } {
+): WallWrite {
   try {
     const beforeWall = localStorage.getItem(KEY);
     const beforeMeta = localStorage.getItem(WALL_META_KEY);
@@ -378,31 +390,33 @@ function writeWallWithMeta(
   }
 }
 
-function writeWallRaw(stubs: Stub[]): { ok: boolean; released: number } {
+function writeWallRaw(stubs: Stub[]): WallWrite {
   const total = releasable(stubs).length;
-  const attempt = (n: number): unknown => {
+  const attempt = (n: number): WallWriteSuccess | { ok: false; error: unknown } => {
     try {
-      localStorage.setItem(KEY, JSON.stringify(releaseOldest(stubs, n)));
-      return undefined;
-    } catch (e) {
-      return e ?? new Error("storage write failed");
+      const written = releaseOldest(stubs, n);
+      localStorage.setItem(KEY, JSON.stringify(written));
+      return { ok: true, released: n, stubs: written };
+    } catch (error) {
+      return { ok: false, error };
     }
   };
   const first = attempt(0);
-  if (first === undefined) return { ok: true, released: 0 };
+  if (first.ok) return first;
   /* storage unavailable or full: the session still works in memory */
-  storageFailure("wall", "write", first);
-  if (storageReason(first) !== "quota" || total === 0) return { ok: false, released: 0 };
-  if (attempt(total) !== undefined) return { ok: false, released: 0 }; // even the selected pictures alone don't fit
+  storageFailure("wall", "write", first.error);
+  if (storageReason(first.error) !== "quota" || total === 0) return { ok: false, released: 0 };
+  if (!attempt(total).ok) return { ok: false, released: 0 }; // even the selected pictures alone don't fit
   // Fewest releases that fit: the smallest n in (0, total] that succeeds. Failed writes leave the old value in place.
   let lo = 1;
   let hi = total;
   while (lo < hi) {
     const mid = Math.floor((lo + hi) / 2);
-    if (attempt(mid) === undefined) hi = mid;
+    if (attempt(mid).ok) hi = mid;
     else lo = mid + 1;
   }
-  return attempt(lo) === undefined ? { ok: true, released: lo } : { ok: false, released: 0 };
+  const last = attempt(lo);
+  return last.ok ? last : { ok: false, released: 0 };
 }
 
 /** True when the wall was stored. Callers that used to ignore the result still can. */
@@ -447,7 +461,8 @@ export function commitWallSync(
   nextMeta: WallMeta,
   expectedRaw: WallRawSnapshot,
 ): { ok: boolean; casMismatch?: boolean } {
-  return writeWallAndDeletedDetailed(stubs, deleted, { nextMeta, expectedRaw });
+  const result = writeWallAndDeletedDetailed(stubs, deleted, { nextMeta, expectedRaw });
+  return result.ok ? { ok: true } : result;
 }
 
 /** Cooperate across browser tabs via Web Locks when available; falls back to direct execution in headless/Node tests. */
@@ -494,9 +509,38 @@ export function getStub(id: string): Stub | undefined {
   return loadWall().find((s) => s.id === id);
 }
 
+function stubRevision(stub: Stub, meta: WallMeta): string {
+  return JSON.stringify([stub, meta.incarnations[stub.id] ?? 1]);
+}
+
+/** Capture the revision from the same read that supplies the editor draft. */
+export function readStubWithRevision(id: string): { stub: Stub; revision: string } | null {
+  const read = readWallWithMeta();
+  if (read.status === "unknown") return null;
+  const stub = read.stubs.find(s => s.id === id);
+  return stub ? { stub, revision: stubRevision(stub, read.meta) } : null;
+}
+
+type StubWrite = { status: "ok"; stub: Stub; meta: WallMeta } | { status: "failed" | "conflict" };
+
+/** A separate read after saving could fail or pick up another tab's edit. */
+export function saveStubWithRevision(stub: Stub, expectedRevision?: string | null) {
+  const result = upsertStubResult(stub, expectedRevision);
+  return result.status === "ok" ? { status: "ok" as const, revision: stubRevision(result.stub, result.meta) } : result;
+}
+
+export function saveStubIfRevision(stub: Stub, revision: string | null): "ok" | "failed" | "conflict" {
+  return upsertStubResult(stub, revision).status;
+}
+
 /** Save one stub to the front of the wall. True when it is stored on this device; false means it lives in memory only. */
 export function upsertStub(stub: Stub): boolean {
-  if (!recoverWallMutation()) return false;
+  return upsertStubResult(stub).status === "ok";
+}
+
+function upsertStubResult(stub: Stub, expectedRevision?: string | null): StubWrite {
+  if (expectedRevision === null) return { status: "failed" };
+  if (!recoverWallMutation()) return { status: "failed" };
   let rawWall: string | null;
   let rawDeleted: string | null;
   let rawMeta: string | null;
@@ -506,14 +550,15 @@ export function upsertStub(stub: Stub): boolean {
     rawMeta = localStorage.getItem(WALL_META_KEY);
   } catch (e) {
     storageFailure("wall", "read", e);
-    return false;
+    return { status: "failed" };
   }
   const read = readWall();
   const deleted = readDeleted();
   const metaRead = readWallMeta();
-  if (read.status !== "known" || deleted.status !== "known" || metaRead.status !== "known" || !readableWall([stub])) return false;
+  if (read.status !== "known" || deleted.status !== "known" || metaRead.status !== "known" || !readableWall([stub])) return { status: "failed" };
   const stored = read.stubs;
   const prevStub = stored.find(s => s.id === stub.id);
+  if (expectedRevision !== undefined && (!prevStub || stubRevision(prevStub, metaRead.meta) !== expectedRevision)) return { status: "conflict" };
   const wall = stored.filter(s => s.id !== stub.id);
   const next = [{ ...retainArt(stub, prevStub), updatedAt: Date.now() }, ...wall];
   const nextIncarnations = { ...metaRead.meta.incarnations };
@@ -524,12 +569,12 @@ export function upsertStub(stub: Stub): boolean {
     nextIncarnations[stub.id] = nextIncarnations[stub.id] ?? 1;
   }
   const nextMeta: WallMeta = { ...metaRead.meta, incarnations: nextIncarnations };
-  const ok = deleted.ids.includes(stub.id)
-    ? writeWallAndDeletedDetailed(next, deleted.ids.filter(id => id !== stub.id), { nextMeta, expectedRaw: { wall: rawWall, deleted: rawDeleted, meta: rawMeta } }).ok
-    : writeWallWithMeta(next, nextMeta, { wall: rawWall, meta: rawMeta }).ok;
-  if (!ok) return false;
+  const written = deleted.ids.includes(stub.id)
+    ? writeWallAndDeletedDetailed(next, deleted.ids.filter(id => id !== stub.id), { nextMeta, expectedRaw: { wall: rawWall, deleted: rawDeleted, meta: rawMeta } })
+    : writeWallWithMeta(next, nextMeta, { wall: rawWall, meta: rawMeta });
+  if (!written.ok) return { status: "failed" };
   changed();
-  return true;
+  return { status: "ok", stub: written.stubs[0], meta: nextMeta };
 }
 
 /** A stub's correction history, oldest first. Entries are only ever appended (an undo is a new entry). */
