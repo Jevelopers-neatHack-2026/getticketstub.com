@@ -111,6 +111,35 @@ test('verified locale fallbacks preserve the event destination but drop tracking
   }
   assert.equal(calls,0);
 });
+test('Shotgun offers manual entry on every path of its two hosts without fetching', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch');
+  for (const [url, title] of [
+    ['https://shotgun.live/', ''],
+    ['https://shotgun.live/events', ''],
+    ['https://shotgun.live/artists/dj-x', ''],
+    ['https://shotgun.live/venues/club-y', ''],
+    ['https://www.shotgun.live/another/path/42', ''],
+    ['https://www.shotgun.live/events/night-show', 'night show'],
+  ]) {
+    const res = await POST(request({ url: `${url}?utm_source=test#details` }));
+    assert.equal(res.status, 422, url);
+    const body = await res.json();
+    assert.equal(body.error.code, 'access_restricted', url);
+    assert.match(body.error.message, /Shotgun.*Enter the event details/, url);
+    assert.deepEqual(body.fallback, { kind: 'manual_event', provider: 'shotgun', url, title });
+  }
+  assert.equal(calls, 0);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('Shotgun excludes other subdomains and lookalikes even with an apparent event slug', () => {
+  for (const host of ['tickets.shotgun.live', 'notshotgun.live', 'www.shotgun.live.example']) {
+    const url = new URL(`https://${host}/en/events/night-show`);
+    assert.equal(providerForUrl(url), undefined, host);
+    assert.equal(isRestrictedEvent(url), false, host);
+  }
+});
+
 for (const fixture of fixtures.cases) test(`${fixture.name} never reaches parsing or retry`, async () => {
   setTransport(async()=>{calls++;return new Response(fixture.body,{status:fixture.status,headers:fixture.headers});});
   const res=await POST(request({url:'https://www.skiddle.com/whats-on/London/The-Hall/our-night/42/?secret=value'}));
@@ -362,9 +391,7 @@ test('AXS, Shotgun, Etix, and Tixr event links short-circuit before fetch and pr
     ['axs', 'https://www.axs.com/uk/events/42/our-night?secret=x', 'our night', [
       'https://www.axs.com/', 'https://www.axs.com/venues/123', 'https://www.axs.com/artists/456',
     ]],
-    ['shotgun', 'https://shotgun.live/en/events/midnight-warehouse?utm=1', 'midnight warehouse', [
-      'https://shotgun.live/', 'https://shotgun.live/events', 'https://shotgun.live/artists/dj-x', 'https://shotgun.live/venues/club-y',
-    ]],
+    ['shotgun', 'https://shotgun.live/en/events/midnight-warehouse?utm=1', 'midnight warehouse', []],
     ['etix', 'https://www.etix.com/ticket/p/123456/summer-gala?cobrand=x', 'summer gala', [
       'https://www.etix.com/', 'https://www.etix.com/ticket/online/', 'https://www.etix.com/ticket/v/999/the-hall',
     ]],
