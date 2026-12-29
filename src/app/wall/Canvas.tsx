@@ -193,13 +193,17 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, stubDra
       }
       const controls = toolbar.getBoundingClientRect();
       const stub = focused?.getBoundingClientRect();
+      const clearsFocus = (x: number, y: number, width: number, height: number) =>
+        !stub || x + width <= stub.left - ring || x >= stub.right + ring ||
+        y + height <= stub.top - ring || y >= stub.bottom + ring;
 
       // A thin strip cannot fit the padding and a line of text. Use the top
       // layer to escape the page clip and sidebar without moving focus.
       const inset = message.offsetLeft;
       let left = Math.max(board.left + inset, vx);
       let edge = Math.min(board.right - inset, vx + vw);
-      const expand = useViewport || edge - left < Math.min(160, vw);
+      const readableWidth = Math.min(160, vw);
+      const expand = useViewport || edge - left < readableWidth;
       const floating = expand && typeof message.showPopover === "function";
       if (expand) {
         edge = vx + vw;
@@ -215,7 +219,8 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, stubDra
       }
 
       // Set the available width before reading the bottom offset and wrapped height.
-      message.style.setProperty("--viewport-width", `${Math.max(0, Math.floor(edge - left))}px`);
+      const availableWidth = Math.max(0, Math.floor(edge - left));
+      message.style.setProperty("--viewport-width", `${availableWidth}px`);
       // Fixed popovers measure their bottom inset from the layout viewport.
       const baseX = floating ? inset : board.left + inset;
       const baseY = floating ? message.offsetTop : board.top + message.offsetTop;
@@ -229,6 +234,7 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, stubDra
       const height = message.offsetHeight;
       const right = edge - width;
       const lastRow = vy + vh - height;
+      const canExpand = !expand && width < vw && typeof message.showPopover === "function";
 
       // The fixed corners sit above the desk, even where the notice leaves the frame.
       // Only shorten a column when the visible control extends into it.
@@ -248,38 +254,68 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, stubDra
       for (const { x, start, bottom } of columns) {
         if (start > bottom) continue;
         for (const y of [bottom, start]) {
-          if (stub) {
-            const overlapsX = x < stub.right + ring && x + width > stub.left - ring;
-            const overlapsY = y < stub.bottom + ring && y + height > stub.top - ring;
-            if (overlapsX && overlapsY) continue;
-          }
+          if (!clearsFocus(x, y, width, height)) continue;
           reserveSpace(0, 0);
           message.style.translate = `${x - baseX}px ${y - baseY}px`;
           return;
         }
       }
 
-      // Panning away can leave the offscreen stub focused. Before either
-      // focus fallback, let Back share the bottom row with the wrapped notice.
+      const above = board.top - 10 - height;
+      const below = board.bottom + 10;
       if (lost) {
+        // Only wrap beside Back if it occupies the proposed row and there is
+        // a readable column left over after clearing its outline.
+        const { min, max } = columns[0];
+        const rowStart = Math.max(min, controls.bottom + 10);
+        const origin = () => (floating ? 0 : board.top) + message.offsetTop;
+        const row = () => Math.min(max + height - message.offsetHeight, Math.max(origin(), rowStart));
         back.dataset.compact = "true";
-        const end = Math.min(edge, back.getBoundingClientRect().left - 10);
-        message.style.setProperty("--viewport-width", `${Math.max(0, Math.floor(end - left))}px`);
-        const origin = (floating ? 0 : board.top) + message.offsetTop;
-        const y = Math.min(vy + vh - message.offsetHeight, Math.max(origin, vy, controls.bottom + 10));
-        reserveSpace(0, 0);
-        message.style.translate = `${left - baseX}px ${y - origin}px`;
-        return;
+        const button = back.getBoundingClientRect();
+        const proposedY = row();
+        const besideWidth = Math.floor(Math.min(edge, button.left - 10) - left);
+        if (besideWidth >= readableWidth && left + message.offsetWidth > button.left - 10 && left < button.right + 10 &&
+          proposedY < button.bottom + 10 && proposedY + message.offsetHeight > button.top - 10) {
+          message.style.setProperty("--viewport-width", `${besideWidth}px`);
+          const y = row();
+          if (y >= rowStart && message.offsetWidth <= besideWidth &&
+            clearsFocus(left, y, message.offsetWidth, message.offsetHeight)) {
+            reserveSpace(0, 0);
+            message.style.translate = `${left - baseX}px ${y - origin()}px`;
+            return;
+          }
+        }
+        delete back.dataset.compact;
+        message.style.setProperty("--viewport-width", `${availableWidth}px`);
+
+        // Try a full-width row outside the frame or on either side of Back.
+        // The settled offset keeps its entrance animation out of the calculation.
+        const backBox = back.getBoundingClientRect();
+        const backTop = board.top + back.offsetTop;
+        const backBottom = backTop + backBox.bottom - backBox.top;
+        for (const { x, min, max } of columns) {
+          const clears = (y: number, boxLeft: number, boxRight: number, boxTop: number, boxBottom: number) =>
+            x + width <= boxLeft - 10 || x >= boxRight + 10 || y + height <= boxTop - 10 || y >= boxBottom + 10;
+          const y = [above, below, Math.min(max, backTop - 10 - height), Math.max(min, backBottom + 10), max, min].find((y) =>
+            y >= min && y <= max &&
+            clears(y, backBox.left, backBox.right, backTop, backBottom) &&
+            clears(y, controls.left, controls.right, controls.top, controls.bottom) && clearsFocus(x, y, width, height)
+          );
+          if (y === undefined) continue;
+          reserveSpace(Math.max(0, board.top - y), Math.max(0, y + height - board.bottom));
+          message.style.translate = `${x - baseX}px ${y - baseY}px`;
+          return;
+        }
+        if (canExpand) return positionNotice(revealFocus, true, compact);
+        if (!compact) return positionNotice(revealFocus, useViewport, true);
       }
 
       // A short viewport may have room beside the ring even when neither row
       // fits across it. Measure each column again after the text wraps.
-      const above = board.top - 10 - height;
-      const below = board.bottom + 10;
       const outside = columns.find(({ min, max }) =>
         (above >= min && above <= max) || (below >= min && below <= max)
       );
-      if (stub && !outside) {
+      if (!lost && stub && !outside) {
         for (const [columnLeft, columnRight] of [[left, Math.min(edge, stub.left - ring)], [Math.max(left, stub.right + ring), edge]]) {
           const available = Math.floor(columnRight - columnLeft);
           if (available < 60) continue;
@@ -299,7 +335,7 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, stubDra
             return;
           }
         }
-        message.style.setProperty("--viewport-width", `${Math.max(0, Math.floor(edge - left))}px`);
+        message.style.setProperty("--viewport-width", `${availableWidth}px`);
       }
 
       // With only a sliver of the board visible, use viewport space just outside
@@ -307,13 +343,12 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, stubDra
       // If the fixed corners leave too few lines beside the focus ring, try
       // wrapping across the viewport before accepting an overlap.
       const constrained = columns.some(({ min, max }) => min > vy || max < lastRow);
-      const canExpand = !expand && width < vw && typeof message.showPopover === "function";
       if (!outside && constrained && canExpand) {
         return positionNotice(revealFocus, true);
       }
       // Reserve space for the pair, but only bring it into view on failure or
       // focus change. Scroll and layout events must let the user move past it.
-      if (!outside && stub && fs === "off") {
+      if (!outside && !lost && stub && fs === "off") {
         const aboveFocus = stub.bottom + ring - (board.top - 10 - height);
         const belowFocus = board.bottom + 10 + height - (stub.top - ring);
         const useAbove = aboveFocus <= belowFocus;
@@ -348,9 +383,9 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, stubDra
         // Even without fixed controls, one extra line can put the pair over the height limit.
         if (canExpand) return positionNotice(revealFocus, true);
       }
-      if (!outside && stub) {
+      if (!outside && !lost && stub) {
         // In fullscreen or when the page cannot fit the pair, use the lowest
-        // available row. Only a refusal or focus change may pan the camera.
+        // available row. Revealing focus may pan the camera to fit the ring.
         const { x, min, max } = columns[0];
         const y = Math.max(vy, Math.min(lastRow, Math.max(min, max)));
         const visibleTop = Math.max(min, board.top);
@@ -409,6 +444,7 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, stubDra
 
     const placeNotice = () => positionNotice(false);
     const revealNotice = () => positionNotice(true);
+    const resizeNotice = fs === "off" ? placeNotice : revealNotice;
     revealRef.current = revealNotice;
 
     // NavFrame mounts the cart and account sheets alongside the page. The cart
@@ -427,9 +463,9 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, stubDra
 
     area.addEventListener("focusin", revealNotice);
     window.addEventListener("scroll", placeNotice);
-    window.addEventListener("resize", placeNotice);
+    window.addEventListener("resize", resizeNotice);
     viewport?.addEventListener("scroll", placeNotice);
-    viewport?.addEventListener("resize", placeNotice);
+    viewport?.addEventListener("resize", resizeNotice);
     // The camera pans and zooms by writing transforms outside React.
     const moves = new MutationObserver(placeNotice);
     moves.observe(area, { subtree: true, attributes: true, attributeFilter: ["style", "data-lost"] });
@@ -453,9 +489,9 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, stubDra
       overlays.disconnect();
       area.removeEventListener("focusin", revealNotice);
       window.removeEventListener("scroll", placeNotice);
-      window.removeEventListener("resize", placeNotice);
+      window.removeEventListener("resize", resizeNotice);
       viewport?.removeEventListener("scroll", placeNotice);
-      viewport?.removeEventListener("resize", placeNotice);
+      viewport?.removeEventListener("resize", resizeNotice);
       moves.disconnect();
       sizes.disconnect();
       if (back) delete back.dataset.compact;

@@ -267,9 +267,14 @@ test('a header growing above the board repositions a visible error without scrol
   assert.ok(wall.bounds().bottom <= wall.viewport.height);
 });
 
-function checkShortFullscreen(native, initialScale, width, height) {
-  test(`${width}x${height} ${native ? 'native' : 'CSS'} fullscreen at ${initialScale * 100}% keeps the whole stub and focus ring visible`, async () => {
-    let centerX = width / 2, centerY = initialScale === 1 ? height / 2 : 120;
+function checkShortFullscreen(native, initialScale, width, targetHeight, resizeSource) {
+  const mode = native ? 'native' : 'CSS';
+  const name = resizeSource
+    ? `${mode} fullscreen ${resizeSource} resize clears the focus ring with the save notice already open`
+    : `${width}x${targetHeight} ${mode} fullscreen at ${initialScale * 100}% keeps the whole stub and focus ring visible`;
+  test(name, async () => {
+    let height = resizeSource ? 300 : targetHeight;
+    let centerX = width / 2, centerY = resizeSource ? 144.5 : initialScale === 1 ? height / 2 : 120;
     let cap = width - 36, scale = initialScale;
     const stub = { getBoundingClientRect: () => ({
       left: centerX - 115 * scale, right: centerX + 115 * scale,
@@ -290,6 +295,9 @@ function checkShortFullscreen(native, initialScale, width, height) {
     const toolbar = { left: width - 270, right: width - 18, bottom: 72 };
     h.stage.querySelector = selector => selector === '[role="toolbar"]' ? { getBoundingClientRect: () => toolbar } : null;
     Object.assign(h.window, { innerWidth: width, innerHeight: height });
+    if (resizeSource === 'visual viewport') {
+      h.window.visualViewport = Object.assign(new EventTarget(), { offsetLeft: 0, offsetTop: 0, width, height });
+    }
     h.cam.scale = () => scale;
     h.cam.reframe = (fromX, fromY, toX, toY, factor) => {
       centerX = toX + (centerX - fromX) * factor;
@@ -299,6 +307,14 @@ function checkShortFullscreen(native, initialScale, width, height) {
     await h.enter();
     assert.equal(h.render().props['data-fs'], native ? 'native' : 'css');
     h.render('Couldn’t save that move. Check your browser storage and try again.');
+    if (resizeSource) {
+      assert.equal(centerY, 144.5, 'the notice initially fits without moving the stub');
+      height = targetHeight;
+      h.window.innerHeight = height;
+      const viewport = h.window.visualViewport;
+      if (viewport) viewport.height = height;
+      (viewport ?? h.window).dispatchEvent(new Event('resize'));
+    }
     area.changed();
     const [dx, dy] = message.style.translate.split(' ').map(parseFloat);
     const y = message.offsetTop + dy;
@@ -311,6 +327,11 @@ function checkShortFullscreen(native, initialScale, width, height) {
     assert.ok(initialScale === 1 ? scale < 1 : scale === initialScale);
     assert.ok(scale >= 0.2);
     assert.equal(message.dataset.compact, height === 150 ? 'true' : undefined);
+    if (resizeSource) {
+      centerY = 144.5;
+      area.changed();
+      assert.equal(centerY, 144.5, 'a camera transform for an ordinary pan stays passive');
+    }
   });
 }
 
@@ -318,6 +339,7 @@ for (const native of [true, false]) {
   checkShortFullscreen(native, 0.2, 320, 180);
   checkShortFullscreen(native, 1, 320, 180);
   checkShortFullscreen(native, 1, 280, 150);
+  for (const source of ['window', 'visual viewport']) checkShortFullscreen(native, 0.35, 320, 180, source);
 
   for (const focus of ['stub', 'cork']) {
     test(`lost board in short ${native ? 'native' : 'CSS'} fullscreen clears both controls with ${focus} focus`, async () => {
@@ -438,6 +460,61 @@ test('a floating notice clears the measured wrapped Back button on an ordinary l
   const top = message.offsetTop + parseFloat(message.style.translate.split(' ')[1]);
   assert.ok(top >= 64 && top + message.offsetHeight <= back.offsetTop - 10);
 });
+
+for (const [offsetLeft, viewportWidth] of [[380, 180], [450, 150]]) {
+  test(`a lost board clipped on both axes keeps the save notice readable at x=${offsetLeft}`, () => {
+    const wall = harness();
+    wall.refuse();
+    wall.key('ArrowRight');
+    let boardTop = 0, cap = 480;
+    const area = Object.assign(new EventTarget(), {
+      dataset: { lost: 'false' },
+      getBoundingClientRect: () => ({ left: 72, right: 556, top: boardTop, bottom: boardTop + 440 }),
+      querySelector: () => null,
+    });
+    const back = {
+      dataset: {},
+      get offsetTop() { return this.dataset.compact ? 384 : 370; },
+      getBoundingClientRect() {
+        const left = this.dataset.compact ? 444 : 242;
+        return { left, right: left + (this.dataset.compact ? 100 : 144), top: boardTop + this.offsetTop, bottom: boardTop + this.offsetTop + 44 };
+      },
+    };
+    const message = {
+      style: { setProperty(_, value) { cap = parseFloat(value); } },
+      offsetLeft: 18,
+      get offsetWidth() { return Math.max(back.dataset.compact ? 16 : 28, Math.min(280, cap)); },
+      get offsetHeight() { return cap >= 150 ? 83 : 180; },
+      get offsetTop() {
+        const inset = back.dataset.compact ? 12 : area.dataset.lost === 'true' ? 80 : 18;
+        return (this.open ? 600 : 440) - inset - this.offsetHeight;
+      },
+      showPopover() { this.open = true; },
+      hidePopover() { this.open = false; },
+    };
+    const h = canvasHarness(false, { area, back, message });
+    const viewport = h.window.visualViewport = Object.assign(new EventTarget(), {
+      offsetLeft: 0, offsetTop: 0, width: 800, height: 250,
+    });
+    h.stage.querySelector = () => ({ getBoundingClientRect: () => ({ left: 282, right: 538, top: boardTop + 18, bottom: boardTop + 60 }) });
+    h.render(wall.message());
+    area.dataset.lost = 'true';
+    area.changed();
+    boardTop = -390;
+    Object.assign(viewport, { offsetLeft, width: viewportWidth });
+    viewport.dispatchEvent(new Event('scroll'));
+
+    assert.ok(message.open);
+    assert.equal(message.offsetWidth, viewport.width, 'the notice uses the available text width');
+    assert.equal(back.dataset.compact, undefined);
+    const [dx, dy] = message.style.translate.split(' ').map(parseFloat);
+    assert.equal(message.offsetLeft + dx, offsetLeft);
+    const top = message.offsetTop + dy;
+    assert.ok(top >= area.getBoundingClientRect().bottom, 'the notice fits in its own row below the board');
+    assert.ok(top >= back.getBoundingClientRect().bottom + 5, 'the notice clears Back and its outline');
+    assert.ok(top + message.offsetHeight <= viewport.height);
+  });
+}
 
 test('CSS fullscreen hides the Demo pill that shares the wall’s page container', () => {
   const css = postcss.parse(readFileSync(new URL('../src/customer/nav/DemoPill.module.css', import.meta.url), 'utf8'));
