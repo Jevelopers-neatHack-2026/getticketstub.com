@@ -96,6 +96,11 @@ export const MATERIALS: { id: Material; label: string; priceMinor: number }[] = 
   { id: "framed", label: "Framed", priceMinor: 8900 },
 ];
 
+/** Reserve upload and photo markers for artwork supplied by the customer. */
+export function remixVibe(vibe?: string): string | undefined {
+  return vibe === "own-asset" || vibe === "photo" ? undefined : vibe;
+}
+
 /** Art layer: generated, text-free, or user-provided preserved artwork. A remix creates a new DesignVersion. */
 export interface ArtLayer {
   providerMetadata?: ProviderMetadata;

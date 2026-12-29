@@ -345,6 +345,34 @@ describe("authorized server artifact ref validation and hydration", () => {
     assert.equal(resolutions.v0.src, REAL_PNG_DATA);
   });
 
+  test("wall recovery requires matching artwork provenance and upload identity", async () => {
+    const local = stub("identity", 1);
+    local.versions[0].art = { kind: "procedural", seed: 0, provenance: "live", assetId: "A", assetVersion: 1, unavailable: true };
+    const remoteArt = { ...local.versions[0].art, kind: "image", src: REAL_PNG_DATA, unavailable: false };
+    const resolve = async (art) => retention.resolveStubVersionArtifacts(local, {
+      wallLookup: async () => ({ status: 200, stubs: [{ ...local, versions: [{ ...local.versions[0], art }] }] }),
+    });
+
+    for (const change of [{ provenance: "sandbox" }, { assetId: "B" }, { assetVersion: 2 }, { assetId: undefined }, { assetVersion: undefined }]) {
+      const result = await resolve({ ...remoteArt, ...change });
+      assert.equal(result.v0.status, "unavailable", `rejects ${JSON.stringify(change)}`);
+      assert.equal(result.v0.src, undefined);
+      assert.equal(retention.applyResolvedArtifacts(local, result).versions[0].art.src, undefined);
+    }
+    const matching = await resolve(remoteArt);
+    assert.equal(matching.v0.status, "resolved");
+    assert.equal(matching.v0.src, REAL_PNG_DATA);
+    assert.equal(retention.applyResolvedArtifacts(local, matching).versions[0].art.src, REAL_PNG_DATA);
+
+    const legacy = stub("legacy-identity", 1);
+    legacy.versions[0].art.src = REAL_PNG_DATA;
+    const released = { ...legacy, versions: [retention.releaseArt(legacy.versions[0])] };
+    const legacyResult = await retention.resolveStubVersionArtifacts(released, {
+      wallLookup: async () => ({ status: 200, stubs: [legacy] }),
+    });
+    assert.equal(legacyResult.v0.status, "resolved", "matching absent upload metadata remains compatible");
+  });
+
   test("refuses 403 forbidden, 404 missing/revoked, hash mismatch, wrong MIME, and cross-project leakage", async () => {
     const s = stub("sec-1", 4);
     s.versions[0].art = { kind: "procedural", seed: 0, provenance: "live", unavailable: true };

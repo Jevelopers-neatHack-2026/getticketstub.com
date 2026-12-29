@@ -1,10 +1,11 @@
+import type { ArtifactResolutions } from "../versions/retention";
 import { factKey } from "../facts/identity";
 // Applying one agent action to a stub. Pure: it returns the next stub, or a bounded reason it refused. It goes through
 // the same edit functions the editor's own controls use (corrections for facts and the title, setEdition,
 // setMaterial, setFinish, addArtVersion), so versions, kept facts and the correction history come out the same as when
 // a person makes the change. The action is validated again here: what arrives from a model is never trusted.
 import { addArtVersion, setEdition, setFinish, setMaterial, setFactValue, setHidden, toggleKept } from "../editor/ops";
-import { currentVersion } from "../types";
+import { currentVersion, remixVibe } from "../types";
 import type { ArtLayer, Stub } from "../types";
 import { parseAction, sourceFactForAgent } from "./protocol";
 import type { StartResult } from "../generation/operations";
@@ -52,7 +53,7 @@ export function remixResult({ started, op }: StartResult): Pick<ActionResult, "s
 }
 
 /** The synchronous actions. remix_art, show_back and ask_user are carried out by the chat (art route, editor view, a question). */
-export function applyToStub(stub: Stub, action: Action, opts: { allowSimulate?: boolean } = {}): Applied {
+export function applyToStub(stub: Stub, action: Action, opts: { allowSimulate?: boolean; resolutions?: ArtifactResolutions } = {}): Applied {
   const checked = parseAction(action, opts);
   if (!checked.ok) return refuse("invalid_value");
   const a = checked.value;
@@ -69,7 +70,7 @@ export function applyToStub(stub: Stub, action: Action, opts: { allowSimulate?: 
     }
     case "set_style":
       if (currentVersion(stub).edition === a.edition) return refuse("unchanged");
-      return { ok: true, stub: setEdition(stub, a.edition) };
+      return { ok: true, stub: setEdition(stub, a.edition, opts.resolutions) };
     case "set_material":
       if (stub.material === a.material) return refuse("unchanged");
       return { ok: true, stub: setMaterial(stub, a.material) };
@@ -98,5 +99,5 @@ export function withArt(stub: Stub, art: ArtLayer): Stub {
 }
 
 export function proceduralArt(vibe?: string): ArtLayer {
-  return { kind: "procedural", seed: Math.floor(Math.random() * 2_147_483_647), vibe, provenance: "simulated" };
+  return { kind: "procedural", seed: Math.floor(Math.random() * 2_147_483_647), vibe: remixVibe(vibe), provenance: "simulated" };
 }

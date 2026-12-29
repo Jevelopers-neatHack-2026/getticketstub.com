@@ -34,8 +34,9 @@ import { MaterialFrame } from "./MaterialFrame";
 import { Inspector, TitleStyleControls } from "./Inspector";
 import { TypographyPanel } from "./TypographyPanel";
 import { FactsReview } from "../facts/FactsReview";
+import { useArtifactResolutions } from "../versions/useArtifactResolutions";
 import { VersionsPanel } from "../versions/VersionsPanel";
-import { sameArt } from "../versions/versions";
+import { reportVersionChange } from "./version-events";
 import { Tray } from "./Tray";
 import { FinishSheet, TearStage } from "./TearFlow";
 import { useIsClient, useMediaQuery } from "./useClient";
@@ -129,6 +130,7 @@ function EditorLoaded({ id }: { id: string }) {
   const [stub, setStub] = useState<Stub | null>(initial?.stub ?? null);
   const [saveUnavailable, setSaveUnavailable] = useState(false);
   useRegisterWebMcpProject(stub);
+  const { resolutions, retryArtifacts } = useArtifactResolutions(stub);
   const status = stub ? "ready" : "missing";
   // The studio opened (or found nothing): once per stub visit, after mount, never per render or Strict Mode re-run.
   const opened = useRef(false);
@@ -193,7 +195,7 @@ function EditorLoaded({ id }: { id: string }) {
   const revisionRef = useRef(0);
   /** Unique per editor mount so revision-scoped idempotency keys never collide across revisits. */
   const [visitId] = useState(() => Math.random().toString(36).slice(2, 10));
-  const update = useCallback((s: Stub, opts?: { persist?: boolean }): boolean => {
+  const update = useCallback((s: Stub, opts?: { persist?: boolean; intent?: "selection" }): boolean => {
     const prev = stubRef.current;
     stubRef.current = s;
     revisionRef.current++;
@@ -239,19 +241,7 @@ function EditorLoaded({ id }: { id: string }) {
           });
         }
       }
-      const prevCur = currentVersion(prev);
-      const nextCur = currentVersion(s);
-      if (s.versions.length > prev.versions.length && s.currentVersionId !== prev.currentVersionId && !sameArt(prevCur.art, nextCur.art)) {
-        const via = nextCur.art.vibe === "photo" ? "photo" : "manual";
-        reportEvent("art_applied", { version: s.currentVersionId, via, versions: s.versions.length }, s.id, {
-          idempotencyKey: `aa:${s.id}:${s.currentVersionId}`,
-        });
-      } else if (s.currentVersionId !== prev.currentVersionId) {
-        // Switching editions or picking from history without changing artwork is a version selection.
-        reportEvent("version_selected", { version: s.currentVersionId, versions: s.versions.length }, s.id, {
-          idempotencyKey: `vs:${s.id}:${s.currentVersionId}:${visitId}:${revisionRef.current}`,
-        });
-      }
+      reportVersionChange(prev, s, visitId, revisionRef.current, reportEvent, opts?.intent);
     }
     return stored;
   }, [visitId]);
@@ -330,7 +320,7 @@ function EditorLoaded({ id }: { id: string }) {
     [stub, update, later],
   );
 
-  const dealStep = useCallback((dir: 1 | -1, fromX: number, method: DealMethod) => stub && deal(stepEdition(stub, dir), dir, fromX, method), [stub, deal]);
+  const dealStep = useCallback((dir: 1 | -1, fromX: number, method: DealMethod) => stub && deal(stepEdition(stub, dir, resolutions), dir, fromX, method), [stub, deal, resolutions]);
 
   const dealTo = useCallback(
     (ed: Edition, method: DealMethod) => {
@@ -340,9 +330,9 @@ function EditorLoaded({ id }: { id: string }) {
       const from = EDITIONS.indexOf(currentVersion(stub).edition);
       const to = EDITIONS.indexOf(ed);
       if (from === to) return;
-      deal(setEdition(stub, ed), to > from ? 1 : -1, 0, method);
+      deal(setEdition(stub, ed, resolutions), to > from ? 1 : -1, 0, method);
     },
-    [stub, deal],
+    [stub, deal, resolutions],
   );
 
   /** Open a sheet from a control, and say which panel opened. */
@@ -359,8 +349,10 @@ function EditorLoaded({ id }: { id: string }) {
         });
       }
     }
+    // The editor outlives the phone sheet, so recheck server artwork on each open.
+    if (name === "versions") retryArtifacts();
     setSheet(name);
-  }, [visitId]);
+  }, [retryArtifacts, visitId]);
 
   const flip = useCallback((method: "button" | "keyboard" = "button") => {
     setPeek(false);
@@ -729,11 +721,12 @@ function EditorLoaded({ id }: { id: string }) {
   const overlays = (
     <SheetNoticeContext.Provider value={<EditSaveNotice show={saveUnavailable} conflict={conflictVisible} sticky />}>
       <ChipPopover stub={stub} factId={chipFact} onChange={update} onToggleFact={toggleFact} onClose={() => setChipFact(null)} />
-      <StyleGrid open={sheet === "styles"} onClose={() => setSheet(null)} stub={stub} onPick={(ed) => dealTo(ed, "grid")} />
-      <RemixSheet open={sheet === "remix"} onClose={() => setSheet(null)} stub={stub} onChange={update} onDescribe={() => ask()} onReviewFacts={() => openSheet("facts")} generation={generation} />
+      <StyleGrid resolutions={resolutions} open={sheet === "styles"} onClose={() => setSheet(null)} stub={stub} onPick={(ed) => dealTo(ed, "grid")} />
+      <RemixSheet open={sheet === "remix"} onClose={() => setSheet(null)} stub={stub} resolutions={resolutions} onChange={update} onDescribe={() => ask()} onReviewFacts={() => openSheet("facts")} generation={generation} />
       <PaperSheet title="Ask the agent" open={sheet === "agent"} onClose={() => setSheet(null)}>
         <div className={styles.agentSheet}>
           <AgentChat
+            resolutions={resolutions}
             key={agentSeed?.n ?? 0}
             stub={stub}
             onChange={update}
@@ -758,7 +751,7 @@ function EditorLoaded({ id }: { id: string }) {
       </PaperSheet>
       <PaperSheet title="Versions" open={sheet === "versions"} onClose={() => setSheet(null)}>
         <div className={styles.reviewSheet}>
-          <VersionsPanel stub={stub} onChange={update} layout="switch" />
+          <VersionsPanel stub={stub} onChange={update} resolutions={resolutions} retryArtifacts={retryArtifacts} layout="switch" />
         </div>
       </PaperSheet>
       <PaperSheet title="Typography" open={sheet === "typography"} onClose={() => setSheet(null)}>
@@ -768,7 +761,7 @@ function EditorLoaded({ id }: { id: string }) {
       </PaperSheet>
       <PaperSheet title="Design controls" open={sheet === "controls"} onClose={() => setSheet(null)}>
         <div className={styles.reviewSheet}>
-          <DesignControlsPanel stub={stub} onChange={update} generation={generation} onDone={() => setSheet(null)} />
+          <DesignControlsPanel resolutions={resolutions} stub={stub} onChange={update} generation={generation} onDone={() => setSheet(null)} />
         </div>
       </PaperSheet>
       <FinishSheet stub={stub} open={sheet === "finish"} onClose={() => setSheet(null)} />
@@ -840,7 +833,7 @@ function EditorLoaded({ id }: { id: string }) {
                 </button>
               </div>
               <div className={styles.railBody} inert={!panels.rail}>
-                <StyleGridItems stub={stub} onPick={(ed) => dealTo(ed, "rail")} variant="rail" />
+                <StyleGridItems resolutions={resolutions} stub={stub} onPick={(ed) => dealTo(ed, "rail")} variant="rail" />
               </div>
             </aside>
 
@@ -968,7 +961,7 @@ function EditorLoaded({ id }: { id: string }) {
               </div>
               <div className={styles.inspBody} inert={!panels.insp}>
                 <div className={styles.inspectorScroll}>
-                  <Inspector stub={stub} selected={selected} onChange={update} onToggleFact={toggleFact} onDeselect={() => setSelected(null)} onRemix={() => openSheet("remix")} />
+                  <Inspector stub={stub} selected={selected} onChange={update} resolutions={resolutions} retryArtifacts={retryArtifacts} onToggleFact={toggleFact} onDeselect={() => setSelected(null)} onRemix={() => openSheet("remix")} />
                 </div>
                 <div className={styles.inspectorTray}>
                   <Tray stub={stub} onChange={update} onTear={onTear} compact onReviewFacts={() => openSheet("facts")} />
