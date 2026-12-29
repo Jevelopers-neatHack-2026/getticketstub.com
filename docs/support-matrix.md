@@ -216,6 +216,8 @@ Registered in `src/customer/studio/research/adapters/index.ts` alongside `ticket
 
 Last updated: **2026-12-25**. Covers all `#152` open-question domains/short links/APIs alongside current application support buckets, dated evidence, and production parity status.
 
+Facebook status: on main, direct numeric event URLs on `facebook.com`, `www.facebook.com`, and `m.facebook.com` offer the shipped blank manual-entry form without fetching Facebook or inferring event details. Automated Facebook extraction is unsupported. Issue #150 remains **Waiting**; the Meta terms and Graph API decisions, `fb.me` mapping, and authorized Preview/production parity checks remain pending.
+
 ### Short-link redirect probes (`2026-12-25`)
 
 Polite single-request header probes (`curl -sSIL -m 10 -A "TicketStubResearch/0.1"`, 1 request each, 2026-12-25):
@@ -223,7 +225,7 @@ Polite single-request header probes (`curl -sSIL -m 10 -A "TicketStubResearch/0.
 | Short-link host | Observed redirect chain (`2026-12-25`) | Hops | Application status |
 | --- | --- | ---: | --- |
 | `meetu.ps` (#148, #152) | `https://meetu.ps/` -> `301` -> `https://www.meetup.com/` (`200`) | 1 | Unmapped (`meetu.ps` event short-code resolution still unverified; `#148` notes unmapped). |
-| `fb.me` (#150, #152) | `https://fb.me/` -> `302` -> `https://www.facebook.com/` (`200`) | 1 | Unmapped (destination `facebook.com` remains blocked on Meta terms decision `#150`). |
+| `fb.me` (#150, #152) | `https://fb.me/` -> `302` -> `https://www.facebook.com/` (`200`) | 1 | Still unmapped; only `facebook.com`, `www.facebook.com`, and `m.facebook.com` direct numeric event URLs have the shipped manual-entry fallback. The `fb.me` mapping remains pending in #150/#152. |
 | `link.dice.fm` (#147, #152) | `https://link.dice.fm/` -> `307` -> `https://dice.fm` (`200`) | 1 | Mapped in `dice.ts` (3-hop validated redirect cap). |
 | `buytickets.at` (#160, #152) | `https://buytickets.at/` -> `301` -> `https://www.tickettailor.com/events/` -> `301` -> `https://www.tickettailor.com/discover` (`200`) | 2 (root) | Mapped in `tickettailor.ts` (`buytickets.at/{org}/{id}` 1-hop `301` -> `www.tickettailor.com/events/{org}/{id}` locally canonicalized). |
 | `on.fgtix.com` (#158, #143) | 2026-10-14 probe: valid link `301` -> FrontGate storefront; root `302` -> `tradablebits.com` | 1 | Mapped in `route.ts` (`resolveFrontGateShortLink`, 3-hop cap, rejects non-FrontGate targets). |
@@ -233,7 +235,7 @@ Polite single-request header probes (`curl -sSIL -m 10 -A "TicketStubResearch/0.
 
 ### Production parity (#152)
 
-- **Status:** `pending owner-authorized GoDaddy host probe` (local/CI checks run offline against saved fixtures or via dev-machine `curl` probes; Node `fetchPublic` parity on the GoDaddy production host for at least one `generic parser` / `dedicated adapter` page and one `manual fallback (bot-blocked)` provider has not yet been executed).
+- **Status:** `pending owner-authorized GoDaddy host probe` (local/CI checks run offline against saved fixtures or via dev-machine `curl` probes; Node `fetchPublic` parity on the GoDaddy production host for at least one `generic parser` / `dedicated adapter` page and one `manual fallback (bot-blocked)` provider has not yet been executed. The Facebook manual-entry route has local fixture assertions only; authorized Preview and production parity checks remain pending.)
 
 ### Unified Domain Support Matrix
 
@@ -304,4 +306,4 @@ Polite single-request header probes (`curl -sSIL -m 10 -A "TicketStubResearch/0.
 | `in.bookmyshow.com` (#191) | `manual fallback (bot-blocked)` (`/movies/` refused) | Cloudflare 403 (`access.ts`, `tests/research-access.test.mjs`) | pending owner-authorized GoDaddy host probe |
 | `billetto.*` (15 domains, `go.billetto.com`, #196) | `manual fallback (bot-blocked)` (`go.billetto.com` refused) | 2026-12-24 CloudFront 403 (`access.ts`, `tests/research-access.test.mjs`) | pending owner-authorized GoDaddy host probe |
 | `kktix.com`, `*.kktix.cc` (#198) | `manual fallback (bot-blocked)` | 2026-12-24 Cloudflare 403 (`access.ts`, `tests/research-access.test.mjs`) | pending owner-authorized GoDaddy host probe |
-| `facebook.com/events/*` (`fb.me`, #150, #152) | `unimplemented (Meta terms decision pending)` | 2026-10-14 captcha/`og:` note + 2026-12-25 `fb.me` `302` probe; no Facebook code/adapter pending legal decision | pending owner-authorized GoDaddy host probe |
+| `facebook.com/events/{numeric-id}` (#150, #152) | `manual fallback (direct event, no fetch)` for `facebook.com`, `www.facebook.com`, and `m.facebook.com`; automated Facebook extraction is unsupported | `access.ts` exact host/path match + `tests/facebook-manual-entry.test.mjs`: blank manual fallback, no transport calls, non-event/lookalike/`fb.me` refusal, and customer-entered facts only. Facebook fetching/extraction and event-detail inference remain unsupported. Issue #150 remains **Waiting**: Meta terms and Graph API decisions are pending; `fb.me` mapping is pending. | pending owner-authorized GoDaddy host probe |
