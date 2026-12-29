@@ -11,7 +11,7 @@ registerHooks({ resolve(name, context, next) {
 
 const { newStub } = await import("../src/customer/studio/fixtures.ts");
 const { factKey } = await import("../src/customer/studio/facts/identity.ts");
-const { applyCorrection, undoCorrection } = await import("../src/customer/studio/facts/corrections.ts");
+const { applyCorrection, undoCorrection, changesPrintedStub } = await import("../src/customer/studio/facts/corrections.ts");
 const { isFactIncluded, includedExtraFacts } = await import("../src/customer/studio/facts/inclusion.ts");
 const { planBackFacts } = await import("../src/customer/studio/facts/fit.ts");
 const { toggleKept, setHidden } = await import("../src/customer/studio/editor/ops.ts");
@@ -52,6 +52,30 @@ test("answer, remove, re-add, hide and undo preserve provenance and correction h
   assert.equal(undone.corrections.length, 2);
   expectSelected(undone, []);
   assert.equal(toggleKept(undone, key), undone);
+});
+
+test("print change notice follows the proposed answer and visibility", () => {
+  const original = makeStub([{ ...pending(), kept: false }]);
+  const key = factKey(original.event.facts[0]);
+  assert.equal(changesPrintedStub(original, key, "Balcony"), true);
+  assert.equal(changesPrintedStub(original, key, "pending"), false);
+  assert.equal(changesPrintedStub(original, key, "  "), false);
+  for (const hidden of ["facts", "note", key]) {
+    const concealed = setHidden(original, hidden, true);
+    assert.equal(changesPrintedStub(concealed, key, "Balcony"), false, hidden);
+  }
+  const unselectedLive = makeStub([{ ...pending("Balcony"), provenance: "live", kept: false }]);
+  assert.equal(changesPrintedStub(unselectedLive, factKey(unselectedLive.event.facts[0]), "Balcony"), true);
+  const answered = applyCorrection(original, { factId: key, value: "Balcony" });
+  assert.equal(changesPrintedStub(answered, key, "Balcony"), false);
+  assert.equal(changesPrintedStub(answered, key, "Front row"), true);
+  assert.equal(changesPrintedStub(answered, key, "Pending"), true);
+  assert.equal(changesPrintedStub(setHidden(answered, key, true), key, "Front row"), false);
+  const duplicate = makeStub([pending(), pending()]);
+  assert.equal(changesPrintedStub(duplicate, "note", "Balcony"), false);
+  assert.equal(changesPrintedStub(original, "unknown", "Balcony"), false);
+  assert.equal(changesPrintedStub(original, "date", "2026-02-31"), false);
+  assert.equal(changesPrintedStub(setHidden(original, "venue", true), "venue", "New hall"), false);
 });
 
 test("placeholder answers and pending rows without matching active history remain ineligible", () => {

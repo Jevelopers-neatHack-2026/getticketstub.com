@@ -2,6 +2,7 @@
 // A correction never rewrites the research. It adds an entry to stub.corrections (oldest first) that keeps the original
 // value, the new value, who, when and why. Undo is another entry. The fact itself is updated only so the stub renders the new value.
 import { factKey, resolveFact, uniqueFacts } from "./identity.ts";
+import { isFactIncluded } from "./inclusion.ts";
 import type { Correction, Fact, ReviewAsset, Stub } from "../types";
 
 /** Anything that carries a correction history. Facts on the printing receipt have none yet. */
@@ -293,10 +294,20 @@ export function undoCorrection(stub: Stub, factId: string, now = new Date()): St
 /** Whether recording this answer would change what is printed on the stub (shown as "This changes the printed stub"). */
 export function changesPrintedStub(stub: Stub, factId: string, value: string): boolean {
   const f = resolveFact(stub.event.facts, factId);
-  const v = value.trim();
-  if (factId === "title") return !!v && v !== stub.event.title;
-  if (!f) return !!v && (REQUIRED_FACTS as readonly string[]).includes(factId);
-  return isPrinted(f) && !!v && v !== f.value;
+  const next = applyCorrection(stub, { factId, value });
+  if (next === stub) return false;
+  const id = f?.id ?? factId;
+  if (id === "title") return next.event.title !== stub.event.title;
+  if (id === "date" || id === "venue") {
+    if (stub.personal.hiddenFields.includes(id)) return false;
+    const field = id === "date" ? "dateISO" : "venue";
+    return next.event[field] !== stub.event[field];
+  }
+  if (!f) return false;
+  const updated = resolveFact(next.event.facts, factKey(f));
+  const before = isFactIncluded(stub, f);
+  const after = !!updated && isFactIncluded(next, updated);
+  return before !== after || (before && after && (f.value !== updated!.value || f.label !== updated!.label));
 }
 
 /** All review assets; anything without an explicit recognized status reads as unknown. */
