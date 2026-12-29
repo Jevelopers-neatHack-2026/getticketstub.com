@@ -79,7 +79,7 @@ const CITY_ZONES: Record<string, { countries: string[]; regions: string[]; zone:
   DENVER: { countries: US, regions: ["CO", "COLORADO"], zone: "America/Denver" },
 };
 // These US city names also occur in other US time zones.
-const US_CITIES_REQUIRING_REGION = new Set(["NEW YORK", "BROOKLYN", "SEATTLE", "CHICAGO", "AUSTIN", "DENVER"]);
+const US_CITIES_REQUIRING_REGION = new Set(["NEW YORK", "BROOKLYN", "LOS ANGELES", "SAN FRANCISCO", "SEATTLE", "CHICAGO", "AUSTIN", "DENVER"]);
 // Perth, Tasmania is in a different time zone from Perth, Western Australia.
 const AU_CITIES_REQUIRING_REGION = new Set(["PERTH"]);
 const ALBERTA = ["AB", "ALBERTA"];
@@ -301,7 +301,7 @@ export function mapTailSchemaEvent(
     ...makeFact("date", shortDate(dateISO), dateISO, !needsUtcConfirm),
     ...(needsUtcConfirm ? { confidence: 0.5, alternatives } : {}),
   });
-  if (dateISO && endISO && endISO > dateISO) {
+  if (dateISO && endISO && (endISO > dateISO || uncertainEnd)) {
     facts.push({ ...makeFact("date_range", `${shortDate(dateISO)} – ${shortDate(endISO)}`, `${dateISO} – ${endISO}`), ...(needsUtcConfirm || uncertainEnd ? { confidence: 0.5 } : {}) });
   }
   if (online) facts.push(makeFact("attendance", "Online event", "Online"));

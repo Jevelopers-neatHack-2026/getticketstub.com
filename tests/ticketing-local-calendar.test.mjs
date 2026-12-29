@@ -169,7 +169,7 @@ test("city evidence beats weak defaults only for consistent addresses", () => {
   assert.equal(resolveTailTimeZone({ city: "Singapore", fallback }), "Asia/Singapore");
   assert.equal(resolveTailTimeZone({ city: "London", fallback }), undefined);
   assert.equal(resolveTailTimeZone({ city: "Sydney", country: "Australia", fallback }), "Australia/Sydney");
-  assert.equal(resolveTailTimeZone({ city: "Los Angeles", country: "US", fallback }), "America/Los_Angeles");
+  assert.equal(resolveTailTimeZone({ city: "Los Angeles", country: "US", fallback }), undefined);
   assert.equal(resolveTailTimeZone({ city: "Vancouver", country: "Canada", region: "ON", fallback }), undefined);
   assert.equal(resolveTailTimeZone({ city: "Vancouver", fallback }), undefined);
   assert.equal(resolveTailTimeZone({ city: "Auckland", fallback }), "Pacific/Auckland");
@@ -200,7 +200,7 @@ test("known foreign regions prevent country-only conversion unless a zone is exp
 
 test("US city namesakes require a matching region before keeping UTC dates", () => {
   const opts = { sourceName: "Synthetic", canonicalUrl: "https://example.com/" };
-  for (const city of ["Denver", "Austin", "Chicago", "Seattle", "Brooklyn", "New York"]) {
+  for (const city of ["Denver", "Austin", "Chicago", "Seattle", "Brooklyn", "New York", "Los Angeles", "San Francisco"]) {
     const address = { addressLocality: city, addressCountry: "US" };
     const event = mapTailSchemaEvent(node(address), opts);
     assert.equal(resolveTailNodeTimeZone(node(address)), undefined, city);
@@ -261,4 +261,35 @@ test("Australian city namesakes require a matching region", () => {
   assert.equal(event.dateISO, "2026-07-01");
   assert.equal(event.facts.find(f => f.id === "date").confidence, 0.9);
   assert.equal(event.facts.find(f => f.id === "date").kept, true);
+});
+
+
+test("Los Angeles needs California evidence to keep the local day", () => {
+  const opts = { sourceName: "Synthetic", canonicalUrl: "https://example.com/" };
+  const input = node({ addressLocality: "Los Angeles", addressCountry: "US" }, { startDate: "2026-07-02T06:00:00Z" });
+  const event = mapTailSchemaEvent(input, opts);
+  assert.equal(event.dateISO, "2026-07-02");
+  assert.equal(event.facts.find(f => f.id === "date").confidence, 0.5);
+  assert.equal(event.facts.find(f => f.id === "date").kept, undefined);
+  for (const region of ["CA", "California"]) {
+    const located = { ...input, location: { ...input.location, address: { ...input.location.address, addressRegion: region } } };
+    assert.equal(mapTailSchemaEvent(located, opts).dateISO, "2026-07-01");
+    assert.equal(mapTailSchemaEvent(located, opts).facts.find(f => f.id === "date").kept, true);
+  }
+  assert.equal(resolveTailTimeZone({ city: "Los Angeles", country: "US", region: "TX" }), undefined);
+});
+
+test("uncertain UTC range ends remain reviewable on or before the start day", () => {
+  const opts = { sourceName: "Synthetic", canonicalUrl: "https://example.com/" };
+  for (const endDate of ["2026-07-01T23:30:00Z", "2026-06-30T23:30:00+00:00"]) {
+    const event = mapTailSchemaEvent(node({}, { startDate: "2026-07-01", endDate }), opts);
+    const range = event.facts.find(f => f.id === "date_range");
+    assert.equal(range.value, `2026-07-01 – ${endDate.slice(0, 10)}`);
+    assert.equal(range.confidence, 0.5);
+    assert.equal(range.kept, undefined);
+  }
+  for (const endDate of ["2026-07-01", "2026-06-30", "2026-07-01T23:30:00Z"]) {
+    const input = node({}, { startDate: "2026-07-01", endDate, timeZone: "UTC" });
+    assert.equal(mapTailSchemaEvent(input, opts).facts.find(f => f.id === "date_range"), undefined);
+  }
 });
