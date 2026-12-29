@@ -10,6 +10,7 @@ import { readApprovalHistory, readApprovalResult } from "./approval-reply";
 export interface Account {
   id: string;
   email: string;
+  sessionMarker?: string;
 }
 export type LinkReason = "save" | "checkout" | "claim";
 

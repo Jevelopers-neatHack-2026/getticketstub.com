@@ -19,7 +19,7 @@ const flush = async () => { for (let i = 0; i < 16; i++) await Promise.resolve()
 function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock = Date, tabStorage = new Map()) {
   const cells = [], effects = [], events = [], opens = [], accepted = [], listeners = new Map();
   let refreshCalls = 0, resumes = 0, index = 0, state = { status: "loading" }, savingOff = false, syncCalls = 0;
-  let session, publishFailure, progressError, publishWait, linkWait, refreshWait, pendingRefresh;
+  let session, publishFailure, progressError, publishWait, linkWait, refreshWait, pendingRefresh, refreshFails = false;
   const refresh = deferred(), sync = deferred(), exports = {};
   const jsx = (type, props) => ({ type, props: props ?? {} });
   const react = {
@@ -51,6 +51,7 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock
       pendingAccountRefresh: () => pendingRefresh,
       refreshAccount: () => {
         refreshCalls++;
+        if (refreshFails) return Promise.resolve(false);
         if (refreshWait) {
           pendingRefresh = refreshWait.promise.then(value => { state = value; return true; })
             .finally(() => { pendingRefresh = undefined; });
@@ -170,6 +171,7 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock
   const text = () => JSON.stringify(render());
   return {
     setSession(value) { session = value; },
+    failRefresh(value) { refreshFails = value; },
     failPublish(value) { publishFailure = value; },
     delayPublish(value) { publishWait = value; },
     delayRefresh(value) { refreshWait = value; },
@@ -181,19 +183,19 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock
       all(sheetBody()).find(n => n.props.id === "signin-email").props.onChange({ target: { value: email } });
       sheetBody().props.onSubmit({ preventDefault() {} });
       render();
-      return links.at(-1).returnTo;
+      return links.at(-1)?.returnTo;
     },
     async sendLink(email, lost = false) {
       const link = this.beginLink(email, lost);
       await flush();
       render();
-      return link;
+      return link ?? links.at(-1)?.returnTo;
     },
     changeEmail() { all(sheetBody()).find(n => n.props.children === "Use a different email").props.onClick(); render(); },
     signin, listeners, publications, accepted, controls: () => all(render()), get refreshCalls() { return refreshCalls; }, get resumes() { return resumes; },
     organizer, storage, tabStorage, goReturn: (url = opens.at(-1).returnTo) => { location.href = new URL(url, location.href).href; }, setDraft: (value, pending = false) => { draft = value; pendingPublish = pending; }, render, text, refresh, sync, events, opens, get syncCalls() { return syncCalls; }, setState: v => { state = v; }, setOff: v => { savingOff = v; }, cleanup: () => cells.forEach(c => c?.cleanup?.()), buttons: () => all(render()).filter(n => n.type === "button") };
 }
-const account = (id, email = "example@example.test") => ({ status: "in", account: { id, email } });
+const account = (id, email = "example@example.test", sessionMarker = id) => ({ status: "in", account: { id, email, sessionMarker } });
 
 test("unconfirmed return offers a fresh sign-in and never starts return sync", async () => {
   const f = fixture(); f.render(); f.setState({ status: "out" }); f.refresh.resolve(); await flush();
@@ -709,17 +711,82 @@ test("sent cart retry refreshes on focus and resumes pay once the account signs 
   f.render(); f.setState({ status: "out" }); f.refresh.resolve(); await flush();
   f.buttons()[0].props.onClick(); f.render();
   assert.equal(f.listeners.has("focus"), false);
-  f.signin.updateSignIn({ sent: { email: "guest@example.test" } }); f.render();
+  f.signin.updateSignIn({ sent: { email: "guest@example.test", priorSession: null } }); f.render();
   assert.match(f.sheetText(), /finish paying/);
   f.listeners.get("poll")();
+  await flush();
   assert.equal(f.refreshCalls, 2);
+  f.setSession(account("a", "guest@example.test"));
   f.listeners.get("focus")();
+  await flush();
   assert.equal(f.refreshCalls, 3);
-  f.setState(account("a")); f.render();
+  f.render();
   assert.equal(f.signin.useSignInRequest(), null);
   assert.equal(f.resumes, 1);
   assert.equal(f.listeners.has("poll"), false);
   assert.equal(f.listeners.has("focus"), false);
+});
+
+test("checkout waits for a fresh matching session after the link was sent", async () => {
+  const f = fixture("", "/cart");
+  f.setState(account("a", "a@example.test", "old"));
+  f.setSession(account("a", "a@example.test", "old"));
+  f.refresh.resolve();
+  f.signin.openSignIn({ reason: "checkout", onGuest() {} });
+  await f.sendLink(" B@example.test ");
+  assert.ok(f.signin.useSignInRequest()?.sent);
+  assert.equal(f.resumes, 0);
+  f.listeners.get("poll")(); await flush();
+  assert.ok(f.signin.useSignInRequest());
+  f.setSession(account("c", "c@example.test", "other"));
+  f.listeners.get("focus")(); await flush();
+  assert.ok(f.signin.useSignInRequest());
+  f.setSession(account("b", "b@example.test", "new"));
+  f.listeners.get("focus")(); await flush();
+  assert.equal(f.signin.useSignInRequest(), null);
+  assert.equal(f.resumes, 1);
+});
+
+test("checkout recognizes a new session for the same account and ignores a dismissed request", async () => {
+  const f = fixture("", "/cart");
+  f.setState(account("a", "a@example.test", "old"));
+  f.setSession(account("a", "a@example.test", "old"));
+  f.refresh.resolve();
+  f.signin.openSignIn({ reason: "checkout", onGuest() {} });
+  await f.sendLink("a@example.test");
+  f.listeners.get("poll")(); await flush();
+  assert.ok(f.signin.useSignInRequest());
+  const wait = deferred(); f.delayRefresh(wait);
+  f.listeners.get("focus")(); await flush();
+  f.signin.closeSignIn();
+  f.signin.openSignIn({ reason: "save" });
+  wait.resolve(account("a", "a@example.test", "new")); await flush();
+  assert.equal(f.resumes, 0);
+  assert.equal(f.signin.useSignInRequest().reason, "save");
+  f.delayRefresh(undefined);
+  f.setSession(account("a", "a@example.test", "old"));
+  f.signin.openSignIn({ reason: "checkout", onGuest() {} });
+  await f.sendLink("a@example.test");
+  f.setSession(account("a", "a@example.test", "new"));
+  f.listeners.get("poll")(); await flush();
+  assert.equal(f.resumes, 1);
+});
+
+test("failed checkout refreshes never confirm a cached session", async () => {
+  const f = fixture("", "/cart");
+  f.setState(account("a", "a@example.test", "old"));
+  f.setSession(account("a", "a@example.test", "old"));
+  f.refresh.resolve();
+  f.failRefresh(true);
+  f.signin.openSignIn({ reason: "checkout", onGuest() {} });
+  await f.sendLink("a@example.test");
+  assert.ok(f.signin.useSignInRequest()?.sent);
+  f.setSession(account("a", "a@example.test", "new"));
+  f.listeners.get("poll")(); await flush();
+  f.failRefresh(false);
+  f.listeners.get("poll")(); await flush();
+  assert.ok(f.signin.useSignInRequest());
+  assert.equal(f.resumes, 0);
 });
 
 test("a closed pay sheet cannot resume payment on a later wall sign-in", () => {

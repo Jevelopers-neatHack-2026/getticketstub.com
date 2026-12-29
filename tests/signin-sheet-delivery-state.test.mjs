@@ -24,6 +24,7 @@ registerHooks({
     if (spec === "../studio/approval/printed") return { url: new URL(spec + ".ts", context.parentURL).href, shortCircuit: true };
     if (spec.startsWith("@/")) return { url: new URL(spec.slice(2) + ".tsx", rootURL).href, shortCircuit: true };
     if (spec === "./organizerSignIn") return stub("export const preparePublishLink = request => request;");
+    if (spec === "./useAccount") return stub("export const pendingAccountRefresh = () => null, refreshAccount = async () => true, getAccountState = () => ({ status: 'out' });");
     if (spec === "./signin") return { url: new URL("../src/customer/account/signin.ts", import.meta.url).href, shortCircuit: true };
     return next(spec, context);
   },

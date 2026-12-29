@@ -7,9 +7,9 @@ import { haptic } from "@/customer/studio/feedback";
 import { messageFor } from "@/customer/feedback-messages/messages";
 import { signInToPublish } from "./organizerSignIn";
 import { SignInSheet } from "./SignInSheet";
-import { closeSignIn, isPaySignIn, markPayResumed, openSignIn, payReturnTo, useSignInRequest } from "./signin";
+import { closeSignIn, getSignInRequest, isPaySignIn, markPayResumed, openSignIn, payReturnTo, useSignInRequest } from "./signin";
 import { startSync, syncNow, WALL_SYNC_RESULT, type SyncResult, type SyncResultEvent } from "./sync";
-import { getAccountState, refreshAccount, useAccount } from "./useAccount";
+import { getAccountState, pendingAccountRefresh, refreshAccount, useAccount } from "./useAccount";
 import { isSavingOff, SAVING_OFF_LINE } from "./saving";
 import { flow } from "@/customer/flows/events";
 import s from "./account.module.css";
@@ -125,24 +125,33 @@ export function AccountRoot() {
   // Link sent from a pay step, opened in another tab of this browser: the cookie is shared, so ask the server on focus
   // and every few seconds, and when it says signed in, hand the person back to the pay step they left. A link opened
   // on another device can't be seen from here. A retry may have no guest button.
-  const payLinkSent = !!request?.sent && isPaySignIn(request);
+  const payLinkSent = request?.sent && isPaySignIn(request) ? request.sent : null;
   useEffect(() => {
     if (!payLinkSent) return;
-    if (status === "in") {
-      markPayResumed();
-      closeSignIn();
-      return;
-    }
-    const ask = () => void refreshAccount();
+    let live = true;
+    const ask = () => void (async () => {
+      try {
+        await pendingAccountRefresh();
+        if (!live || !(await refreshAccount()) || !live) return;
+        const current = getAccountState();
+        if (getSignInRequest()?.sent !== payLinkSent || payLinkSent.priorSession === undefined ||
+            current.status !== "in" || !current.account.sessionMarker ||
+            current.account.sessionMarker === payLinkSent.priorSession ||
+            current.account.email.trim().toLowerCase() !== payLinkSent.email.trim().toLowerCase()) return;
+        markPayResumed();
+        closeSignIn();
+      } catch { /* Keep the instructions open until a refresh succeeds. */ }
+    })();
     const t = setInterval(ask, 3000);
     window.addEventListener("focus", ask);
     document.addEventListener("visibilitychange", ask);
     return () => {
+      live = false;
       clearInterval(t);
       window.removeEventListener("focus", ask);
       document.removeEventListener("visibilitychange", ask);
     };
-  }, [payLinkSent, status]);
+  }, [payLinkSent]);
 
   const retryDisabled = slip?.kind === "unconfirmed" && savingOff;
 

@@ -12,6 +12,7 @@ import { ApiError, EMAIL_RE, api, type LinkReason } from "./api";
 import { preparePublishLink } from "./organizerSignIn";
 import { SAVING_OFF_LINE, useSavingOff } from "./saving";
 import { closeSignIn, isPaySignIn, updateSignIn, type SignInRequest } from "./signin";
+import { getAccountState, pendingAccountRefresh, refreshAccount } from "./useAccount";
 import { errorCode, flow } from "@/customer/flows/events";
 import s from "./account.module.css";
 
@@ -93,8 +94,17 @@ function Form({ request }: { request: SignInRequest }) {
     // a link sent is not a sign-in: the session only exists once the emailed link is opened
     const prepared = preparePublishLink(request, to);
     if (prepared !== request && !updateSignIn(prepared, request.instance)) return;
+    let priorSession: string | null | undefined;
     const res = await progress.run(async () => {
       try {
+        if (isPaySignIn(prepared)) {
+          // Do not use an older in-flight read as the baseline for this submission.
+          await pendingAccountRefresh();
+          if (await refreshAccount()) {
+            const current = getAccountState();
+            priorSession = current.status === "out" ? null : current.status === "in" ? current.account.sessionMarker : undefined;
+          }
+        }
         const r = await api.link(to, prepared.reason, prepared.returnTo);
         if (!r || r.ok !== true || (r.sandbox !== undefined && r.sandbox !== true) ||
             (r.devLink !== undefined && !isConfirmationLink(r.devLink)) ||
@@ -113,7 +123,7 @@ function Form({ request }: { request: SignInRequest }) {
       }
     });
     if (res) {
-      if (updateSignIn({ sent: { email: to, devLink: res.devLink } }, request.instance)) {
+      if (updateSignIn({ sent: { email: to, devLink: res.devLink, priorSession } }, request.instance)) {
         play("success", { emphasis: "subtle" });
         progress.reset();
       }

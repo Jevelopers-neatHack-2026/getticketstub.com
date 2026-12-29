@@ -22,7 +22,7 @@ export interface SignInRequest {
   /** Bind the open organizer tab to the requested address before sending the link. */
   onPublishEmail?: (email: string, submission: UnsavedPublishSubmission | null) => void;
   /** Set once the link is sent: the sheet then shows where it went. */
-  sent?: { email: string; devLink?: string };
+  sent?: { email: string; devLink?: string; priorSession?: string | null };
 }
 
 let current: SignInRequest | null = null;
@@ -46,6 +46,7 @@ export function closeSignIn() {
   current = null;
   listeners.forEach((l) => l());
 }
+export const getSignInRequest = () => current;
 
 // Paying after signing in: the link lands back on the pay step (?resume=pay), or another tab of this browser notices the session.
 const RESUME_PARAM = "resume";

@@ -174,7 +174,16 @@ test("route boundaries enforce concealed admin 404, missing share/handoff 404, a
     new Request("https://example.test/api/auth/me", { headers: { cookie: `ts_session=${cookie}` } }),
   );
   assert.equal(signedMe.status, 200);
-  assert.deepEqual(await signedMe.json(), { account: { id: user.id, email: nonStaffEmail }, storage: "ok" });
+  const signed = await signedMe.json();
+  assert.equal(signed.account.id, user.id);
+  assert.equal(signed.account.email, nonStaffEmail);
+  assert.equal(signed.storage, "ok");
+  assert.match(signed.account.sessionMarker, /^[a-f0-9]{64}$/);
+  assert.notEqual(signed.account.sessionMarker, hashToken(cookie));
+  const secondCookie = `cookie-${randomUUID()}`;
+  await storage.createSession(hashToken(secondCookie), user.id, Date.now(), Date.now() + 3_600_000);
+  const secondMe = await authMeRoute.GET(new Request("https://example.test/api/auth/me", { headers: { cookie: `ts_session=${secondCookie}` } }));
+  assert.notEqual((await secondMe.json()).account.sessionMarker, signed.account.sessionMarker);
 
   const missingShare = await shareTokenRoute.GET(
     new Request("https://example.test/api/share/missing_share_token_0001"),
