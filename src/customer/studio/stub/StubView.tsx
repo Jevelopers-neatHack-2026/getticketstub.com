@@ -708,6 +708,7 @@ export function StubView({ stub, flipped = false, still, tilt = false, size = "m
   }, [tilt, requestGyro]);
 
   const Front = FRONTS[edition];
+  const activeBack = still ? still === "back" : flipped;
   const titleTypo = resolveFieldTypography(stub, "title");
   const subtitleTypo = resolveFieldTypography(stub, "subtitle");
   const metaTypo = resolveFieldTypography(stub, "meta");
@@ -735,18 +736,19 @@ export function StubView({ stub, flipped = false, still, tilt = false, size = "m
   } as CSSProperties;
 
   // The name is short (what it is); the description carries the rest (when, where, which facts, how it is finished).
-  const label = `${e.title}, ${meta.label} edition stub${flipped || still === "back" ? ", back" : ""}`;
-  const unsureCount = c.facts.filter((f) => !(f.confidence >= 0.8)).length;
+  const label = `${e.title}, ${meta.label} edition stub${activeBack ? ", back" : ""}`;
+  const shownFacts = c.show("facts") ? c.facts : [];
+  const unsureCount = shownFacts.filter((f) => !(f.confidence >= 0.8)).length;
   const description = [
-    e.subtitle,
-    e.venue,
-    e.city,
-    c.date?.long,
+    c.show("subtitle") && e.subtitle,
+    c.show("venue") && e.venue,
+    c.show("city") && e.city,
+    c.show("date") && c.date?.long,
     stub.personal.guestName ? `Admits ${stub.personal.guestName}` : undefined,
-    c.facts.length ? `Facts on the stub: ${c.facts.map((f) => f.label).join(", ")}` : undefined,
+    shownFacts.length ? `Facts on the stub: ${shownFacts.map((f) => f.label).join(", ")}` : undefined,
     unsureCount ? `${unsureCount} unsure ${unsureCount === 1 ? "fact" : "facts"} to check` : undefined,
     `${stub.finish} finish`,
-    flipped || still === "back" ? "Showing the back" : "Showing the front",
+    activeBack ? "Showing the back" : "Showing the front",
   ]
     .filter(Boolean)
     .join(". ");
@@ -781,7 +783,7 @@ export function StubView({ stub, flipped = false, still, tilt = false, size = "m
       </span>
       <div ref={tiltRef} className={s.tilt}>
         <div className={s.flipper}>
-          <div className={cx(s.face, s.front)} aria-hidden={flipped || undefined}>
+          <div className={cx(s.face, s.front)} aria-hidden={activeBack || undefined}>
             <div className={s.paper} />
             <OwnAssetLayer c={c} layer="background" />
             <Front c={c} />
@@ -791,7 +793,7 @@ export function StubView({ stub, flipped = false, still, tilt = false, size = "m
             </div>
             <Foil finish={stub.finish} seed={stub.id} />
           </div>
-          <div className={cx(s.face, s.back)} aria-hidden={!flipped || undefined}>
+          <div className={cx(s.face, s.back)} aria-hidden={!activeBack || undefined}>
             <div className={s.paper} />
             <Back c={c} />
             <div className={s.grain} aria-hidden="true">
