@@ -6,12 +6,13 @@ import { factKey } from "../facts/identity";
 //   MATERIAL  paper + grain, edition edge (perforated stamp, admit-one corners, tear-off), foil + glare.
 // Back (flipped): setlist / score / cast / programme by event.type, note, friends, "Memory page" QR, Ts stamp.
 /* eslint-disable @next/next/no-img-element */
-import { useCallback, useId, useMemo, useRef, type CSSProperties, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useState, useCallback, useId, useMemo, useRef, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import { includedExtraFacts } from "../facts/inclusion";
 import { isFromOpenMeteo, planBackFacts } from "../facts/fit";
 import { currentVersion, type ArtLayer, type Edition, type Fact, type Stub } from "../types";
 import { EDITION_META, type EditionMeta } from "./editions";
-import { resolveFieldTypography } from "./fonts";
+import { loadFieldFonts } from "../facts/browser-fonts";
+import { inspectStubTypography, resolveFieldTypography, type StubTypographyInspection } from "./fonts";
 import { Foil, foilTextClass } from "./Foil";
 import { proceduralArt } from "./proceduralArt";
 import { hashSeed, rng } from "./rng";
@@ -25,6 +26,7 @@ export interface StubViewProps {
   flipped?: boolean;
   /** Export mode (src/customer/studio/download): one face, flat on the page, as printed. No tilt, flip, light, shadow or animation. */
   still?: "front" | "back";
+  recordedFallbacks?: StubTypographyInspection["recordedFallbacks"];
   tilt?: boolean;
   size?: "sm" | "md" | "lg";
   selected?: string | null;
@@ -673,7 +675,19 @@ const FRONTS: Record<Edition, (p: { c: Ctx }) => ReactNode> = {
   classic: ClassicFront,
 };
 
-export function StubView({ stub, flipped = false, still, tilt = false, size = "md", selected = null, onSelect, onChipTap, className }: StubViewProps) {
+export function StubView({ stub, flipped = false, still, recordedFallbacks, tilt = false, size = "md", selected = null, onSelect, onChipTap, className }: StubViewProps) {
+  const figureRef = useRef<HTMLElement>(null);
+  const [preview, setPreview] = useState<{ stub: Stub; fallbacks: StubTypographyInspection["recordedFallbacks"] } | null>(null);
+  useEffect(() => {
+    const figure = figureRef.current;
+    if (still || recordedFallbacks || !figure || !stub.personal.typography) return;
+    let live = true;
+    void loadFieldFonts(stub, figure).then((fieldFontStates) => {
+      if (live) setPreview({ stub, fallbacks: inspectStubTypography(stub, { fieldFontStates }).recordedFallbacks });
+    });
+    return () => { live = false; };
+  }, [stub, still, recordedFallbacks]);
+
   const tiltRef = useRef<HTMLDivElement | null>(null);
   const { requestGyro } = useTilt(tiltRef, tilt);
   const version = currentVersion(stub);
@@ -731,6 +745,13 @@ export function StubView({ stub, flipped = false, still, tilt = false, size = "m
     ...(factsTypo.sizeCqw ? { "--facts-size": factsTypo.sizeCqw } : {}),
     "--title-color": stub.personal.titleColor || meta.titleColor,
   } as CSSProperties;
+  const fallbacks = recordedFallbacks ?? (!still && preview?.stub === stub ? preview.fallbacks : undefined);
+  for (const { field, fallbackId } of fallbacks ?? []) {
+    const { fallbackFont } = resolveFieldTypography(stub, field);
+    if (fallbackFont?.id === fallbackId) {
+      Object.assign(vars, { [`--${field}-font`]: fallbackFont.cssStack });
+    }
+  }
 
   // The name is short (what it is); the description carries the rest (when, where, which facts, how it is finished).
   const label = `${e.title}, ${meta.label} edition stub${flipped || still === "back" ? ", back" : ""}`;
@@ -753,6 +774,7 @@ export function StubView({ stub, flipped = false, still, tilt = false, size = "m
 
   return (
     <figure
+      ref={figureRef}
       className={cx(s.stub, s[edition], s[orientation], flipped && !still && s.flipped, still && s.still, still === "back" && s.stillBack, className)}
       style={vars}
       aria-label={label}

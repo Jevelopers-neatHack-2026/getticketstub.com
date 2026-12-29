@@ -612,6 +612,7 @@ export function fieldTextFor(stub: Stub, field: TypographyField): string {
 }
 
 export type FontLoadState = "ready" | "loading" | "missing";
+export type FieldFontStates = Partial<Record<TypographyField, Partial<Record<string, FontLoadState>>>>;
 
 /**
  * Inspects active typography across every text field on a stub for:
@@ -623,6 +624,7 @@ export function inspectStubTypography(
   stub: Stub,
   opts: {
     fontStates?: Partial<Record<string, FontLoadState>>;
+    fieldFontStates?: FieldFontStates;
     layoutFindings?: TypographyFinding[];
   } = {},
 ): StubTypographyInspection {
@@ -638,11 +640,12 @@ export function inspectStubTypography(
     const bounds = typographyBoundsFor(stub, field);
 
     // 1. Font availability check (only when an explicit/default curated font is bound or probe provided)
-    if (activeFont && opts.fontStates) {
-      const state = opts.fontStates[activeFont.id] ?? "ready";
+    const states = opts.fieldFontStates?.[field] ?? opts.fontStates;
+    if (activeFont && states) {
+      const state = states[activeFont.id] ?? "ready";
       if (state !== "ready") {
         const fb = resolved.fallbackFont;
-        const fbState = fb ? (opts.fontStates[fb.id] ?? "ready") : "missing";
+        const fbState = fb ? (states[fb.id] ?? "ready") : "missing";
         if (fb && fbState === "ready") {
           recordedFallbacks.push({ field, primaryId: activeFont.id, fallbackId: fb.id, fallbackName: fb.name });
         } else {

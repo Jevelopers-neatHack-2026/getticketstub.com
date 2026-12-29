@@ -61,9 +61,10 @@ function harness(hook) {
 }
 function browser(promise) {
   const fonts = { ready: promise, *[Symbol.iterator]() {} };
+  const figure = { querySelector: () => null, querySelectorAll: () => [], getBoundingClientRect: () => ({}) };
   globalThis.document = {
     fonts,
-    createElement: () => ({ style: {}, setAttribute() {}, remove() {}, children: [], firstElementChild: null }),
+    createElement: () => ({ style: {}, setAttribute() {}, remove() {}, children: [], getBoundingClientRect() {}, firstElementChild: figure }),
     body: { appendChild() {} },
   };
   return fonts;
@@ -151,6 +152,7 @@ test("approval stays disabled and makes no request through rejection and retry",
   await settle();
   tree = render(review.props);
   assert.equal(stamp(tree).props.disabled, false);
+  assert.deepEqual(nodes(tree).find((n) => n.type.name === "StubView").props.recordedFallbacks, []);
   await stamp(tree).props.onClick();
   assert.equal(globalThis.approvalCalls, 1);
 });

@@ -1,7 +1,9 @@
 import { TYPOGRAPHY_FIELDS, type Stub } from "../types";
 import {
+  fieldTextFor,
   resolveFieldTypography,
   type CuratedFont,
+  type FieldFontStates,
   type FontLoadState,
 } from "../stub/fonts";
 
@@ -65,5 +67,45 @@ export function readBrowserFontStates(
     states[resolved.font.id] = stateFor(resolved.font, faces);
     if (resolved.fallbackFont) states[resolved.fallbackFont.id] = stateFor(resolved.fallbackFont, faces);
   }
+  return states;
+}
+
+/** Probe the face and unicode subsets used by each field, excluding next/font's system substitute. */
+export async function loadFieldFonts(stub: Stub, figure: HTMLElement): Promise<FieldFontStates> {
+  const states: FieldFontStates = {};
+  await Promise.all(TYPOGRAPHY_FIELDS.map(async (field) => {
+    const { font, fallbackFont } = resolveFieldTypography(stub, field);
+    if (!font) return;
+    const fieldText = fieldTextFor(stub, field).trim();
+    if (!fieldText) return;
+    const elements = Array.from(figure.querySelectorAll<HTMLElement>(`[data-typo-field="${field}"]`));
+    if (!elements.length) elements.push(figure);
+
+    async function load(candidate: CuratedFont): Promise<FontLoadState> {
+      const results = await Promise.all(elements.map(async (element) => {
+        const style = getComputedStyle(element);
+        // The first family is the self-hosted face. Loading the entire variable
+        // could succeed on a generated local system fallback alone.
+        const family = style.getPropertyValue(candidate.cssVar).split(",")[0].trim();
+        if (!family || /[_ ]fallback(?:[_ ]|$)/i.test(normalizeFamily(family))) return false;
+        const text = element === figure ? fieldText : element.textContent || fieldText;
+        const descriptor = `${style.fontStyle} ${style.fontWeight} 16px ${family}`;
+        try {
+          const faces = await document.fonts.load(descriptor, text);
+          return faces.length > 0 && faces.every((face) => face.status === "loaded");
+        } catch {
+          return false;
+        }
+      }));
+      return results.every(Boolean) ? "ready" : "missing";
+    }
+
+    const primary = await load(font);
+    const result = { [font.id]: primary };
+    if (primary !== "ready" && fallbackFont && fallbackFont.id !== font.id) {
+      result[fallbackFont.id] = await load(fallbackFont);
+    }
+    states[field] = result;
+  }));
   return states;
 }
