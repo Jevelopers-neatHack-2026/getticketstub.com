@@ -150,6 +150,47 @@ test("Moshtix home page is refused without fetching and saved home HTML never yi
   assert.equal((await homeHtmlRes.json()).error.code, "unreadable_link");
 });
 
+for (const [label, location] of [
+  ["relative search", "/v2/search"],
+  ["different event ID", "/v2/event/different-show/196962"],
+  ["different market", "https://www.moshtix.co.nz/v2/event/same-number/196961"],
+]) {
+  test(`rejects ${label} redirect`, async () => {
+    const url = "https://www.moshtix.com.au/v2/event/australian-folk-music-awards-2026/196961";
+    setTransport(async (u) => {
+      pageCalls.push(u.href);
+      if (u.href === url) return new Response(null, { status: 302, headers: { location } });
+      return new Response(fixture("au-folk-awards.html"));
+    });
+
+    const res = await POST(request(url));
+    assert.equal(res.status, 422);
+    assert.equal((await res.json()).error.code, "unsupported_url");
+    assert.deepEqual(pageCalls, [url]);
+  });
+}
+
+test("accepts a same-host relative redirect that preserves the Moshtix event ID", async () => {
+  const url = "https://www.moshtix.com.au/v2/event/australian-folk-music-awards-2026/196961";
+  const redirectedUrl = "https://www.moshtix.com.au/v2/event/updated-event-slug/196961";
+  setTransport(async (u) => {
+    pageCalls.push(u.href);
+    if (u.href === url) {
+      return new Response(null, {
+        status: 302,
+        headers: { location: "/v2/event/updated-event-slug/196961" },
+      });
+    }
+    return new Response(fixture("au-folk-awards.html"));
+  });
+
+  const res = await POST(request(url));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.dateISO, "2026-10-21");
+  assert.deepEqual(pageCalls, [url, redirectedUrl]);
+});
+
 test("Moshtix uses Australian region names and abbreviations for UTC ranges", async () => {
   const { moshtixEvent } = await import("../src/customer/studio/research/moshtix.ts");
   const link = parseMoshtixUrl("https://www.moshtix.com.au/v2/event/synthetic/123");
