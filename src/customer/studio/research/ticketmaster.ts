@@ -2,8 +2,6 @@
 // Server-side only (it holds the API key); scripts/smoke-ticketmaster.mjs runs it directly.
 // Field names follow https://developer.ticketmaster.com/products-and-docs/apis/discovery-api/v2/ (Get Event Details).
 import type { EventData, EventType, Fact } from "../types";
-// Node's standalone TypeScript smoke test requires the extension; the bundler also resolves it.
-// @ts-expect-error The repository tsconfig does not enable allowImportingTsExtensions.
 import { isValidCalendarDate } from "./dates.ts";
 
 const API = "https://app.ticketmaster.com/discovery/v2";

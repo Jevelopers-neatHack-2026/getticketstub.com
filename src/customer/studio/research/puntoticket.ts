@@ -1,3 +1,4 @@
+import { parse, type DefaultTreeAdapterTypes } from "parse5";
 import type { EventData, EventType, Fact } from "../types";
 import { localCalendarDate } from "./dates";
 import { analyzeJsonLdEvents, decodeHtmlEntities } from "./jsonLd";
@@ -69,7 +70,13 @@ export function parsePuntoticketUrl(input: string | URL): PuntoTicketUrlMatch | 
     return { kind: "not_event", message: PUNTOTICKET_NOT_EVENT_MESSAGE };
   }
   const slug = segments[0];
-  if (RESERVED_SEGMENTS.has(slug.toLowerCase())) {
+  let decodedSlug: string;
+  try {
+    decodedSlug = decodeURIComponent(slug);
+  } catch {
+    return { kind: "not_event", message: PUNTOTICKET_NOT_EVENT_MESSAGE };
+  }
+  if (RESERVED_SEGMENTS.has(decodedSlug.toLowerCase())) {
     return { kind: "not_event", message: PUNTOTICKET_NOT_EVENT_MESSAGE };
   }
   return {
@@ -118,8 +125,54 @@ export type PuntoTicketExtractResult =
   | { kind: "not_event"; message: string }
   | undefined;
 
+function hasCategoryCanonical(html: string, documentUrl: string): boolean {
+  const pending: DefaultTreeAdapterTypes.Node[] = [parse(html)];
+  const canonicals: string[] = [];
+  let baseUrl = documentUrl;
+  let foundBase = false;
+  while (pending.length) {
+    const node = pending.pop()!;
+    // Follow only document children. parse5 keeps template content in a separate fragment.
+    if ("childNodes" in node) {
+      for (let i = node.childNodes.length - 1; i >= 0; i--) pending.push(node.childNodes[i]);
+    }
+    if (!("tagName" in node) || node.namespaceURI !== "http://www.w3.org/1999/xhtml") continue;
+    if (node.tagName === "base" && !foundBase) {
+      const href = node.attrs.find((attr) => attr.name === "href")?.value;
+      if (href !== undefined) {
+        foundBase = true;
+        try {
+          const base = new URL(href, documentUrl);
+          if (base.protocol !== "data:" && base.protocol !== "javascript:") baseUrl = base.href;
+        } catch {
+          // An invalid first base falls back to the document URL.
+        }
+      }
+    }
+    if (node.tagName !== "link") continue;
+    const rel = node.attrs.find((attr) => attr.name === "rel")?.value;
+    if (!rel?.split(/[\t\n\f\r ]+/).some((token) => token.toLowerCase() === "canonical")) continue;
+    const href = node.attrs.find((attr) => attr.name === "href")?.value;
+    if (href !== undefined) canonicals.push(href);
+  }
+  for (const href of canonicals) {
+    try {
+      const canonical = new URL(href, baseUrl);
+      const segments = canonical.pathname.split("/").filter(Boolean);
+      if (segments.length === 1 && RESERVED_SEGMENTS.has(decodeURIComponent(segments[0]).toLowerCase()) &&
+          parsePuntoticketUrl(canonical)?.kind === "not_event") return true;
+    } catch {
+      // An invalid canonical URL is not evidence that this is a category page.
+    }
+  }
+  return false;
+}
+
 /** Extract a Punto Ticket event from schema.org Event JSON-LD. Pages without an Event node never become title stubs. */
-export function puntoticketEvent(html: string, link: PuntoTicketEventLink): PuntoTicketExtractResult {
+export function puntoticketEvent(html: string, link: PuntoTicketEventLink, documentUrl = link.url): PuntoTicketExtractResult {
+  if (hasCategoryCanonical(html, documentUrl)) {
+    return { kind: "not_event", message: PUNTOTICKET_NOT_EVENT_MESSAGE };
+  }
   const analysis = analyzeJsonLdEvents(html, link.url);
   if (analysis.kind === "multi_event") {
     return { kind: "not_event", message: PUNTOTICKET_NOT_EVENT_MESSAGE };

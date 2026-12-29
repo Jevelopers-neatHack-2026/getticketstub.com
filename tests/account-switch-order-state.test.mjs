@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
+import * as providerIds from "../src/customer/studio/research/providerIds.mjs";
 
 // Run the actual account and project components with a small keyed hook renderer.
 // Network ports and presentation components are synthetic; no authentication or storage is changed.
@@ -23,10 +25,13 @@ function harness() {
     const source = ts.transpileModule(readFileSync(new URL(path, import.meta.url), "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 } }).outputText;
     const exports = {};
     const modules = { "react": hooks, "react/jsx-runtime": { jsx, jsxs: jsx }, "next/link": { default: passthrough }, "next/navigation": { useRouter: () => ({ push() {} }) }, "@/customer/desk/Desk": desk, "@/customer/account/api": { api, EMAIL_RE: /@/ }, "@/customer/feedback-messages/messages": { codeOf: () => "unknown", messageFor: () => ({ message: "error" }) }, "@/customer/feedback-messages/progress": { FeedbackNote: ({ onRetry }) => jsx("button", { onClick: onRetry, children: "Retry" }), ProgressNote: passthrough, useProgress: () => ({ state: {}, run() {}, reset() {} }) }, "@/customer/account/signin": { openSignIn() {} }, "@/customer/account/useAccount": { useAccount: () => ({ status: "in", account, signOut() {} }), refreshAccount() {} }, "@/customer/pages/ui": { PageShell: passthrough, PaperLink: passthrough }, "@/customer/pages/useMounted": { useMounted: () => true }, "@/customer/flows/events": { flow() {}, errorCode() {} }, "@/customer/nav/useStaff": { useStaff: () => false }, "@/customer/studio/store": { loadWall: () => [] }, "./account.module.css": { default: {} }, ...extra };
-    vm.runInNewContext(source, { exports, require: (id) => { if (!(id in modules)) throw Error(id); return modules[id]; }, URLSearchParams });
+    const crypto = { subtle: { digest: async (_algorithm, bytes) => createHash("sha256").update(bytes).digest() } };
+    vm.runInNewContext(source, { exports, require: (id) => { if (!(id in modules)) throw Error(id); return modules[id]; }, URLSearchParams, crypto, TextEncoder });
     return exports;
   }
-  const history = load("../src/app/account/ProjectHistory.tsx");
+  const taxonomy = load("../src/customer/events/taxonomy.ts", { "../studio/research/providerIds.mjs": providerIds });
+  const validator = load("../src/app/account/project-history-reply.ts", { "@/customer/events/taxonomy": taxonomy });
+  const history = load("../src/app/account/ProjectHistory.tsx", { "./project-history-reply": validator });
   const app = load("../src/app/account/AccountClient.tsx", { "./ProjectHistory": history, "./OrderHistory": { OrderHistory: ({ orders }) => jsx("div", { children: orders.map((o) => o.lines[0].title) }) } }).default;
   function render() {
     const seen = new Set();
@@ -53,7 +58,11 @@ function harness() {
   return { requests, syncs, events, render, text, click, switchTo: (id) => { account = { id, email: `${id}@example.test` }; render(); }, same: () => { account = { ...account }; render(); }, settle: async () => { await new Promise((r) => setImmediate(r)); render(); } };
 }
 const order = (title, id) => ({ lines: [{ title }], stubIds: [id] });
-const reply = (id) => ({ project: { ref: id }, events: [{ type: "art_ready", at: 0, fields: {}, requestId: id, mode: "sandbox", actor: "account" }] });
+const schema = "ticketstub.event/1";
+const reply = (id, projectId = "alpha") => {
+  const ref = createHash("sha256").update(`${schema}:${projectId}`).digest("hex").slice(0, 16);
+  return { schema, project: { kind: "stub", ref }, events: [{ schema, projectRef: ref, type: "art_ready", at: 1700000000000, fields: {}, requestId: id, mode: "sandbox", actor: "account" }] };
+};
 
 test("switching loaded accounts clears orders, project history and action sheets; retry and same-account refresh work", async () => {
   const h = harness(); h.render();
@@ -72,7 +81,7 @@ test("switching loaded accounts clears orders, project history and action sheets
 test("a late old account order or history response cannot appear after switching", async () => {
   const h = harness(); h.render(); h.syncs[0].resolve({ stubs: [{ id: "alpha", event: { title: "Alpha project" } }] }); await h.settle();
   assert.equal(h.events.length, 1); h.switchTo("b"); assert.doesNotMatch(h.text(), /Alpha project/); assert.equal(h.requests.length, 2);
-  h.requests[0].resolve([order("Old order", "alpha")]); h.events[0].resolve(reply("old-ref")); await h.settle();
+  h.requests[0].resolve([order("Old order", "alpha")]); h.events[0].resolve(reply("old-ref-1")); await h.settle();
   assert.doesNotMatch(h.text(), /Old order|old-ref|Alpha project/); assert.match(h.text(), /Loading your orders/);
   h.requests[1].resolve([order("New order", "beta")]); h.syncs[1].resolve({ stubs: [] }); await h.settle(); assert.match(h.text(), /New order/);
 });
@@ -92,7 +101,7 @@ test("project history distinguishes failed downloads from successful deliveries"
 
   const history = reply("alpha-ref");
   history.events = ["failed", "download", "share", "tab"].map((method) => ({
-    ...history.events[0], type: "artifact_downloaded", requestId: method, fields: { method },
+    ...history.events[0], type: "artifact_downloaded", requestId: `request-${method}`, fields: { method },
   }));
   h.events[0].resolve(history);
   await h.settle();

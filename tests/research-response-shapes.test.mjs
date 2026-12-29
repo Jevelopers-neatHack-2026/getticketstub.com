@@ -62,6 +62,29 @@ test("valid events, optional fields, pending facts and Ticketmaster enrichment s
   }
 });
 
+test("research preserves performance cards with and without venues", async () => {
+  const performances = [{ dateISO: "2026-01-01" }, { dateISO: "2026-01-02", venue: "Hall" }];
+  const bundle = { ...event, facts: [{ ...fact, performances }] };
+  for (const [name, run] of operations) {
+    respond(name === "search" ? { results: [bundle] } : bundle);
+    const result = await run();
+    assert.deepEqual((name === "search" ? result[0] : result).facts[0].performances, performances);
+    outcome("success");
+  }
+});
+
+test("malformed performance evidence rejects the entire research response", async () => {
+  const card = { dateISO: "2026-01-01" };
+  for (const [name, run] of operations) {
+    for (const performances of [[null], null, card, [card, {}], [{ dateISO: 1 }], [{ ...card, venue: null }], [{ ...card, venue: {} }]]) {
+      const invalid = { ...event, facts: [{ ...fact, performances }] };
+      respond(name === "search" ? { results: [event, invalid] } : invalid);
+      await assert.rejects(run(), { code: "unavailable" });
+      outcome("failure", "parse");
+    }
+  }
+});
+
 test("empty search remains an empty result", async () => {
   respond({ results: [] });
   assert.deepEqual(await searchEvents("nothing"), []);

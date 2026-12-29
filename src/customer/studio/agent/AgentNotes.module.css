@@ -57,7 +57,6 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: -4px;
 }
 .count {
   font-variant-numeric: tabular-nums;
@@ -65,9 +64,10 @@
 .close {
   display: grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
-  margin: -6px -8px -6px 0;
+  min-width: 44px;
+  min-height: 44px;
+  width: 44px;
+  height: 44px;
   border: 0;
   border-radius: 50%;
   background: none;
@@ -99,7 +99,7 @@
 }
 .replyInput {
   width: 100%;
-  min-height: 36px;
+  min-height: 44px;
   padding: 0;
   border: 0;
   border-bottom: 1px dashed var(--desk-rule-strong);
@@ -128,7 +128,7 @@
   top: 14px;
   right: 14px;
   z-index: 6;
-  width: min(272px, calc(100% - 28px));
+  width: min(320px, calc(100% - 28px));
   pointer-events: none;
 }
 .pinCard {
@@ -168,16 +168,15 @@
 .headBtns {
   display: flex;
   align-items: center;
-  margin: -6px -8px -6px 0;
-}
-.headBtns .close {
-  margin: 0;
+  margin-right: -10px;
 }
 .step {
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 32px;
+  min-width: 44px;
+  min-height: 44px;
+  width: 44px;
+  height: 44px;
   padding: 0 0 2px;
   border: 0;
   border-radius: 8px;
@@ -253,5 +252,35 @@
   }
   .note[data-leaving] {
     opacity: 0;
+  }
+}
+
+@media (forced-colors: active) {
+  .note {
+    border: 1px solid CanvasText;
+    box-shadow: none;
+  }
+  .close,
+  .step {
+    border: 1px solid ButtonText;
+    color: ButtonText;
+  }
+  .tab {
+    border: 1px solid ButtonText;
+    clip-path: none;
+    background: Canvas;
+    color: ButtonText;
+    box-shadow: none;
+  }
+  .replyInput {
+    border-bottom: 1.5px solid ButtonText;
+    color: CanvasText;
+  }
+  .close:focus-visible,
+  .step:focus-visible,
+  .tab:focus-visible,
+  .replyInput:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }

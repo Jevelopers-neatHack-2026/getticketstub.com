@@ -3,47 +3,91 @@ import { isValidTimeZone } from "../dates";
 const US_REGION_TZ: Record<string, string> = {
   CA: "America/Los_Angeles",
   CALIFORNIA: "America/Los_Angeles",
-  OR: "America/Los_Angeles",
-  OREGON: "America/Los_Angeles",
   WA: "America/Los_Angeles",
   WASHINGTON: "America/Los_Angeles",
-  NV: "America/Los_Angeles",
-  NEVADA: "America/Los_Angeles",
   CO: "America/Denver",
   COLORADO: "America/Denver",
-  AZ: "America/Phoenix",
-  ARIZONA: "America/Phoenix",
   UT: "America/Denver",
   NM: "America/Denver",
   IL: "America/Chicago",
   ILLINOIS: "America/Chicago",
-  TX: "America/Chicago",
-  TEXAS: "America/Chicago",
   MN: "America/Chicago",
   MINNESOTA: "America/Chicago",
   WI: "America/Chicago",
   MO: "America/Chicago",
   LA: "America/Chicago",
-  TN: "America/Chicago",
   NY: "America/New_York",
   "NEW YORK": "America/New_York",
   MA: "America/New_York",
   MASSACHUSETTS: "America/New_York",
+  DE: "America/New_York",
+  DELAWARE: "America/New_York",
   PA: "America/New_York",
   NJ: "America/New_York",
   CT: "America/New_York",
   DC: "America/New_York",
-  FL: "America/New_York",
-  FLORIDA: "America/New_York",
   GA: "America/New_York",
   VA: "America/New_York",
   NC: "America/New_York",
   MD: "America/New_York",
   OH: "America/New_York",
-  MI: "America/New_York",
   HI: "Pacific/Honolulu",
-  AK: "America/Anchorage",
 };
+
+const QUALIFIED_US_CITIES: Record<string, string> = {
+  "SEATTLE|WA": "America/Los_Angeles",
+  "MILWAUKEE|WI": "America/Chicago",
+  "MORROW|GA": "America/New_York",
+};
+
+// A split state alone cannot establish the local date. Register both spellings
+// for each supported city and keep states without known cities ambiguous.
+const SPLIT_US_STATES = new Set<string>();
+for (const [regions, cities] of Object.entries({
+  "AK|ALASKA": { ANCHORAGE: "America/Anchorage" },
+  "AZ|ARIZONA": { PHOENIX: "America/Phoenix", TUCSON: "America/Phoenix" },
+  "FL|FLORIDA": {
+    MIAMI: "America/New_York",
+    ORLANDO: "America/New_York",
+    TAMPA: "America/New_York",
+    JACKSONVILLE: "America/New_York",
+    PENSACOLA: "America/Chicago",
+  },
+  "ID|IDAHO": {},
+  "IN|INDIANA": {},
+  "KS|KANSAS": {},
+  "KY|KENTUCKY": {},
+  "MI|MICHIGAN": { DETROIT: "America/Detroit" },
+  "NE|NEBRASKA": {},
+  "NV|NEVADA": { "LAS VEGAS": "America/Los_Angeles", RENO: "America/Los_Angeles" },
+  "ND|NORTH DAKOTA": {},
+  "OR|OREGON": { PORTLAND: "America/Los_Angeles", EUGENE: "America/Los_Angeles" },
+  "SD|SOUTH DAKOTA": {},
+  "TN|TENNESSEE": {
+    NASHVILLE: "America/Chicago",
+    MEMPHIS: "America/Chicago",
+    KNOXVILLE: "America/New_York",
+  },
+  "TX|TEXAS": {
+    AUSTIN: "America/Chicago",
+    DALLAS: "America/Chicago",
+    "EL PASO": "America/Denver",
+    "FORT WORTH": "America/Chicago",
+    HOUSTON: "America/Chicago",
+    "SAN ANTONIO": "America/Chicago",
+  },
+})) {
+  for (const region of regions.split("|")) {
+    SPLIT_US_STATES.add(region);
+    for (const [city, zone] of Object.entries(cities)) {
+      QUALIFIED_US_CITIES[`${city}|${region}`] = zone;
+    }
+  }
+}
+
+export function isSplitUSState(region: string | undefined): boolean {
+  return !!region && SPLIT_US_STATES.has(region.trim().toUpperCase());
+}
 
 const AU_REGION_TZ: Record<string, string> = {
   NSW: "Australia/Sydney",
@@ -58,72 +102,124 @@ const AU_REGION_TZ: Record<string, string> = {
   TAS: "Australia/Hobart",
 };
 
-const CITY_OR_COUNTRY_TZ: Record<string, string> = {
-  "LOS ANGELES": "America/Los_Angeles",
-  "SAN FRANCISCO": "America/Los_Angeles",
-  SEATTLE: "America/Los_Angeles",
-  "NEW YORK": "America/New_York",
-  BROOKLYN: "America/New_York",
-  CHICAGO: "America/Chicago",
-  AUSTIN: "America/Chicago",
-  MINNEAPOLIS: "America/Chicago",
-  DENVER: "America/Denver",
-  TORONTO: "America/Toronto",
-  MONTREAL: "America/Toronto",
-  OTTAWA: "America/Toronto",
-  VANCOUVER: "America/Vancouver",
-  AUCKLAND: "Pacific/Auckland",
-  WELLINGTON: "Pacific/Auckland",
-  NZ: "Pacific/Auckland",
-  "NEW ZEALAND": "Pacific/Auckland",
-  SYDNEY: "Australia/Sydney",
-  MELBOURNE: "Australia/Melbourne",
-  BRISBANE: "Australia/Brisbane",
-  AU: "Australia/Sydney",
-  AUSTRALIA: "Australia/Sydney",
-  LONDON: "Europe/London",
-  MANCHESTER: "Europe/London",
-  INVERNESS: "Europe/London",
-  EDINBURGH: "Europe/London",
-  GLASGOW: "Europe/London",
-  BIRMINGHAM: "Europe/London",
-  GB: "Europe/London",
-  UK: "Europe/London",
-  "UNITED KINGDOM": "Europe/London",
-  BERLIN: "Europe/Berlin",
-  DE: "Europe/Berlin",
-  PARIS: "Europe/Paris",
-  REIMS: "Europe/Paris",
-  LYON: "Europe/Paris",
-  MARSEILLE: "Europe/Paris",
-  FR: "Europe/Paris",
-  FRANCE: "Europe/Paris",
-  RIO: "America/Sao_Paulo",
-  "RIO DE JANEIRO": "America/Sao_Paulo",
-  BR: "America/Sao_Paulo",
-  SEOUL: "Asia/Seoul",
-  KR: "Asia/Seoul",
-  TOKYO: "Asia/Tokyo",
-  JP: "Asia/Tokyo",
-  "NEW DELHI": "Asia/Kolkata",
-  DELHI: "Asia/Kolkata",
-  MUMBAI: "Asia/Kolkata",
-  BENGALURU: "Asia/Kolkata",
-  BANGALORE: "Asia/Kolkata",
-  HYDERABAD: "Asia/Kolkata",
-  PUNE: "Asia/Kolkata",
-  CHENNAI: "Asia/Kolkata",
-  KOLKATA: "Asia/Kolkata",
-  GURUGRAM: "Asia/Kolkata",
-  NOIDA: "Asia/Kolkata",
-  IN: "Asia/Kolkata",
-  INDIA: "Asia/Kolkata",
-  DUBAI: "Asia/Dubai",
-  "ABU DHABI": "Asia/Dubai",
-  AE: "Asia/Dubai",
-  UAE: "Asia/Dubai",
-  "UNITED ARAB EMIRATES": "Asia/Dubai",
+function australianException(region: string | undefined, city: string | undefined): string | undefined {
+  if (region === "NSW" || region === "NEW SOUTH WALES") {
+    if (city === "BROKEN HILL") return "Australia/Broken_Hill";
+    if (city === "LORD HOWE ISLAND") return "Australia/Lord_Howe";
+  }
+  if ((region === "WA" || region === "WESTERN AUSTRALIA") && city === "EUCLA") return "Australia/Eucla";
+  return undefined;
+}
+
+const COUNTRY_ALIASES: Record<string, string> = {
+  US: "US",
+  USA: "US",
+  "UNITED STATES": "US",
+  "UNITED STATES OF AMERICA": "US",
+  CA: "CA",
+  CAN: "CA",
+  CANADA: "CA",
+  NZ: "NZ",
+  NZL: "NZ",
+  "NEW ZEALAND": "NZ",
+  AU: "AU",
+  AUS: "AU",
+  AUSTRALIA: "AU",
+  GB: "GB",
+  GBR: "GB",
+  UK: "GB",
+  "UNITED KINGDOM": "GB",
+  DE: "DE",
+  DEU: "DE",
+  GERMANY: "DE",
+  FR: "FR",
+  FRA: "FR",
+  FRANCE: "FR",
+  BR: "BR",
+  BRA: "BR",
+  BRAZIL: "BR",
+  KR: "KR",
+  KOR: "KR",
+  "SOUTH KOREA": "KR",
+  JP: "JP",
+  JPN: "JP",
+  JAPAN: "JP",
+  IN: "IN",
+  IND: "IN",
+  INDIA: "IN",
+  AE: "AE",
+  ARE: "AE",
+  UAE: "AE",
+  "UNITED ARAB EMIRATES": "AE",
 };
+
+const COUNTRY_TZ: Record<string, string> = {
+  NZ: "Pacific/Auckland",
+  GB: "Europe/London",
+  DE: "Europe/Berlin",
+  FR: "Europe/Paris",
+  KR: "Asia/Seoul",
+  JP: "Asia/Tokyo",
+  IN: "Asia/Kolkata",
+  AE: "Asia/Dubai",
+};
+
+const CITY_TZ: Record<string, { country: string; zone: string }> = {
+  "LOS ANGELES": { country: "US", zone: "America/Los_Angeles" },
+  "SAN FRANCISCO": { country: "US", zone: "America/Los_Angeles" },
+  SEATTLE: { country: "US", zone: "America/Los_Angeles" },
+  "NEW YORK": { country: "US", zone: "America/New_York" },
+  BROOKLYN: { country: "US", zone: "America/New_York" },
+  CHICAGO: { country: "US", zone: "America/Chicago" },
+  AUSTIN: { country: "US", zone: "America/Chicago" },
+  MINNEAPOLIS: { country: "US", zone: "America/Chicago" },
+  DENVER: { country: "US", zone: "America/Denver" },
+  TORONTO: { country: "CA", zone: "America/Toronto" },
+  MONTREAL: { country: "CA", zone: "America/Toronto" },
+  OTTAWA: { country: "CA", zone: "America/Toronto" },
+  VANCOUVER: { country: "CA", zone: "America/Vancouver" },
+  AUCKLAND: { country: "NZ", zone: "Pacific/Auckland" },
+  WELLINGTON: { country: "NZ", zone: "Pacific/Auckland" },
+  SYDNEY: { country: "AU", zone: "Australia/Sydney" },
+  MELBOURNE: { country: "AU", zone: "Australia/Melbourne" },
+  BRISBANE: { country: "AU", zone: "Australia/Brisbane" },
+  LONDON: { country: "GB", zone: "Europe/London" },
+  MANCHESTER: { country: "GB", zone: "Europe/London" },
+  INVERNESS: { country: "GB", zone: "Europe/London" },
+  EDINBURGH: { country: "GB", zone: "Europe/London" },
+  GLASGOW: { country: "GB", zone: "Europe/London" },
+  BIRMINGHAM: { country: "GB", zone: "Europe/London" },
+  BERLIN: { country: "DE", zone: "Europe/Berlin" },
+  PARIS: { country: "FR", zone: "Europe/Paris" },
+  REIMS: { country: "FR", zone: "Europe/Paris" },
+  LYON: { country: "FR", zone: "Europe/Paris" },
+  MARSEILLE: { country: "FR", zone: "Europe/Paris" },
+  RIO: { country: "BR", zone: "America/Sao_Paulo" },
+  "RIO DE JANEIRO": { country: "BR", zone: "America/Sao_Paulo" },
+  SEOUL: { country: "KR", zone: "Asia/Seoul" },
+  TOKYO: { country: "JP", zone: "Asia/Tokyo" },
+  "NEW DELHI": { country: "IN", zone: "Asia/Kolkata" },
+  DELHI: { country: "IN", zone: "Asia/Kolkata" },
+  MUMBAI: { country: "IN", zone: "Asia/Kolkata" },
+  BENGALURU: { country: "IN", zone: "Asia/Kolkata" },
+  BANGALORE: { country: "IN", zone: "Asia/Kolkata" },
+  HYDERABAD: { country: "IN", zone: "Asia/Kolkata" },
+  PUNE: { country: "IN", zone: "Asia/Kolkata" },
+  CHENNAI: { country: "IN", zone: "Asia/Kolkata" },
+  KOLKATA: { country: "IN", zone: "Asia/Kolkata" },
+  GURUGRAM: { country: "IN", zone: "Asia/Kolkata" },
+  NOIDA: { country: "IN", zone: "Asia/Kolkata" },
+  DUBAI: { country: "AE", zone: "Asia/Dubai" },
+  "ABU DHABI": { country: "AE", zone: "Asia/Dubai" },
+};
+
+function lookup<T>(table: Record<string, T>, key: string | undefined): T | undefined {
+  return key && Object.hasOwn(table, key) ? table[key] : undefined;
+}
+
+export function normalizeEventCountry(country: string | undefined): string | undefined {
+  return lookup(COUNTRY_ALIASES, country?.trim().toUpperCase());
+}
 
 /** Resolve an IANA timezone from explicit tz, PostalAddress country/region/city, or undefined if ambiguous. */
 export function resolveEventTimeZone(opts: {
@@ -133,20 +229,41 @@ export function resolveEventTimeZone(opts: {
   city?: string;
 }): string | undefined {
   if (opts.explicit && isValidTimeZone(opts.explicit)) return opts.explicit;
-  const country = opts.country?.trim().toUpperCase();
+  const countryInput = opts.country?.trim().toUpperCase();
+  const country = normalizeEventCountry(countryInput);
   const region = opts.region?.trim().toUpperCase();
   const city = opts.city?.trim().toUpperCase();
 
-  if (region && (!country || country === "US" || country === "USA" || country === "UNITED STATES")) {
-    if (US_REGION_TZ[region]) return US_REGION_TZ[region];
+  // An unrecognized country still constrains the address: do not infer another one.
+  if (countryInput && !country) return undefined;
+
+  if (!country || country === "US") {
+    // DE and IN can be country codes instead of US state abbreviations.
+    if (!country && (region === "DE" || region === "IN")) {
+      const match = lookup(CITY_TZ, city);
+      if (region === "DE") return match?.zone;
+      if (match?.country === "IN") return match.zone;
+    }
+    if (isSplitUSState(region)) {
+      return city ? lookup(QUALIFIED_US_CITIES, `${city}|${region}`) : undefined;
+    }
+    const zone = lookup(US_REGION_TZ, region);
+    if (zone) return zone;
   }
-  if (region && (country === "AU" || country === "AUSTRALIA")) {
-    if (AU_REGION_TZ[region]) return AU_REGION_TZ[region];
+  if (country === "NZ" && (region === "CHATHAM ISLANDS" || city === "CHATHAM ISLANDS")) {
+    return "Pacific/Chatham";
   }
-  if (city && CITY_OR_COUNTRY_TZ[city]) return CITY_OR_COUNTRY_TZ[city];
-  if (region && CITY_OR_COUNTRY_TZ[region]) return CITY_OR_COUNTRY_TZ[region];
-  if (country && CITY_OR_COUNTRY_TZ[country]) return CITY_OR_COUNTRY_TZ[country];
-  return undefined;
+  if (country === "AU") {
+    const exception = australianException(region, city);
+    if (exception) return exception;
+    const zone = lookup(AU_REGION_TZ, region);
+    if (zone) return zone;
+  }
+  for (const locality of [city, region]) {
+    const match = lookup(CITY_TZ, locality);
+    if (match && (!country || match.country === country)) return match.zone;
+  }
+  return lookup(COUNTRY_TZ, country);
 }
 
 // Ticketbud addresses do not reliably identify a zone. Only use state-wide
@@ -162,14 +279,6 @@ for (const [zone, states] of Object.entries({
   for (const state of states) for (const name of state.split("|")) UNAMBIGUOUS_US_STATES[name] = zone;
 }
 
-const QUALIFIED_US_CITIES: Record<string, string> = {
-  "SEATTLE|WA": "America/Los_Angeles",
-  "MILWAUKEE|WI": "America/Chicago",
-  "MORROW|GA": "America/New_York",
-  "AUSTIN|TX": "America/Chicago",
-  "AUSTIN|TEXAS": "America/Chicago",
-};
-
 /** Resolve only locations whose supplied geography supports the zone. */
 export function resolveTicketbudTimeZone(opts: { country?: string; region?: string; city?: string }): string | undefined {
   const country = opts.country?.trim().toUpperCase();
@@ -178,15 +287,14 @@ export function resolveTicketbudTimeZone(opts: { country?: string; region?: stri
   const australia = country === "AU" || country === "AUSTRALIA";
   // NSW and Western Australia each span multiple zones.
   if (region && (australia || !country)) {
+    const exception = australianException(region, city);
+    if (exception) return exception;
     if (region === "NSW" || region === "NEW SOUTH WALES") {
-      if (city === "BROKEN HILL") return "Australia/Broken_Hill";
-      if (city === "LORD HOWE ISLAND") return "Australia/Lord_Howe";
       if (city === "SYDNEY") return "Australia/Sydney";
       return undefined;
     }
     if (region === "WA" || region === "WESTERN AUSTRALIA") {
       if (city === "PERTH") return "Australia/Perth";
-      if (city === "EUCLA") return "Australia/Eucla";
       if (australia) return undefined;
     }
   }

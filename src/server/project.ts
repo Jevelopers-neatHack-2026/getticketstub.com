@@ -1,5 +1,9 @@
 import "server-only";
+import { publicFactDefaults } from "@/customer/studio/facts/public";
+import { EDITIONS } from "@/customer/studio/types";
+import { publicVersionHistory, uniquePublicVersions } from "@/customer/studio/versions/public-history";
 import { validateTypographySettings } from "@/customer/studio/stub/fonts";
+import { isValidStubSizeSpec, presetSizeSpec, validateCustomSize } from "@/customer/studio/stub/sizes";
 import type { DesignVersion, EventData, Fact, OwnAssetRecord, Stub } from "@/customer/studio/types";
 
 // Public projections. A share link or a public wall is readable by anyone holding the URL, so what they
@@ -20,9 +24,8 @@ function fact(f: Fact): Fact {
     value: String(f.value ?? "").slice(0, 500),
     source: String(f.source ?? "").slice(0, 200),
     ...(str(f.sourceUrl) ? { sourceUrl: str(f.sourceUrl) } : {}),
-    confidence: num(f.confidence) ?? 0,
+    ...publicFactDefaults(f),
     ...(Array.isArray(f.alternatives) ? { alternatives: strs(f.alternatives, 10) } : {}),
-    provenance: f.provenance,
     ...(f.kept ? { kept: true } : {}),
   };
 }
@@ -74,8 +77,8 @@ function version(v: DesignVersion): DesignVersion {
   // Art is a stored file, a bundled image or a procedural seed. Never an inline data URL.
   const src = typeof a.src === "string" && /^(\/api\/files\/|\/brand\/|https:\/\/)/.test(a.src) ? a.src : undefined;
   return {
-    id: String(v.id).slice(0, 128),
-    ...(typeof v.parentId === "string" ? { parentId: v.parentId.slice(0, 128) } : {}),
+    id: v.id,
+    ...(typeof v.parentId === "string" ? { parentId: v.parentId } : {}),
     edition: v.edition,
     art: {
       kind: src ? a.kind : "procedural",
@@ -120,18 +123,32 @@ function publicOwnAsset(a: OwnAssetRecord): OwnAssetRecord | null {
   };
 }
 
+function publicSize(size: unknown) {
+  if (!isValidStubSizeSpec(size)) return undefined;
+  const { widthIn, heightIn, orientation, perforation } = size;
+  if (size.kind === "preset" && size.presetId) {
+    const preset = presetSizeSpec(size.presetId, orientation, perforation);
+    if (preset.widthIn === widthIn && preset.heightIn === heightIn) return preset;
+  }
+  const custom = validateCustomSize({ width: widthIn, height: heightIn, unit: "in", orientation, perforation });
+  return custom.ok ? custom.spec : undefined;
+}
+
 /** The part of a stub a link holder may see. No friends, note, photos or claim set. */
 export function publicStub(s: Stub): Stub {
   const p = s.personal;
-  const baseVersions = Array.isArray(s.versions)
-    ? s.versions
-        .slice(0, 50)
-        .filter((v): v is DesignVersion => !!v && typeof v === "object" && !!v.art && typeof v.art === "object")
-        .map(version)
-    : [];
-  const currentVersionId = String(s.currentVersionId ?? "");
-  const stubStub = { versions: baseVersions, currentVersionId, personal: { stubSize: p?.stubSize } } as Pick<Stub, "versions" | "currentVersionId" | "personal">;
-  const validTypo = p?.typography !== undefined ? validateTypographySettings(p.typography, stubStub) : null;
+  const versions = uniquePublicVersions((Array.isArray(s.versions) ? s.versions : []).filter(
+    (v): v is DesignVersion => !!v && typeof v === "object" && typeof v.id === "string" && v.id.length > 0
+      && !!v.art && typeof v.art === "object",
+  ));
+  // Legacy sync accepts stale selections. Match the studio's first-design fallback before remapping IDs.
+  const selected = versions.find((v) => v.id === s.currentVersionId) ?? versions[0];
+  const limited = versions.filter((v) => v === selected || EDITIONS.includes(v.edition)).slice(0, 50);
+  if (selected && !limited.includes(selected)) limited[limited.length - 1] = selected;
+  const { versions: baseVersions, currentVersionId } = publicVersionHistory(limited.map(version), selected?.id ?? "");
+  const stubSize = publicSize(p?.stubSize);
+  const stubStub = { versions: baseVersions, currentVersionId, personal: { stubSize } } as Pick<Stub, "versions" | "currentVersionId" | "personal">;
+  const validTypo = p?.typography !== undefined ? validateTypographySettings(p.typography, stubStub, { clampSizes: true }) : null;
   const ownAssets = Array.isArray(s.ownAssets)
     ? s.ownAssets.slice(0, 20).map(publicOwnAsset).filter((x): x is OwnAssetRecord => x !== null)
     : [];
@@ -149,6 +166,7 @@ export function publicStub(s: Stub): Stub {
       hiddenFields: strs(p?.hiddenFields, 50),
       friends: [],
       ...(str(p?.guestName, 120) ? { guestName: str(p?.guestName, 120) } : {}),
+      ...(stubSize ? { stubSize } : {}),
       ...(validTypo && validTypo.ok ? { typography: validTypo.typography } : {}),
       ...(overlay ? { assetOverlay: overlay } : {}),
     },

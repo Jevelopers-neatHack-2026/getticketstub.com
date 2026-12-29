@@ -1,11 +1,11 @@
 "use client";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { FinishSwatches, Field, PaperButton, PunchTabs, Rule, MarkLegend, SandboxStrip, SourceMark, Stamp, Stamped, Tag, Tags, TearLink, type MarkKind } from "@/customer/desk/Desk";
 import d from "@/customer/desk/Desk.module.css";
 import { StubView } from "@/customer/studio/stub/StubView";
 import { FIELD_LABELS, checkBatchTypography } from "@/customer/studio/stub/fonts";
 import { TypographyPanel } from "@/customer/studio/editor/TypographyPanel";
-import { validateBatchOwnAssets } from "@/customer/studio/assets/assets";
+import { validateBatchOwnAssets, validateOwnAssetsForOutput } from "@/customer/studio/assets/assets";
 import { OwnAssetPanel } from "@/customer/studio/editor/OwnAssetPanel";
 import { haptic, play } from "@/customer/studio/feedback";
 import { VariantNote } from "@/customer/studio/editor/MaterialPicker";
@@ -24,7 +24,6 @@ import {
   SAMPLE_BULK_CSV,
   SAMPLE_CSV,
   SANDBOX_SHARED_ADDRESS,
-  autoMatch,
   autoMatchBulkColumns,
   buildBulkOrderQuote,
   defaultDesign,
@@ -32,6 +31,9 @@ import {
   encodeDesign,
   csvSummary,
   extractRosterParticipants,
+  initialRosterMapping,
+  patchRosterParticipant,
+  remapRosterParticipants,
   mappedCounts,
   parseCsv,
   reportOpeningStep,
@@ -51,6 +53,9 @@ import {
   evaluateTicketStickerAvailability,
   type StickerFormat,
 } from "@/customer/pages/ticket-stickers";
+import { useClaimPublication } from "./useClaimPublication";
+import { batchRowLabel, claimGuestError, projectRoster, previewIndex } from "@/customer/pages/roster-preview";
+import { createRunTracker, runPlayback } from "@/customer/pages/organizer-run";
 import { useMounted } from "@/customer/pages/useMounted";
 import { LockSwitch, Padlock } from "./LockSwitch";
 import { PrintRun } from "./PrintRun";
@@ -81,7 +86,9 @@ type Guest = { name: string; seat?: string; extra?: string };
 /** Signing in leaves the page, so the work in progress waits in the browser for the trip. It is used once. */
 const DRAFT_KEY = "ticketstub.organizer.draft.v1";
 const DRAFT_MAX_AGE = 30 * 60_000;
+const DRAFT_ACCESS_WARNING = "We couldn't update your saved draft. An earlier version may still publish if you follow the sign-in link.";
 interface Draft {
+  autoPublish?: boolean;
   at: number;
   design: OrganizerDesign;
   list: GuestList | null;
@@ -91,6 +98,8 @@ interface Draft {
   finish: Finish;
   sizePick: PrintSize | null;
   publish: "print" | "claim";
+  participants?: RosterParticipant[];
+  bulkMap?: BulkColumnMap | null;
 }
 function takeDraft(): Draft | null {
   try {
@@ -173,11 +182,13 @@ export default function OrganizerClient() {
   const [fileName, setFileName] = useState("");
   const [map, setMap] = useState<ColumnMap>({ name: 0, seat: -1, extra: -1 });
   const [page, setPage] = useState(0);
+  const [selectedRowId, setSelectedRowId] = useState<string | null>(null);
   const [shown, setShown] = useState(PAGE);
   const [publish, setPublish] = useState<"print" | "claim">("print");
   const [ordered, setOrdered] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
-  const [published, setPublished] = useState(false);
+  const [playback, setPlayback] = useState<{ stubs: Stub[]; names: string[]; orderId: string; problem?: string } | null>(null);
+  const runTracker = useRef(createRunTracker<Stub>());
   const [fileError, setFileError] = useState("");
   const [over, setOver] = useState(false);
   // Material, finish and size are chosen the way a fan chooses them at checkout, and priced by the same quote().
@@ -185,11 +196,11 @@ export default function OrganizerClient() {
   const [finish, setFinish] = useState<Finish>("foil");
   const [sizePick, setSizePick] = useState<PrintSize | null>(null);
   const { status: acct, account, savingOff } = useAccount();
-  const [events, setEvents] = useState<OrganizerEventReply | null>(null);
-  const publishProgress = useProgress();
+  const { publication, progress: publishProgress, invalidateClaims: resetClaims, publishGuests, publishLocal } = useClaimPublication();
   const orderProgress = useProgress();
   const [heldOrder, setHeldOrder] = useState<Placed | null>(null);
-  const [resumed, setResumed] = useState(false);
+  const [draftWarning, setDraftWarning] = useState("");
+  const [autoPublish, setAutoPublish] = useState(false);
   const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>("shared");
   const [sharedAddress, setSharedAddress] = useState<ShippingAddress>(() => ({ ...SANDBOX_SHARED_ADDRESS }));
   const [participants, setParticipants] = useState<RosterParticipant[]>([]);
@@ -198,50 +209,111 @@ export default function OrganizerClient() {
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
   const [stickerFormat, setStickerFormat] = useState<StickerFormat>("die-cut");
 
+  const draftFields = useMemo(
+    () => ({ design, list, fileName, map, material, finish, sizePick, publish, participants, bulkMap }),
+    [design, list, fileName, map, material, finish, sizePick, publish, participants, bulkMap],
+  );
+  const pending = useRef<{ raw: string; at: number; list: GuestList | null } | null>(null);
+
+  function replaceDraft(draft: Draft | null) {
+    let cleared = false;
+    try {
+      // A failed replacement (e.g. storage full) must not leave the old roster authorized.
+      localStorage.removeItem(DRAFT_KEY);
+      pending.current = null;
+      cleared = true;
+      if (draft) {
+        const raw = JSON.stringify(draft);
+        localStorage.setItem(DRAFT_KEY, raw);
+        pending.current = { raw, at: draft.at, list: draft.list };
+      }
+      setDraftWarning("");
+      return true;
+    } catch (e) {
+      storageFailure("prefs", "write", e);
+      setDraftWarning(cleared
+        ? "We couldn't save your draft. Keep this tab open, free up browser storage and try signing in to publish again."
+        : DRAFT_ACCESS_WARNING);
+      return false;
+    }
+  }
+
+  // Only revise this tab's outstanding request. A return in another tab may already
+  // have consumed or replaced it. Edits never extend the original expiry.
+  const disarmPendingDraft = useCallback(() => {
+    const previous = pending.current;
+    if (!previous) return;
+    try {
+      if (localStorage.getItem(DRAFT_KEY) !== previous.raw) {
+        pending.current = null;
+        setDraftWarning("");
+        return;
+      }
+      // Each import creates a new list. Even after a failed removal, never save
+      // a replacement under the previous list's sign-in request.
+      if (previous.list !== draftFields.list || Date.now() - previous.at >= DRAFT_MAX_AGE) {
+        replaceDraft(null);
+      } else {
+        replaceDraft({ ...draftFields, at: previous.at, autoPublish: false });
+      }
+    } catch (e) {
+      storageFailure("prefs", "read", e);
+      setDraftWarning(DRAFT_ACCESS_WARNING);
+    }
+  }, [draftFields]);
+
+  // Keep the warning in sync with storage failures and successful retries before paint.
+  // eslint-disable-next-line react-hooks/set-state-in-effect
+  useLayoutEffect(disarmPendingDraft, [disarmPendingDraft]);
+
   // Back from the emailed link: put the design, the guest list and the choices back as they were.
   const opened = useRef(false);
   useEffect(() => {
     const d = takeDraft();
     // the step the wizard settles on, reported once (Strict Mode's second run finds no draft and is ignored)
-    reportOpeningStep(opened, !!d);
-    if (!d) return;
+    if (!d) return reportOpeningStep(opened, 0);
     /* eslint-disable react-hooks/set-state-in-effect */
     setDesign(d.design);
     setList(d.list);
     setFileName(d.fileName);
     setMap(d.map);
+    const restoredMap = d.bulkMap ?? (d.list ? { ...autoMatchBulkColumns(d.list.headers), ...d.map } : null);
+    setBulkMap(restoredMap);
+    const restored = d.participants ?? (d.list && restoredMap ? extractRosterParticipants(d.list.rows, restoredMap) : []);
+    // Every guest inherits the design's assets. Restore blocked drafts directly to Check.
+    const destination = restored.some((row) => row.included) && validateOwnAssetsForOutput(designStub(d.design)).ok ? 3 : 2;
+    reportOpeningStep(opened, destination);
+    setParticipants(restored);
     setMaterial(d.material);
     setFinish(d.finish);
     setSizePick(d.sizePick);
     setPublish(d.publish);
-    setStep(3);
-    setResumed(true);
+    setStep(destination);
+    setAutoPublish(destination === 3 && d.autoPublish === true);
     /* eslint-enable react-hooks/set-state-in-effect */
   }, []);
 
-  const guests = useMemo<Guest[]>(
-    () =>
-      (list?.rows ?? [])
-        .map((r) => ({ name: r[map.name] ?? "", seat: map.seat >= 0 ? r[map.seat] : undefined, extra: map.extra >= 0 ? r[map.extra] : undefined }))
-        .filter((g) => g.name),
-    [list, map],
-  );
+  const guests = useMemo(() => projectRoster(participants, design.setId), [participants, design.setId]);
   const n = guests.length;
+  const claimError = claimGuestError(guests);
   const seatLabel = (g: Guest) => (g.seat ? `Seat ${g.seat}` : undefined);
 
   // One stub per guest: the contact sheet, the preview and the print run all draw from these.
   // Each one carries the guest's name (printed "Admit · name" on the front) and the material and finish being priced.
   const issue = (st: Stub, name: string): Stub => ({ ...withGuestName(st, name), material, finish });
   const guestStubs = useMemo(
-    () => guests.map((g, i) => issue(designStub(design, { id: `${design.setId}-${i}`, seat: seatLabel(g) }), g.name)),
+    () => guests.map((g) => issue(designStub(design, { id: g.id, seat: seatLabel(g) }), g.name)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [guests, design, material, finish],
   );
   const batchTypography = useMemo(() => checkBatchTypography(guestStubs), [guestStubs]);
   const batchAssetCheck = useMemo(() => validateBatchOwnAssets(guestStubs), [guestStubs]);
 
+  const batchReady = n > 0 && batchAssetCheck.ok;
+  const canPublishGuests = batchReady && !claimError;
+
   const sampleGuest = guests[0] ?? SAMPLE_GUEST;
-  const inspect = step === 2 && guestStubs.length ? Math.min(page, guestStubs.length - 1) : -1;
+  const inspect = step === 2 ? previewIndex(guests, selectedRowId, page) : -1;
   const preview = useMemo(
     () => (inspect >= 0 ? guestStubs[inspect] : issue(designStub(design, { id: "org-preview", seat: seatLabel(sampleGuest) }), sampleGuest.name)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -249,30 +321,45 @@ export default function OrganizerClient() {
   );
   const previewCaption = inspect >= 0 ? `${guests[inspect].name}, guest ${inspect + 1} of ${n}` : guests.length ? `Shown with ${sampleGuest.name}, your first guest.` : `Shown with a sample guest, ${sampleGuest.name}.`;
 
+  function invalidateClaims() {
+    // The account may still be loading when the restored roster is edited.
+    setAutoPublish(false);
+    resetClaims();
+  }
+
+  function invalidateOrder() {
+    runTracker.current.invalidate();
+    setOrdered(null);
+  }
+
   function patch(p: Partial<OrganizerDesign>) {
+    invalidateOrder();
+    invalidateClaims();
     setDesign((x) => ({ ...x, ...p }));
   }
 
   /** A column picked by hand: which columns are in use, never what they are called or hold. */
   function remap(next: ColumnMap) {
     flow("organizer_mapping", { result: "manual", has_seat: next.seat >= 0, has_extra: next.extra >= 0 });
+    if (next.name !== map.name || next.seat !== map.seat) invalidateClaims();
     setMap(next);
     if (list && bulkMap) {
       const nextBulk: BulkColumnMap = { ...bulkMap, ...next };
       setBulkMap(nextBulk);
-      setParticipants(extractRosterParticipants(list.rows, nextBulk));
-      setOrdered(null);
+      setParticipants((prev) => remapRosterParticipants(prev, list.rows, map, nextBulk));
+      invalidateOrder();
     }
   }
 
   function updateParticipant(rowId: string, patchRow: Partial<RosterParticipant>) {
-    setParticipants((prev) => prev.map((p) => (p.rowId === rowId ? { ...p, ...patchRow } : p)));
-    setOrdered(null);
+    if ("name" in patchRow || "seat" in patchRow || "included" in patchRow) invalidateClaims();
+    setParticipants((prev) => prev.map((p) => (p.rowId === rowId ? patchRosterParticipant(p, patchRow) : p)));
+    invalidateOrder();
   }
 
   function updateParticipantAddress(rowId: string, patchAddr: Partial<ShippingAddress>) {
     setParticipants((prev) => prev.map((p) => (p.rowId === rowId ? { ...p, address: { ...p.address, ...patchAddr } } : p)));
-    setOrdered(null);
+    invalidateOrder();
   }
 
   function loadText(text: string, name: string, source: "file" | "sample") {
@@ -283,20 +370,21 @@ export default function OrganizerClient() {
       setFileError("We couldn't find any guests in that file. Use a CSV with a header row, like name,seat.");
       return;
     }
-    const auto = autoMatch(parsed.headers);
-    const autoBulk = autoMatchBulkColumns(parsed.headers);
+    const { map: auto, bulkMap: autoBulk, participants: imported } = initialRosterMapping(parsed.headers, parsed.rows);
     flow("organizer_mapping", { result: "auto", has_seat: auto.seat >= 0, has_extra: auto.extra >= 0 });
     setFileError("");
+    if (!pending.current) setDraftWarning("");
     setList(parsed);
     setFileName(name);
     setMap(auto);
     setBulkMap(autoBulk);
-    setParticipants(extractRosterParticipants(parsed.rows, autoBulk));
+    setParticipants(imported);
     setPage(0);
+    setSelectedRowId(null);
     setShown(PAGE);
-    setOrdered(null);
+    invalidateOrder();
     setHeldOrder(null);
-    setPublished(false);
+    invalidateClaims();
     play("drop");
     haptic(10);
   }
@@ -315,32 +403,37 @@ export default function OrganizerClient() {
   }
 
   function go(i: number) {
-    if (i === 3 && !batchAssetCheck.ok) i = 2;
+    if (i === 3 && !batchReady) i = 2;
     reportStepMove(step, i);
     if (i === 2 && list) flow("organizer_check", mappedCounts(list, map.name));
     setStep(i);
     play("select", { direction: i > step ? "forward" : "back" });
   }
 
-  const canNext = step === 0 || (step === 1 && n > 0) || (step === 2 && batchAssetCheck.ok);
+  function requireReadyBatch() {
+    if (!batchReady) go(2);
+    return batchReady;
+  }
+
+  const canNext = step === 0 || (step === 1 && participants.length > 0) || (step === 2 && batchReady);
   const claimPath = `/organizer/claim?d=${encodeDesign(design)}`;
   const physical = material !== "digital";
   const sizes = sizesFor(material);
   const size: PrintSize = sizePick && sizes.includes(sizePick) ? sizePick : defaultSize(preview, material);
   const each = quote(material, finish, size);
-  const run = quote(material, finish, size, n);
   const bulkQuote = useMemo(
     () => buildBulkOrderQuote({ participants, deliveryMode, sharedAddress, material, finish }),
     [participants, deliveryMode, sharedAddress, material, finish],
   );
-  const effectiveQty = bulkQuote.totalTickets > 0 ? bulkQuote.totalTickets : n;
+  const effectiveQty = bulkQuote.totalTickets;
+  const run = quote(material, finish, size, effectiveQty);
   const total = participants.length > 0 ? bulkQuote.totalMinor : run.totalMinor;
   const gate = gateFor(material, finish, size);
   const mark = statusMark(run.variantStatus);
   const materialLabel = MATERIALS.find((m) => m.id === material)?.label ?? material;
   const finishLabel = FINISHES.find((f) => f.id === finish)?.label ?? finish;
   const verb = physical ? "Print" : "Send";
-  const canPlaceBulk = batchAssetCheck.ok && gate.ok && !orderProgress.busy && (participants.length === 0 || bulkQuote.valid);
+  const canPlaceBulk = batchReady && gate.ok && !orderProgress.busy && bulkQuote.valid;
   const stickerAvailability = useMemo(
     () => evaluateTicketStickerAvailability({ format: stickerFormat }),
     [stickerFormat],
@@ -365,8 +458,13 @@ export default function OrganizerClient() {
     setRecoveryError(null);
   }
   function retryOrder() {
-    if (!batchAssetCheck.ok) { go(2); return; }
-    if (heldOrder) void orderProgress.run(() => resendOrder(heldOrder)).then(settleOrder);
+    if (!requireReadyBatch() || !heldOrder || !playback) return;
+    const revision = runTracker.current.revision();
+    void orderProgress.run(() => resendOrder(heldOrder)).then((p) => {
+      if (!p || !runTracker.current.isCurrent(revision)) return;
+      settleOrder(p);
+      setPlayback(runPlayback(playback, { id: p.order.id, problem: p.code }));
+    });
   }
 
   async function retryShipment(shipmentId: string) {
@@ -401,9 +499,9 @@ export default function OrganizerClient() {
   }
 
   function startRun() {
-    if (!batchAssetCheck.ok) { go(2); return; }
-    if (!canPlaceBulk) return;
+    if (!requireReadyBatch() || !canPlaceBulk) return;
     if (!ordered) {
+      const submitted = runTracker.current.capture(guestStubs, guests.map((g) => g.name));
       const hasBulk = bulkQuote.valid && bulkQuote.shipments.length > 0;
       const orderProduction = hasBulk ? bulkQuote.productionMinor : run.itemMinor + run.finishMinor;
       const orderTotal = hasBulk ? bulkQuote.totalMinor : total;
@@ -432,7 +530,7 @@ export default function OrganizerClient() {
           }
         : undefined;
       void orderProgress.run(() => placeOrder({
-        stubIds: guests.map((_, i) => `${design.setId}-${i}`),
+        stubIds: guests.map((g) => g.id),
         lines: [{ title: `${design.title} · ${effectiveQty} guest stubs`, material, finish, size, totalMinor: bulkPayload ? orderProduction : orderTotal, variantStatus: run.variantStatus }],
         capabilityVersion: run.capabilityVersion,
         totalMinor: orderTotal,
@@ -441,35 +539,43 @@ export default function OrganizerClient() {
         email: account?.email,
         ...(bulkPayload ? { bulk: bulkPayload } : {}),
       })).then((p) => {
-        settleOrder(p);
-        if (p) setRunning(true);
+        if (!p) return;
+        const completed = runTracker.current.complete(submitted, { id: p.order.id, problem: p.code });
+        if (completed.current) settleOrder(p);
+        setPlayback(completed.playback);
+        setRunning(true);
       });
     } else {
       setRunning(true);
     }
   }
 
-  /** Publishing keeps the guest links on the server, so it needs an account. Signed out, the sheet opens first. */
+  function shareLocalLink() {
+    if (!requireReadyBatch()) return;
+    // One shared link made on this device. Cancel any pending named publication.
+    flow("organizer_publish", { mode: "links", result: "local", guest_count: n });
+    setAutoPublish(false);
+    disarmPendingDraft();
+    publishLocal();
+  }
+
+  function signInToPublish() {
+    if (!requireReadyBatch() || claimError) return;
+    setAutoPublish(false);
+    if (!replaceDraft({ ...draftFields, at: Date.now(), autoPublish: true })) return;
+    openSignIn({
+      reason: "claim",
+      returnTo: "/organizer",
+      title: "Sign in to publish",
+      lede: "Guest links live in your account, so you can find them again. We'll email you a link.",
+    });
+  }
+
   async function publishClaims() {
-    if (!batchAssetCheck.ok) { go(2); return; }
-    if (acct !== "in") {
-      try {
-        const draft: Draft = { at: Date.now(), design, list, fileName, map, material, finish, sizePick, publish };
-        localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
-      } catch (e) {
-        /* storage full: the sign-in still works, the design just starts over */
-        storageFailure("prefs", "write", e);
-      }
-      openSignIn({
-        reason: "claim",
-        returnTo: "/organizer",
-        title: "Sign in to publish",
-        lede: "Guest links live in your account, so you can find them again. We'll email you a link.",
-      });
-      return;
-    }
+    if (!requireReadyBatch() || claimError) return;
+    if (acct !== "in") return signInToPublish();
     const base = { ...designStub(design, { id: `${design.setId}-base` }), material, finish };
-    const res = await publishProgress.run(() =>
+    const res = await publishGuests(() =>
       api
         .publishEvent(
           design.title,
@@ -484,28 +590,24 @@ export default function OrganizerClient() {
     if (!res) return;
     // guest links kept on the server: prepared, not delivered (the organizer hands them out)
     flow("organizer_publish", { mode: "links", result: "server", guest_count: res.claims.length });
-    publishProgress.reset();
-    setEvents(res);
-    setPublished(true);
     play("success");
     haptic([18, 40, 28]);
   }
 
-  // Back from sign-in with the draft restored: publish without asking twice.
-  const [autoDone, setAutoDone] = useState(false);
+  // Only an unchanged, explicitly authorized draft can publish on return.
   useEffect(() => {
-    if (!resumed || autoDone || acct !== "in" || publish !== "claim" || n === 0) return;
+    if (!autoPublish || acct !== "in" || publish !== "claim" || n === 0) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setAutoDone(true);
+    setAutoPublish(false);
     void publishClaims();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resumed, autoDone, acct, publish, n]);
+  }, [autoPublish, acct, publish, n]);
 
   const stepNav = (
     <nav aria-label="Steps" className={s.steps}>
       <ol>
         {STEPS.map((label, i) => {
-          const locked = i > 1 && n === 0;
+          const locked = (i === 2 && participants.length === 0) || (i === 3 && n === 0);
           return (
             <li key={label} data-state={i < step ? "done" : i === step ? "now" : "next"}>
               <button type="button" className={s.stepBtn} aria-current={step === i ? "step" : undefined} disabled={locked} onClick={() => i !== step && go(i)}>
@@ -536,6 +638,7 @@ export default function OrganizerClient() {
             <span className={s.stepTitleNo}>{step + 1}</span>
             {STEPS[step]}
           </h2>
+          {draftWarning ? <p className={ui.err} role="alert">{draftWarning}</p> : null}
 
           {step === 0 ? (
             <div className={s.body}>
@@ -719,7 +822,7 @@ export default function OrganizerClient() {
             </div>
           ) : null}
 
-          {step === 2 && n > 0 ? (
+          {step === 2 && participants.length > 0 ? (
             <div className={s.body}>
               <p className={ui.muted}>Every guest&apos;s stub, laid out. Tap one to look closer before you publish.</p>
               {!batchTypography.ok ? (
@@ -730,7 +833,7 @@ export default function OrganizerClient() {
                   <ul>
                     {batchTypography.findings.slice(0, 8).map((f, idx) => (
                       <li key={`${f.rowIndex}-${f.field}-${idx}`}>
-                        Row {f.rowIndex + 1} ({f.guestName}) · {FIELD_LABELS[f.field]}: {f.message} {f.suggestion}
+                        {batchRowLabel(guests, f)} · {FIELD_LABELS[f.field]}: {f.message} {f.suggestion}
                       </li>
                     ))}
                   </ul>
@@ -746,7 +849,7 @@ export default function OrganizerClient() {
                   <ul>
                     {batchAssetCheck.blocked.slice(0, 6).map((b, idx) => (
                       <li key={`${b.rowIndex}-${b.assetId}-${idx}`}>
-                        Row {b.rowIndex + 1} ({b.guestName}): {b.message} {b.suggestion}
+                        {batchRowLabel(guests, b)}: {b.message} {b.suggestion}
                       </li>
                     ))}
                   </ul>
@@ -770,6 +873,7 @@ export default function OrganizerClient() {
                           // which position on the sheet, never whose stub
                           if (i !== inspect) flow("organizer_contact_select", { action: "inspect", rank: i + 1, shown_count: Math.min(shown, n), row_count: n });
                           setPage(i);
+                          setSelectedRowId(guests[i].rowId);
                           play("select", { emphasis: "subtle" });
                         }}>
                         <StubView stub={st} size="sm" />
@@ -798,17 +902,25 @@ export default function OrganizerClient() {
                   <p className="desk-label">Roster quantities &amp; delivery rows</p>
                   <p className={ui.status}>Distinct rows stay separate even when guests share names or addresses. Invalid rows can be fixed or explicitly excluded.</p>
                   <ul className={s.rosterList}>
-                    {participants.map((p) => {
+                    {participants.map((p, index) => {
                       const rowErr = bulkQuote.rowErrors.find((er) => er.rowId === p.rowId);
                       return (
                         <li key={p.rowId} className={s.rosterRow} data-excluded={!p.included ? "" : undefined}>
                           <div className={s.rosterRowHead}>
+                            <span className={ui.status}>Row {index + 1}</span>
                             <input
                               aria-label={`Participant name for ${p.rowId}`}
                               className={s.inlineInput}
                               value={p.name}
                               onChange={(e) => updateParticipant(p.rowId, { name: e.target.value })}
                               placeholder="Guest name"
+                            />
+                            <input
+                              aria-label={`Seat for ${p.rowId}`}
+                              className={s.inlineInput}
+                              value={p.seat ?? ""}
+                              onChange={(e) => updateParticipant(p.rowId, { seat: e.target.value })}
+                              placeholder="Seat"
                             />
                             <label className={s.qtyWrap}>
                               <span className={ui.status}>Qty</span>
@@ -885,11 +997,14 @@ export default function OrganizerClient() {
               <PunchTabs
                 label="How to publish"
                 options={[
-                  { value: "print" as const, label: `${verb} all ${n}`, sub: `${formatMoney(each.itemMinor + each.finishMinor)} each` },
+                  { value: "print" as const, label: `${verb} all ${effectiveQty}`, sub: `${formatMoney(each.itemMinor + each.finishMinor)} each` },
                   { value: "claim" as const, label: "Claim link", sub: "Free" },
                 ]}
                 value={publish}
-                onChange={setPublish}
+                onChange={(mode) => {
+                  setAutoPublish(false);
+                  setPublish(mode);
+                }}
               />
 
               {publish === "print" ? (
@@ -905,8 +1020,9 @@ export default function OrganizerClient() {
                       options={MATERIAL_OPTIONS}
                       value={material}
                       onChange={(m: Material) => {
+                        if (m !== material) invalidateClaims();
                         setMaterial(m);
-                        setOrdered(null);
+                        invalidateOrder();
                       }}
                     />
                   </div>
@@ -917,8 +1033,9 @@ export default function OrganizerClient() {
                       prices={finishPrices(material)}
                       marks={finishMarks(material, size)}
                       onChange={(f) => {
+                        if (f !== finish) invalidateClaims();
                         setFinish(f);
-                        setOrdered(null);
+                        invalidateOrder();
                       }}
                     />
                     <VariantNote material={material} finish={finish} size={size} withSize={false} />
@@ -926,7 +1043,7 @@ export default function OrganizerClient() {
                   {sizes.length > 1 ? (
                     <div className={s.group}>
                       <span className="desk-label">Size</span>
-                      <PunchTabs label="Size" options={sizes.map(sizeOption)} value={size} onChange={(v) => (setSizePick(v), setOrdered(null))} />
+                      <PunchTabs label="Size" options={sizes.map(sizeOption)} value={size} onChange={(v) => (setSizePick(v), invalidateOrder())} />
                     </div>
                   ) : null}
                   <p className={ui.status}>{SIZE_COPY[size].caption}</p>
@@ -943,7 +1060,7 @@ export default function OrganizerClient() {
                         value={deliveryMode}
                         onChange={(mode) => {
                           setDeliveryMode(mode);
-                          setOrdered(null);
+                          invalidateOrder();
                         }}
                       />
                       {deliveryMode === "shared" ? (
@@ -956,42 +1073,42 @@ export default function OrganizerClient() {
                               aria-label="Shared recipient"
                               className={s.inlineInput}
                               value={sharedAddress.recipient ?? ""}
-                              onChange={(e) => (setSharedAddress((a) => ({ ...a, recipient: e.target.value })), setOrdered(null))}
+                              onChange={(e) => (setSharedAddress((a) => ({ ...a, recipient: e.target.value })), invalidateOrder())}
                               placeholder="Recipient / Attn"
                             />
                             <input
                               aria-label="Shared street"
                               className={s.inlineInput}
                               value={sharedAddress.line1}
-                              onChange={(e) => (setSharedAddress((a) => ({ ...a, line1: e.target.value })), setOrdered(null))}
+                              onChange={(e) => (setSharedAddress((a) => ({ ...a, line1: e.target.value })), invalidateOrder())}
                               placeholder="Street address"
                             />
                             <input
                               aria-label="Shared city"
                               className={s.inlineInput}
                               value={sharedAddress.city}
-                              onChange={(e) => (setSharedAddress((a) => ({ ...a, city: e.target.value })), setOrdered(null))}
+                              onChange={(e) => (setSharedAddress((a) => ({ ...a, city: e.target.value })), invalidateOrder())}
                               placeholder="City"
                             />
                             <input
                               aria-label="Shared region"
                               className={s.inlineInput}
                               value={sharedAddress.region}
-                              onChange={(e) => (setSharedAddress((a) => ({ ...a, region: e.target.value })), setOrdered(null))}
+                              onChange={(e) => (setSharedAddress((a) => ({ ...a, region: e.target.value })), invalidateOrder())}
                               placeholder="State / Region"
                             />
                             <input
                               aria-label="Shared postal code"
                               className={s.inlineInput}
                               value={sharedAddress.postalCode}
-                              onChange={(e) => (setSharedAddress((a) => ({ ...a, postalCode: e.target.value })), setOrdered(null))}
+                              onChange={(e) => (setSharedAddress((a) => ({ ...a, postalCode: e.target.value })), invalidateOrder())}
                               placeholder="Postal code"
                             />
                             <input
                               aria-label="Shared country"
                               className={s.inlineInput}
                               value={sharedAddress.country}
-                              onChange={(e) => (setSharedAddress((a) => ({ ...a, country: e.target.value })), setOrdered(null))}
+                              onChange={(e) => (setSharedAddress((a) => ({ ...a, country: e.target.value })), invalidateOrder())}
                               placeholder="Country (US, CA, GB...)"
                             />
                           </div>
@@ -1181,12 +1298,12 @@ export default function OrganizerClient() {
               ) : (
                 <div className={s.publish}>
                   <p className={ui.muted}>Each guest gets their own link. It signs them in with their email and puts their named stub on their wall. Links last 30 days.</p>
-                  {published && events ? (
+                  {publication && publication !== "local" ? (
                     <div className={s.done}>
                       <Stamped say>Published</Stamped>
-                      <GuestLinks claims={events.claims} />
+                      <GuestLinks claims={publication.claims} />
                     </div>
-                  ) : published ? (
+                  ) : publication === "local" ? (
                     <div className={s.done}>
                       <Stamped say>Published</Stamped>
                       <CopyField path={claimPath} label="Guest claim link" context="organizer" content="claim_link" />
@@ -1194,24 +1311,17 @@ export default function OrganizerClient() {
                     </div>
                   ) : (
                     <>
-                      <Stamp block disabled={!batchAssetCheck.ok || publishProgress.busy || n === 0 || savingOff} onClick={() => void publishClaims()}>
+                      {claimError ? <p className={ui.err}>{claimError}</p> : null}
+                      <Stamp block disabled={publishProgress.busy || !canPublishGuests || savingOff} onClick={() => void publishClaims()}>
                         {publishProgress.busy ? "Publishing" : savingOff ? "Saving is off on this preview" : acct === "in" ? `Publish ${n} guest ${n === 1 ? "link" : "links"}` : "Sign in to publish"}
                       </Stamp>
                       <ProgressNote
                         state={publishProgress.state}
                         labels={{ sending: "Publishing your guest links" }}
                         onRetry={() => void publishClaims()}
-                        onSignIn={() => openSignIn({ reason: "claim", returnTo: "/organizer", title: "Sign in to publish", lede: "Your session ran out. We'll email you a link, and your design and guest list are kept." })}
+                        onSignIn={signInToPublish}
                       />
-                      <TearLink
-                        type="button"
-                        onClick={() => {
-                          if (!batchAssetCheck.ok) { go(2); return; }
-                          // one shared link made on this device: nothing goes to the server
-                          flow("organizer_publish", { mode: "links", result: "local", guest_count: n });
-                          setPublished(true);
-                        }}
-                      >
+                      <TearLink type="button" onClick={shareLocalLink}>
                         Share one link without guest names
                       </TearLink>
                     </>
@@ -1238,12 +1348,12 @@ export default function OrganizerClient() {
         </section>
 
         <aside className={s.previewCol} aria-label="Stub preview">
-          {mounted ? (
+          {mounted && (!list || n > 0) ? (
             <OnDesk>
               <StubView stub={preview} size="lg" tilt />
             </OnDesk>
           ) : null}
-          <p className={s.caption}>{previewCaption}</p>
+          <p className={s.caption}>{list && n === 0 ? "No participants included. Include a row to preview its stub." : previewCaption}</p>
           <ul className={s.lockList}>
             <li>
               <Padlock locked={design.locks.logo} />
@@ -1260,12 +1370,12 @@ export default function OrganizerClient() {
         </aside>
       </div>
 
-      {running && ordered ? (
+      {running && playback ? (
         <PrintRun
-          stubs={guestStubs}
-          names={guests.map((g) => g.name)}
-          orderId={ordered}
-          problem={heldOrder?.code}
+          stubs={playback.stubs}
+          names={playback.names}
+          orderId={playback.orderId}
+          problem={playback.problem}
           onClose={() => setRunning(false)}
           onClaim={() => {
             setRunning(false);
