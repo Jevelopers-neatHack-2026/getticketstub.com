@@ -18,6 +18,11 @@
   line-height: 1;
 }
 
+/* The pill shares #content with the wall, so hiding the other nav children misses it. */
+:global(html[data-board-fs]) .pill {
+  visibility: hidden;
+}
+
 /* while the pill is up, the page can scroll its last line clear of it; a screen-high view (the studio)
    shrinks by --demo-reserve instead, so it never scrolls */
 :global(#content):has(> .pill) {
