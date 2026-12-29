@@ -108,7 +108,11 @@ export type EplusExtractResult =
 
 /** Extract eplus event performances with explicit multi-performance choice and Tokyo local dates. */
 export function eplusEvent(html: string, link: EplusEventLink): EplusExtractResult {
-  const allNodes = findJsonLdEvents(html, link.url);
+  const allNodes = findJsonLdEvents(html, link.url, ({ iri, url }) => {
+    // eplus identity strings can start with a recognized hostname and omit the scheme.
+    if (iri && /^[^/:?#]+(?:\/|$)/.test(iri) && parseEplusUrl(iri)) return `https://${iri}`;
+    return url?.href ?? null;
+  });
   if (allNodes.length === 0) return undefined;
 
   const matchingCode: Json[] = [];

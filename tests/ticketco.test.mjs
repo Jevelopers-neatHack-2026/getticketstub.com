@@ -634,6 +634,29 @@ test("included and set wrappers expose structured events before the dated header
   await checkShow({ "@type": "WebPage", mainEntity: { "@set": { "@type": "ItemList", itemListElement: [{ item: show }] } } }, 422);
 });
 
+test("independent ItemList statements take precedence over the dated header", async () => {
+  for (const edge of ["@included", "@graph"]) {
+    const list = { "@type": "ItemList", itemListElement: [] };
+    await checkShow({ ...list, [edge]: [{ ...show, url: "/no/en/e/other" }] }, 422);
+    await checkShow({ ...list, [edge]: [show] }, 200);
+  }
+  await checkShow({
+    "@context": { included: "@included" },
+    "@type": "ItemList",
+    itemListElement: [{ item: { ...show, "@id": "#listing", startDate: "2026-12-26" } }],
+    included: show,
+  }, 200);
+});
+
+test("same-node event names must agree even when only one description is dated", async () => {
+  const undated = { "@type": "Event", "@id": "#show", name: "Summer show" };
+  for (const reverse of [false, true]) {
+    const graph = (description) => ({ "@graph": reverse ? [show, description] : [description, show] });
+    await checkShow(graph(undated), 422);
+    await checkShow(graph({ ...undated, name: ` ${show.name} `, startDate: null }), 200);
+  }
+});
+
 test("typed references combine with same graph event descriptions", async () => {
   const reference = { "@type": "Event", "@id": "#show" };
   for (const graph of [[show, { "@type": "WebPage", mainEntity: reference }], [{ "@type": "WebPage", mainEntity: reference }, show]]) {

@@ -306,6 +306,33 @@ test('TICKETINO checks every identity on a lone mainEntity event', async () => {
   assert.equal((await read({ id: same, url, 'schema:url': { id: same } })).status, 200);
 });
 
+test('TICKETINO checks untyped same-graph event descriptions in either order', async () => {
+  const url = 'https://www.ticketino.com/de/Event/example/217466';
+  const translated = '/fr/Event/hiver/217466';
+  const other = '/de/Event/other/42';
+  const event = { '@type': 'Event', '@id': '#show', name: 'Winter', startDate: '2026-12-25' };
+  const page = { '@type': 'WebPage', mainEntity: event };
+  for (const reverse of [false, true]) {
+    for (const [statement, status] of [
+      [{ '@id': '#show', url: other }, 422],
+      [{ id: '#show', 'schema:url': [translated, { id: other }] }, 422],
+      [{ '@id': '#show', id: other }, 422],
+      [{ subject: { id: '#show', 'schema:url': other } }, 422],
+      [{ '@id': '#show', url: translated }, 200],
+      [{ '@id': '#another-show', url: other }, 200],
+      [{ '@id': '#separate-graph', '@graph': [{ '@id': '#show', url: other }] }, 200],
+    ]) {
+      const data = { '@context': 'https://schema.org', '@graph': reverse ? [statement, page] : [page, statement] };
+      setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(data)}</script>`));
+      const response = await POST(request(url));
+      assert.equal(response.status, status, JSON.stringify(data));
+      const body = await response.json();
+      if (status === 200) assert.equal(body.dateISO, event.startDate);
+      else assert.equal(body.error.code, 'unreadable_link');
+    }
+  }
+});
+
 test('TICKETINO folds compatible typed references with URLs and keeps conflicts visible', async () => {
   const url = 'https://www.ticketino.com/de/Event/example/217466';
   const event = { '@id': '#show', '@type': 'Event', name: 'Winter', startDate: '2026-12-25', url };
