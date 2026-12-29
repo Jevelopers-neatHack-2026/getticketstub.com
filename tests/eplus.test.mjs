@@ -215,3 +215,46 @@ test("eplus catalogue /sf/event is refused without fetching, saved catalogue HTM
   assert.equal(body.fallback.provider, "eplus");
   assert.equal(pageCalls.length, 1);
 });
+
+test("eplus refuses a mainEntity with a conflicting aliased event URL", async () => {
+  const url = "https://eplus.jp/sf/detail/0228060001";
+  const page = {
+    "@context": "https://schema.org", "@type": "WebPage",
+    mainEntity: { "@type": "Event", name: "Winter", startDate: "2026-12-25", url, "schema:url": "/sf/detail/4635300001" },
+  };
+  setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(page)}</script>`));
+  assert.equal((await POST(request(url))).status, 422);
+});
+
+test("eplus checks resolved mainEntity IDs against the requested code", async () => {
+  const url = "https://eplus.jp/sf/detail/0228060001";
+  for (const [id, status] of [["/sf/detail/4635300001", 422], ["/sf/detail/0228060001#show", 200]]) {
+    const page = { "@type": "WebPage", mainEntity: { "@type": "Event", "@id": id, name: "Winter", startDate: "2026-12-25" } };
+    setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(page)}</script>`));
+    assert.equal((await POST(request(url))).status, status);
+  }
+});
+
+test("eplus checks scheme-less hostnames as event URLs and IDs", async () => {
+  const url = "https://eplus.jp/sf/detail/123";
+  for (const [identities, status] of [
+    [{ url: "eplus.jp/sf/detail/123" }, 200],
+    [{ url: "www.eplus.jp/sf/detail/42" }, 422],
+    [{ url: "/sf/detail/123", "@id": "www.eplus.jp/sf/detail/123#show" }, 200],
+    [{ url: "/sf/detail/123", "@id": "eplus.jp/sf/detail/42#show" }, 422],
+    [{ url: ["eplus.jp/sf/detail/123", "eplus.jp/sf/detail/42"] }, 422],
+  ]) {
+    const event = { "@type": "Event", name: "Winter", startDate: "2026-12-25", ...identities };
+    setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(event)}</script>`));
+    const response = await POST(request(url));
+    assert.equal(response.status, status, JSON.stringify(identities));
+    if (status === 200) assert.equal((await response.json()).dateISO, event.startDate);
+  }
+});
+
+test("eplus refuses an unresolved declared ID even with a matching URL", async () => {
+  const url = "https://eplus.jp/sf/detail/4418910001";
+  const event = { "@context": { "@base": null }, "@type": "Event", "@id": "/sf/detail/4635300001", name: "Winter", startDate: "2026-12-25", url };
+  setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(event)}</script>`));
+  assert.equal((await POST(request(url))).status, 422);
+});

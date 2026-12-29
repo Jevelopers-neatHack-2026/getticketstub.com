@@ -1,6 +1,6 @@
 import type { EventData, EventType, Fact } from "../types";
 import { localCalendarDate } from "./dates";
-import { analyzeJsonLdEvents, decodeHtmlEntities } from "./jsonLd";
+import { analyzeJsonLdEvents, decodeHtmlEntities } from "./jsonLdStructured";
 import { cleanEventName } from "./names";
 
 const HOSTS = new Set(["sistic.com.sg", "www.sistic.com.sg"]);

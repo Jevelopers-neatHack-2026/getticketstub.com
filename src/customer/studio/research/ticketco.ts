@@ -1,6 +1,7 @@
 import type { EventData, EventType, Fact } from "../types";
 import { guessDateRangeFromText, localCalendarDate } from "./dates";
-import { analyzeJsonLdEvents, decodeHtmlEntities } from "./jsonLd";
+import { analyzeJsonLdEvents, decodeHtmlEntities } from "./jsonLdStructured";
+import { declaredIdentities, graphScope, jsonLdNodes, resolveIdentity, type JsonLdGraph, type JsonLdValue, type JsonLdNode } from "./jsonLdContext";
 import { cleanEventName } from "./names";
 
 const ROOT_HOSTS = new Set(["ticketco.events", "www.ticketco.events"]);
@@ -82,6 +83,63 @@ export function parseTicketCoUrl(input: string | URL): TicketCoUrlMatch | undefi
 
 type Json = Record<string, unknown>;
 const str = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? decodeHtmlEntities(v) : undefined);
+
+type Description = JsonLdNode & { graph: JsonLdGraph; ids: string[] };
+
+function describe(description: JsonLdNode, graph: JsonLdGraph): Description {
+  const ids: string[] = [];
+  for (const { iri, value, context } of description.properties) {
+    if (iri !== "@id") continue;
+    const id = resolveIdentity(value, context);
+    if (id) ids.push(id.href);
+    else description.valid = false;
+  }
+  return { ...description, graph, ids };
+}
+
+function matchesTicketCoUrl(url: URL, link: TicketCoEventLink): boolean {
+  const identity = parseTicketCoUrl(url);
+  return identity?.kind === "event" && identity.canonicalId === link.canonicalId;
+}
+
+function matchesIdentities(description: JsonLdNode, link: TicketCoEventLink): boolean {
+  for (const [, { url }] of declaredIdentities(description)) {
+    if (!url || !matchesTicketCoUrl(url, link)) return false;
+  }
+  return true;
+}
+
+function matchesEvent(blocks: unknown[], events: Set<Json>, link: TicketCoEventLink, base: string | undefined): boolean {
+  const descriptions: Description[] = [];
+  function visit(input: JsonLdValue, graph: JsonLdGraph, topLevel = false) {
+    for (const node of jsonLdNodes(input)) {
+      const current = describe(node, graph);
+      if (events.has(current.source) || current.ids.length) descriptions.push(current);
+      for (const property of current.properties) {
+        const childGraph = property.iri === "@graph" ? graphScope(current, graph, topLevel) : graph;
+        visit(property, childGraph);
+      }
+    }
+  }
+  visit({ value: blocks, context: { terms: new Map(), base, documentBase: base } }, "", true);
+  // Duplicates have the same resolved IDs, but may include additional invalid
+  // identity values. Validate each description and its graph's other statements.
+  const selected = descriptions.filter(({ source }) => events.has(source));
+  if (!selected.length || !selected.every((entry) => matchesIdentities(entry, link))) return false;
+  const graphIds = new Map<JsonLdGraph, Set<string>>();
+  for (const { graph, ids } of selected) {
+    const selectedIds = graphIds.get(graph) ?? new Set<string>();
+    for (const id of ids) selectedIds.add(id);
+    graphIds.set(graph, selectedIds);
+  }
+  for (const other of descriptions) {
+    if (events.has(other.source)) continue;
+    const ids = graphIds.get(other.graph);
+    if (ids && other.ids.some((id) => ids.has(id)) && !matchesIdentities(other, link)) return false;
+  }
+  return true;
+}
+
 const shortDate = (date: string) =>
   new Date(`${date}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 
@@ -125,8 +183,8 @@ export type TicketCoExtractResult =
  * 3. Otherwise parse TicketCo's structured `<strong>DD Mon YYYY</strong>` date widget and `.js-google-map` venue.
  * 4. If no dated structured block exists (e.g., slug/title date mismatch with no year), return manual fallback without inventing a date.
  */
-export function ticketcoEvent(html: string, link: TicketCoEventLink): TicketCoExtractResult {
-  const analysis = analyzeJsonLdEvents(html, link.url);
+export function ticketcoEvent(html: string, link: TicketCoEventLink, documentUrl = link.url): TicketCoExtractResult {
+  const analysis = analyzeJsonLdEvents(html, documentUrl, (url) => matchesTicketCoUrl(url, link));
   if (analysis.kind === "multi_event") {
     return { kind: "not_event", message: TICKETCO_MULTI_EVENT_MESSAGE };
   }
@@ -144,6 +202,9 @@ export function ticketcoEvent(html: string, link: TicketCoEventLink): TicketCoEx
 
   if (analysis.kind === "event") {
     const node = analysis.node;
+    if (!matchesEvent(analysis.blocks, analysis.descriptions, link, analysis.baseUrl)) {
+      return { kind: "not_event", message: TICKETCO_NOT_EVENT_MESSAGE };
+    }
     const rawName = str(node.name);
     const title = rawName ? cleanEventName(rawName) : undefined;
     const dateISO = localCalendarDate(node.startDate, link.timeZone);

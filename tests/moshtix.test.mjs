@@ -150,6 +150,31 @@ test("Moshtix home page is refused without fetching and saved home HTML never yi
   assert.equal((await homeHtmlRes.json()).error.code, "unreadable_link");
 });
 
+test("moshtix refuses a mainEntity with a conflicting aliased event URL", async () => {
+  const url = "https://www.moshtix.com.au/v2/event/winter/196961";
+  const page = {
+    "@context": "https://schema.org", "@type": "WebPage",
+    mainEntity: { "@type": "Event", name: "Winter", startDate: "2026-12-25", url, "schema:url": "/v2/event/other/199233" },
+  };
+  setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(page)}</script>`));
+  assert.equal((await POST(request(url))).status, 422);
+});
+
+test("Moshtix refuses unresolved declared identities and allows an event with none", async () => {
+  const { moshtixEvent } = await import("../src/customer/studio/research/moshtix.ts");
+  const link = parseMoshtixUrl("https://www.moshtix.com.au/v2/event/winter/196961");
+  const event = { "@context": ["https://schema.org", { "@base": null }], "@type": "Event", name: "Winter", startDate: "2026-12-25" };
+  function extract(identities) {
+    return moshtixEvent(`<script type="application/ld+json">${JSON.stringify({ ...event, ...identities })}</script>`, link);
+  }
+  assert.equal(extract({ url: "/v2/event/other/199233" }), undefined);
+  assert.equal(extract({ id: "/v2/event/other/199233", url: link.url }), undefined);
+  assert.equal(extract({ "schema:url": [link.url, { id: "/v2/event/other/199233" }] }), undefined);
+  assert.equal(extract({ "@id": "#event" }), undefined);
+  assert.equal(extract({ url: link.url })?.event.dateISO, event.startDate);
+  assert.equal(extract({})?.event.dateISO, event.startDate);
+});
+
 test("Moshtix uses Australian region names and abbreviations for UTC ranges", async () => {
   const { moshtixEvent } = await import("../src/customer/studio/research/moshtix.ts");
   const link = parseMoshtixUrl("https://www.moshtix.com.au/v2/event/synthetic/123");

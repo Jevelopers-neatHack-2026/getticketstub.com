@@ -1,6 +1,6 @@
 import { parse, type DefaultTreeAdapterMap } from "parse5";
 import type { EventData } from "../types";
-import { analyzeJsonLdEvents } from "./jsonLd";
+import { analyzeJsonLdEvents } from "./jsonLdStructured";
 import { cleanStr, coerceHttpUrl, mapSchemaOrgEvent, physicalLocation, type Json } from "./adapters/schemaOrg";
 import { resolveEventTimeZone } from "./adapters/timezones";
 

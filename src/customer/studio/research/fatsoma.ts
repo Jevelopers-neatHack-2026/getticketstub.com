@@ -1,5 +1,5 @@
 import type { EventData } from "../types";
-import { analyzeJsonLdEvents } from "./jsonLd";
+import { analyzeJsonLdEvents } from "./jsonLdStructured";
 import { cleanStr, coerceHttpUrl, mapSchemaOrgEvent, physicalLocation, type Json } from "./adapters/schemaOrg";
 import { isUSCountry, resolveEventTimeZone } from "./adapters/timezones";
 

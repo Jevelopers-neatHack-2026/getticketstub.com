@@ -1,6 +1,6 @@
 import type { EventData, EventType, Fact } from "../types";
 import { formatCalendarDate, localCalendarDate } from "./dates";
-import { analyzeJsonLdEvents, decodeHtmlEntities } from "./jsonLd";
+import { analyzeJsonLdEvents, decodeHtmlEntities } from "./jsonLdStructured";
 import { cleanEventName } from "./names";
 
 const MAIN_HOSTS = new Set(["sympla.com.br", "www.sympla.com.br"]);

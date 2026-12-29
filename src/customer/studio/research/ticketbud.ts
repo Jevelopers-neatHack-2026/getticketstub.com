@@ -1,7 +1,7 @@
 import type { EventData, EventType, Fact } from "../types";
 import { resolveTicketbudTimeZone } from "./adapters/timezones";
 import { localCalendarDate } from "./dates";
-import { analyzeJsonLdEvents, decodeHtmlEntities } from "./jsonLd";
+import { analyzeJsonLdEvents, decodeHtmlEntities } from "./jsonLdStructured";
 import { cleanEventName } from "./names";
 
 const ROOT_HOSTS = new Set(["ticketbud.com", "www.ticketbud.com"]);

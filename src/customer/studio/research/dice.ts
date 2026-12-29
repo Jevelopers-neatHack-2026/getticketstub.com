@@ -1,5 +1,5 @@
 import type { EventData } from "../types";
-import { analyzeJsonLdEvents } from "./jsonLd";
+import { analyzeJsonLdEvents } from "./jsonLdStructured";
 import { mapSchemaOrgEvent } from "./adapters/schemaOrg";
 
 const EVENT_HOSTS = new Set(["dice.fm", "www.dice.fm"]);

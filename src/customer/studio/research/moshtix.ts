@@ -1,7 +1,7 @@
 import type { EventData, EventType, Fact } from "../types";
 import { australianTimeZone } from "./australianZones";
 import { localCalendarDate } from "./dates";
-import { decodeHtmlEntities, findJsonLdEvents } from "./jsonLd";
+import { decodeHtmlEntities, findJsonLdEvents } from "./jsonLdStructured";
 import { cleanEventName } from "./names";
 
 const HOST_TLD: Record<string, "com.au" | "co.nz"> = {
@@ -94,18 +94,16 @@ function selectMatchingEventNode(nodes: Json[], link: MoshtixEventLink): Json | 
   for (const node of nodes) {
     let matched = false;
     let conflicting = false;
-    for (const [field, raw] of [["url", node.url], ["@id", node["@id"]]] as const) {
-      if (typeof raw !== "string" || !raw.trim()) continue;
-      const reference = raw.trim();
+    for (const identity of [node.url, node["@id"]].flat()) {
+      if (identity === undefined) continue;
       // Local graph identifiers and blank node IDs do not identify a performance.
-      if (reference.startsWith("#") || (field === "@id" && reference.startsWith("_:"))) continue;
+      if (typeof identity === "string" && (identity.startsWith("#") || identity.startsWith("_:"))) continue;
       anyExplicitIdentity = true;
-      let parsed: MoshtixUrlMatch | undefined;
-      try {
-        parsed = parseMoshtixUrl(reference) ?? parseMoshtixUrl(new URL(reference, link.url));
-      } catch {
-        continue;
+      if (typeof identity !== "string") {
+        conflicting = true;
+        break;
       }
+      const parsed = parseMoshtixUrl(identity);
       if (parsed?.kind === "event" && parsed.id === link.id && parsed.tld === link.tld) {
         matched = true;
       } else if (parsed) {
@@ -144,7 +142,14 @@ export type MoshtixExtractResult =
 
 /** Extract the matching Moshtix event from multi-node AU/NZ JSON-LD without falling back to unrelated nodes or title. */
 export function moshtixEvent(html: string, link: MoshtixEventLink): MoshtixExtractResult {
-  const nodes = findJsonLdEvents(html);
+  const nodes = findJsonLdEvents(html, link.url, ({ iri, url }, field) => {
+    if (field === "@id" && iri?.startsWith("_:")) return iri;
+    if (!url) return null;
+    if (iri?.startsWith("#") && url.href.split("#")[0] === link.url) return iri;
+    // Moshtix also publishes references with a hostname but no URL scheme.
+    if (iri && /^[^/:?#]+(?:\/|$)/.test(iri) && parseMoshtixUrl(iri)) return `https://${iri}`;
+    return url.href;
+  });
   const node = selectMatchingEventNode(nodes, link);
   if (!node) return undefined;
 

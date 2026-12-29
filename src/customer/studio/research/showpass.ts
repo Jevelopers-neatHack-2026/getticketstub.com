@@ -1,6 +1,6 @@
 import type { EventData, EventType, Fact } from "../types";
 import { isValidTimeZone, localCalendarDate } from "./dates";
-import { decodeHtmlEntities, findJsonLdEvents } from "./jsonLd";
+import { decodeHtmlEntities, findJsonLdEvents } from "./jsonLdStructured";
 
 const RESERVED_SEGMENTS = new Set([
   "about",
@@ -355,10 +355,10 @@ function buildEvent(
 export function showpassEvent(html: string, link: ShowpassEventLink): EventData | undefined {
   if (isHomeOrNonEventPage(html)) return undefined;
 
-  const jsonLdNodes = findJsonLdEvents(html);
+  const jsonLdNodes = findJsonLdEvents(html, link.url);
   if (jsonLdNodes.length === 1) {
     const node = jsonLdNodes[0];
-    for (const identity of [node.url, node["@id"]]) {
+    for (const identity of [node.url, node["@id"]].flat()) {
       if (identity === undefined) continue;
       if (typeof identity !== "string") return undefined;
       if (!identity.trim()) continue;

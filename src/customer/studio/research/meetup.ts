@@ -1,5 +1,5 @@
 import type { EventData } from "../types";
-import { analyzeJsonLdEvents } from "./jsonLd";
+import { analyzeJsonLdEvents } from "./jsonLdStructured";
 import { mapSchemaOrgEvent } from "./adapters/schemaOrg";
 
 const MEETUP_HOSTS = new Set(["meetup.com", "www.meetup.com"]);

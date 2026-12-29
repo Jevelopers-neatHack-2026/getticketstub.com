@@ -1,6 +1,6 @@
 import type { EventData } from "../types";
 import { localCalendarDate } from "./dates";
-import { analyzeJsonLdEvents } from "./jsonLd";
+import { analyzeJsonLdEvents } from "./jsonLdStructured";
 import { coerceHttpUrl, mapSchemaOrgEvent, type Json } from "./adapters/schemaOrg";
 
 const FEVER_HOSTS = new Set(["feverup.com", "www.feverup.com"]);

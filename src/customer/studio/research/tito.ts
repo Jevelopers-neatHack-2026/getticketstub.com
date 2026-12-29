@@ -1,6 +1,6 @@
 import type { EventData, Fact } from "../types";
 import { guessDateRangeFromText } from "./dates";
-import { decodeHtmlEntities } from "./jsonLd";
+import { decodeHtmlEntities } from "./jsonLdStructured";
 import { extractMetaTag, extractTitleTag, inferEventType, shortDate } from "./adapters/schemaOrg";
 
 const TITO_HOSTS = new Set(["ti.to", "www.ti.to"]);

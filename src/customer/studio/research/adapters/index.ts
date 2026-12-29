@@ -1,5 +1,5 @@
 import type { EventData } from "../../types";
-import { findJsonLdEvents } from "../jsonLd";
+import { findJsonLdEvents } from "../jsonLdStructured";
 import { parseShowpassUrl, showpassEvent } from "../showpass";
 import { parseTicketinoUrl, ticketinoEvent } from "../ticketino";
 import { lumaEvent, parseLumaUrl } from "../luma";
@@ -86,6 +86,7 @@ const ticketinoAdapter: ResearchAdapter = {
         message: "Open a single TICKETINO event and copy its link. Event groups and categories cannot make a dated stub.",
       };
     }
+    let documentUrl = parsed.url;
     return {
       kind: "event",
       adapter: {
@@ -94,10 +95,12 @@ const ticketinoAdapter: ResearchAdapter = {
         sourceName: "TICKETINO",
         destinationAllowed: (destination) => {
           const next = parseTicketinoUrl(destination);
-          return next?.kind === "event" && next.id === parsed.id;
+          const allowed = next?.kind === "event" && next.id === parsed.id;
+          if (allowed) documentUrl = destination.href;
+          return allowed;
         },
         extract: (html) => {
-          const event = ticketinoEvent(findJsonLdEvents(html), parsed);
+          const event = ticketinoEvent(findJsonLdEvents(html, documentUrl), parsed);
           return event ? { kind: "ok", event } : undefined;
         },
       },
@@ -1049,6 +1052,8 @@ const ticketcoAdapter: ResearchAdapter = {
     const parsed = parseTicketCoUrl(url);
     if (!parsed) return undefined;
     if (parsed.kind === "not_event") return parsed;
+    // fetchPublic checks each hop before transport, including the initial request.
+    let documentUrl = parsed.url;
     return {
       kind: "event",
       adapter: {
@@ -1057,13 +1062,15 @@ const ticketcoAdapter: ResearchAdapter = {
         sourceName: "TicketCo",
         destinationAllowed: (destination) => {
           const next = parseTicketCoUrl(destination);
-          return next?.kind === "event";
+          if (next?.kind !== "event" || next.canonicalId !== parsed.canonicalId) return false;
+          documentUrl = destination.href;
+          return true;
         },
         redirectNotEventMessage: (destination) => {
           const next = parseTicketCoUrl(destination);
           return next?.kind === "not_event" ? next.message : undefined;
         },
-        extract: (html) => ticketcoEvent(html, parsed),
+        extract: (html) => ticketcoEvent(html, parsed, documentUrl),
       },
     };
   },
