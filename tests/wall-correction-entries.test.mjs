@@ -53,6 +53,9 @@ test("rejects each incomplete correction batch without changing wall, revision o
     ...["0.5", -0.1, 1.1].map((confidence) => ({ original: { ...correction().original, confidence } })),
     { corrected: null }, { corrected: [] }, { corrected: { value: "New" } }, { corrected: { value: 3, label: "New" } },
     { kind: "undo" }, { kind: "undo", undoes: "" }, { kind: "undo", undoes: 2 }, { undoes: false },
+    ...["correct", "confirm"].flatMap((kind) => [
+      { kind, undoes: "missing" }, { kind, undoes: "" }, { kind, undoes: "missing", unresolvedIdentity: true },
+    ]),
   ];
   for (const patch of bad) {
     const entry = patch === null ? null : { ...correction(), ...patch };

@@ -94,7 +94,7 @@ function assertSyncStubValid(stub: Stub): Stub {
         (c.reason !== undefined && typeof c.reason !== "string") ||
         (c.unresolvedIdentity !== undefined && c.unresolvedIdentity !== true) ||
         (c.deferredUndo !== undefined && (c.deferredUndo !== true || c.kind !== "undo" || !c.unresolvedIdentity)) ||
-        (c.undoes !== undefined && typeof c.undoes !== "string") ||
+        (c.undoes !== undefined && (c.kind !== "undo" || typeof c.undoes !== "string")) ||
         (c.kind === "undo" && (typeof c.undoes !== "string" || c.undoes.length === 0)) ||
         !isObject(c.original) || typeof c.original.value !== "string" || typeof c.original.label !== "string" ||
         typeof c.original.source !== "string" ||
