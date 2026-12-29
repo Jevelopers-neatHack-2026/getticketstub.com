@@ -1,6 +1,6 @@
 import type { EventData, EventType, Fact } from "../types";
 import { localCalendarDate } from "./dates";
-import { analyzeJsonLdEvents, decodeHtmlEntities } from "./jsonLd";
+import { analyzeJsonLdEvents, decodeHtmlEntities, findJsonLdById } from "./jsonLd";
 import { cleanEventName } from "./names";
 
 const EVENT_HOSTS = new Set(["thaiticketmajor.com", "www.thaiticketmajor.com"]);
@@ -134,8 +134,12 @@ export function thaiticketmajorEvent(html: string, link: ThaiTicketMajorEventLin
 
   const loc = Array.isArray(node.location) ? node.location[0] : node.location;
   const place = loc && typeof loc === "object" ? (loc as Json) : undefined;
-  const venue = typeof loc === "string" ? str(loc) : str(place?.name);
-  const addr = place?.address && typeof place.address === "object" ? (place.address as Json) : undefined;
+  const id = str(place?.["@id"]);
+  const referencedPlace = id ? findJsonLdById(html).get(id) : undefined;
+  const venue = typeof loc === "string" ? str(loc) : str(place?.name) ?? str(referencedPlace?.name);
+  const inlineAddr = place?.address && typeof place.address === "object" ? (place.address as Json) : undefined;
+  const referencedAddr = referencedPlace?.address && typeof referencedPlace.address === "object" ? (referencedPlace.address as Json) : undefined;
+  const addr = inlineAddr || referencedAddr ? { ...referencedAddr, ...inlineAddr } : undefined;
   const city = inferCity(addr, title, venue);
   const country = str(
     typeof addr?.addressCountry === "object" && addr.addressCountry ? (addr.addressCountry as Json).name : addr?.addressCountry,
