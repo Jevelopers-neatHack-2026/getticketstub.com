@@ -97,6 +97,10 @@ for (const qualifier of [
   "Season Ticket and Season Pass Holders Only",
   "Season Pass or Season Ticket Holders Only",
   "Season Ticket or Season Pass Holders Only",
+  "Season Pass and Ticket Holders Only",
+  "Season Ticket and Pass Holders Only",
+  "Season Pass or Ticket Holders Only",
+  "Season Ticket or Pass Holders Only",
 ]) {
   test(`TicketWeb keeps the single performance date for New Year Matinee – ${qualifier}`, async (t) => {
     const event = await research(t, "https://www.ticketweb.com/event/new-year-matinee/123457", `
