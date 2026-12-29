@@ -77,6 +77,9 @@ function readPreference(storage: Storage | undefined): string | null | undefined
 const initialPreference = readPreference(localStorageArea());
 let muted = initialPreference === "1";
 let retryPreference = initialPreference === undefined;
+let deliveredPreference = initialPreference;
+let localUnmuteRevision: string | undefined;
+let localMutePredecessor: { value: string | null; queued: boolean } | undefined;
 // A failed write can leave a stale value behind. A baseline learned only
 // after the write may already include a remote change whose event is queued.
 let failedWrite: { local: string; unknownAtWrite: boolean; pendingUnmute?: string | null } | undefined;
@@ -105,10 +108,22 @@ function isUnmuteRevision(value: string | null | undefined): boolean {
 function persistPreference(choice: string): boolean {
   const storage = localStorageArea();
   if (!storage) return false;
-  const previous = readPreference(storage);
-  if (choice !== "1" && isUnmuteRevision(previous)) return true;
+  const stored = readPreference(storage);
+  if (choice !== "1" && isUnmuteRevision(stored)) return true;
+  // A known revision still identifies earlier events if this read fails.
+  const previous = stored === undefined && isUnmuteRevision(lastStored) ? lastStored : stored;
   try {
     storage.setItem(MUTE_KEY, choice);
+    if (choice !== "1") {
+      localUnmuteRevision = choice;
+    } else if (previous !== undefined && previous !== "1" && previous !== localUnmuteRevision) {
+      // A read can see the remote unmute before its event arrives.
+      const queued = deliveredPreference !== undefined && previous !== deliveredPreference;
+      const couldBeQueued = deliveredPreference === undefined || !isUnmuteRevision(previous);
+      if (queued || (couldBeQueued && !localMutePredecessor?.queued)) {
+        localMutePredecessor = { value: previous, queued };
+      }
+    }
     lastStored = choice;
     return true;
   } catch {
@@ -146,7 +161,21 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
     const storage = localStorageArea();
     // A blocked getter still lets us identify events from a previously used area.
     if (!event.storageArea || event.storageArea !== (storage ?? knownStorage)) return;
-    const queuedMute = event.key === MUTE_KEY && event.newValue === "1";
+    let beforeLocalMute = false;
+    if (localMutePredecessor) {
+      // Events through the value replaced by our mute were queued before that write.
+      // A legacy value can also be reused in a cycle starting from the last delivered value.
+      const { value, queued } = localMutePredecessor;
+      const atPredecessor = event.newValue === value;
+      const matches = isUnmuteRevision(value)
+        ? atPredecessor
+        : event.key === MUTE_KEY && event.oldValue === value && !atPredecessor;
+      beforeLocalMute = queued || matches;
+      if (!beforeLocalMute || atPredecessor) localMutePredecessor = undefined;
+      else localMutePredecessor.queued = true;
+    }
+    deliveredPreference = event.newValue;
+    const queuedMute = !beforeLocalMute && event.key === MUTE_KEY && event.newValue === "1";
     // With no baseline, keep the event value for comparison even if the read
     // must wait until playback. Storage recovery alone cannot undo a local mute.
     if (failedWrite?.unknownAtWrite && failedWrite.local === "1" && !queuedMute) {
@@ -154,7 +183,7 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
     }
     // A queued unmute can reveal a cycle back to "1" after a failed local unmute.
     if (
-      failedWrite && lastStored !== undefined && failedWrite.local !== "1" &&
+      !beforeLocalMute && failedWrite && lastStored !== undefined && failedWrite.local !== "1" &&
       !isUnmuteRevision(lastStored) && event.newValue !== lastStored
     ) {
       failedWrite = undefined;
@@ -827,8 +856,10 @@ function fadePrint(): void {
 export function play(cue: Cue, opts: PlayOptions = {}): void {
   if (typeof window === "undefined") return;
   const name = ALIAS[cue] ?? cue;
-  const preference = playbackPreference();
+  const currentAtRequest = playbackPreference();
   if (muted || unresolvedMute) return;
+  // An unreadable request snapshot still has the last known effective revision for comparison.
+  const preference = currentAtRequest === undefined ? (failedWrite?.local ?? lastStored) : currentAtRequest;
   try {
     const c = getCtx();
     if (!c) return;
@@ -837,10 +868,10 @@ export function play(cue: Cue, opts: PlayOptions = {}): void {
     const delayedAtRequest = delayedMute;
     const gen = name === "print" ? ++printGen : 0;
     if (name === "print") printPreference = preference;
-    if (preference === "1") return cancelForMute();
+    if (currentAtRequest === "1") return cancelForMute();
     const running = c.state === "running";
     const go = () => {
-      const current = running ? preference : playbackPreference();
+      const current = running ? currentAtRequest : playbackPreference();
       if (muted || unresolvedMute || c.state !== "running") return;
       if (muteAtRequest !== muteGen || (name === "print" && gen !== printGen)) return;
       if (delayedAtRequest !== delayedMute && preference !== delayedMute?.revision) return;
