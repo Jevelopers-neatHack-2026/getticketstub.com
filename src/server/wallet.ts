@@ -76,8 +76,8 @@ function summarizePass(row: WalletPassRow, stub: Stub, req?: Request, missingSha
         model.memoryUrl = `${appOrigin(req)}/s/${row.shareToken}`;
       } catch (err) {
         if (!(err instanceof HttpError) || err.code !== "origin_unavailable") throw err;
-        // The revision and share still match, but content cannot be compared without a trusted URL.
-        return passSummary(row, false);
+        // Without a trusted URL the issued content cannot be compared, so require reissue.
+        return passSummary(row, true);
       }
     }
     needsReissue = !model || row.bindingHash !== (legacy ? legacyPassBindingHash(model, row.provider) : passBindingHash(model, row.provider));

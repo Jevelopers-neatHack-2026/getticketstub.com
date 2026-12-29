@@ -191,12 +191,26 @@ test("overview and handoff detect same-version content drift without exposing or
     assert.equal((await wallet.getWalletOverview(ctx, stub.id, differentOrigin)).passes[0].needsReissue, true);
     assert.equal((await wallet.resolvePhoneHandoff("handoffToken123", differentOrigin)).passes[0].needsReissue, true);
     const publicRequest = new Request("https://example.com/api/wallet");
-    assert.equal((await wallet.getWalletOverview(ctx, stub.id, publicRequest)).passes[0].needsReissue, false);
-    assert.equal((await wallet.resolvePhoneHandoff("handoffToken123", publicRequest)).passes[0].needsReissue, false);
-    process.env.APP_URL = "https://user:password@example.com";
-    passes = [row("opaqueToken123"), { ...row(), id: "second", revisionId: "v0" }];
-    assert.deepEqual((await wallet.getWalletOverview(ctx, stub.id, publicRequest)).passes.map((p) => p.needsReissue), [false, true]);
-    assert.deepEqual((await wallet.resolvePhoneHandoff("handoffToken123", publicRequest)).passes.map((p) => p.needsReissue), [false, true]);
+    for (const origin of [undefined, "https://user:password@example.com"]) {
+      if (origin === undefined) delete process.env.APP_URL; else process.env.APP_URL = origin;
+      for (const provider of ["apple", "google"]) {
+        for (const [description, next] of [
+          ["same-version venue edit", { ...stub, event: { ...stub.event, venue: "New Hall" } }],
+          ["unchanged", stub],
+        ]) {
+          current = next;
+          const issuedModel = buildKeepsakePassModel(stub, { memoryUrl: "http://localhost:3000/s/opaqueToken123" });
+          passes = [{ ...row("opaqueToken123"), provider, bindingHash: passBindingHash(issuedModel, provider) },
+            { ...row(), id: "second", revisionId: "v0" }];
+          for (const request of [publicRequest, undefined]) {
+            const label = `${description}, ${provider}, origin=${origin}, request=${!!request}`;
+            assert.deepEqual((await wallet.getWalletOverview(ctx, stub.id, request)).passes.map((p) => p.needsReissue), [true, true], `overview ${label}`);
+            assert.deepEqual((await wallet.resolvePhoneHandoff("handoffToken123", request)).passes.map((p) => p.needsReissue), [true, true], `handoff ${label}`);
+          }
+        }
+      }
+    }
+    current = stub;
     const denied = await wallet.getWalletOverview({ ...ctx, role: "none" }, stub.id, req);
     assert.deepEqual(denied.passes, []);
     assert.equal(writes, 0);
