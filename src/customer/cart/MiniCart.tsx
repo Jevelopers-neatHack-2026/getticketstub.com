@@ -8,14 +8,16 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerE
 import { MarkLegend, SandboxStrip, SourceMark, Stamp, TearLink } from "@/customer/desk/Desk";
 import { CloseIcon } from "@/customer/desk/icons";
 import { LeavesMark, PaperLink } from "@/customer/pages/ui";
-import { SANDBOX_LABEL, billableSeats, cartMarks, cartTotals, restoreCartItem, saveCart, type CartItem } from "@/customer/pages/commerce";
+import { SANDBOX_LABEL, billableSeats, cartMarks, cartTotals, loadCart, saveCart, type CartItem } from "@/customer/pages/commerce";
 import { flow, major, variantId } from "@/customer/flows/events";
 import { CartLineSpec } from "@/customer/studio/editor/MaterialPicker";
 import { haptic, play } from "@/customer/studio/feedback";
 import { getStub } from "@/customer/studio/store";
 import { StubView } from "@/customer/studio/stub/StubView";
 import { formatMoney } from "@/customer/studio/types";
+import { announce } from "@/customer/a11y/announce";
 import { closeMiniCart, useCartItems, useMiniCartOpen } from "./cartStore";
+import { createMiniCartMutations, type MiniCartFeedback } from "./mini-cart-mutations";
 import m from "./MiniCart.module.css";
 
 type Phase = "closed" | "open" | "closing";
@@ -35,7 +37,21 @@ export function MiniCart() {
   const items = useCartItems();
   const [phase, setPhase] = useState<Phase>("closed");
   const shut = phase === "closed"; // a closed cart is not in the page at all: no dialog to find, nothing to Tab into
-  const [removed, setRemoved] = useState<{ item: CartItem; index: number } | null>(null);
+  const [feedback, setFeedback] = useState<MiniCartFeedback>({ removed: null, error: null });
+  const [mutations] = useState(() => createMiniCartMutations({
+    load: loadCart,
+    save: saveCart,
+    publish: setFeedback,
+    announce,
+    onRemove: (item) => {
+      flow("remove_from_cart", { currency: "USD", value: major(item.unitMinor * billableSeats(item)), item_id: variantId(item.material, item.finish, item.size), quantity: billableSeats(item), context: "mini_cart" });
+      haptic(8);
+    },
+    onRestore: () => flow("cart_update", { action: "remove_undo" }),
+    schedule: (callback) => setTimeout(callback, 8000),
+    cancel: clearTimeout,
+  }));
+  const { removed, error } = feedback;
   const sheetRef = useRef<HTMLElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const drag = useRef<{ x: number; y: number; live: boolean } | null>(null);
@@ -65,13 +81,13 @@ export function MiniCart() {
       const t = setTimeout(
         () => {
           setPhase("closed");
-          setRemoved(null);
+          mutations.dismiss();
         },
         swiped.current ? 200 : 260,
       );
       return () => clearTimeout(t);
     }
-  }, [phase]);
+  }, [phase, mutations]);
 
   useEffect(() => {
     if (phase !== "open") return;
@@ -84,24 +100,12 @@ export function MiniCart() {
     return () => window.removeEventListener("keydown", onKey);
   }, [phase]);
 
-  useEffect(() => {
-    if (!removed) return;
-    const t = setTimeout(() => setRemoved(null), 8000);
-    return () => clearTimeout(t);
-  }, [removed]);
+  useEffect(() => () => mutations.dispose(), [mutations]);
 
   const stubs = useMemo(() => Object.fromEntries(items.map((i) => [i.stubId, getStub(i.stubId)])), [items]);
   const totals = cartTotals(items);
 
   if (phase === "closed") return null;
-
-  const remove = (item: CartItem) => {
-    setRemoved({ item, index: items.findIndex((c) => c.id === item.id) });
-    if (saveCart(items.filter((c) => c.id !== item.id))) {
-      flow("remove_from_cart", { currency: "USD", value: major(item.unitMinor * billableSeats(item)), item_id: variantId(item.material, item.finish, item.size), quantity: billableSeats(item), context: "mini_cart" });
-    }
-    haptic(8);
-  };
 
   // keep Tab inside the sheet while it is open
   const trap = (e: KeyboardEvent<HTMLElement>) => {
@@ -197,7 +201,7 @@ export function MiniCart() {
                         {billable > 1 ? <span className={m.each}>{`${billable} × ${formatMoney(item.unitMinor)}`}</span> : null}
                         <strong>{formatMoney(item.unitMinor * billable)}</strong>
                       </p>
-                      <TearLink type="button" onClick={() => remove(item)}>
+                      <TearLink type="button" onClick={() => mutations.remove(item)}>
                         Remove
                       </TearLink>
                     </div>
@@ -206,15 +210,13 @@ export function MiniCart() {
               })}
             </ul>
           )}
+          {error ? <p className={m.muted}>{error}</p> : null}
           {removed ? (
             <p className={m.undo} data-announce>
               <span>Removed {removed.item.title}.</span>
               <TearLink
                 type="button"
-                onClick={() => {
-                  if (restoreCartItem(removed.item, removed.index)) flow("cart_update", { action: "remove_undo" });
-                  setRemoved(null);
-                }}
+                onClick={() => mutations.undo()}
               >
                 Undo
               </TearLink>
