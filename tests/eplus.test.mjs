@@ -251,13 +251,13 @@ test("a parent-relative event ID on a redirected show cannot identify another sh
   assert.equal(res.status, 422);
 });
 
-test("performance redirects cannot make a query-only URL identify the requested performance", async () => {
+test("performance redirects reject a different show or a changed or missing performance", async () => {
   const requested = "https://eplus.jp/sf/detail/1234567890-P0030001";
   const page = `<script type="application/ld+json">${JSON.stringify({
     "@type": "Event", name: "Redirected performance", startDate: "2028-03-01",
     url: "?ref=detail", location: { "@type": "Place", name: "Wrong venue" },
   })}</script>`;
-  for (const target of ["/sf/detail/1234567890-P0030002", "/sf/detail/1234567890", "/sf/detail/1234567890-P0030001/"]) {
+  for (const target of ["/sf/detail/1234567890-P0030002", "/sf/detail/1234567890", "/sf/detail/9999999999-P0030001"]) {
     pageCalls = [];
     setTransport(async (u) => {
       pageCalls.push(u.href);
@@ -266,7 +266,7 @@ test("performance redirects cannot make a query-only URL identify the requested 
         : new Response(page);
     });
     const res = await POST(request(requested));
-    assert.notEqual(res.status, 200, target);
+    assert.equal(res.status, 422, target);
     assert.equal(pageCalls.length, 1, target);
   }
 
@@ -281,6 +281,30 @@ test("performance redirects cannot make a query-only URL identify the requested 
   assert.equal(res.status, 200);
   assert.equal((await res.json()).venue, "Wrong venue");
   assert.equal(pageCalls.length, 2);
+});
+
+test("a slash-only performance redirect keeps both captured dates and uses the final URL as the base", async () => {
+  const requested = "https://eplus.jp/sf/detail/4635300001-P0030001";
+  const target = requested + "/";
+  const capture = fixture("arknights-4635300001.html");
+  const relative = capture.replaceAll(`${requested}P021`, "../4635300001-P0030001P021");
+  assert.notEqual(relative, capture);
+  for (const page of [capture, relative]) {
+    pageCalls = [];
+    setTransport(async (u) => {
+      pageCalls.push(u.href);
+      return u.href === requested
+        ? new Response(null, { status: 302, headers: { location: target } })
+        : new Response(page);
+    });
+    const res = await POST(request(requested));
+    assert.equal(res.status, 200);
+    const event = await res.json();
+    const date = event.facts.find((f) => f.id === "date");
+    assert.deepEqual(date?.alternatives, ["2027-01-10", "2027-01-11"]);
+    assert.equal(date.kept, undefined);
+    assert.deepEqual(pageCalls, [requested, target]);
+  }
 });
 
 test("sanitized live Denjiro capture maps Tokyo local dates and two performance choices", async () => {

@@ -264,11 +264,35 @@ function resolveReference(raw: string, baseUrl: string | undefined): URL | undef
   }
 }
 
+interface JsonLdId {
+  raw: string | null;
+  resolved?: URL;
+}
+
+function readNodeId(entries: [string, unknown][], context: JsonLdContext): JsonLdId | null | undefined {
+  let id: JsonLdId | undefined;
+  for (const [key, value] of entries) {
+    if (expandProperty(key, context.terms) !== "@id") continue;
+    // Multiple properties expanding to @id make the identifier ambiguous.
+    if (id || context.terms[key]?.json) return null;
+    if (value === null) {
+      id = { raw: null };
+    } else if (typeof value === "string") {
+      const raw = value.trim();
+      id = { raw, resolved: resolveReference(raw, context.base) };
+    } else {
+      return null;
+    }
+  }
+  return id;
+}
+
 /** Extract eplus event performances with explicit multi-performance choice and Tokyo local dates. */
 export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.url): EplusExtractResult {
   const { blocks, baseUrl } = readDocument(html, pageUrl);
 
-  const contexts = new Map<Json, JsonLdContext>();
+  const nodeInfo = new Map<Json, { context: JsonLdContext; id: ReturnType<typeof readNodeId> }>();
+  const jsonLiterals = new Set<unknown>();
   const compatible = (a: EplusEventLink, b: EplusEventLink): boolean => {
     if (a.code !== b.code) return false;
     if (!a.perf || !b.perf || a.perf === b.perf) return true;
@@ -278,11 +302,7 @@ export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.ur
   };
   // A second definition may supply a URL without repeating the Event type.
   // Keep the full resolved ID (including its fragment) as the identity key.
-  const identity = (node: Json) => {
-    const id = node["@id"];
-    if (typeof id !== "string") return node;
-    return resolveReference(id.trim(), contexts.get(node)?.base)?.href ?? node;
-  };
+  const identity = (node: Json) => nodeInfo.get(node)?.id?.resolved?.href ?? node;
   // Discover events throughout the active JSON-LD tree, including mainEntity.
   // Keep document order for selection and collect untyped split definitions too.
   const allNodes: Json[] = [];
@@ -299,8 +319,11 @@ export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.ur
     }
     const node = value as Json;
     const active = localContext(node["@context"], context, baseUrl);
-    contexts.set(node, active);
     const children = Object.entries(node);
+    nodeInfo.set(node, { context: active, id: readNodeId(children, active) });
+    if (children.some(([key, entry]) => entry === "@json" && expandProperty(key, active.terms) === "@type")) {
+      jsonLiterals.add(node);
+    }
     // Retain the context for a scalar URL value object, but never collect a literal as a node.
     if (children.some(([key]) => expandProperty(key, active.terms) === "@value")) continue;
     treeNodes.push(node);
@@ -331,7 +354,15 @@ export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.ur
   const combineDetails = (nodes: Json[]): Json | undefined => {
     const combined: Json = {};
     for (const field of ["name", "startDate", "location", "description"]) {
-      const values = nodes.map((node) => node[field]).filter((value) => value != null && value !== "");
+      const keys = schemaKeys(field);
+      const values = nodes
+        .filter((node) => {
+          const { terms } = nodeInfo.get(node)!.context;
+          const property = expandProperty(field, terms);
+          return property !== undefined && keys.includes(property) && !terms[field]?.json;
+        })
+        .map((node) => node[field])
+        .filter((value) => value != null && value !== "" && !jsonLiterals.has(value));
       if (values.some((value) => !sameDetails(value, values[0]))) return;
       if (values.length) combined[field] = values[0];
     }
@@ -349,14 +380,11 @@ export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.ur
     };
 
     for (const node of nodes) {
-      const context = contexts.get(node)!;
-      const id = node["@id"];
-      if (id != null && (typeof id !== "string" || id.trim())) {
+      const { context, id } = nodeInfo.get(node)!;
+      if (id === null || id?.raw) {
         hasReferences = true;
-        if (typeof id !== "string") return;
-        const resolved = resolveReference(id.trim(), context.base);
-        if (!resolved && context.base === undefined) return;
-        const parsed = resolved && !id.trim().startsWith("#") ? parseEplusUrl(resolved) : undefined;
+        if (!id?.raw || (!id.resolved && context.base === undefined)) return;
+        const parsed = id.resolved && !id.raw.startsWith("#") ? parseEplusUrl(id.resolved) : undefined;
         if (parsed?.kind === "event" && !addReference(parsed)) return;
       }
 
@@ -365,23 +393,25 @@ export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.ur
         // Even an unsupported URL prevents fallback to unidentified events on this page.
         hasReferences = true;
         let raw: unknown = value;
+        let identifier: JsonLdId | undefined;
         let base = context.base;
         if (typeof value === "object") {
           const ref = value as Json;
-          const refContext = contexts.get(ref);
-          if (!refContext) return false;
+          const info = nodeInfo.get(ref);
+          if (!info || info.id === null || jsonLiterals.has(ref)) return false;
           const literals: unknown[] = [];
           for (const [key, entry] of Object.entries(ref)) {
-            const property = expandProperty(key, refContext.terms);
-            if (property === "@type" && entry === "@json") return false;
-            if (property === "@value") literals.push(entry);
+            if (expandProperty(key, info.context.terms) === "@value") literals.push(entry);
           }
-          if (literals.length > 1 || (literals.length && "@id" in ref)) return false;
-          raw = ref["@id"] ?? literals[0];
-          base = refContext.base;
+          if (literals.length > 1 || (literals.length && info.id)) return false;
+          identifier = info.id;
+          raw = identifier ? identifier.raw : literals[0];
+          base = info.context.base;
         }
-        if (typeof raw !== "string" || !raw.trim() || raw.trim().startsWith("#")) return false;
-        const resolved = resolveReference(raw.trim(), base);
+        if (typeof raw !== "string") return false;
+        const trimmed = raw.trim();
+        if (!trimmed || trimmed.startsWith("#")) return false;
+        const resolved = identifier ? identifier.resolved : resolveReference(trimmed, base);
         const parsed = resolved && parseEplusUrl(resolved);
         return parsed?.kind === "event" && addReference(parsed);
       };

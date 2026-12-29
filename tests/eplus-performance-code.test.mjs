@@ -285,6 +285,54 @@ test("URL aliases identify performances and apply in their definition's context"
   assert.equal(extract({ ...matching, "@context": context }, wrong), "2028-01-03");
 });
 
+test("aliased event IDs reject conflicts and prevent unidentified fallback", () => {
+  const child = node(path("P0030001P021001"), "2028-01-02", "Child");
+  const related = node(undefined, "2028-01-04", "Related");
+  const context = { id: "@id" };
+  const wrong = { ...node(path("P0030001"), "2028-01-03", "Wrong"), id: path("P0030002") };
+  assert.equal(eplusEvent(html({ "@context": context, "@graph": [wrong, child] }), link())?.event.title, "Child");
+  assert.equal(eplusEvent(html({ ...wrong, "@context": context, url: undefined }, related), link()), undefined);
+  const exact = { ...node(undefined, "2028-01-03", "Exact"), id: path("P0030001") };
+  assert.equal(eplusEvent(html({ "@context": context, "@graph": [child, exact] }), link())?.event.title, "Exact");
+  assert.equal(eplusEvent(html({ "@context": context, "@graph": [{ ...wrong, "@context": null }, child] }), link())?.event.title, "Wrong");
+  assert.equal(eplusEvent(html({ ...wrong, "@context": context, "@id": path("P0030001") }, child), link())?.event.title, "Child");
+});
+
+test("aliased IDs join split definitions using their own bases", () => {
+  const id = path("P0030001") + "#event";
+  const exact = { "@type": "Event", "@id": id, name: "Exact" };
+  const child = node(path("P0030001P021001"), "2028-01-02", "Child");
+  const split = {
+    "@context": [{ identifier: { "@id": "@id" } }, { "@base": "/sf/detail/" }],
+    identifier: "1234567890-P0030001#event", startDate: "2028-01-03",
+  };
+  for (const [first, second] of [[exact, split], [split, exact]]) {
+    const extract = (extra) => eplusEvent(html(first, child) + html(second, extra), link())?.event.title;
+    assert.equal(extract(), "Exact");
+    assert.equal(extract({ "@context": { id: "@id" }, id, url: path("P0030002") }), "Child");
+  }
+});
+
+test("event detail keys used as ID aliases cannot also supply details", () => {
+  const exact = {
+    ...node(path("P0030001"), "2028-01-03"), name: path("P0030001"), "@context": { name: "@id" },
+  };
+  const child = node(path("P0030001P021001"), "2028-01-02", "Child");
+  assert.equal(eplusEvent(html(exact, child), link())?.event.title, "Child");
+});
+
+test("URL reference objects resolve scoped ID aliases and reject mixed URL evidence", () => {
+  const child = node(path("P0030001P021001"), "2028-01-02", "Child");
+  const context = { url: { "@context": { id: "@id" } } };
+  const exact = path("P0030001");
+  const wrong = path("P0030002");
+  const select = (url) => eplusEvent(html({ ...node(url, "2028-01-03", "Exact"), "@context": context }, child), link())?.event.title;
+  assert.equal(select({ id: exact }), "Exact");
+  assert.equal(select([exact, { id: wrong }]), "Child");
+  assert.equal(select({ id: wrong, "@value": exact }), "Child");
+  assert.equal(select({ "@id": exact, id: wrong }), "Child");
+});
+
 test("compact event-bearing paths and property-scoped URL aliases use the local context", () => {
   const page = {
     "@context": {
@@ -324,6 +372,34 @@ test("JSON literal payloads cannot add or contradict split event definitions", (
   ];
   const page = { "@graph": [child, exact], additionalProperty: { "@type": "@json", "@value": saved } };
   assert.equal(eplusEvent(html(page), link())?.event.dateISO, "2028-01-02");
+});
+
+test("JSON literal dates cannot supply or contradict a split event date", () => {
+  const id = path("P0030001") + "#event";
+  const child = node(path("P0030001P021001"), "2028-01-02", "Child");
+  const exact = { "@type": "Event", "@id": id, name: "Exact" };
+  const literals = [
+    { "@id": id, "@context": { startDate: { "@type": "@json" } }, startDate: "2028-01-03" },
+    { "@id": id, startDate: { "@type": "@json", "@value": "2028-01-03" } },
+  ];
+  for (const split of literals) {
+    assert.equal(eplusEvent(html(exact, split, child), link())?.event.dateISO, "2028-01-02");
+    assert.equal(eplusEvent(html(split, { ...exact, startDate: "2028-01-04" }, child), link())?.event.dateISO, "2028-01-04");
+  }
+});
+
+test("JSON literal titles, locations and descriptions cannot supply split event details", () => {
+  const id = path("P0030001") + "#event";
+  const child = node(path("P0030001P021001"), "2028-01-02", "Child");
+  const exact = { "@type": "Event", "@id": id, startDate: "2028-01-03" };
+  const json = { "@type": "@json" };
+  const split = { "@id": id, name: "Saved title", location: { name: "Saved venue" }, description: "concert" };
+  const page = { "@context": { name: json, location: json, description: json }, "@graph": [split] };
+  assert.equal(eplusEvent(html(exact, page, child), link())?.event.title, "Child");
+  const result = eplusEvent(html({ ...exact, name: "Exact" }, page, child), link())?.event;
+  assert.equal(result?.title, "Exact");
+  assert.equal(result.venue, undefined);
+  assert.equal(result.type, "generic");
 });
 
 test("JSON literals containing URL strings cannot identify a performance", () => {
