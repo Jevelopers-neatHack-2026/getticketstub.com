@@ -7,7 +7,7 @@ import { cleanEventName } from "./names";
 const HOSTS = new Set(["eplus.jp", "www.eplus.jp"]);
 const TIME_ZONE = "Asia/Tokyo";
 const schemaKeys = (name: string) => [name, `http://schema.org/${name}`, `https://schema.org/${name}`];
-const URL_KEYS = schemaKeys("url");
+const URL_KEYS = new Set(schemaKeys("url"));
 const FALLBACK_KEYS = new Set(["@graph", ...schemaKeys("mainEntity"), ...schemaKeys("subEvent")]);
 
 export const EPLUS_NOT_EVENT_MESSAGE =
@@ -144,20 +144,98 @@ function readDocument(html: string, documentUrl: string) {
   return { baseUrl: baseUrl ?? documentUrl, blocks };
 }
 
-function localBase(context: unknown, inherited: string | undefined, documentBase: string) {
-  let base = inherited;
+interface JsonLdTerm {
+  iri: string | undefined;
+  prefix?: boolean;
+  json?: boolean;
+  scope?: unknown;
+}
+
+interface JsonLdContext {
+  base: string | undefined;
+  vocab?: string;
+  terms: Readonly<Record<string, JsonLdTerm | undefined>>;
+}
+
+const EMPTY_TERMS: JsonLdContext["terms"] = Object.create(null);
+const compactIri = (value: string) => /^([^:]+):(?!\/\/)(.*)$/.exec(value);
+
+function expandProperty(key: string, terms: JsonLdContext["terms"], defining?: string): string | undefined {
+  const term = key === defining ? undefined : terms[key];
+  if (term) return term.iri;
+  const compact = compactIri(key);
+  if (!compact) return key;
+  const prefix = terms[compact[1]];
+  return prefix?.prefix ? `${prefix.iri}${compact[2]}` : key;
+}
+
+function localTerms(entry: Json, inherited: JsonLdContext["terms"], vocab: string | undefined) {
+  const pending = new Map<string, JsonLdTerm>();
+  for (const [key, value] of Object.entries(entry)) {
+    if (key.startsWith("@")) continue;
+    const definition = value && typeof value === "object" && !Array.isArray(value) ? value as Json : undefined;
+    const id = definition ? (Object.hasOwn(definition, "@id") ? definition["@id"] : key) : value;
+    pending.set(key, {
+      iri: typeof id === "string" ? id : undefined,
+      prefix: definition ? definition["@prefix"] === true : undefined,
+      json: definition?.["@type"] === "@json",
+      scope: definition?.["@context"],
+    });
+  }
+  if (!pending.size) return inherited;
+
+  // Share inherited terms without copying them into every nested context.
+  const terms: Record<string, JsonLdTerm | undefined> = Object.create(inherited);
+  for (const key of pending.keys()) terms[key] = { iri: undefined };
+  // Resolve same-context dependencies before their aliases, regardless of key order.
+  // Keep this iterative for deeply chained or cyclic definitions from a page.
+  for (const root of pending.keys()) {
+    const chain = new Set<string>();
+    let key = root;
+    while (pending.has(key) && !chain.has(key)) {
+      chain.add(key);
+      const id = pending.get(key)?.iri;
+      if (!id) break;
+      const dependency = id !== key && pending.has(id) ? id : compactIri(id)?.[1] ?? id;
+      if (dependency === key) break;
+      key = dependency;
+    }
+    for (const name of [...chain].reverse()) {
+      const term = pending.get(name)!;
+      pending.delete(name);
+      const id = term.iri;
+      if (!id) continue;
+      const iri = expandProperty(id, terms, name);
+      const expanded = iri === id && vocab && !id.includes(":") && !id.startsWith("@") ? `${vocab}${id}` : iri;
+      const prefix = !!expanded && (term.prefix ?? /[:/?#\[\]@]$/.test(expanded));
+      terms[name] = { ...term, iri: expanded, prefix };
+    }
+  }
+  return terms;
+}
+
+function localContext(context: unknown, inherited: JsonLdContext, documentBase: string): JsonLdContext {
+  let active = inherited;
   for (const entry of Array.isArray(context) ? context : [context]) {
     if (entry === null) {
-      base = documentBase;
-    } else if (entry && typeof entry === "object" && "@base" in entry) {
+      active = { base: documentBase, terms: EMPTY_TERMS };
+    } else if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+      const definition = entry as Json;
+      let { base, vocab } = active;
       try {
-        base = typeof entry["@base"] === "string" ? new URL(entry["@base"], base).href : undefined;
+        if (Object.hasOwn(definition, "@base")) {
+          base = typeof definition["@base"] === "string" ? new URL(definition["@base"], base).href : undefined;
+        }
       } catch {
         base = undefined;
       }
+      if (Object.hasOwn(definition, "@vocab")) {
+        vocab = typeof definition["@vocab"] === "string" ? expandProperty(definition["@vocab"], active.terms) : undefined;
+      }
+      active = { base, vocab, terms: localTerms(definition, active.terms, vocab) };
     }
   }
-  return base;
+  return active;
 }
 
 // JSON arrays have ordered index keys. Object members can appear in any order.
@@ -190,7 +268,7 @@ function resolveReference(raw: string, baseUrl: string | undefined): URL | undef
 export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.url): EplusExtractResult {
   const { blocks, baseUrl } = readDocument(html, pageUrl);
 
-  const bases = new Map<Json, string | undefined>();
+  const contexts = new Map<Json, JsonLdContext>();
   const compatible = (a: EplusEventLink, b: EplusEventLink): boolean => {
     if (a.code !== b.code) return false;
     if (!a.perf || !b.perf || a.perf === b.perf) return true;
@@ -203,35 +281,43 @@ export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.ur
   const identity = (node: Json) => {
     const id = node["@id"];
     if (typeof id !== "string") return node;
-    return resolveReference(id.trim(), bases.get(node))?.href ?? node;
+    return resolveReference(id.trim(), contexts.get(node)?.base)?.href ?? node;
   };
   // Discover events throughout the active JSON-LD tree, including mainEntity.
   // Keep document order for selection and collect untyped split definitions too.
   const allNodes: Json[] = [];
   const treeNodes: Json[] = [];
   const fallbackNodes = new Set<Json>();
-  const pending = blocks.reverse().map((value) => ({ value, base: baseUrl as string | undefined, allowFallback: true }));
+  const rootContext: JsonLdContext = { base: baseUrl, terms: EMPTY_TERMS };
+  const pending = blocks.reverse().map((value) => ({ value, context: rootContext, allowFallback: true }));
   while (pending.length) {
-    const { value, base, allowFallback } = pending.pop()!;
+    const { value, context, allowFallback } = pending.pop()!;
     if (!value || typeof value !== "object") continue;
-    let effectiveBase = base;
-    if (!Array.isArray(value)) {
-      const node = value as Json;
-      effectiveBase = localBase(node["@context"], base, baseUrl);
-      bases.set(node, effectiveBase);
-      treeNodes.push(node);
-      if (allowFallback) fallbackNodes.add(node);
-      if (isJsonLdEvent(node)) allNodes.push(node);
+    if (Array.isArray(value)) {
+      for (let i = value.length - 1; i >= 0; i--) pending.push({ value: value[i], context, allowFallback });
+      continue;
     }
-    const children = Object.entries(value);
+    const node = value as Json;
+    const active = localContext(node["@context"], context, baseUrl);
+    contexts.set(node, active);
+    const children = Object.entries(node);
+    // Retain the context for a scalar URL value object, but never collect a literal as a node.
+    if (children.some(([key]) => expandProperty(key, active.terms) === "@value")) continue;
+    treeNodes.push(node);
+    if (allowFallback) fallbackNodes.add(node);
+    if (isJsonLdEvent(node)) allNodes.push(node);
+
     for (let i = children.length - 1; i >= 0; i--) {
       const [key, child] = children[i];
-      if (key === "@context" || !child || typeof child !== "object") continue;
+      if (!child || typeof child !== "object") continue;
+      const property = expandProperty(key, active.terms);
+      const term = active.terms[key];
+      if (property === undefined || property === "@context" || term?.json) continue;
       // Scan every branch for identifiers, but only follow event-bearing paths for unidentified dates.
       pending.push({
         value: child,
-        base: effectiveBase,
-        allowFallback: allowFallback && (Array.isArray(value) || FALLBACK_KEYS.has(key)),
+        context: localContext(term?.scope, active, baseUrl),
+        allowFallback: allowFallback && FALLBACK_KEYS.has(property),
       });
     }
   }
@@ -263,35 +349,51 @@ export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.ur
     };
 
     for (const node of nodes) {
+      const context = contexts.get(node)!;
       const id = node["@id"];
       if (id != null && (typeof id !== "string" || id.trim())) {
         hasReferences = true;
         if (typeof id !== "string") return;
-        const resolved = resolveReference(id.trim(), bases.get(node));
-        if (!resolved && bases.get(node) === undefined) return;
+        const resolved = resolveReference(id.trim(), context.base);
+        if (!resolved && context.base === undefined) return;
         const parsed = resolved && !id.trim().startsWith("#") ? parseEplusUrl(resolved) : undefined;
         if (parsed?.kind === "event" && !addReference(parsed)) return;
       }
 
-      const urls = URL_KEYS.flatMap((key) => node[key]);
-      const valid = urls.every((value: unknown) => {
+      const validUrl = (value: unknown) => {
         if (value == null || (typeof value === "string" && !value.trim())) return true;
         // Even an unsupported URL prevents fallback to unidentified events on this page.
         hasReferences = true;
         let raw: unknown = value;
-        let owner = node;
+        let base = context.base;
         if (typeof value === "object") {
           const ref = value as Json;
-          owner = ref;
-          if ("@id" in ref && "@value" in ref) return false;
-          raw = ref["@id"] ?? ref["@value"];
+          const refContext = contexts.get(ref);
+          if (!refContext) return false;
+          const literals: unknown[] = [];
+          for (const [key, entry] of Object.entries(ref)) {
+            const property = expandProperty(key, refContext.terms);
+            if (property === "@type" && entry === "@json") return false;
+            if (property === "@value") literals.push(entry);
+          }
+          if (literals.length > 1 || (literals.length && "@id" in ref)) return false;
+          raw = ref["@id"] ?? literals[0];
+          base = refContext.base;
         }
         if (typeof raw !== "string" || !raw.trim() || raw.trim().startsWith("#")) return false;
-        const resolved = resolveReference(raw.trim(), bases.get(owner));
+        const resolved = resolveReference(raw.trim(), base);
         const parsed = resolved && parseEplusUrl(resolved);
         return parsed?.kind === "event" && addReference(parsed);
-      });
-      if (!valid) return;
+      };
+      for (const [key, value] of Object.entries(node)) {
+        const property = expandProperty(key, context.terms);
+        if (property === undefined || !URL_KEYS.has(property)) continue;
+        if (context.terms[key]?.json) {
+          hasReferences = true;
+          return;
+        }
+        if (!(Array.isArray(value) ? value : [value]).every(validUrl)) return;
+      }
     }
     if (!refs.length) return;
     if (link.perf && /^P003\d{4}$/.test(link.perf) && refs.some((ref) => ref.perf && ref.perf !== link.perf)) {

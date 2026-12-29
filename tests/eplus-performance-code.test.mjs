@@ -245,6 +245,98 @@ test("full Schema.org URL values identify events and prevent unrelated fallback"
   assert.equal(eplusEvent(html(related, event), link()), undefined);
 });
 
+test("locally expanded URL properties can contradict an exact url", () => {
+  const child = node(path("P0030001P021001"), "2028-01-02", "Child");
+  const exact = node(path("P0030001"), "2028-01-03");
+  const conflict = [path("P0030001"), { "@id": path("P0030002") }];
+  for (const [field, context] of [
+    ["schema:url", { schema: "https://schema.org/" }],
+    ["s:url", { s: { "@id": "http://schema.org/", "@prefix": true } }],
+    ["eventLink", { eventLink: "https://schema.org/url" }],
+    ["eventLink", { eventLink: { "@id": "s:url" }, s: "http://schema.org/" }],
+    ["eventLink", [{ s: "https://schema.org/" }, { eventLink: "s:url" }]],
+    ["eventLink", { "@vocab": "https://schema.org/", eventLink: "url" }],
+  ]) {
+    const result = eplusEvent(html({
+      "@context": context,
+      "@graph": [{ ...exact, [field]: conflict }, child],
+    }), link());
+    assert.equal(result?.event.dateISO, "2028-01-02", field);
+  }
+});
+
+test("URL aliases identify performances and apply in their definition's context", () => {
+  const child = node(path("P0030001P021001"), "2028-01-02", "Child");
+  const exact = { ...node(undefined, "2028-01-03"), "@id": "#exact" };
+  const alias = { "@id": "#exact", eventLink: "?ref=detail" };
+  const context = { eventLink: "https://schema.org/url" };
+  const extract = (...entries) => eplusEvent(html(...entries, child), link())?.event.dateISO;
+  assert.equal(extract(exact, { ...alias, "@context": context }), "2028-01-03");
+  assert.equal(extract(exact, {
+    ...alias, "@context": [context, { "@base": link("-P0030002").url }],
+  }), "2028-01-02");
+
+  const matching = { ...exact, url: path("P0030001") };
+  const wrong = { ...alias, eventLink: path("P0030002") };
+  for (const override of [null, { eventLink: null }, { eventLink: "https://example.org/url" }]) {
+    const graph = { "@context": context, "@graph": [{ ...wrong, "@context": override }, matching] };
+    assert.equal(extract(graph), "2028-01-03");
+  }
+  assert.equal(extract({ ...matching, "@context": context }, wrong), "2028-01-03");
+});
+
+test("compact event-bearing paths and property-scoped URL aliases use the local context", () => {
+  const page = {
+    "@context": {
+      s: "https://schema.org/",
+      primary: { "@id": "s:mainEntity", "@context": { eventLink: "s:url" } },
+      payload: "@value",
+    },
+    primary: [node(undefined, "2028-01-02")],
+  };
+  assert.equal(eplusEvent(html(page), link())?.event.dateISO, "2028-01-02");
+  page.primary[0].eventLink = { payload: path("P0030001") };
+  page["s:subEvent"] = node(path("P0030001P021001"), "2028-01-03");
+  assert.equal(eplusEvent(html(page), link())?.event.dateISO, "2028-01-02");
+});
+
+test("JSON literal payloads cannot supply exact events", () => {
+  const child = node(path("P0030001P021001"), "2028-01-02", "Child");
+  const saved = node(path("P0030001"), "2028-01-03", "Saved event");
+  for (const [context, additionalProperty] of [
+    [undefined, { "@type": "@json", "@value": saved }],
+    [undefined, { "@type": "@json", "@value": [{ "@graph": [saved] }] }],
+    [{ payload: "@value" }, { "@type": "@json", payload: saved }],
+    [{ additionalProperty: { "@id": "https://schema.org/additionalProperty", "@type": "@json" } }, saved],
+  ]) {
+    const page = { "@context": context, "@type": "WebPage", mainEntity: child, additionalProperty };
+    assert.equal(eplusEvent(html(page), link())?.event.dateISO, "2028-01-02");
+    assert.equal(eplusEvent(html({ ...page, mainEntity: node(undefined, "2028-01-02") }), link())?.event.dateISO, "2028-01-02");
+  }
+});
+
+test("JSON literal payloads cannot add or contradict split event definitions", () => {
+  const child = { ...node(path("P0030001P021001"), "2028-01-02"), "@id": "#child" };
+  const exact = { "@type": "Event", "@id": "#exact", name: "Undated" };
+  const saved = [
+    { "@id": "#child", url: path("P0030002") },
+    { "@id": "#exact", url: path("P0030001"), startDate: "2028-01-03" },
+  ];
+  const page = { "@graph": [child, exact], additionalProperty: { "@type": "@json", "@value": saved } };
+  assert.equal(eplusEvent(html(page), link())?.event.dateISO, "2028-01-02");
+});
+
+test("JSON literals containing URL strings cannot identify a performance", () => {
+  const child = node(path("P0030001P021001"), "2028-01-02", "Child");
+  const exact = path("P0030001");
+  for (const parent of [
+    node({ "@type": "@json", "@value": exact }, "2028-01-03"),
+    { ...node(exact, "2028-01-03"), "@context": { url: { "@type": "@json" } } },
+  ]) {
+    assert.equal(eplusEvent(html(parent, child), link())?.event.dateISO, "2028-01-02");
+  }
+});
+
 test("conflicting URL arrays and references block fallback and matching IDs", () => {
   const wrong = path("P0030002");
   const exact = path("P0030001");
