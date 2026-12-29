@@ -32,6 +32,7 @@ export const MESSAGES = {
   bad_origin: { message: "That request didn't come from TicketStub, so we stopped it. Open TicketStub directly and try again.", action: RELOAD },
   origin_unavailable: { message: "We can't finish that action right now. Open your wall and try again later.", action: WALL },
   unauthorized: { message: "Sign in with an emailed link to do that. It takes a minute and needs no password.", action: SIGN_IN },
+  account_changed: { message: "Your signed-in account changed. Sign in again to publish your guest list.", action: SIGN_IN },
   forbidden: { message: "This stub isn't yours to change. Open one from your own wall.", action: WALL },
   permission_denied: { message: "This account can't do that here. Open your wall to continue with work you can access.", action: WALL },
   not_found: { message: "We couldn't find that. The link may have been stopped, or it may have a typo.", action: START },
@@ -52,6 +53,7 @@ export const MESSAGES = {
   // Links, claims and orders
   expired: { message: "This link has expired. Ask whoever sent it for a new one.", action: START },
   signin_link_unconfirmed: { message: "We couldn't confirm delivery or give you a usable sign-in link. Try again.", action: RETRY, retryable: true },
+  signin_baseline_unavailable: { message: "We couldn't check your sign-in, so we didn't send a link. Check your connection and try again.", action: RETRY, retryable: true },
   signin_expired: { message: "That sign-in link has run out. Each one works once and lasts 15 minutes.", action: SEND_NEW },
   already_claimed: { message: "Someone already claimed this stub. Ask the organizer for your own link.", action: START },
   variant_not_orderable: { message: "That size and finish isn't orderable yet. Choose another, or keep it as a preview.", action: WALL },

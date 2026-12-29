@@ -34,6 +34,14 @@ export async function getSession(req: Request): Promise<Account | null> {
   return getStorage().getSessionAccount(hashToken(token), Date.now());
 }
 
+/** A public, domain-separated identifier for detecting a changed browser session. */
+export async function getSessionWithMarker(req: Request): Promise<(Account & { sessionMarker: string }) | null> {
+  const token = readCookie(req, COOKIE);
+  if (!token || token.length > 200 || !storageAvailable()) return null;
+  const account = await getStorage().getSessionAccount(hashToken(token), Date.now());
+  return account ? { ...account, sessionMarker: hashToken(`checkout-session-marker:${token}`) } : null;
+}
+
 export async function requireSession(req: Request): Promise<Account> {
   const account = await getSession(req);
   if (!account) throw new HttpError(401, "unauthorized", "Sign in with an emailed link to do that.");
