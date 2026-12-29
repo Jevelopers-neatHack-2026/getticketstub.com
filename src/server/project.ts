@@ -97,14 +97,14 @@ function versionId(id: unknown): string {
   return typeof id === "string" ? id : String(num(id) ?? "");
 }
 
-function version(v: DesignVersion, forWall: boolean): DesignVersion {
+function version(v: DesignVersion): DesignVersion {
   const a = v.art;
   const unavailable = artUnavailable(a);
   const src = a.kind === "image" && !unavailable ? publicArtSource(a) : undefined;
   const projected: DesignVersion = {
     id: versionId(v.id) || "legacy",
     ...(typeof v.parentId === "string" ? { parentId: v.parentId } : {}),
-    edition: EDITIONS.includes(v.edition) || (forWall && typeof v.edition === "string") ? v.edition : "researched",
+    edition: v.edition,
     art: {
       kind: src ? "image" : "procedural",
       ...(src ? { src } : {}),
@@ -209,9 +209,9 @@ function projectStub(s: Stub, forWall: boolean): Stub {
   const source = Array.isArray(s.versions) ? s.versions : [];
   const assets = Array.isArray(s.ownAssets) ? s.ownAssets : [];
   const inactiveAssets = assets.filter((a) => a && (a.status === "removed" || a.status === "revoked"));
-  const records = source
-    .filter((v) => !!v && typeof v === "object" && !Array.isArray(v)
-      && !!v.art && typeof v.art === "object" && !Array.isArray(v.art))
+  const versionRecords = source.filter((v) => !!v && typeof v === "object" && !Array.isArray(v)
+    && !!v.art && typeof v.art === "object" && !Array.isArray(v.art));
+  const records = versionRecords
     .filter(({ art }) => {
       const { assetId, assetVersion } = art;
       if (typeof assetId === "string" && inactiveAssets.some((a) => a.id === assetId)) return false;
@@ -223,21 +223,20 @@ function projectStub(s: Stub, forWall: boolean): Stub {
           && a.version === assetVersion && assetPath(a.src) === path);
     })
     // Keep the original ID and seed presence until selection, before defaults and truncation.
-    .map((v) => ({ id: v.id, hasSeed: num(v.art.seed) !== undefined, projected: version(v, forWall) }));
+    .map((v) => ({ id: v.id, hasSeed: num(v.art.seed) !== undefined, projected: version(v) }));
   const available = records.filter((v) => !v.projected.art.unavailable);
   const withArt = available.filter((v) => v.projected.art.kind === "image" || v.hasSeed);
   const usableVersions = withArt.filter((v) => versionId(v.id) !== "");
   // Only match across ID types when the source has no exact ID, even among unusable records.
   const hasExactId = requestedId !== "" && source.some((v) => v?.id === s.currentVersionId);
-  const matching = hasExactId
-    ? usableVersions.find((v) => v.id === s.currentVersionId)
-    : usableVersions.find((v) => versionId(v.id) === requestedId);
-  const selected = matching ?? usableVersions[0];
+  const matchesSelection = ({ id }: Pick<DesignVersion, "id">) => requestedId !== ""
+    && (hasExactId ? id === s.currentVersionId : versionId(id) === requestedId);
+  const selected = usableVersions.find(matchesSelection) ?? usableVersions[0];
   // Keep the selected original ID when a numeric and a string ID normalize to the same value.
   const candidates = uniquePublicVersions(usableVersions
     .filter((v) => v === selected || v.projected.id !== selected?.projected.id)
     .map((v) => v.projected))
-    .filter((v) => !forWall || v === selected?.projected || EDITIONS.includes(v.edition));
+    .filter((v) => v === selected?.projected || EDITIONS.includes(v.edition));
   const retained = candidates.slice(0, 50);
   if (selected && !retained.includes(selected.projected)) retained.splice(49, 1, selected.projected);
   let selectedId = selected?.projected.id ?? requestedId;
@@ -245,12 +244,25 @@ function projectStub(s: Stub, forWall: boolean): Stub {
   if (!retained.length) {
     const legacy = withArt.find((v) => v.projected.art.kind === "image")
       ?? withArt[0] ?? available[0] ?? records[0];
-    if (legacy) {
-      selectedId = legacy.projected.id;
-      retained.push(legacy.projected);
+    if (legacy) retained.push(legacy.projected);
+    else if (forWall) {
+      // A wall tile still needs a selection. Give the placeholder its own ID so legacy IDs and parents cannot carry file paths.
+      const fallback = versionRecords.find(matchesSelection) ?? versionRecords[0];
+      if (fallback) retained.push({
+        id: "unavailable",
+        edition: EDITIONS.includes(fallback.edition) ? fallback.edition : "researched",
+        createdAt: str(fallback.createdAt, 40) ?? "",
+        art: { kind: "procedural", seed: 0, provenance: "simulated", unavailable: true },
+      });
     }
+    selectedId = retained[0]?.id ?? selectedId;
   }
-  const { versions: baseVersions, currentVersionId } = publicVersionHistory(retained, selectedId);
+  // Normalize the retained editions after filtering so retired designs cannot take history slots.
+  const { versions: baseVersions, currentVersionId } = publicVersionHistory(
+    retained.map((v) => EDITIONS.includes(v.edition) || (forWall && typeof v.edition === "string")
+      ? v : { ...v, edition: "researched" }),
+    selectedId,
+  );
   const stubSize = publicSize(p?.stubSize);
   const stubStub = { versions: baseVersions, currentVersionId, personal: { stubSize } } as Pick<Stub, "versions" | "currentVersionId" | "personal">;
   const validTypo = p?.typography !== undefined ? validateTypographySettings(p.typography, stubStub, { clampSizes: true }) : null;

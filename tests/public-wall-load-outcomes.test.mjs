@@ -210,6 +210,43 @@ test('public history keeps the selected version beyond the 50-version limit', ()
   assert.equal(projected.versions.at(-1).id, '51');
 });
 
+for (const [status, edition] of [['revoked', 'classic'], ['removed', 'legacy']]) {
+  test(`a mixed public wall keeps both tiles when a ${status} upload was the only artwork`, () => {
+    const row = { ...stub(), torn: true, id: 'unavailable' };
+    const src = `/api/files/${'a'.repeat(64)}.png`;
+    const asset = { id: 'inactive-art', src, version: 1, status };
+    row.ownAssets = [asset];
+    row.personal.assetOverlay = { assetId: asset.id, role: 'artwork' };
+    row.versions[0].edition = edition;
+    Object.assign(row.versions[0].art, { kind: 'image', src: `${src}#preview` });
+    if (status === 'revoked') Object.assign(row.versions[0].art, { assetId: asset.id, assetVersion: 1 });
+    row.versions[0].parentId = src;
+    if (status === 'removed') row.currentVersionId = row.versions[0].id = src;
+    const original = structuredClone(row);
+    const healthy = publicWallStub({ ...stub(), torn: true });
+
+    const projected = publicWallStub(row);
+    const wall = result().wallResult({ stubs: [projected, healthy] });
+    assert.equal(wall.status, 'success');
+    assert.deepEqual(wall.stubs.map(s => s.id), ['unavailable', 's']);
+    assert.deepEqual(structuredClone(wall.stubs[1]), healthy);
+    const missing = wall.stubs[0];
+    assert.deepEqual(missing.versions.map(v => v.id), [missing.currentVersionId]);
+    const selected = currentVersion(missing);
+    assert.equal(selected.edition, edition === 'classic' ? 'classic' : 'researched');
+    assert.equal(selected.art.kind, 'procedural');
+    assert.equal(selected.art.unavailable, true);
+    assert.equal(selected.art.src, undefined);
+    assert.equal(selected.art.assetId, undefined);
+    assert.equal(selected.art.assetVersion, undefined);
+    assert.equal(missing.personal.assetOverlay, undefined);
+    assert.equal(missing.ownAssets, undefined);
+    assert.equal(JSON.stringify(missing).includes(src), false);
+    assert.deepEqual(publicWallStub(projected), projected);
+    assert.deepEqual(row, original);
+  });
+}
+
 test('reply validation keeps valid public rows and rejects unusable arrays and rows', () => {
   const { wallResult } = result();
   assert.equal(wallResult({ stubs: [] }).status, 'success');

@@ -141,6 +141,28 @@ test("the selected 51st version keeps its artwork with a supported edition", () 
   assert.deepEqual(publicStub(projected), projected);
 });
 
+test("unselected retired editions leave room for supported share artwork", () => {
+  const stub = makeStub();
+  stub.versions.length = 51;
+  for (const version of stub.versions.slice(1, 50)) version.edition = "retired";
+
+  const projected = publicStub(stub);
+  assert.deepEqual(projected.versions.map(({ id }) => id), ["version-0", "version-50"]);
+  assert.equal(projected.versions[1].art.src, stub.versions[50].art.src);
+  assert.equal(projected.currentVersionId, "version-0");
+  assert.deepEqual(publicStub(projected), projected);
+});
+
+test("share edition filtering keeps first-match behavior for legacy duplicate IDs", () => {
+  const stub = makeStub();
+  stub.versions.length = 3;
+  stub.versions[1].edition = "retired";
+  stub.versions[1].id = stub.versions[2].id;
+
+  const projected = publicStub(stub);
+  assert.deepEqual(projected.versions.map(({ id }) => id), ["version-0"]);
+});
+
 test("private or unsupported art metadata on the selected 51st version stays out of shares", () => {
   for (const invalid of [{ note: "secret" }, ["secret"], "secret"]) {
     const stub = makeStub(50);
