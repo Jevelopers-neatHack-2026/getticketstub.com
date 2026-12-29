@@ -127,6 +127,22 @@ export type LumaExtractResult =
   | { kind: "fallback_title" }
   | undefined;
 
+/** Compare only explicit Luma event IDs; custom slugs cannot establish identity. */
+function hasConflictingEventIds(node: Record<string, unknown>, link: LumaEventLink): boolean {
+  const ids = new Set<string>();
+  if (EVT_ID_RE.test(link.id)) ids.add(link.id);
+  for (const value of [node.url, node["@id"]]) {
+    if (typeof value !== "string" || !value.trim()) continue;
+    try {
+      const match = parseLumaUrl(new URL(value.trim(), link.url));
+      if (match?.kind === "event" && EVT_ID_RE.test(match.id)) ids.add(match.id);
+    } catch {
+      // Unparseable references provide no comparable identity.
+    }
+  }
+  return ids.size > 1;
+}
+
 /** Extract EventData from Luma HTML, distinguishing calendars/ItemLists, private/locked events, and missing JSON-LD title fallback. */
 export function lumaEvent(html: string, link: LumaEventLink): LumaExtractResult {
   const analysis = analyzeJsonLdEvents(html, link.url);
@@ -134,6 +150,9 @@ export function lumaEvent(html: string, link: LumaEventLink): LumaExtractResult 
     return { kind: "not_event", message: LUMA_MULTI_EVENT_MESSAGE };
   }
   if (analysis.kind === "event") {
+    if (hasConflictingEventIds(analysis.node, link)) {
+      return { kind: "not_event", message: LUMA_NOT_EVENT_MESSAGE };
+    }
     const mapped = mapSchemaOrgEvent(analysis.node, {
       sourceName: "Luma",
       canonicalUrl: link.url,
