@@ -50,7 +50,7 @@ delete process.env.TICKETMASTER_API_KEY;
 
 const { POST } = await import("../src/app/api/research/route.ts");
 const { setTransport } = await import("../src/server/intake-url.ts");
-const { parseTicketbudUrl } = await import("../src/customer/studio/research/ticketbud.ts");
+const { parseTicketbudUrl, ticketbudEvent } = await import("../src/customer/studio/research/ticketbud.ts");
 
 const fixture = (name) => readFileSync(new URL(`../fixtures/research/ticketbud/${name}`, import.meta.url), "utf8");
 const request = (url) =>
@@ -119,6 +119,23 @@ test("Milwaukee synthetic fixture maps title, 2026-12-05, Brewery District, and 
   assert.equal(event.venue, "Brewery District");
   assert.equal(event.city, "Milwaukee");
   assert.ok(event.facts.filter((f) => f.id !== "weather").every((f) => f.source === "Ticketbud" && f.provenance === "live"));
+});
+
+test("Ticketbud resolves page identities against the active HTML base and retains the requested URL", () => {
+  const link = parseTicketbudUrl("https://example.ticketbud.com/show");
+  const event = (url, name) => ({ "@type": "Event", name, startDate: "2026-12-25", url });
+  const read = (identity, events) => ticketbudEvent(
+    `<base href="/events/">${identity}<script type="application/ld+json">${JSON.stringify(events)}</script>`, link,
+  );
+  const events = [event("/events/show", "Selected"), event("/events/other", "Other")];
+  for (const identity of ['<link rel="canonical" href="show">', '<meta property="og:url" content="show">']) {
+    const result = read(identity, events);
+    assert.equal(result?.kind, "ok");
+    assert.equal(result.event.title, "Selected");
+  }
+  const requested = read("", [event("/show", "Requested"), event("/events/other", "Other")]);
+  assert.equal(requested?.kind, "ok");
+  assert.equal(requested.event.title, "Requested");
 });
 
 test("sanitized live Ticketbud UUID event capture parses Morrow, GA event", async () => {

@@ -314,7 +314,7 @@ export function findJsonLdById(html: string): Map<string, Json> {
   return byId;
 }
 
-function normalizePathUrl(raw: string, base: string): string | undefined {
+function normalizePathUrl(raw: string, base: string | undefined): string | undefined {
   try {
     const u = new URL(raw, base);
     if (!/^https?:$/.test(u.protocol)) return undefined;
@@ -325,7 +325,7 @@ function normalizePathUrl(raw: string, base: string): string | undefined {
   }
 }
 
-function extractPageIdentityUrls(html: string, pageUrl: string): Set<string> {
+function extractPageIdentityUrls(html: string, pageUrl: string, baseUrl: string | undefined): Set<string> {
   const targets = new Set<string>();
   const baseNorm = normalizePathUrl(pageUrl, pageUrl);
   if (baseNorm) targets.add(baseNorm);
@@ -338,7 +338,7 @@ function extractPageIdentityUrls(html: string, pageUrl: string): Set<string> {
   ]) {
     const m = activeHtml.match(re);
     if (m?.[1]) {
-      const norm = normalizePathUrl(decodeHtmlEntities(m[1]), pageUrl);
+      const norm = normalizePathUrl(decodeHtmlEntities(m[1]), baseUrl);
       if (norm) targets.add(norm);
     }
   }
@@ -381,8 +381,8 @@ export type JsonLdAnalysis =
   | { kind: "multi_event" }
   | { kind: "none" };
 
-function pageIdentityMatcher(html: string, pageUrl: string) {
-  const targets = extractPageIdentityUrls(html, pageUrl);
+function pageIdentityMatcher(html: string, pageUrl: string, baseUrl: string | undefined) {
+  const targets = extractPageIdentityUrls(html, pageUrl, baseUrl);
   return (url: URL) => {
     const norm = normalizePathUrl(url.href, pageUrl);
     return norm !== undefined && targets.has(norm);
@@ -460,7 +460,7 @@ export function analyzeJsonLdEvents(html: string, pageUrl: string, matchesIdenti
     return itemListEvents.length > 0 ? { kind: "multi_event" } : { kind: "none" };
   }
   if (events.length > 1) {
-    const matches = matchesIdentity ?? pageIdentityMatcher(html, pageUrl);
+    const matches = matchesIdentity ?? pageIdentityMatcher(html, pageUrl, baseUrl);
     events = events.filter(({ descriptions }) => descriptions.some(({ identities }) => identities.some(matches)));
   }
   if (events.length !== 1) return { kind: "multi_event" };
