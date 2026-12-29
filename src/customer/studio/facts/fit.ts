@@ -11,6 +11,7 @@ export type FactExclusionReason =
   | "back_overflow"
   | "back_capacity"
   | "back_occupied"
+  | "weather_credit_overflow"
   | "open_meteo_credit";
 
 export interface BackFactExclusion {
@@ -32,7 +33,7 @@ export interface BackFactPlan {
 }
 
 export interface ContentClip {
-  field: "title" | "subtitle" | "meta" | "note" | "back_item";
+  field: "title" | "subtitle" | "meta" | "note" | "back_item" | "weather_credit";
   text: string;
 }
 
@@ -126,7 +127,7 @@ function isElementVisibleInAncestors(el: HTMLElement, root: HTMLElement): boolea
   if (!rects.length || rects.some((r) => !r.width || !r.height)) return false;
   for (let parent: HTMLElement | null = el; parent; parent = parent.parentElement) {
     const style = getComputedStyle(parent);
-    if (style.display === "none" || style.visibility === "hidden") return false;
+    if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) return false;
     const bound = parent.getBoundingClientRect();
     const clipX = parent === root || parent.hasAttribute("data-safe-area") || /hidden|clip|scroll|auto/.test(style.overflowX);
     const clipY = parent === root || parent.hasAttribute("data-safe-area") || /hidden|clip|scroll|auto/.test(style.overflowY);
@@ -142,23 +143,27 @@ function isElementVisibleInAncestors(el: HTMLElement, root: HTMLElement): boolea
 export function measureFactFit(
   root: HTMLElement,
   requested: Fact[],
-  opts?: { face?: "front" | "back"; backPlan?: BackFactPlan },
+  opts: { stub: Stub; face?: "front" | "back"; backPlan?: BackFactPlan },
 ): FactFit[] {
   const copies = Array.from(root.querySelectorAll<HTMLElement>("[data-fact-id]"));
   const face = opts?.face ?? "front";
   const excludedById = new Map((opts?.backPlan?.excluded ?? []).map((e) => [e.id, e]));
+  const creditClipped = measureContentClipping(root).some((clip) => clip.field === "weather_credit");
 
   return requested.map((fact) => {
     const id = factKey(fact);
+    const exclusion = face === "back" ? excludedById.get(id) : undefined;
+    if (exclusion) {
+      return { id, label: fact.label, state: "excluded", visibleOn: "none", reasons: [exclusion.reason] };
+    }
     const visible = copies.some((el) => el.dataset.factId === id && isElementVisibleInAncestors(el, root));
+    if (isFromOpenMeteo(opts.stub)(fact) && creditClipped && copies.some((el) => el.dataset.factId === id)) {
+      return { id, label: fact.label, state: "blocked", visibleOn: "none", reasons: ["weather_credit_overflow"] };
+    }
     if (visible) {
       return { id, label: fact.label, state: "visible", visibleOn: face, reasons: [] };
     }
     if (face === "back") {
-      const ex = excludedById.get(id);
-      if (ex) {
-        return { id, label: fact.label, state: "excluded", visibleOn: "none", reasons: [ex.reason] };
-      }
       return { id, label: fact.label, state: "blocked", visibleOn: "none", reasons: ["back_overflow"] };
     }
     return { id, label: fact.label, state: "blocked", visibleOn: "none", reasons: ["front_overflow"] };
@@ -182,14 +187,19 @@ export function measureContentClipping(root: HTMLElement): ContentClip[] {
     const field = el.dataset.clipGuard as ContentClip["field"] | undefined;
     if (!field || !el.getClientRects().length || isHiddenInAncestors(el, root)) continue;
     const style = getComputedStyle(el);
-    if (style.display === "inline") continue;
-    const boxClipped = el.scrollHeight > el.clientHeight + 2 || el.scrollWidth > el.clientWidth + 2;
-    const rect = el.getBoundingClientRect();
+    const boxClipped = style.display !== "inline" && (el.scrollHeight > el.clientHeight + 2 || el.scrollWidth > el.clientWidth + 2);
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const fragments = Array.from(range.getClientRects());
+    const rects = style.display === "inline" && fragments.length ? fragments : [el.getBoundingClientRect(), ...fragments];
     let areaOverflow = false;
     for (let parent: HTMLElement | null = el.parentElement; parent; parent = parent.parentElement) {
-      if (parent === root || parent.hasAttribute("data-safe-area")) {
+      const parentStyle = getComputedStyle(parent);
+      const clipX = parent === root || parent.hasAttribute("data-safe-area") || /hidden|clip|scroll|auto/.test(parentStyle.overflowX);
+      const clipY = parent === root || parent.hasAttribute("data-safe-area") || /hidden|clip|scroll|auto/.test(parentStyle.overflowY);
+      if (clipX || clipY) {
         const bound = parent.getBoundingClientRect();
-        if (rect.top < bound.top - 1 || rect.bottom > bound.bottom + 1 || rect.left < bound.left - 1 || rect.right > bound.right + 1) {
+        if (rects.some((rect) => (clipX && (rect.left < bound.left - 1 || rect.right > bound.right + 1)) || (clipY && (rect.top < bound.top - 1 || rect.bottom > bound.bottom + 1)))) {
           areaOverflow = true;
           break;
         }
@@ -219,6 +229,8 @@ function formatExclusionReason(reason: FactExclusionReason, backPlan: BackFactPl
       return `back occupied by ${backPlan.occupiedBy ?? "event content"}`;
     case "open_meteo_credit":
       return "Open-Meteo credit takes the last back row";
+    case "weather_credit_overflow":
+      return "weather credit is clipped";
   }
 }
 
@@ -235,13 +247,15 @@ export function combineStubFactFit(
     const onBack = backFit[i]?.state === "visible";
     const visibleOn: FactPlacement = onFront && onBack ? "both" : onFront ? "front" : onBack ? "back" : "none";
     const reasons: FactExclusionReason[] = [];
-    if (!onFront) reasons.push("front_overflow");
+    const creditClipped = frontFit[i]?.reasons.includes("weather_credit_overflow") || backFit[i]?.reasons.includes("weather_credit_overflow");
+    if (creditClipped) reasons.push("weather_credit_overflow");
+    if (!onFront && !frontFit[i]?.reasons.includes("weather_credit_overflow")) reasons.push("front_overflow");
     if (!onBack) {
       const ex = excludedById.get(id);
-      reasons.push(ex ? ex.reason : "back_overflow");
+      if (!backFit[i]?.reasons.includes("weather_credit_overflow")) reasons.push(ex ? ex.reason : "back_overflow");
     }
     const state: FactFit["state"] =
-      visibleOn !== "none" ? "visible" : excludedById.has(id) ? "excluded" : "blocked";
+      creditClipped ? "blocked" : visibleOn !== "none" ? "visible" : excludedById.has(id) ? "excluded" : "blocked";
     const detail =
       reasons.length > 0 ? reasons.map((r) => formatExclusionReason(r, backPlan)).join(" and ") : undefined;
     return { id, label: fact.label, state, visibleOn, reasons, ...(detail ? { detail } : {}) };
@@ -254,6 +268,7 @@ const CLIP_FIELD_LABELS: Record<ContentClip["field"], string> = {
   meta: "venue/date line",
   note: "personal note",
   back_item: "back list item",
+  weather_credit: "weather credit",
 };
 
 export function summarizeFactFitWarnings(
@@ -262,8 +277,8 @@ export function summarizeFactFitWarnings(
   clipped: ContentClip[] = [],
 ): FactFitSummary {
   const blockedOrExcluded = fit.filter((f) => f.state !== "visible");
-  const movedToBack = fit.filter((f) => f.visibleOn === "back");
-  const frontVisibleIds = new Set(fit.filter((f) => f.visibleOn === "front" || f.visibleOn === "both").map((f) => f.id));
+  const movedToBack = fit.filter((f) => f.state === "visible" && f.visibleOn === "back");
+  const frontVisibleIds = new Set(fit.filter((f) => f.state === "visible" && (f.visibleOn === "front" || f.visibleOn === "both")).map((f) => f.id));
   const backExcludedOnly = backPlan.excluded.filter((e) => frontVisibleIds.has(e.id));
 
   const blockingMessage = blockedOrExcluded.length

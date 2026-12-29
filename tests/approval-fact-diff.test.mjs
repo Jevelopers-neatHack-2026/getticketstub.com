@@ -1,0 +1,43 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { changesSince } from "../src/customer/studio/approval/printed.ts";
+
+const composition = { edition: "classic", material: "print", finish: "matte", size: "classic" };
+const drift = { version: false, art: false, design: false, facts: false, composition: false };
+const line = (label, value, provenance = "source") => ({ key: "fact:shared", label, value, provenance });
+const diff = (old, current, facts = false) => changesSince({ id: "apr_abcdef", status: "active", binding: { versionId: "v1", composition }, summary: old === null ? null : { printed: old }, drift: { ...drift, facts } }, { printed: current, composition });
+
+test("matches unchanged repeated lines before reporting a change to the first", () => {
+  assert.deepEqual(diff([line("First", "1"), line("Second", "2")], [line("First", "new"), line("Second", "2")], true).items, ["Facts: First changed"]);
+});
+test("counts additions and removals of identical copies", () => {
+  const a = line("Entry", "1");
+  assert.deepEqual(diff([a, a], [a], true).items, ["Facts: Entry removed"]);
+  assert.deepEqual(diff([a], [a, a, a], true).items, ["Facts: Entry added (2 occurrences)"]);
+});
+test("reordering repeated lines does not invent changes", () => {
+  const a = line("A", "1"), b = line("B", "2");
+  assert.deepEqual(diff([a, b, a], [b, a, a]).items, []);
+  assert.equal(diff([a, b], [b, a]).same, true);
+  assert.deepEqual(diff([a, b], [b, a], true).items, ["Facts: a source or detail changed"]);
+});
+test("provenance and label participate in matching", () => {
+  const a = line("A", "1"), b = line("B", "2");
+  assert.deepEqual(diff([a, b], [{ ...a, provenance: "other" }, b], true).items, ["Facts: A changed"]);
+  assert.deepEqual(diff([a], [{ ...a, label: "Renamed" }], true).items, ["Facts: Renamed changed"]);
+});
+test("ambiguous unmatched groups are described collectively with counts", () => {
+  const old = [line("A", "1"), line("B", "2")];
+  const now = [line("C", "3"), line("D", "4"), line("E", "5")];
+  assert.deepEqual(diff(old, now, true).items, ["Facts: shared source: 2 changed, 1 added"]);
+  assert.deepEqual(diff(now, old, true).items, ["Facts: shared source: 2 changed, 1 removed"]);
+});
+test("ordinary keys and older summaries retain their behavior", () => {
+  const title = { key: "title", label: "Title", value: "Old" };
+  const seat = { key: "seat", label: "Seat", value: "1" };
+  const city = { key: "city", label: "City", value: "Here" };
+  assert.deepEqual(diff([title, seat], [{ ...title, value: "New" }, city], true).items, ["Facts: Title changed", "Facts: City added", "Facts: Seat removed"]);
+  assert.deepEqual(diff(null, [title], true).items, ["Facts changed"]);
+  assert.deepEqual(diff([title], [title], true).items, ["Facts: a source or detail changed"]);
+  assert.equal(changesSince(undefined, { printed: [], composition }).first, true);
+});

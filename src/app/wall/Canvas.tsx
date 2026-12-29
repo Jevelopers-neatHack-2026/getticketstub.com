@@ -7,7 +7,7 @@ import { play, useMuted } from "@/customer/studio/feedback";
 import { SoundIcon } from "@/customer/desk/icons";
 import { setLiveRegionTarget } from "@/customer/a11y/announce";
 import { chrome as c } from "./chrome";
-import { useBoardCamera } from "./useBoardCamera";
+import { MIN_SCALE, useBoardCamera } from "./useBoardCamera";
 import s from "./canvas.module.css";
 
 export interface CanvasApi {
@@ -28,8 +28,9 @@ interface Props {
   fitKey?: string;
   /** Read-only boards let a drag that starts on a stub pan the board. */
   panOverStubs?: boolean;
-  /** A second finger landed: a stub drag must let go. */
-  onCancelGesture?: () => void;
+  stubDragRef?: RefObject<{ pid: number } | null>;
+  /** A stub drag must give way to a pinch or interrupted input. Return the moved pointer ID, if any. */
+  onCancelGesture?: (interrupted?: boolean) => number | undefined;
   onFullscreen?: (on: boolean) => void;
   apiRef?: RefObject<CanvasApi | null>;
   /** Rendered inside the stage, over the board (the lamp). */
@@ -64,7 +65,7 @@ const Expand = ({ out }: { out: boolean }) => (
   </svg>
 );
 
-export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCancelGesture, onFullscreen, apiRef, overlay, notice, noticeRevision, children }: Props) {
+export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, stubDragRef, onCancelGesture, onFullscreen, apiRef, overlay, notice, noticeRevision, children }: Props) {
   const stageRef = useRef<HTMLDivElement>(null);
   const areaRef = useRef<HTMLDivElement>(null);
   const backRef = useRef<HTMLButtonElement>(null);
@@ -72,14 +73,60 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
   const revealRef = useRef<(() => void) | null>(null);
   const [fs, setFs] = useState<Fs>("off");
   const [muted, setMuted] = useMuted();
+  const [toolbarItem, setToolbarItem] = useState("out");
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  const soundFocused = useRef(false);
+  const selectedItem = useRef("out");
+  const currentItem = toolbarItem === "sound" && fs === "off" ? "fullscreen" : toolbarItem;
+
+  useEffect(() => {
+    if (fs === "off" && soundFocused.current) {
+      if (document.activeElement === document.body) {
+        toolbarRef.current?.querySelector<HTMLButtonElement>('[data-toolbar-item="fullscreen"]')?.focus();
+      }
+      soundFocused.current = false;
+    }
+  }, [fs]);
+
+  const onToolbarKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const buttons = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>("button[data-toolbar-item]:not(:disabled)"));
+    const index = buttons.indexOf(e.target as HTMLButtonElement);
+    if (index < 0) return;
+    let next: number;
+    if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = buttons.length - 1;
+    else if (e.key === "ArrowRight" || e.key === "ArrowDown") next = (index + 1) % buttons.length;
+    else if (e.key === "ArrowLeft" || e.key === "ArrowUp") next = (index + buttons.length - 1) % buttons.length;
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+    buttons[next].focus();
+  };
+  const toolbarButton = (item: string) => ({
+    "data-toolbar-item": item,
+    tabIndex: currentItem === item ? 0 : -1,
+  });
+  const onToolbarFocus = (e: React.FocusEvent<HTMLDivElement>) => {
+    const item = (e.target as HTMLElement).dataset.toolbarItem;
+    if (!item) return;
+    soundFocused.current = item === "sound";
+    selectedItem.current = item;
+    setToolbarItem(item);
+  };
+  const onToolbarBlur = (e: React.FocusEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).dataset.toolbarItem === "sound") soundFocused.current = false;
+  };
   const fsRef = useRef<Fs>("off");
+  const pendingRef = useRef<{ active: boolean } | null>(null);
+  const mountedRef = useRef(false);
   const cancelRef = useRef(onCancelGesture);
   const notifyRef = useRef(onFullscreen);
   useEffect(() => {
     cancelRef.current = onCancelGesture;
     notifyRef.current = onFullscreen;
   });
-  const cam = useBoardCamera({ areaRef, grabStubs: panOverStubs, onCancelGesture: () => cancelRef.current?.() });
+  const cam = useBoardCamera({ areaRef, grabStubs: panOverStubs, stubDragRef, onCancelGesture: (interrupted) => cancelRef.current?.(interrupted) });
 
   useLayoutEffect(() => {
     const area = areaRef.current;
@@ -113,13 +160,16 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
       message.style.translate = "";
     };
 
-    const positionNotice = (revealFocus: boolean, useViewport = false): void => {
+    const positionNotice = (revealFocus: boolean, useViewport = false, compact = false): void => {
       if (message.hidden) return;
+      if (compact) message.dataset.compact = "true";
+      else delete message.dataset.compact;
       if (back) delete back.dataset.compact;
-      const lost = fs !== "off" && back && area.dataset.lost === "true";
+      const lost = back && area.dataset.lost === "true";
       let board = area.getBoundingClientRect();
       const focused = area.querySelector<HTMLElement>("[data-stub-id]:focus");
-      const ring = 6 * cam.scale(); // The 2px outline and 4px offset scale with the world.
+      const scale = cam.scale();
+      const ring = 6 * scale; // The 2px outline and 4px offset scale with the world.
       const vx = viewport?.offsetLeft ?? 0;
       const vy = viewport?.offsetTop ?? 0;
       const vw = viewport?.width ?? window.innerWidth;
@@ -217,6 +267,7 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
         message.style.setProperty("--viewport-width", `${Math.max(0, Math.floor(end - left))}px`);
         const origin = (floating ? 0 : board.top) + message.offsetTop;
         const y = Math.min(vy + vh - message.offsetHeight, Math.max(origin, vy, controls.bottom + 10));
+        reserveSpace(0, 0);
         message.style.translate = `${left - baseX}px ${y - origin}px`;
         return;
       }
@@ -304,15 +355,44 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
         const y = Math.max(vy, Math.min(lastRow, Math.max(min, max)));
         const visibleTop = Math.max(min, board.top);
         const top = Math.max(visibleTop, controls.bottom);
-        const needed = stub.bottom - stub.top + 2 * ring;
-        if (y - top < needed && canExpand) return positionNotice(revealFocus, true);
+        const height = stub.bottom - stub.top + 2 * ring;
+        if (y - top < height && canExpand) return positionNotice(revealFocus, true, compact);
         message.style.translate = `${x - baseX}px ${y - baseY}px`;
-        if (revealFocus && (stub.top - ring < top || stub.bottom + ring > y)) {
-          const start = Math.max(left, board.left);
-          const beside = y - top < needed && controls.left - start >= stub.right - stub.left + 2 * ring;
-          const dx = beside ? (start + controls.left - stub.left - stub.right) / 2 : 0;
-          const dy = ((beside ? visibleTop : top) + y - stub.top - stub.bottom) / 2;
-          cam.panBy(dx, dy);
+        const start = Math.max(vx, board.left);
+        const end = Math.min(vx + vw, board.right);
+        const bottom = Math.min(y, board.bottom);
+        const slots = [
+          { left: start, right: end, top },
+          { left: start, right: Math.min(end, controls.left), top: visibleTop },
+          { left: Math.max(start, controls.right), right: end, top: visibleTop },
+        ];
+        const contained = slots.some(({ left, right, top }) =>
+          stub.left - ring >= left && stub.right + ring <= right &&
+          stub.top - ring >= top && stub.bottom + ring <= bottom
+        );
+        if (contained) return;
+        const width = stub.right - stub.left + 2 * ring;
+        // Compare the complete outline against each slot before changing the camera.
+        // Keep a pixel on each edge for rounding of the measured boxes.
+        let factor = 0;
+        let slot = slots[0];
+        for (const candidate of slots) {
+          const fit = Math.min(1, (candidate.right - candidate.left - 2) / width, (bottom - candidate.top - 2) / height);
+          if (fit > factor) {
+            factor = fit;
+            slot = candidate;
+          }
+        }
+        if (!compact && fs !== "off" && factor * scale < MIN_SCALE) {
+          return positionNotice(revealFocus, useViewport, true);
+        }
+        if (revealFocus && factor > 0) {
+          const cx = (stub.left + stub.right) / 2;
+          const cy = (stub.top + stub.bottom) / 2;
+          const halfWidth = width * factor / 2 + 1;
+          const targetX = Math.min(slot.right - halfWidth, Math.max(slot.left + halfWidth, cx));
+          const targetY = (slot.top + bottom) / 2;
+          cam.reframe(cx - board.left, cy - board.top, targetX - board.left, targetY - board.top, factor);
         }
         return;
       }
@@ -379,6 +459,7 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
       moves.disconnect();
       sizes.disconnect();
       if (back) delete back.dataset.compact;
+      delete message.dataset.compact;
       returnToStage();
       reserveSpace(0, 0);
     };
@@ -430,6 +511,10 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
     (next: Fs) => {
       const was = fsRef.current;
       fsRef.current = next;
+      if (next === "off" && selectedItem.current === "sound") {
+        selectedItem.current = "fullscreen";
+        setToolbarItem("fullscreen");
+      }
       setFs(next);
       if ((was === "off") !== (next === "off")) {
         play(next === "off" ? "close" : "open", { emphasis: "subtle" });
@@ -443,27 +528,49 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
 
   const enter = useCallback(() => {
     const el = stageRef.current;
-    if (!el) return;
+    if (!el || pendingRef.current || document.fullscreenElement) return;
     if (document.fullscreenEnabled && typeof el.requestFullscreen === "function") {
-      el.requestFullscreen().then(
-        () => apply("native"),
-        () => apply("css"),
-      );
+      const pending = { active: true };
+      pendingRef.current = pending;
+      const settle = (failed: boolean) => {
+        if (pendingRef.current === pending) pendingRef.current = null;
+        if (!pending.active || !mountedRef.current) {
+          if (document.fullscreenElement === el) void document.exitFullscreen().catch(() => {});
+        } else if (document.fullscreenElement === el) {
+          apply("native");
+        } else if (failed && !document.fullscreenElement) {
+          apply("css");
+        }
+      };
+      try {
+        void el.requestFullscreen().then(() => settle(false), () => settle(true));
+      } catch {
+        settle(true);
+      }
     } else {
       // iOS Safari has no element fullscreen: fill the viewport instead
       apply("css");
     }
   }, [apply]);
   const exit = useCallback(() => {
-    if (fsRef.current === "native" && document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+    if (pendingRef.current) pendingRef.current.active = false;
+    if (document.fullscreenElement === stageRef.current && stageRef.current) void document.exitFullscreen().catch(() => {});
     else apply("off");
   }, [apply]);
-  const toggle = useCallback(() => (fsRef.current === "off" ? enter() : exit()), [enter, exit]);
+  const toggle = useCallback(() => (fsRef.current === "off" && !pendingRef.current ? enter() : exit()), [enter, exit]);
 
   useEffect(() => {
     const onChange = () => {
-      // Esc (or the browser's own control) left fullscreen
-      if (fsRef.current === "native" && document.fullscreenElement !== stageRef.current) apply("off");
+      const pending = pendingRef.current;
+      if (stageRef.current && document.fullscreenElement === stageRef.current) {
+        if (pending?.active) apply("native");
+        else if (pending && !pending.active) void document.exitFullscreen().catch(() => {});
+      } else if (fsRef.current === "native") {
+        if (pending) pending.active = false;
+        apply("off");
+      } else if (pending && document.fullscreenElement) {
+        pending.active = false;
+      }
     };
     document.addEventListener("fullscreenchange", onChange);
     return () => document.removeEventListener("fullscreenchange", onChange);
@@ -474,7 +581,7 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
     if (fs !== "css") return;
     const onKey = (e: KeyboardEvent) => {
       // the lamp takes Esc first when a stub is lifted
-      if (e.key === "Escape" && !stageRef.current?.querySelector('[role="dialog"]')) exit();
+      if (e.key === "Escape" && !e.defaultPrevented && !e.repeat && !stageRef.current?.querySelector('[role="dialog"], dialog[open]')) exit();
     };
     const root = document.documentElement;
     const prev = root.style.overflow;
@@ -492,15 +599,18 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
     setLiveRegionTarget(stageRef.current);
     return () => setLiveRegionTarget(null);
   }, [fs]);
-  useEffect(
-    () => () => {
-      if (fsRef.current === "native" && document.fullscreenElement) void document.exitFullscreen().catch(() => {});
-    },
-    [],
-  );
+  useEffect(() => {
+    mountedRef.current = true;
+    const stage = stageRef.current;
+    return () => {
+      mountedRef.current = false;
+      if (pendingRef.current) pendingRef.current.active = false;
+      if (stage && document.fullscreenElement === stage) void document.exitFullscreen().catch(() => {});
+    };
+  }, []);
 
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.defaultPrevented || e.repeat || e.metaKey || e.ctrlKey || e.altKey || stageRef.current?.querySelector('[role="dialog"], dialog[open]')) return;
     if ((e.key === "f" || e.key === "F") && !(e.target as HTMLElement).closest("input, textarea, select, [contenteditable='true']")) {
       e.preventDefault();
       toggle();
@@ -518,23 +628,24 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
       <button ref={backRef} type="button" className={s.back} data-cam-ui onClick={cam.fit}>
         Back to your stubs
       </button>
-      <div className={s.controls} data-cam-ui data-lamp={overlay ? "" : undefined} role="toolbar" aria-label="Board view">
-        <button type="button" className={s.btn} aria-label="Zoom out" title="Zoom out (−)" onClick={() => cam.zoomBy(1 / 1.25)}>
+      <div ref={toolbarRef} className={s.controls} data-cam-ui data-lamp={overlay ? "" : undefined} role="toolbar" aria-label="Board view" onKeyDown={onToolbarKeyDown} onFocus={onToolbarFocus} onBlur={onToolbarBlur}>
+        <button {...toolbarButton("out")} type="button" className={s.btn} aria-label="Zoom out" title="Zoom out (−)" onClick={() => cam.zoomBy(1 / 1.25)}>
           <Minus />
         </button>
         <span className={s.pct} data-cam-pct aria-live="off">
           100%
         </span>
-        <button type="button" className={s.btn} aria-label="Zoom in" title="Zoom in (+)" onClick={() => cam.zoomBy(1.25)}>
+        <button {...toolbarButton("in")} type="button" className={s.btn} aria-label="Zoom in" title="Zoom in (+)" onClick={() => cam.zoomBy(1.25)}>
           <Plus />
         </button>
-        <button type="button" className={`${s.btn} ${s.fit}`} title="Fit all stubs (0)" onClick={cam.fit}>
+        <button {...toolbarButton("fit")} type="button" className={`${s.btn} ${s.fit}`} title="Fit all stubs (0)" onClick={cam.fit}>
           Fit
         </button>
         <span className={s.sep} aria-hidden="true" />
         {fs !== "off" ? (
           // fullscreen hides the sidebar, where the sound switch lives: it stays one press away here
           <button
+            {...toolbarButton("sound")}
             type="button"
             className={s.btn}
             aria-label={muted ? "Sound off. Press to turn it on" : "Sound on. Press to turn it off"}
@@ -548,6 +659,7 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
           </button>
         ) : null}
         <button
+          {...toolbarButton("fullscreen")}
           type="button"
           className={s.btn}
           aria-label={fs === "off" ? "Fullscreen" : "Exit fullscreen"}

@@ -8,6 +8,8 @@ type SP = Promise<Record<string, string | string[] | undefined>>;
 export default async function UnclaimedPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: SP }) {
   const { id } = await params;
   const sp = await searchParams;
-  const seat = Number(typeof sp.seat === "string" ? sp.seat : NaN);
-  return <UnclaimedClient id={decodeURIComponent(id)} seatIndex={Number.isFinite(seat) ? seat : undefined} />;
+  const raw = sp.seat;
+  const parsed = typeof raw === "string" && /^(0|[1-9]\d*)$/.test(raw) ? Number(raw) : NaN;
+  const seat = raw === undefined ? undefined : Number.isSafeInteger(parsed) ? parsed : null;
+  return <UnclaimedClient id={decodeURIComponent(id)} seatIndex={seat} />;
 }

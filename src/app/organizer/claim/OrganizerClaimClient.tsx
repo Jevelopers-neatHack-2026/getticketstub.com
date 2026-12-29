@@ -38,7 +38,10 @@ export default function OrganizerClaimClient({ token }: { token?: string }) {
   const [note, setNote] = useState("");
   const [photo, setPhoto] = useState<string | null>(null);
   const [error, setError] = useState("");
+  const [storageError, setStorageError] = useState("");
   const [claiming, setClaiming] = useState(false);
+  const claimInProgress = useRef(false);
+  const claimId = useRef<string | null>(null);
 
   const chosen = edition ?? design?.allowed[0] ?? "researched";
   const preview = useMemo(() => {
@@ -67,21 +70,32 @@ export default function OrganizerClaimClient({ token }: { token?: string }) {
   const ev = designEvent(design);
 
   function claim() {
+    if (claimInProgress.current) return;
     const n = name.trim();
     if (!n) {
       flow("claim_invalid", { flow: "organizer", reason: "name_missing" });
       setError("Add your name so it prints on your stub.");
       return;
     }
+    claimInProgress.current = true;
     setClaiming(true);
+    setStorageError("");
     const st = withGuestName(designStub(design!, { edition: chosen }), n);
-    st.id = Math.random().toString(36).slice(2, 10);
+    claimId.current ??= Math.random().toString(36).slice(2, 10);
+    st.id = claimId.current;
     st.torn = true;
     st.wallAngle = Math.round((Math.random() * 8 - 4) * 10) / 10;
     st.personal = { ...st.personal, ...(typography ? { typography } : {}), note: note.trim() || undefined };
     st.photos = photo ? [photo] : [];
     // the attendee's stub is on this device's wall: a local claim, not an account or identity
-    flow("claim_complete", { flow: "organizer", result: "claimed", storage: upsertStub(st) ? "ok" : "failed" });
+    if (!upsertStub(st)) {
+      flow("claim_complete", { flow: "organizer", result: "error", storage: "failed" });
+      setStorageError("We couldn't save your stub on this device. Check your device storage and try again.");
+      claimInProgress.current = false;
+      setClaiming(false);
+      return;
+    }
+    flow("claim_complete", { flow: "organizer", result: "claimed", storage: "ok" });
     haptic([20]);
     router.push(`/s/${encodeStub(st)}`);
   }
@@ -215,6 +229,7 @@ export default function OrganizerClaimClient({ token }: { token?: string }) {
             <textarea id={noteId} className={`${ui.input} ${s.note}`} value={note} maxLength={200} placeholder="Who you were with, what you remember." onChange={(e) => setNote(e.target.value)} />
           </div>
 
+          {storageError ? <p role="alert" className={ui.status}>{storageError}</p> : null}
           <Stamp type="submit" block disabled={claiming}>
             Claim my stub
           </Stamp>

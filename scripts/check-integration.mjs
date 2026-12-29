@@ -11,7 +11,7 @@ import { bindStub, artRefHash } from "../src/server/approval-token.ts";
 import { DownloadBrowserSessions } from "./lib/download-browser-sessions.mjs";
 import { clickVisibleButton } from "./lib/visible-pointer.mjs";
 import { submitSheetEmail } from "./lib/analytics-sheet-readiness.mjs";
-import { IntegrationEvidence, INTEGRATION_PLAN, approvalBindsSnapshot, approvalConsumerRequest, isStaleApprovalRejection, nativeFileBindsAction, integrationFetchProbe, evidenceIsSafe, objectHash, sha256 } from "./lib/integration-evidence.mjs";
+import { IntegrationEvidence, INTEGRATION_PLAN, approvalBindsSnapshot, approvalConsumerRequest, isStaleApprovalRejection, nativeFileBindsAction, integrationFetchProbe, evidenceIsSafe, objectHash, sha256, retentionSnapshot, retentionComparison } from "./lib/integration-evidence.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const base = process.argv[2];
@@ -352,9 +352,10 @@ try {
     check("selection_keeps_all_version_bytes", restored.versionsSha256 === revised.versionsSha256 && restored.selectedVersionId !== revised.selectedVersionId);
   });
   await runCase("account_sync", ["revision_compare_select"], async () => {
-    await signIn(); const remote = await synced(); const local = await localStub();
-    requireCheck("actual_account_sync_retains_same_project_and_version", remote.id === state.stubId && remote.currentVersionId === local.currentVersionId);
-    check("server_sync_keeps_correction_and_history", remote.event.dateISO === "2024-10-11" && remote.versions.length === local.versions.length && (remote.corrections ?? []).length === (local.corrections ?? []).length);
+    const expected = retentionSnapshot(await localStub());
+    await signIn(); const remote = await synced();
+    const retained = retentionComparison(expected, remote, "2024-10-11");
+    requireCheck("server_sync_keeps_selected_history_corrections_and_event", retained.ok, retained.evidence);
     ledger.snapshot("server_synced", remote);
     await navigate(`/studio/${state.stubId}`); await wait('!!document.querySelector("figure[data-edition]")');
   });
@@ -436,6 +437,7 @@ try {
     check("only_one_sandbox_order_in_owner_history", history.status === 200 && history.json.orders.length === 1 && history.json.orders[0].stubIds.includes(state.stubId));
   });
   await runCase("expired_session_recovery", ["account_sync"], async () => {
+    const expected = retentionSnapshot(await localStub());
     const expiry = Date.now() - 1;
     const changed = withDb((db) => db.prepare("UPDATE sessions SET expires_at=? WHERE account_id=? AND expires_at>?").run(expiry, state.accountId, expiry).changes, true);
     requireCheck("actual_disposable_session_expiry_was_changed", Number(changed) === 1, { setup: "synthetic_database_expiry_of_actual_session", affectedRows: Number(changed) });
@@ -445,8 +447,10 @@ try {
     check("expired_authority_cannot_sync_or_approve", deniedSync.status === 401 && [401, 404].includes(deniedApproval.status));
     const owner = state.accountId;
     await signIn();
-    check("actual_signin_recovers_same_account_and_project", state.accountId === owner && (await synced()).id === state.stubId);
-    ledger.snapshot("recovered_after_expiry", serverStub());
+    const recovered = await synced();
+    const retained = retentionComparison(expected, recovered, "2024-10-12");
+    check("actual_signin_recovers_same_account_and_project", state.accountId === owner && retained.ok, retained.evidence);
+    ledger.snapshot("recovered_after_expiry", recovered);
   });
 } catch (error) {
   supplemental.errors.push({ code: codeOf(error) }); failed++; console.log(`FAIL integration/setup_or_execution ${codeOf(error)}`);

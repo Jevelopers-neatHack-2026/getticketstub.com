@@ -27,7 +27,7 @@ Available on all routes when WebMCP is enabled.
 - **Input schema (`additionalProperties: false`):**
   - `stubId` (`string`, optional): inspect a specific stub on the current user's own wall (`/^[\w.:-]{1,128}$/`).
 - **Result (`ok: true`):**
-  - `route`: current pathname
+  - `route`: sanitized analytics route template, with dynamic segments replaced: for example `/s/:token` (share), `/u/:token` (public wall), `/claim/g/:token` (guest claim), `/claim/:set`, `/wallet/h/:token` (phone handoff), and `/studio/:id`. Known static paths such as `/make` remain unchanged; unrecognized paths return `/unknown`, and API paths return `/api`. Query strings and fragments are omitted.
   - `runtimeMode`: `"demo"` or `"live"`
   - `accountStatus`: `"loading" | "out" | "in"`
   - `wallCount`: number of stubs on the current wall

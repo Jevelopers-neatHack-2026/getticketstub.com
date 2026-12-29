@@ -195,7 +195,7 @@
   outline-offset: 3px;
 }
 
-/* In short fullscreen the notice wraps beside Back, clear of its outline. */
+/* In a tight layout the notice wraps beside Back, clear of its outline. */
 .area[data-lost="true"] ~ .back[data-compact] {
   left: auto;
   right: max(12px, env(safe-area-inset-right));
@@ -208,6 +208,9 @@
 }
 .back[data-compact] ~ .notice {
   bottom: max(12px, env(safe-area-inset-bottom));
+}
+.notice[data-compact],
+.back[data-compact] ~ .notice {
   padding: 4px 8px;
   font: var(--type-label);
   overflow-wrap: anywhere;

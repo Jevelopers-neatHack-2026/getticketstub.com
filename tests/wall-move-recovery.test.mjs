@@ -40,7 +40,7 @@ function harness() {
   function area() { return nodes(render()).find(n => n.props?.['data-stub-area'] !== undefined); }
   function canvas() { return nodes(render()).find(n => n.props?.layoutKey !== undefined).props; }
   function message() { return canvas().notice ?? ''; }
-  const style = { values: {}, setProperty(k, v) { this.values[k] = v; } };
+  const style = { values: {}, setProperty(k, v) { this.values[k] = v; }, removeProperty(k) { delete this.values[k]; } };
   const element = { style, dataset: {}, closest() { return this; }, setPointerCapture() {}, releasePointerCapture() {}, focus() { this.focused = true; }, focused: true };
   function key(key, shiftKey = false) { button().props.onKeyDown({ key, shiftKey, preventDefault() {} }); render(); }
   function drag(dx, dy) { const b = button(); const event = (x, y) => ({ button: 0, pointerId: 1, clientX: x, clientY: y, currentTarget: element }); b.props.onPointerDown(event(0, 0)); b.props.onPointerMove(event(dx, dy)); b.props.onPointerUp(event(dx, dy)); render(); }
@@ -53,6 +53,9 @@ test('drag restores the last saved position and angle on repeated refusals and r
   h.refuse(); h.drag(40, 30); h.drag(50, 40);
   assert.equal(h.area().props.style['--x'], '30px'); assert.equal(h.area().props.style['--y'], '35px'); assert.equal(h.area().props.style['--angle'], '9deg');
   assert.equal(h.element.style.values['--x'], '30px'); assert.equal(h.element.style.values['--y'], '35px'); assert.equal(h.element.style.values['--angle'], '9deg');
+  assert.equal(h.element.style.values['--drag-x'], undefined);
+  assert.equal(h.element.style.values['--drag-y'], undefined);
+  assert.equal(h.element.dataset.drag, undefined);
   assert.match(h.message(), /couldn.t save/i); assert.match(h.announcements.at(-1), /try again/i); assert.equal(h.element.focused, true);
   assert.equal(h.sounds.filter(x => x === 'pin').length, 1);
   h.allow(); h.drag(12, 0); assert.equal(h.saved().wallX, 42); assert.doesNotMatch(h.message(), /couldn.t save/i);
@@ -91,7 +94,8 @@ function canvasHarness(native, board) {
   };
   const jsx = (type, props) => ({ type, props });
   react.useLayoutEffect = react.useEffect;
-  const modules = { react, 'react/jsx-runtime': { jsx, jsxs: jsx }, '@/customer/studio/feedback': { play() {}, useMuted: () => [false, () => {}] }, '@/customer/desk/icons': {}, '@/customer/a11y/announce': { setLiveRegionTarget: value => { target = value; } }, './chrome': { chrome: {} }, './useBoardCamera': { useBoardCamera: () => cam } };
+  const modules = { react, 'react/jsx-runtime': { jsx, jsxs: jsx }, '@/customer/studio/feedback': { play() {}, useMuted: () => [false, () => {}] }, '@/customer/desk/icons': {}, '@/customer/a11y/announce': { setLiveRegionTarget: value => { target = value; } }, './chrome': { chrome: {} }, './useBoardCamera': { MIN_SCALE: 0.2, useBoardCamera: () => cam } };
+  if (board) board.message.dataset ??= {};
   const exported = {};
   const source = ts.transpileModule(readFileSync(new URL('../src/app/wall/Canvas.tsx', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   class Observer {
@@ -153,7 +157,7 @@ function shortWall(narrowHeight, stubY, toolbarBottom = 68, wall, popovers = fal
   parent.children.push(h.stage);
   h.stage.parentElement = parent;
   h.stage.querySelector = () => ({ getBoundingClientRect: () => ({ left: 230, bottom: areaTop() + toolbarBottom }) });
-  h.cam.panBy = (_, dy) => { stubY += dy; };
+  h.cam.reframe = (_fromX, fromY, _toX, toY) => { stubY += toY - fromY; };
   h.cam.scale = () => 0.2;
   h.window.innerWidth = 340; h.window.innerHeight = 160;
   h.window.visualViewport = Object.assign(new EventTarget(), { width: 340, height: 160, offsetLeft: 0, offsetTop: 0 });
@@ -263,36 +267,57 @@ test('a header growing above the board repositions a visible error without scrol
   assert.ok(wall.bounds().bottom <= wall.viewport.height);
 });
 
-for (const native of [true, false]) {
-  test(`short fullscreen ${native ? 'native' : 'fallback'} keeps the focus ring above a wrapped refusal`, async () => {
-    let top = 110.5, cap = 284;
-    const stub = { getBoundingClientRect: () => ({ left: 137, right: 183, top, bottom: top + 19 }) };
+function checkShortFullscreen(native, initialScale, width, height) {
+  test(`${width}x${height} ${native ? 'native' : 'CSS'} fullscreen at ${initialScale * 100}% keeps the whole stub and focus ring visible`, async () => {
+    let centerX = width / 2, centerY = initialScale === 1 ? height / 2 : 120;
+    let cap = width - 36, scale = initialScale;
+    const stub = { getBoundingClientRect: () => ({
+      left: centerX - 115 * scale, right: centerX + 115 * scale,
+      top: centerY - 48 * scale, bottom: centerY + 48 * scale,
+    }) };
     const area = Object.assign(new EventTarget(), {
-      getBoundingClientRect: () => ({ left: 0, right: 320, top: 0, bottom: 180 }),
+      getBoundingClientRect: () => ({ left: 0, right: width, top: 0, bottom: height }),
       querySelector: () => stub,
     });
     const message = {
       style: { setProperty(_, value) { cap = parseFloat(value); } },
       offsetLeft: 18,
-      get offsetWidth() { return Math.min(284, cap); },
-      get offsetHeight() { return cap < 200 ? 170 : 63; },
-      get offsetTop() { return 162 - this.offsetHeight; },
+      get offsetWidth() { return Math.min(width - 36, cap); },
+      get offsetHeight() { return cap < 200 ? 170 : this.dataset.compact ? 43 : 63; },
+      get offsetTop() { return height - 18 - this.offsetHeight; },
     };
     const h = canvasHarness(native, { area, message });
-    const toolbar = { left: 50, bottom: 72 };
-    h.stage.querySelector = () => ({ getBoundingClientRect: () => toolbar });
-    Object.assign(h.window, { innerWidth: 320, innerHeight: 180 });
-    h.cam.scale = () => 0.2;
-    h.cam.panBy = (_, dy) => { top += dy; };
+    const toolbar = { left: width - 270, right: width - 18, bottom: 72 };
+    h.stage.querySelector = selector => selector === '[role="toolbar"]' ? { getBoundingClientRect: () => toolbar } : null;
+    Object.assign(h.window, { innerWidth: width, innerHeight: height });
+    h.cam.scale = () => scale;
+    h.cam.reframe = (fromX, fromY, toX, toY, factor) => {
+      centerX = toX + (centerX - fromX) * factor;
+      centerY = toY + (centerY - fromY) * factor;
+      scale = Math.max(0.2, scale * factor);
+    };
     await h.enter();
+    assert.equal(h.render().props['data-fs'], native ? 'native' : 'css');
     h.render('Couldn’t save that move. Check your browser storage and try again.');
     area.changed();
     const [dx, dy] = message.style.translate.split(' ').map(parseFloat);
     const y = message.offsetTop + dy;
-    assert.ok(message.offsetLeft + dx >= 0 && message.offsetLeft + dx + message.offsetWidth <= 320);
-    assert.ok(y >= toolbar.bottom && y + message.offsetHeight <= 180);
-    assert.ok(top - 1.2 >= toolbar.bottom && top + 19 + 1.2 <= y);
+    assert.ok(message.offsetLeft + dx >= 0 && message.offsetLeft + dx + message.offsetWidth <= width);
+    assert.ok(y >= toolbar.bottom && y + message.offsetHeight <= height);
+    const focus = stub.getBoundingClientRect();
+    const ring = 6 * scale;
+    assert.ok(focus.left - ring >= 0 && focus.right + ring <= width);
+    assert.ok(focus.top - ring >= toolbar.bottom && focus.bottom + ring <= y);
+    assert.ok(initialScale === 1 ? scale < 1 : scale === initialScale);
+    assert.ok(scale >= 0.2);
+    assert.equal(message.dataset.compact, height === 150 ? 'true' : undefined);
   });
+}
+
+for (const native of [true, false]) {
+  checkShortFullscreen(native, 0.2, 320, 180);
+  checkShortFullscreen(native, 1, 320, 180);
+  checkShortFullscreen(native, 1, 280, 150);
 
   for (const focus of ['stub', 'cork']) {
     test(`lost board in short ${native ? 'native' : 'CSS'} fullscreen clears both controls with ${focus} focus`, async () => {
@@ -327,10 +352,10 @@ for (const native of [true, false]) {
         },
       };
       const h = canvasHarness(native, { area, message, back });
-      h.stage.querySelector = () => ({ getBoundingClientRect: () => toolbar });
+      h.stage.querySelector = selector => selector === '[role="toolbar"]' ? { getBoundingClientRect: () => toolbar } : null;
       Object.assign(h.window, { innerWidth: 320, innerHeight: 180 });
       h.cam.scale = () => 0.2;
-      h.cam.panBy = (dx, dy) => { left += dx; top += dy; };
+      h.cam.reframe = (fromX, fromY, toX, toY) => { left += toX - fromX; top += toY - fromY; };
       await h.enter();
       h.render(wall.message());
       focused = focus === 'stub';
@@ -386,6 +411,33 @@ for (const native of [true, false]) {
     assert.equal(h.target(), null);
   });
 }
+
+test('a floating notice clears the measured wrapped Back button on an ordinary lost board', () => {
+  const width = 192, height = 440, left = 72;
+  let cap = width, floating = false;
+  const area = Object.assign(new EventTarget(), {
+    dataset: { lost: 'true' },
+    getBoundingClientRect: () => ({ left, right: left + width, top: 0, bottom: height }),
+    querySelector: () => null,
+  });
+  const back = { dataset: {}, get offsetTop() { return height - 26 - 65; } };
+  const message = {
+    style: { setProperty(_, value) { cap = parseFloat(value); } },
+    offsetLeft: 18,
+    get offsetWidth() { return cap; },
+    get offsetHeight() { return cap <= width ? 83 : 63; },
+    get offsetTop() { return (floating ? h.window.innerHeight : height) - 80 - this.offsetHeight; },
+    showPopover() { floating = true; },
+    hidePopover() { floating = false; },
+  };
+  const h = canvasHarness(false, { area, back, message });
+  Object.assign(h.window, { innerWidth: 280, innerHeight: 600 });
+  h.stage.querySelector = () => ({ getBoundingClientRect: () => ({ left: 72, bottom: 64 }) });
+  h.render('Couldn’t save that move. Check your browser storage and try again.');
+  assert.ok(floating);
+  const top = message.offsetTop + parseFloat(message.style.translate.split(' ')[1]);
+  assert.ok(top >= 64 && top + message.offsetHeight <= back.offsetTop - 10);
+});
 
 test('CSS fullscreen hides the Demo pill that shares the wall’s page container', () => {
   const css = postcss.parse(readFileSync(new URL('../src/customer/nav/DemoPill.module.css', import.meta.url), 'utf8'));

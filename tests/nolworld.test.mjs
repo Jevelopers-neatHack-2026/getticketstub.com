@@ -50,7 +50,7 @@ delete process.env.TICKETMASTER_API_KEY;
 
 const { POST } = await import("../src/app/api/research/route.ts");
 const { setTransport } = await import("../src/server/intake-url.ts");
-const { parseNolWorldUrl } = await import("../src/customer/studio/research/nolworld.ts");
+const { nolworldEvent, parseNolWorldUrl } = await import("../src/customer/studio/research/nolworld.ts");
 const { normalizeIntakeUrlKey } = await import("../src/customer/start/intake-url-parse.ts");
 
 const fixture = (name) => readFileSync(new URL(`../fixtures/research/nolworld/${name}`, import.meta.url), "utf8");
@@ -117,6 +117,53 @@ test("sanitized live PLAVE fixture maps normalized title, 2026-09-12 with 13th d
   assert.deepEqual(dateFact?.alternatives, ["2026-09-12", "2026-09-13"]);
   assert.equal(event.facts.find((f) => f.id === "date_range")?.value, "2026-09-12 – 2026-09-13");
   assert.ok(event.facts.filter((f) => f.id !== "weather").every((f) => f.source === "NOL World" && f.provenance === "live"));
+});
+
+test("synthetic long run crosses leap day, caps choices, and preserves the full range", () => {
+  const link = parseNolWorldUrl("https://world.nol.com/en/ticket/products/12345");
+  const html = `<script type="application/ld+json">${JSON.stringify({
+    "@context": "https://schema.org",
+    "@type": "MusicEvent",
+    name: "Synthetic Concert in Seoul",
+    startDate: "2028-02-27",
+    endDate: "2028-03-20",
+    location: { "@type": "Place", name: "Synthetic Hall", address: { "@type": "PostalAddress", addressLocality: "Busan" } },
+  })}</script>`;
+  const result = nolworldEvent(html, link);
+  assert.equal(result?.kind, "ok");
+  const { event, dateConfidence } = result;
+  assert.equal(event.dateISO, "2028-02-27");
+  assert.equal(event.city, "Busan");
+  const date = event.facts.find((f) => f.id === "date");
+  assert.equal(date.value, "2028-02-27");
+  assert.notEqual(date.kept, true);
+  assert.equal(dateConfidence, 0.7);
+  assert.deepEqual(date.alternatives, [
+    "2028-02-27", "2028-02-28", "2028-02-29", "2028-03-01", "2028-03-02", "2028-03-03", "2028-03-04",
+    "2028-03-05", "2028-03-06", "2028-03-07", "2028-03-08", "2028-03-09", "2028-03-10", "2028-03-11",
+  ]);
+  assert.equal(event.facts.find((f) => f.id === "date_range")?.value, "2028-02-27 – 2028-03-20");
+});
+
+test("synthetic UTC endpoints on one Korean day keep the date without choices", () => {
+  const link = parseNolWorldUrl("https://world.nol.com/en/ticket/products/12345");
+  const html = `<script type="application/ld+json">${JSON.stringify({
+    "@context": "https://schema.org",
+    "@type": "MusicEvent",
+    name: "Synthetic Concert",
+    startDate: "2028-02-28T16:00:00Z",
+    endDate: "2028-02-29T14:00:00Z",
+  })}</script>`;
+  const result = nolworldEvent(html, link);
+  assert.equal(result?.kind, "ok");
+  const { event, dateConfidence } = result;
+  assert.equal(event.dateISO, "2028-02-29");
+  const date = event.facts.find((f) => f.id === "date");
+  assert.equal(date.value, "2028-02-29");
+  assert.equal(date.kept, true);
+  assert.equal(date.alternatives, undefined);
+  assert.equal(dateConfidence, 0.9);
+  assert.equal(event.facts.find((f) => f.id === "date_range"), undefined);
 });
 
 test("NOL World home page is refused without fetching, saved home HTML never yields a stub, and 403/404 respect access_restricted/not_found", async () => {
