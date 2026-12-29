@@ -20,13 +20,35 @@ function subjectList(subject: string): string {
   return String.raw`\b(${subject}(?:${join}${subject})*)`;
 }
 
-const WEATHER_LIST = subjectList(WEATHER_SUBJECT);
-// "No snow" is its own observation, whether inline or in a separate field.
-const SHORT_DENIAL = String.raw`(?:none|no(?!\s+${WEATHER_SUBJECT}))\b`;
-const NEGATIVE_ANSWER = new RegExp(WEATHER_LIST + /\s*:\s*/.source + String.raw`(?:${SHORT_DENIAL}|(?:not|never)(?:\s+at\s+all)?(?=\s*(?:[;,.!]|$)))`, "g");
-const REPEATED_DENIAL = new RegExp(String.raw`\b(${WEATHER_SUBJECT})\s*:\s*no\s+(${WEATHER_SUBJECT})`, "g");
-const AFFIRMATIVE_ANSWER = new RegExp(`\\b(${WEATHER_SUBJECT})` + /\s*:\s*yes\b/.source, "g");
+const UNIT = /\s*(?:mm|cm|inches|inch|in)\b/.source;
+const AMOUNT = /(?<![\w.])(?:\d+(?:\.\d+)?|\.\d+)/.source + UNIT;
+const ZERO_AMOUNT = /(?<![\w.])(?:0+(?:\.0+)?|\.0+)/.source + UNIT;
+const BEFORE_SUBJECT = /\s+(?:of\s+)?/.source;
+const OPEN_PAREN = /(?:\(\s*)?/.source;
+const AFTER_SUBJECT = /\s*(?::\s*)?/.source + OPEN_PAREN;
+const ZERO_PERCENT = /(?<![\w.])(?:0+(?:\.0+)?|\.0+)\s*%/.source;
+const PROBABILITY_AMOUNT = /(?<![\w.])(?:\d+(?:\.\d+)?|\.\d+)\s*%/.source;
+const PROBABILITY_KIND = /(?:chance|probability|risk)/.source;
+const PROBABILITY_SUFFIX = String.raw`(?:\s+${PROBABILITY_KIND}\b)?`;
+const PROBABILITY_LABEL = String.raw`(?:${PROBABILITY_KIND}\s+of\s+)?${WEATHER_SUBJECT}${PROBABILITY_SUFFIX}`;
+const AFTER_PERCENT = String.raw`\s*(?:${PROBABILITY_KIND}\s+)?(?:of\s+)?`;
+
 const NEGATIVE_START = /(?:(?:is|are|was|were|has|have|had|will|would|can|could|do|does|did)\s+)?(?:not|never)\b/;
+const ANSWER_SEPARATOR = /\s*:\s*/.source;
+const MEASUREMENT = String.raw`(?:${AMOUNT}|${PROBABILITY_AMOUNT})`;
+const TEXT_ANSWER = String.raw`(?:no|none|yes)\b|${NEGATIVE_START.source}`;
+const ANSWER = new RegExp(String.raw`^(?:${TEXT_ANSWER}|${OPEN_PAREN}${MEASUREMENT})`);
+const ANSWERED_FIELD = String.raw`\b${PROBABILITY_LABEL}(?:${ANSWER_SEPARATOR}(?:${TEXT_ANSWER})|${AFTER_SUBJECT}${MEASUREMENT})`;
+const WEATHER_LIST = subjectList(PROBABILITY_LABEL);
+// "No snow" is its own observation. In "Rain: no Snow: yes", snow has a separate answer.
+const DENIED_SUBJECT = String.raw`\s+(?!${ANSWERED_FIELD})(${PROBABILITY_LABEL})`;
+const SHORT_DENIAL = String.raw`(?:none|no(?!${DENIED_SUBJECT}))\b`;
+const NEGATIVE_ANSWER = new RegExp(
+  WEATHER_LIST + ANSWER_SEPARATOR + String.raw`(?:${SHORT_DENIAL}|(?:not|never)(?:\s+at\s+all)?(?=\s*(?:[;,.!]|$)))`,
+  "g",
+);
+const REPEATED_DENIAL = new RegExp(String.raw`\b(${PROBABILITY_LABEL})${ANSWER_SEPARATOR}no${DENIED_SUBJECT}`, "g");
+const AFFIRMATIVE_ANSWER = new RegExp(String.raw`\b(${PROBABILITY_LABEL})${ANSWER_SEPARATOR}yes\b`, "g");
 const NEGATIVE_PREDICATE = new RegExp(
   WEATHER_LIST +
   /(?:\s*:\s*|\s+)/.source + NEGATIVE_START.source +
@@ -34,45 +56,29 @@ const NEGATIVE_PREDICATE = new RegExp(
   "g",
 );
 const WEATHER_LIST_ITEM = new RegExp(/^\s*(?:(?:and|or|nor)\s+)?/.source + WEATHER_SUBJECT);
-const FINITE_VERB = /(?:is|are|was|were|has|have|had|will|would|can|could|do|does|did|falls|fell|occurs|occurred)\b/.source;
+// Plural auxiliaries such as "are" can govern the whole coordinated subject.
+const INDEPENDENT_VERB = /(?:is|was|has|had|will|would|can|could|does|did|falls|fell|occurs|occurred)\b/.source;
 const AFFIRMATIVE_PREDICATE = new RegExp(
-  String.raw`^\s+(?:${FINITE_VERB}|(?:expected|observed|forecast(?:ed)?|predicted|reported|recorded|detected|seen|present|likely|anticipated|possible)\b)`,
+  String.raw`^\s+(?:${INDEPENDENT_VERB}|(?:expected|observed|forecast(?:ed)?|predicted|reported|recorded|detected|seen|present|likely|anticipated|possible)\b)`,
 );
 
-// A new subject with a finite verb ends negation. Bare list items still share it.
-const INDEPENDENT_ASSERTION = new RegExp(String.raw`\band\s+(?=it\b|${WEATHER_SUBJECT}\s+${FINITE_VERB})`, "g");
+const INDEPENDENT_ASSERTION = new RegExp(String.raw`\band\s+(?=it\b|${WEATHER_SUBJECT}\s+${INDEPENDENT_VERB})`, "g");
 
-const UNIT = /\s*(?:mm|cm|inches|inch|in)\b/.source;
-const AMOUNT = /(?<![\w.])(?:\d+(?:\.\d+)?|\.\d+)/.source + UNIT;
-const ZERO_AMOUNT = /(?<![\w.])(?:0+(?:\.0+)?|\.0+)/.source + UNIT;
-const BEFORE_SUBJECT = /\s+(?:of\s+)?/.source;
-const OPEN_PAREN = /(?:\(\s*)?/.source;
-const AFTER_SUBJECT = /\s*(?::\s*)?/.source + OPEN_PAREN;
-// Bind a leading answer even with trailing details.
-const ZERO_PERCENT = /(?<![\w.])(?:0+(?:\.0+)?|\.0+)\s*%/.source;
-const PROBABILITY_AMOUNT = /(?<![\w.])(?:\d+(?:\.\d+)?|\.\d+)\s*%/.source;
-const ANSWER = new RegExp(String.raw`^(?:${SHORT_DENIAL}|no\s+${WEATHER_SUBJECT}|yes\b|${NEGATIVE_START.source}|${OPEN_PAREN}(?:${AMOUNT}|${PROBABILITY_AMOUNT}))`);
-const PROBABILITY_KIND = /(?:chance|probability|risk)/.source;
-const PROBABILITY_SUFFIX = String.raw`(?:\s+${PROBABILITY_KIND}\b)?`;
-const PROBABILITY_LABEL = String.raw`(?:${PROBABILITY_KIND}\s+of\s+)?${WEATHER_SUBJECT}${PROBABILITY_SUFFIX}`;
-const AFTER_PERCENT = String.raw`\s*(?:${PROBABILITY_KIND}\s+)?(?:of\s+)?`;
-// Bind "0% snow" like "0% chance of snow", unless snow has its own reading ("Rain: 0% Snow: 80%").
+// A leading zero measures the next subject only if that subject has no answer of its own.
 const ZERO_PROBABILITY_BEFORE = new RegExp(
-  String.raw`(?:\b(${PROBABILITY_LABEL})${AFTER_SUBJECT})?${ZERO_PERCENT}${AFTER_PERCENT}(${WEATHER_SUBJECT})` +
-  String.raw`(?!${PROBABILITY_SUFFIX}\s*[:(]\s*${OPEN_PAREN}(?:${PROBABILITY_AMOUNT}|${AMOUNT}))`, "g",
+  String.raw`(?:\b(${PROBABILITY_LABEL})${AFTER_SUBJECT})?${ZERO_PERCENT}${AFTER_PERCENT}(?!${ANSWERED_FIELD})(${WEATHER_SUBJECT})`, "g",
 );
 const ZERO_PROBABILITY_AFTER = new RegExp(
-  WEATHER_LIST + PROBABILITY_SUFFIX + AFTER_SUBJECT + ZERO_PERCENT + PROBABILITY_SUFFIX, "g",
+  WEATHER_LIST + AFTER_SUBJECT + ZERO_PERCENT + PROBABILITY_SUFFIX, "g",
 );
-// A leading amount measures one item. A trailing zero denies the coordinated subject.
 const ZERO_BEFORE = new RegExp(
-  String.raw`(?:\b(${MEASURED_SUBJECT})${AFTER_SUBJECT})?${ZERO_AMOUNT}${BEFORE_SUBJECT}(${MEASURED_SUBJECT})`, "g",
+  String.raw`(?:\b(${MEASURED_SUBJECT})${AFTER_SUBJECT})?${ZERO_AMOUNT}${BEFORE_SUBJECT}(?!${ANSWERED_FIELD})(${MEASURED_SUBJECT})`, "g",
 );
 const ZERO_AFTER = new RegExp(subjectList(MEASURED_SUBJECT) + AFTER_SUBJECT + ZERO_AMOUNT, "g");
 const PRECIPITATION_READING = String.raw`${MEASURED_SUBJECT}${AFTER_SUBJECT}${AMOUNT}|${AMOUNT}${BEFORE_SUBJECT}${MEASURED_SUBJECT}`;
 const PROBABILITY_READING = String.raw`${PROBABILITY_LABEL}${AFTER_SUBJECT}${PROBABILITY_AMOUNT}|${PROBABILITY_AMOUNT}${AFTER_PERCENT}${WEATHER_SUBJECT}`;
 const INDEPENDENT_MEASUREMENT = new RegExp(
-  String.raw`(?:,|\band\b)\s*(?=${PRECIPITATION_READING}|${PROBABILITY_READING})`, "g",
+  String.raw`(?:[,\r\n]|\band\b)\s*(?=${PRECIPITATION_READING}|${PROBABILITY_READING})`, "g",
 );
 
 function sameCondition(label: string, subject: string): boolean {
@@ -137,7 +143,7 @@ function weatherClause(event: EventData): { weather: string; negatives: string[]
       for (const clause of phrase.split(CLAUSE_BREAK)) {
         const explicitNegation = NEGATION.test(clause);
         const listItem = WEATHER_LIST_ITEM.exec(clause);
-        const independent = listItem && !/^\s*(?:or|nor)\b/.test(clause) && AFFIRMATIVE_PREDICATE.test(clause.slice(listItem[0].length));
+        const independent = listItem && !/^\s*(?:and|or|nor)\b/.test(clause) && AFFIRMATIVE_PREDICATE.test(clause.slice(listItem[0].length));
         const negated: boolean = explicitNegation || (negatedList && !!listItem && !independent);
         negatedList = negated;
         const target = negated ? denied : conditions;
