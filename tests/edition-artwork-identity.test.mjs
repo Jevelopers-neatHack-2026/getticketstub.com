@@ -95,6 +95,29 @@ test("an exact available image reuses the existing edition", () => {
   }
 });
 
+test("a verified server image cannot replace matching inline artwork during an edition change", () => {
+  const serverArt = { ...art, src: `/api/files/${"a".repeat(64)}.png` };
+  const input = { ...stub(art, serverArt), id: "project" };
+  const resolutions = { candidate: { stubId: input.id, versionId: "candidate", status: "resolved", src: art.src } };
+  const inline = version("inline", "minimal", { ...art }, "current");
+  const withInline = { ...input, versions: [...input.versions, inline] };
+  const snapshot = structuredClone(withInline);
+
+  for (const change of [previewEdition, setEdition]) {
+    const result = change(input, "minimal", resolutions);
+    const selected = result.versions.at(-1);
+    assert.equal(result.currentVersionId, selected.id);
+    assert.equal(selected.edition, "minimal");
+    assert.deepEqual(selected.art, art);
+    assert.deepEqual(result.versions.slice(0, -1), snapshot.versions.slice(0, 2));
+
+    const reused = change(withInline, "minimal", resolutions);
+    assert.equal(reused.currentVersionId, inline.id);
+    assert.equal(reused.versions, withInline.versions);
+  }
+  assert.deepEqual(withInline, snapshot);
+});
+
 test("matching procedural art remains reusable", () => {
   const procedural = { kind: "procedural", seed: 7, provenance: "simulated" };
   const input = stub(procedural, { ...procedural });

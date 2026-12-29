@@ -714,7 +714,7 @@ function EditorLoaded({ id }: { id: string }) {
     <>
       <ChipPopover stub={stub} factId={chipFact} onChange={update} onToggleFact={toggleFact} onClose={() => setChipFact(null)} />
       <StyleGrid resolutions={resolutions} open={sheet === "styles"} onClose={() => setSheet(null)} stub={stub} onPick={(ed) => dealTo(ed, "grid")} />
-      <RemixSheet open={sheet === "remix"} onClose={() => setSheet(null)} stub={stub} onChange={update} onDescribe={() => ask()} onReviewFacts={() => openSheet("facts")} generation={generation} />
+      <RemixSheet open={sheet === "remix"} onClose={() => setSheet(null)} stub={stub} resolutions={resolutions} onChange={update} onDescribe={() => ask()} onReviewFacts={() => openSheet("facts")} generation={generation} />
       <PaperSheet title="Ask the agent" open={sheet === "agent"} onClose={() => setSheet(null)}>
         <div className={styles.agentSheet}>
           <AgentChat

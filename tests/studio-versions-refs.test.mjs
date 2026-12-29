@@ -369,23 +369,27 @@ test("signed-in account changes cancel pending verification and discard complete
 
 test("returning to an account waits for fresh verification before showing or reusing artwork", async (t) => {
   const { setEdition } = await import("../src/customer/studio/editor/ops.ts");
-  const stub = makeStub("history", `/api/files/${shaOf(PNG_1X1)}.png`, dataUrlFor(PNG_1X1));
+  const src = `/api/files/${shaOf(PNG_1X1)}.png`;
+  const stub = makeStub("history", src, src);
   stub.versions[0].art.seed = stub.versions[1].art.seed;
   const h = await mountHistory(t, stub);
   const selected = () => setEdition(stub, "researched", h.resolutions).currentVersionId;
-  await React.act(async () => h.requests[0].succeed());
+  const [firstCandidate, firstCurrent] = h.requests;
+  await React.act(async () => { firstCandidate.succeed(); firstCurrent.succeed(); });
   assert.equal(h.result.status, "resolved");
   assert.equal(selected(), "history-v0");
 
   await h.switchTo("b");
   await h.switchTo("a");
-  assert.equal(h.requests[1].signal.aborted, true);
-  assert.equal(h.requests.length, 3);
+  assert.equal(h.requests.length, 6);
+  const [, , lateCandidate, lateCurrent, freshCandidate, freshCurrent] = h.requests;
+  assert.equal(lateCandidate.signal.aborted, true);
+  assert.equal(lateCurrent.signal.aborted, true);
   assert.equal(h.result, undefined);
   assert.notEqual(selected(), "history-v0");
-  await React.act(async () => h.requests[1].succeed());
+  await React.act(async () => { lateCandidate.succeed(); lateCurrent.succeed(); });
   assert.equal(h.result, undefined);
-  await React.act(async () => h.requests[2].refuse());
+  await React.act(async () => { freshCandidate.refuse(); freshCurrent.refuse(); });
   assert.equal(h.result.status, "forbidden");
   assert.notEqual(selected(), "history-v0");
 });

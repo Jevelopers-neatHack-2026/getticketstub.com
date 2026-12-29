@@ -29,11 +29,15 @@ export function previewEdition(stub: Stub, edition: Edition, resolutions: Artifa
 }
 
 function findVersion(stub: Stub, edition: Edition, resolutions: ArtifactResolutions): DesignVersion | undefined {
+  const currentSrc = currentVersion(stub).art.src;
   const view = applyResolvedArtifacts(stub, resolutions);
   const art = historyArt(view, currentVersion(view));
-  // Selection only changes the ID. A recovered placeholder would still render as a sample.
+  // Selection renders the saved source. Keep inline art available without another request.
   return stub.versions.find((v, index) =>
-    v.edition === edition && !artNotComparable(historyArt(stub, v)) && sameArt(historyArt(view, view.versions[index]), art),
+    v.edition === edition &&
+    (!currentSrc?.startsWith("data:") || v.art.src === currentSrc) &&
+    !artNotComparable(historyArt(stub, v)) &&
+    sameArt(historyArt(view, view.versions[index]), art),
   );
 }
 

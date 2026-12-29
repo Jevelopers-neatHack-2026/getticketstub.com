@@ -1,6 +1,7 @@
 import type { DesignVersion, Stub } from "../types";
 import { currentVersion } from "../types";
-import { historyArt, listVersions, sameArt, versionHash } from "../versions/versions";
+import type { ArtifactResolutions } from "../versions/retention";
+import { artNotComparable, historyArt, listVersions, sameArt, versionHash } from "../versions/versions";
 
 // Compare what remains visible, without removing shaping characters from the label.
 function labelKey(label: string): string {
@@ -9,14 +10,18 @@ function labelKey(label: string): string {
 }
 
 /** One choice per earlier artwork, preferring a version in the current edition. */
-export function earlierArtChoices(stub: Stub): { version: DesignVersion; label: string; reference: string }[] {
+export function earlierArtChoices(stub: Stub, resolutions: ArtifactResolutions = {}): { version: DesignVersion; label: string; reference: string }[] {
   const current = currentVersion(stub);
   const currentArt = historyArt(stub, current);
   const earlier: { version: DesignVersion; art: DesignVersion["art"] }[] = [];
   for (const version of listVersions(stub)) {
     if (version.id === current.id) continue;
     const art = historyArt(stub, version);
-    if (sameArt(art, currentArt)) continue;
+    // The shortcut restores the saved version directly, so it needs artwork that can render there.
+    if (artNotComparable(art) || sameArt(art, currentArt)) continue;
+    const lookup = resolutions[version.id];
+    if (lookup && lookup.stubId === stub.id && lookup.versionId === version.id &&
+      lookup.status !== "inline" && lookup.status !== "resolved") continue;
     const index = earlier.findIndex((choice) => sameArt(choice.art, art));
     if (index < 0) earlier.push({ version, art });
     else if (version.edition === current.edition && earlier[index].version.edition !== current.edition) earlier[index] = { version, art };

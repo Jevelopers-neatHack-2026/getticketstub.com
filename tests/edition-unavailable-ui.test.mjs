@@ -12,19 +12,36 @@ registerHooks({ load(url, context, next) {
 const { RemixPanel } = await import("../src/customer/studio/editor/RemixSheet.tsx");
 const { setEdition, addArtVersion } = await import("../src/customer/studio/editor/ops.ts");
 const { reportVersionChange } = await import("../src/customer/studio/editor/version-events.ts");
-const { detectCrossTabSelectionConflict, adoptCrossTabSelection } = await import("../src/customer/studio/versions/versions.ts");
+const { VersionsPanel } = await import("../src/customer/studio/versions/VersionsPanel.tsx");
+const { detectCrossTabSelectionConflict, adoptCrossTabSelection, versionHash } = await import("../src/customer/studio/versions/versions.ts");
 const art = { kind: "procedural", seed: 1, vibe: "photo", unavailable: true };
 const current = { id: "current", edition: "classic", art, createdAt: "2026-01-01T00:00:00.000Z" };
-const stub = { id: "project", versions: [current], currentVersionId: current.id, material: "card", finish: "matte", event: { title: "Show", dateISO: "2026-01-01", venue: "Hall", facts: [] }, personal: { titleFont: 0, titleColor: "", foilTitle: false, hiddenFields: [] } };
+const stub = { id: "project", versions: [current], currentVersionId: current.id, material: "card", finish: "matte", event: { title: "Show", dateISO: "2026-01-01", venue: "Hall", facts: [] }, personal: { titleFont: 0, titleColor: "", foilTitle: false, hiddenFields: [], friends: [] } };
 
-test("the remix panel does not offer the selected unavailable version", () => {
+test("Remix skips unavailable artwork after a style change while Versions offers the earlier version", () => {
   const generation = { get: () => null, version: () => 0, subscribe: () => () => {} };
   const render = (s) => renderToStaticMarkup(React.createElement(RemixPanel, { stub: s, generation, onChange() {}, onDescribe() {} }));
   assert.doesNotMatch(render(stub), /Go back to/);
-  const older = { ...current, id: "older", art: { ...art }, createdAt: "2025-01-01T00:00:00.000Z" };
-  const html = render({ ...stub, versions: [older, current] });
-  assert.match(html, /Go back to Your photo/);
-  assert.equal((html.match(/aria-label="Go back to /g) ?? []).length, 1);
+  const styled = structuredClone(setEdition(stub, "minimal"));
+  assert.doesNotMatch(render(styled), /Go back to/);
+  const history = renderToStaticMarkup(React.createElement(VersionsPanel, {
+    stub: styled, layout: "side", resolutions: {}, retryArtifacts() {}, onChange() {},
+  }));
+  assert.match(history, new RegExp(`aria-label="Select version ${versionHash(current)}"`));
+});
+
+test("Remix skips server artwork after a failed lookup and keeps available earlier art", () => {
+  const generation = { get: () => null, version: () => 0, subscribe: () => () => {} };
+  const photo = { ...current, art: { kind: "image", seed: 1, vibe: "photo", src: `/api/files/${"a".repeat(64)}.png` } };
+  const demo = { ...photo, id: "demo", art: { kind: "procedural", seed: 2, vibe: "Neon", provenance: "simulated" } };
+  const remixed = addArtVersion({ ...stub, versions: [demo, photo] }, { kind: "procedural", seed: 3 });
+  const render = (resolutions) => renderToStaticMarkup(React.createElement(RemixPanel, {
+    stub: remixed, resolutions, generation, onChange() {}, onDescribe() {},
+  }));
+  assert.match(render({}), /Go back to Your photo/);
+  const html = render({ [photo.id]: { stubId: stub.id, versionId: photo.id, status: "missing" } });
+  assert.doesNotMatch(html, /Go back to Your photo/);
+  assert.match(html, /Go back to Neon/);
 });
 
 test("a style change with unavailable art emits a version selection; new art still emits art applied", () => {
@@ -75,6 +92,7 @@ test("editor shares artwork resolution with style controls and both history layo
   assert.match(editor, /setEdition\(stub, ed, resolutions\)/);
   assert.match(editor, /<StyleGrid resolutions=\{resolutions\}/);
   assert.match(editor, /<StyleGridItems resolutions=\{resolutions\}/);
+  assert.match(editor, /<RemixSheet .* resolutions=\{resolutions\}/);
   assert.match(grid, /previewEdition\(stub, ed, resolutions\)/);
   assert.match(editor, /<VersionsPanel stub=\{stub\} onChange=\{update\} resolutions=\{resolutions\}/);
   assert.match(editor, /<Inspector stub=\{stub\} selected=\{selected\} onChange=\{update\} resolutions=\{resolutions\}/);
