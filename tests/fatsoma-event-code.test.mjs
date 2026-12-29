@@ -962,3 +962,22 @@ test("coalesces compatible partial declarations without hiding conflicts", () =>
     assert.equal(fatsomaEvent(page, link)?.kind, "not_event");
   }
 });
+
+
+test("preserves complementary fields from compatible partial event copies in either order", () => {
+  const show = (fields) => `<script type="application/ld+json">${JSON.stringify({
+    "@type": "Event", name: "Example Show", url: link.url, ...fields,
+  })}</script>`;
+  const date = show({ startDate: "2026-07-01T23:30:00Z" });
+  const details = show({
+    location: { name: "East Hall", address: { addressCountry: "GB" } },
+    organizer: { name: "Example Organizer" },
+    offers: { priceCurrency: "GBP", price: "10" },
+  });
+  for (const page of [date + details, details + date]) {
+    const result = fatsomaEvent(page, link);
+    assert.equal(result?.kind, "ok");
+    assert.equal(result.event.dateISO, "2026-07-02");
+    assert.equal(result.event.venue, "East Hall");
+  }
+});

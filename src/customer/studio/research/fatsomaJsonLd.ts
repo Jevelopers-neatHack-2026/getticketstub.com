@@ -487,16 +487,15 @@ function eventIdentities(references: Iterable<IdentityReference>, eventUrlIdenti
   return [JSON.stringify(subject === undefined ? [...otherUrls].sort() : [subject])];
 }
 
+const PROVIDER_DETAIL_FIELDS = [
+  "name", "startDate", "location", "endDate", "doorTime", "timeZone",
+  "eventAttendanceMode", "performer", "offers", "organizer", "eventStatus",
+  "image", "description", "keywords", "superEvent", "@type",
+] as const;
+
 function providerPerformanceDetails(node: Json, name: string, start: string): unknown[] {
-  // The first copy supplies the mapped event, so all inputs to mapping and
-  // timezone inference must agree before aliases can be treated as one event.
-  const details = [
-    name, start, node.location, node.endDate, node.doorTime, node.timeZone,
-    node.eventAttendanceMode, node.performer, node.offers, node.organizer,
-    node.eventStatus, node.image, node.description, node.keywords, node.superEvent,
-    node["@type"],
-  ];
-  return details;
+  // Mapping and timezone inputs must agree before aliases can be treated as one event.
+  return PROVIDER_DETAIL_FIELDS.map((field) => field === "name" ? name : field === "startDate" ? start : node[field]);
 }
 
 function normalizedDetail(value: unknown): string | undefined {
@@ -652,7 +651,17 @@ export function analyzeJsonLdEvents(
   const descriptions = options?.resolveLocalBases ? indexDescriptions(blocks, documentBase) : undefined;
   for (const block of blocks) collectNodes(block, standalone, itemListEvents, descriptions);
   const selected = (group: Json[]): JsonLdAnalysis => {
-    const node = group[0];
+    let node = group[0];
+    if (options?.eventUrlIdentity && group.length > 1) {
+      node = { ...node };
+      for (const copy of group.slice(1)) {
+        const current = providerPerformanceDetails(node, typeof node.name === "string" ? node.name.trim() : "", typeof node.startDate === "string" ? node.startDate.trim() : "");
+        const incoming = providerPerformanceDetails(copy, typeof copy.name === "string" ? copy.name.trim() : "", typeof copy.startDate === "string" ? copy.startDate.trim() : "");
+        PROVIDER_DETAIL_FIELDS.forEach((field, i) => {
+          if (normalizedDetail(current[i]) === undefined && normalizedDetail(incoming[i]) !== undefined) node[field] = copy[field];
+        });
+      }
+    }
     if (!descriptions) return { kind: "event", node };
     const subjects = new Set(group.map((copy) => descriptions.get(copy)!.subject));
     return { kind: "event", node, documentBase, copies: [...subjects].flat() };
