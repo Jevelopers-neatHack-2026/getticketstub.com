@@ -465,21 +465,35 @@ function planCommands(quoted: ReturnType<typeof quotedValues>, state: StateSumma
   // keep / unkeep a fact by its label
   const factRequests = new Map<string, "keep" | "unkeep">();
   const factEvents: { index: number; id: string; keep: boolean; kept: boolean }[] = [];
+  let factNeedsClarification = false;
   let offset = 0;
-  for (const clause of t.split(nextCommand)) {
+  const factClauses = t.split(nextCommand);
+  for (const [clauseNumber, clause] of factClauses.entries()) {
     const index = t.indexOf(clause, offset);
     offset = index + clause.length;
-    const keepWord = /\b(keep|include|add|print)\b/.test(clause) ? "keep" : /\b(unkeep|drop|remove|hide)\b/.test(clause) ? "unkeep" : undefined;
-    if (keepWord && !/\b(date|venue|title|subtitle)\b/.test(clause)) {
-      const fact = state.facts.find((f) => f.provenance !== "pending" && clause.includes(f.label.toLowerCase().split(/[:(]/)[0].trim()) && f.label.length > 2) ?? state.facts.find((f) => f.provenance !== "pending" && f.id.length > 2 && clause.includes(f.id.toLowerCase()));
-      if (fact) factEvents.push({ index, id: fact.id, keep: keepWord === "keep", kept: fact.kept });
+    const intents = [...clause.matchAll(/\b(keep|include|add|print|unkeep|drop|remove|hide)\b/g)].map(([verb]) => /^(keep|include|add|print)$/.test(verb) ? "keep" as const : "unkeep" as const);
+    if (intents.length && !/\b(date|venue|title|subtitle)\b/.test(clause)) {
+      let match = requestedFact(clause, state.facts);
+      // Conjunctions split "keep and remove Encore" into a verb-only clause
+      // and a target clause. Let both verbs apply to that same named row.
+      const next = factClauses[clauseNumber + 1];
+      if (!match.fact && !match.ambiguous && next && /\b(keep|include|add|print|unkeep|drop|remove|hide)\b/.test(next)) {
+        match = requestedFact(next, state.facts);
+      }
+      if (match.ambiguous) factNeedsClarification = true;
+      else if (match.fact) for (const keep of intents) factEvents.push({ index, id: match.fact.id, keep: keep === "keep", kept: match.fact.kept });
     }
   }
   for (const { verb, value, index } of quoted.factArguments) {
-    const fact = state.facts.find((f) => f.provenance !== "pending" && (f.label.toLowerCase() === value.toLowerCase() || f.id.toLowerCase() === value.toLowerCase()));
-    if (fact) factEvents.push({ index, id: fact.id, keep: /^(keep|include|add|print)$/.test(verb), kept: fact.kept });
+    const match = requestedFact(value.toLowerCase(), state.facts);
+    if (match.ambiguous) factNeedsClarification = true;
+    else if (match.fact) factEvents.push({ index, id: match.fact.id, keep: /^(keep|include|add|print)$/.test(verb), kept: match.fact.kept });
+  }
+  for (const id of new Set(factEvents.map(({ id }) => id))) {
+    if (new Set(factEvents.filter((event) => event.id === id).map(({ keep }) => keep)).size > 1) factNeedsClarification = true;
   }
   for (const event of factEvents.sort((a, b) => a.index - b.index)) {
+    if (factNeedsClarification && new Set(factEvents.filter((candidate) => candidate.id === event.id).map(({ keep }) => keep)).size > 1) continue;
     if (event.kept === event.keep) factRequests.delete(event.id);
     else factRequests.set(event.id, event.keep ? "keep" : "unkeep");
   }
@@ -505,6 +519,9 @@ function planCommands(quoted: ReturnType<typeof quotedValues>, state: StateSumma
   // Chat stores one pending field. Ask for the venue first, as on a venue-only turn.
   if (!usableVenue && (venue !== undefined || venueEdit)) {
     return proposal([...actions, ask("Where was it?", undefined, "venue")], state, "I need the venue's name to change it.");
+  }
+  if (factNeedsClarification) {
+    return proposal([...actions, ask("Which optional fact should I keep or remove, and what should I do with it?")], state, "Please clarify which optional fact to keep or remove.");
   }
   if (dateAsk) {
     return proposal([...actions, ...dateAsk.actions], state, dateAsk.reply + (actions.length ? " The date stays as it is until you give it." : ""));
@@ -620,6 +637,39 @@ function fromResults(results: ActionResult[], state: StateSummary): AgentPlan {
 
 const FIELD_LABEL: Record<AskField, string> = { date: "date", venue: "venue", title: "title", subtitle: "subtitle", note: "note" };
 const FIELD_MAX: Record<AskField, number> = { date: LIMITS.value, venue: LIMITS.value, title: LIMITS.title, subtitle: LIMITS.subtitle, note: LIMITS.note };
+
+function escaped(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** Find an optional fact only when its ID or a meaningful label prefix is named as a whole phrase. */
+function requestedFact(clause: string, facts: StateSummary["facts"]): { fact?: StateSummary["facts"][number]; ambiguous: boolean } {
+  const eligible = facts.filter((fact) => fact.provenance !== "pending");
+  const idMatches = eligible.filter((fact) => fact.id.length > 0 && new RegExp(`(?<![\\p{L}\\p{N}])${escaped(fact.id)}(?![\\p{L}\\p{N}])`, "iu").test(clause));
+  // IDs with an ID-like marker (for example, "show-2") are explicit references.
+  // Plain words can be IDs too, but only when no label text also matches.
+  const ids = idMatches.filter((fact) => /[-_\d]/.test(fact.id));
+  if (ids.length === 1) return { fact: ids[0], ambiguous: false };
+  if (ids.length > 1) return { ambiguous: true };
+
+  const labels = eligible.flatMap((fact) => {
+    const prefix = fact.label.toLowerCase().split(/[:(]/)[0].trim();
+    if (prefix.length < 3) return [];
+    const words = prefix.split(/\s+/);
+    for (let count = words.length; count > 0; count--) {
+      const phrase = words.slice(0, count).map(escaped).join("\\s+");
+      const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${phrase}(?![\\p{L}\\p{N}])`, "iu");
+      if (pattern.test(clause)) return [{ fact, length: count }];
+    }
+    return [];
+  });
+  if (labels.length === 0 && idMatches.length === 1) return { fact: idMatches[0], ambiguous: false };
+  if (labels.length === 0 && idMatches.length > 1) return { ambiguous: true };
+  if (!labels.length) return { ambiguous: false };
+  const longest = Math.max(...labels.map(({ length }) => length));
+  const best = labels.filter(({ length }) => length === longest);
+  return best.length === 1 ? { fact: best[0].fact, ambiguous: false } : { ambiguous: true };
+}
 
 /**
  * A request can open a new instruction.
