@@ -249,6 +249,17 @@ test("client and SQLite preserve concurrent undos and the merged wall syncs agai
   }
 });
 
+test("notice pairs deferred undos with correction occurrences despite clock order and reused IDs", () => {
+  const base = stub("notice-occurrences");
+  base.event.facts = [{ id: "venue", clientEntityKey: "key", label: "Venue", value: "Old", source: "ticket", provenance: "live" }];
+  const target = { ...correction(), clientEntityKey: "key" };
+  const undo = { ...target, id: "u1", kind: "undo", undoes: target.id };
+  const deferred = { ...undo, id: "u2", unresolvedIdentity: true, deferredUndo: true };
+  assert.equal(unresolvedHistory({ ...base, corrections: [target, deferred, undo] }), false);
+  const next = { ...target, corrected: { value: "Again", label: "Again" } };
+  assert.equal(unresolvedHistory({ ...base, corrections: [target, undo, next, deferred] }), true);
+});
+
 function venuePeers() {
   const base = stub("venues");
   const venue = { id: "venue", clientEntityKey: "ce_A", label: "Venue", value: "Old", source: "ticket", provenance: "live" };
@@ -404,7 +415,11 @@ test("a same-key ID collision cannot undo the retained correction on replay or r
   const later = { ...resubmitted, corrections: [...resubmitted.corrections, validUndo] };
   const final = await request({ stubs: [later], deleted: [], expectedRevision: retried.revision }, cookie);
   assert.equal(final.status, 200);
-  assert.equal(activeCorrection((await final.json()).stubs[0], "ce_A"), undefined);
+  const finalStub = (await final.json()).stubs[0];
+  assert.equal(activeCorrection(finalStub, "ce_A"), undefined);
+  assert.equal(unresolvedHistory(merged), true);
+  assert.equal(unresolvedHistory(later), true);
+  assert.equal(unresolvedHistory(finalStub), true);
 });
 
 test("reordered shared target remains replayable after ambiguity clears", async () => {

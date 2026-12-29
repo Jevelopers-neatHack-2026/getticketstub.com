@@ -54,9 +54,12 @@ test("only an effective undo of the same correction on the same row explains an 
   const confirmed = applyCorrection(s, { factId: first, value: "one", id: "confirm" });
   const undone = undoCorrection(confirmed, first);
   const [target, undo] = undone.corrections;
-  const audit = { ...undo, id: "audit", unresolvedIdentity: true };
+  const audit = { ...undo, id: "audit", unresolvedIdentity: true, deferredUndo: true };
   const warns = (...corrections) => unresolvedHistory({ ...undone, corrections });
   assert.equal(warns(target, undo, audit), false);
+  const unlinkedAudit = { ...audit };
+  delete unlinkedAudit.deferredUndo;
+  assert.equal(warns(target, undo, unlinkedAudit), true);
   assert.equal(warns(target, audit, undo), false, "device clocks can reorder audit entries");
   assert.equal(warns(target, audit), true);
   assert.equal(warns(undo, audit), true, "a dangling undo never took effect");

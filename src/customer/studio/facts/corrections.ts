@@ -320,21 +320,25 @@ export function assetExplanation(a: ReviewAsset): string {
 export function unresolvedHistory(stub: Stub): boolean {
   const facts = stub.event.facts;
   const history = new CorrectionHistory(facts);
-  const appliedUndos: { fact: Fact; targetId: string }[] = [];
-  const auditUndos: typeof appliedUndos = [];
+  const appliedTargets = new Set<Correction>();
+  const deferredTargets: Correction[] = [];
   for (const c of stub.corrections ?? []) {
     const fact = resolveFact(facts, c.clientEntityKey || c.factId);
     if (!fact || fact.id !== c.factId) return true;
+    const target = history.targetFor(c);
     const accepted = history.accept(c);
     if (c.unresolvedIdentity) {
-      if (c.kind !== "undo" || !c.undoes) return true;
-      auditUndos.push({ fact, targetId: c.undoes });
-      continue;
+      // Audit-only entries do not retain a verified target occurrence. A
+      // matching ID may belong to a discarded correction from another peer.
+      if (!c.deferredUndo || !target) return true;
+      deferredTargets.push(target);
+    } else if (accepted && c.kind === "undo" && target) {
+      appliedTargets.add(target);
     }
-    if (accepted && c.kind === "undo" && c.undoes) appliedUndos.push({ fact, targetId: c.undoes });
   }
-  // A peer's redundant undo is audit-only too. Device clocks can sort it before the effective undo.
-  return auditUndos.some(({ fact, targetId }) => !appliedUndos.some(undo => undo.fact === fact && undo.targetId === targetId));
+  // A linked peer undo is redundant only if that same occurrence was undone.
+  // Device clocks can place the deferred undo before the effective one.
+  return deferredTargets.some(target => !appliedTargets.has(target));
 }
 
 export const questionKey = (q: Question): string => q.clientEntityKey ?? q.factId;
