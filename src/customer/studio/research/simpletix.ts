@@ -6,6 +6,7 @@ import {
   titleFromSlug,
   type TailExtractOutcome,
 } from "./adapters/tail";
+import { hasMismatchedTailIdentity } from "./adapters/tailIdentity";
 
 const SERVICE_HOSTS = new Set([
   "simpletix.com",
@@ -78,15 +79,25 @@ export function parseSimpleTixUrl(input: string | URL): SimpleTixUrlMatch | unde
 }
 
 /** Parses SimpleTix event metadata while rejecting directory (`<title>Embed</title>`) and storefront shells. */
-export function simpleTixEvent(html: string, link: SimpleTixEventLink): TailExtractOutcome {
+export function simpleTixEvent(html: string, link: SimpleTixEventLink, documentUrl = link.url): TailExtractOutcome {
   if (/<title[^>]*>\s*(?:Embed|SimpleTix)\s*<\/title>/i.test(html)) {
     return { kind: "not_event", message: SIMPLETIX_NOT_EVENT_MESSAGE };
   }
 
-  const analysis = analyzeTailHtml(html, link.url);
-  if (analysis.kind === "multi_event") {
+  const analysis = analyzeTailHtml(html, documentUrl, link.url, (url) => {
+    const match = parseSimpleTixUrl(url);
+    return match?.kind === "event" ? match.canonicalId === link.canonicalId : undefined;
+  });
+  if (analysis.kind === "multi_event" ||
+      analysis.declarations.some((node) => hasMismatchedTailIdentity(node, link, parseSimpleTixUrl, documentUrl))) {
     return { kind: "not_event", message: SIMPLETIX_NOT_EVENT_MESSAGE };
   }
+  if (analysis.kind === "event" && analysis.primaryDeclarations.some(
+    (node) => hasMismatchedTailIdentity(node, link, parseSimpleTixUrl, documentUrl),
+  )) {
+    return { kind: "not_event", message: SIMPLETIX_NOT_EVENT_MESSAGE };
+  }
+
   if (analysis.kind === "event") {
     const event = mapTailSchemaEvent(analysis.node, {
       sourceName: "SimpleTix",
