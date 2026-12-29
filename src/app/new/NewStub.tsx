@@ -43,6 +43,8 @@ export function NewStub() {
   const demo = isDemoKey(demoParam) ? demoParam : undefined;
   const pick = params.get("pick") === "1";
   const [error, setError] = useState<string | null>(null);
+  const [choices, setChoices] = useState<Array<{ name: string; url: string; dateISO?: string; venue?: string; city?: string }> | null>(null);
+  const [choiceUrl, setChoiceUrl] = useState<string | undefined>();
   const [unsaved, setUnsaved] = useState<EventData | null>(null);
   const [manual, setManual] = useState<ManualFallback | undefined>();
   const [manualEvent, setManualEvent] = useState<EventData | undefined>();
@@ -61,12 +63,13 @@ export function NewStub() {
 
   const input = useMemo(() => {
     if (manualEvent) return { event: manualEvent };
+    if (choiceUrl) return { url: choiceUrl };
     const event = demo ? structuredClone(DEMO_EVENTS[demo]) : picked;
     if (event) return { event };
     if (url) return { url };
     if (q) return { query: q };
     return null;
-  }, [manualEvent, demo, picked, url, q]);
+  }, [manualEvent, choiceUrl, demo, picked, url, q]);
 
   // Opening a demo twice reopens the stub that is already on the wall.
   const already = useMemo(() => (client && demo ? existingStub(undefined, demoStubId(demo)) : undefined), [client, demo]);
@@ -123,6 +126,31 @@ export function NewStub() {
     </main>
   );
 
+  if (choices) {
+    return (
+      <main className={`desk-surface ${styles.stage} ${styles.errorPage}`}>
+        <div className={styles.card}>
+          <h1 className={styles.errorTitle} data-announce>Choose your festival day</h1>
+          <p className={styles.muted}>This link has more than one day. Choose the day for your stub.</p>
+          <div className={styles.actions}>
+            {choices.map((choice, index) => (
+              <Stamp key={`${choice.url}-${index}`} onClick={() => {
+                setChoices(null);
+                setChoiceUrl(choice.url);
+                setError(null);
+              }}>
+                <span>{choice.name}</span>
+                {choice.dateISO && <time dateTime={choice.dateISO}>{choice.dateISO}</time>}
+                {(choice.venue || choice.city) && <span>{[choice.venue, choice.city].filter(Boolean).join(", ")}</span>}
+              </Stamp>
+            ))}
+            <PaperButton onClick={() => router.push("/make")}>Back to intake</PaperButton>
+          </div>
+        </div>
+      </main>
+    );
+  }
+
   if (error) {
     return (
       <main className={`desk-surface ${styles.stage} ${styles.errorPage}`}>
@@ -160,8 +188,34 @@ export function NewStub() {
         }}
         onError={(message, err) => {
           flow("creation_error", { entry: "new_page", input_source: inputSource(input, !!picked), error_code: errorCode(err) });
-          const fallback = readManualFallback((err as { fallback?: unknown } | null)?.fallback);
-          if (fallback) { setManual(fallback); return; }
+          const details = err as { fallback?: unknown; choices?: unknown; code?: unknown } | null;
+          const fallback = readManualFallback(details?.fallback);
+          if (fallback) { setChoices(null); setError(null); setManual(fallback); return; }
+          if (details?.code === "multiple_events") {
+            const raw = Array.isArray(details.choices) ? details.choices : [];
+            const safe = raw.flatMap((value) => {
+              if (!value || typeof value !== "object") return [];
+              const choice = value as { name?: unknown; url?: unknown; dateISO?: unknown; venue?: unknown; city?: unknown };
+              if (typeof choice.name !== "string" || !choice.name.trim() || typeof choice.url !== "string") return [];
+              try {
+                const parsed = new URL(choice.url);
+                if (!(parsed.protocol === "https:" || parsed.protocol === "http:") || parsed.username || parsed.password) return [];
+                return [{
+                  name: choice.name.trim(),
+                  url: parsed.href,
+                  ...(typeof choice.dateISO === "string" && /^\d{4}-\d{2}-\d{2}$/.test(choice.dateISO) ? { dateISO: choice.dateISO } : {}),
+                  ...(typeof choice.venue === "string" && choice.venue.trim() ? { venue: choice.venue.trim() } : {}),
+                  ...(typeof choice.city === "string" && choice.city.trim() ? { city: choice.city.trim() } : {}),
+                }];
+              } catch { return []; }
+            });
+            const unique = [...new Map(safe.map((choice) => [choice.url, choice])).values()];
+            if (unique.length) { setChoices(unique); setError(null); return; }
+            setChoices(null);
+            setError("Try a different link, or search for the show instead.");
+            return;
+          }
+          setChoices(null);
           setError(message || "Try a different link, or search for the show instead.");
         }}
       />
