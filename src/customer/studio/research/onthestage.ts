@@ -89,6 +89,34 @@ function collectPerformanceNodes(analysisNode: Json | undefined, allSubNodes?: J
   return list;
 }
 
+function performanceStartKey(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const start = value.trim();
+  if (!start) return undefined;
+  if (start.includes("T")) {
+    const instant = Date.parse(start);
+    if (Number.isFinite(instant)) return String(instant);
+  }
+  return start;
+}
+
+function distinctPerformances(nodes: Json[], timeZone: (node: Json) => string | undefined): Json[] {
+  const distinct = new Map<string, Json>();
+  for (const node of nodes) {
+    const date = localCalendarDate(node.startDate, timeZone(node));
+    const start = performanceStartKey(node.startDate);
+    if (!date || !start) continue;
+    const key = `${date}\u0000${start}`;
+    if (!distinct.has(key)) distinct.set(key, node);
+  }
+  return [...distinct.values()];
+}
+
+function performanceChoiceMessage(nodes: Json[], timeZone: (node: Json) => string | undefined): string {
+  const dates = [...new Set(nodes.map((n) => localCalendarDate(n.startDate, timeZone(n))).filter((d): d is string => !!d))];
+  return `This On The Stage show has multiple performances (${dates.slice(0, 4).join(", ")}). Pick the performance you attended or enter that date manually.`;
+}
+
 /**
  * Extracts On The Stage theatre show data (#171). When multiple distinct performance dates exist
  * and no `?date=YYYY-MM-DD` was selected, asks the user which performance they attended instead of guessing.
@@ -105,9 +133,11 @@ export function onTheStageEvent(html: string, link: OnTheStageShowLink): TailExt
     const locationNode = candidates.find((n) => n.location);
     const venueTimeZone = candidates.map((n) => resolveTailNodeTimeZone(n)).find((tz): tz is string => !!tz);
     const perfTimeZone = (n: Json) => resolveTailNodeTimeZone(n, venueTimeZone);
+    const perfs = distinctPerformances(candidates, perfTimeZone);
     if (link.selectedDate) {
-      const picked = candidates.find((n) => localCalendarDate(n.startDate, perfTimeZone(n)) === link.selectedDate);
-      if (picked) {
+      const matching = perfs.filter((n) => localCalendarDate(n.startDate, perfTimeZone(n)) === link.selectedDate);
+      if (matching.length === 1) {
+        const picked = matching[0];
         const event = mapTailSchemaEvent(
           { ...picked, name: parent?.name ?? picked.name, location: picked.location ?? locationNode?.location },
           {
@@ -120,27 +150,26 @@ export function onTheStageEvent(html: string, link: OnTheStageShowLink): TailExt
         if (event) return { kind: "ok", event };
       }
     }
-    const dates = [...new Set(candidates.map((n) => localCalendarDate(n.startDate, perfTimeZone(n))).filter((d): d is string => !!d))];
-    if (dates.length >= 2) {
-      return {
-        kind: "not_event",
-        message: `This On The Stage show has multiple performances (${dates.slice(0, 4).join(", ")}). Pick the performance you attended or enter that date manually.`,
-      };
+    const dates = new Set(perfs.map((n) => localCalendarDate(n.startDate, perfTimeZone(n))).filter((d): d is string => !!d));
+    if (perfs.length >= 2 && (dates.size >= 2 || perfs.length > dates.size)) {
+      return { kind: "not_event", message: performanceChoiceMessage(perfs, perfTimeZone) };
     }
     return { kind: "not_event", message: ONTHESTAGE_NOT_EVENT_MESSAGE };
   }
 
   if (analysis.kind === "event") {
-    const perfs = collectPerformanceNodes(analysis.node);
+    const rawPerfs = collectPerformanceNodes(analysis.node);
     const venueTimeZone =
       resolveTailNodeTimeZone(analysis.node) ??
-      perfs.map((n) => resolveTailNodeTimeZone(n)).find((tz): tz is string => !!tz);
+      rawPerfs.map((n) => resolveTailNodeTimeZone(n)).find((tz): tz is string => !!tz);
     const perfTimeZone = (n: Json) => resolveTailNodeTimeZone(n, venueTimeZone);
+    const perfs = distinctPerformances(rawPerfs, perfTimeZone);
     const dates = [...new Set(perfs.map((n) => localCalendarDate(n.startDate, perfTimeZone(n))).filter((d): d is string => !!d))];
-    if (dates.length >= 2) {
+    if (perfs.length >= 2 && (dates.length >= 2 || perfs.length > dates.length)) {
       if (link.selectedDate) {
-        const picked = perfs.find((n) => localCalendarDate(n.startDate, perfTimeZone(n)) === link.selectedDate);
-        if (picked) {
+        const matching = perfs.filter((n) => localCalendarDate(n.startDate, perfTimeZone(n)) === link.selectedDate);
+        if (matching.length === 1) {
+          const picked = matching[0];
           const event = mapTailSchemaEvent(
             { ...picked, name: analysis.node.name ?? picked.name, location: picked.location ?? analysis.node.location },
             {
@@ -155,7 +184,7 @@ export function onTheStageEvent(html: string, link: OnTheStageShowLink): TailExt
       }
       return {
         kind: "not_event",
-        message: `This On The Stage show has multiple performances (${dates.slice(0, 4).join(", ")}). Pick the performance you attended or enter that date manually.`,
+        message: performanceChoiceMessage(perfs, perfTimeZone),
       };
     }
     const event = mapTailSchemaEvent(analysis.node, {
