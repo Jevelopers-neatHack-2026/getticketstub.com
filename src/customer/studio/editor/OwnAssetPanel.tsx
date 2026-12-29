@@ -4,9 +4,10 @@ import { PaperButton, PunchTabs, TearLink } from "@/customer/desk/Desk";
 import type { OwnAssetCropMode, OwnAssetRecord, OwnAssetRole, Stub } from "../types";
 import {
   ASSET_POLICY,
+  applyConfirmedReplacement,
   applyOwnAsset,
+  isOwnerAssetId,
   removeOwnAsset,
-  replaceOwnAsset,
   revokeOwnAsset,
   sha256HexBytes,
   updateOwnAssetPlacement,
@@ -72,6 +73,9 @@ export function OwnAssetPanel({ stub, onChange, scope, lockedLogo }: Props) {
   const handleFile = async () => {
     const file = selectedFile;
     const replacingId = replaceId;
+    // Older embedded drafts predate the explicit marker.
+    const target = assets.find((asset) => asset.id === replacingId);
+    const ownerId = target?.draftOnly === true || target?.src.startsWith("data:image/") ? null : replacingId;
     if (!file || uploadingRef.current) return;
     setError(null);
     if (!rightsConfirmed) {
@@ -100,6 +104,7 @@ export function OwnAssetPanel({ stub, onChange, scope, lockedLogo }: Props) {
       const nowIso = new Date().toISOString();
 
       let uploaded: OwnAssetRecord | null = null;
+      let localDraft = false;
       setStatus("Uploading to owner-scoped storage…");
       try {
         const res = await fetch("/api/assets", {
@@ -111,26 +116,50 @@ export function OwnAssetPanel({ stub, onChange, scope, lockedLogo }: Props) {
             declaredMime: checked.header.mime,
             scope,
             ownerDeclaredRights: true,
-            ...(replacingId ? { replaceAssetId: replacingId } : {}),
+            ...(ownerId ? { replaceAssetId: ownerId } : {}),
             ...(stub.personal.stubSize ? { targetWidthIn: stub.personal.stubSize.widthIn } : {}),
           }),
         });
-        if (res.ok) {
-          const payload = (await res.json()) as { asset?: OwnAssetRecord };
-          if (payload.asset) uploaded = payload.asset;
-        } else if (res.status === 400 || res.status === 413) {
-          const errPayload = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
-          throw new Error(errPayload?.error?.message ?? "Server rejected uploaded asset.");
+        if (!res.ok) {
+          throw new Error(`The server refused this upload (HTTP ${res.status}). Check the file and try again.`);
         }
+        let payload: unknown;
+        try { payload = await res.json(); } catch { throw new Error("The server returned an unreadable upload result. The save could not be confirmed; check owner storage before retrying."); }
+        const asset = (payload as { asset?: unknown } | null)?.asset;
+        const candidate = asset as Partial<OwnAssetRecord> | null;
+        const permission = candidate?.usagePermission;
+        const { mime, width, height, hasTransparency } = checked.header;
+        const extension = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" }[mime];
+        const validRecord = !!candidate && typeof candidate === "object" &&
+          isOwnerAssetId(candidate.id) && candidate.draftOnly === undefined &&
+          Number.isInteger(candidate.version) && (candidate.version ?? 0) >= 1 &&
+          candidate.assetHash === hash && candidate.src === `/api/files/${hash}.${extension}` &&
+          typeof candidate.name === "string" && candidate.name.length > 0 &&
+          candidate.mime === mime && candidate.bytes === buf.byteLength &&
+          candidate.width === width && candidate.height === height &&
+          candidate.hasTransparency === hasTransparency && candidate.lowPrintRes === checked.lowPrintRes &&
+          candidate.origin === "user_provided" && typeof permission === "object" && permission !== null &&
+          permission.granted === true && permission.ownerDeclaredRights === true &&
+          permission.scope === scope &&
+          typeof permission.recordedAt === "string" && permission.generativeRefAllowed === false &&
+          candidate.status === "active" &&
+          typeof candidate.createdAt === "string";
+        const previous = assets.find((item) => item.id === candidate?.id);
+        if (!validRecord || (ownerId
+          ? candidate.id !== ownerId || !previous || candidate.version! <= previous.version
+          : previous !== undefined)) {
+          throw new Error("The server returned an invalid or outdated upload record. The save could not be confirmed; check owner storage before retrying.");
+        }
+        uploaded = candidate as OwnAssetRecord;
       } catch (uploadErr) {
-        if (uploadErr instanceof Error && /rejected|limit|format|dimension|PNG/i.test(uploadErr.message)) {
-          throw uploadErr;
-        }
-        // Offline / local guest draft fallback retains client-validated data URL until synced.
+        if (!(uploadErr instanceof TypeError) && !(uploadErr instanceof DOMException && uploadErr.name === "NetworkError")) throw uploadErr;
+        if (replacingId) throw new Error("Could not confirm the save with owner storage. The replacement was not applied to this draft; reconnect and check owner storage before retrying.");
+        localDraft = true;
       }
 
       const record: OwnAssetRecord = uploaded ?? {
-        id: replacingId ?? `ast_${Math.random().toString(36).slice(2, 10)}`,
+        id: `ast_${Math.random().toString(36).slice(2, 10)}`,
+        draftOnly: true,
         version: 1,
         assetHash: hash,
         name: file.name.slice(0, 120) || "asset",
@@ -154,13 +183,12 @@ export function OwnAssetPanel({ stub, onChange, scope, lockedLogo }: Props) {
       };
 
       const nextStub = replacingId
-        ? replaceOwnAsset(stub, replacingId, record)
+        ? applyConfirmedReplacement(stub, replacingId, record)
         : applyOwnAsset(stub, record, role);
       onChange(nextStub);
+      const saved = nextStub.ownAssets?.find((asset) => asset.id === record.id) ?? record;
       setStatus(
-        checked.lowPrintRes
-          ? `Saved ${record.name} v${record.version} (low print resolution: ${record.width}×${record.height} px).`
-          : `Saved ${record.name} v${record.version} (${record.width}×${record.height} px).`,
+        `${localDraft ? "Added to this draft" : "Saved to owner storage"}: ${saved.name} v${saved.version}${checked.lowPrintRes ? ` (low print resolution: ${saved.width}×${saved.height} px)` : ` (${saved.width}×${saved.height} px)`}.${localDraft ? " Owner save is unconfirmed. Reloading may lose it." : ""}`,
       );
       clearSelection();
     } catch (e) {
