@@ -44,8 +44,8 @@ test("matching localities, supported regions, and country defaults remain availa
   assert.equal(resolveEventTimeZone({ country: " gb ", city: " london " }), "Europe/London");
   assert.equal(resolveEventTimeZone({ city: "London" }), "Europe/London");
   assert.equal(resolveEventTimeZone({ country: "France", city: "Reims" }), "Europe/Paris");
-  assert.equal(resolveEventTimeZone({ country: "FR", city: "London" }), "Europe/Paris");
-  assert.equal(resolveEventTimeZone({ country: "AU", region: "WA" }), "Australia/Perth");
+  assert.equal(resolveEventTimeZone({ country: "FR", city: "London" }), undefined);
+  assert.equal(resolveEventTimeZone({ country: "AU", region: "WA" }), undefined);
   assert.equal(resolveEventTimeZone({ country: "US", region: "WA" }), "America/Los_Angeles");
   assert.equal(resolveEventTimeZone({ country: "CA", city: "Toronto" }), "America/Toronto");
 });
@@ -71,8 +71,13 @@ test("full country names resolve their supported cities and local dates", () => 
 });
 
 
-test("full US name resolves localities and regions across midnight", () => {
-  const zone = resolveEventTimeZone({ country: " United States of America ", city: "Los Angeles" });
+test("US localities require state evidence across midnight", () => {
+  const country = " United States of America ";
+  const city = "Los Angeles";
+  assert.equal(resolveEventTimeZone({ country, city }), undefined);
+  assert.equal(resolveEventTimeZone({ city }), undefined);
+  assert.equal(resolveEventTimeZone({ city, region: "DE" }), undefined);
+  const zone = resolveEventTimeZone({ country, city, region: "California" });
   assert.equal(zone, "America/Los_Angeles");
   assert.equal(localCalendarDate("2026-07-18T02:00:00Z", zone), "2026-07-17");
   assert.equal(resolveEventTimeZone({ country: "United States of America", region: "Delaware" }), "America/New_York");
@@ -89,7 +94,6 @@ test("Brazil needs a supported locality or explicit zone", () => {
 
 test("three-letter country codes resolve supported localities", () => {
   for (const [country, city, zone] of [
-    ["USA", "Seattle", "America/Los_Angeles"],
     ["CAN", "Toronto", "America/Toronto"],
     ["NZL", "Auckland", "Pacific/Auckland"],
     ["AUS", "Melbourne", "Australia/Melbourne"],
@@ -104,6 +108,7 @@ test("three-letter country codes resolve supported localities", () => {
   ]) {
     assert.equal(resolveEventTimeZone({ country, city }), zone, country);
   }
+  assert.equal(resolveEventTimeZone({ country: "USA", city: "Seattle", region: "WA" }), "America/Los_Angeles");
   assert.equal(resolveEventTimeZone({ country: "CAN", city: "London" }), undefined);
 });
 
@@ -111,13 +116,13 @@ test("Australia needs a supported region, locality or explicit zone", () => {
   for (const country of ["AU", "Australia", "AUS"]) {
     assert.equal(resolveEventTimeZone({ country }), undefined);
     assert.equal(resolveEventTimeZone({ country, city: "Perth" }), undefined);
-    assert.equal(resolveEventTimeZone({ country, region: "WA" }), "Australia/Perth");
+    assert.equal(resolveEventTimeZone({ country, region: "WA" }), undefined);
     assert.equal(resolveEventTimeZone({ country, city: "Sydney" }), "Australia/Sydney");
     assert.equal(resolveEventTimeZone({ country, explicit: "Australia/Perth" }), "Australia/Perth");
   }
 });
 
-test("Australian split-zone locality exceptions precede state defaults", () => {
+test("Australian split zones require known localities", () => {
   for (const country of ["AU", "AUS", "Australia"]) {
     for (const [region, city, zone] of [
       ["NSW", "Broken Hill", "Australia/Broken_Hill"],
@@ -131,7 +136,7 @@ test("Australian split-zone locality exceptions precede state defaults", () => {
   assert.equal(resolveEventTimeZone({ country: "AUS", region: "NSW", city: "Broken Hill", explicit: "UTC" }), "UTC");
 });
 
-test("Chatham Islands region precedes the New Zealand default", () => {
+test("Chatham Islands venue evidence resolves the local zone", () => {
   for (const country of ["NZ", "NZL", "New Zealand"]) {
     assert.equal(resolveEventTimeZone({ country, region: " Chatham Islands ", city: "Waitangi" }), "Pacific/Chatham");
   }
