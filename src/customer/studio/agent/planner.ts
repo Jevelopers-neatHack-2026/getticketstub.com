@@ -11,6 +11,14 @@ const MONTHS = ["january", "february", "march", "april", "may", "june", "july", 
 const monthIndex = (w: string) => MONTHS.findIndex((m) => w === m || w === m.slice(0, 3) || (m === "september" && w === "sept"));
 const pad = (n: number) => String(n).padStart(2, "0");
 
+/** Two days joined by a dash can share the month on either side. */
+function hasSharedMonthRange(t: string): boolean {
+  const day = String.raw`\d{1,2}(?:st|nd|rd|th)?`;
+  const span = `${day}\\s*[-–]\\s*${day}`;
+  const patterns = [new RegExp(String.raw`\b${span}\s+(?:of\s+)?([a-z]{3,9})\b`, "gi"), new RegExp(String.raw`\b([a-z]{3,9})\.?\s+${span}\b`, "gi")];
+  return patterns.some((pattern) => [...t.matchAll(pattern)].some((m) => monthIndex(m[1].toLowerCase()) >= 0));
+}
+
 /** The first date in the text: yyyy-mm-dd, "12 Oct 2024" or "October 12, 2024". The year defaults to the stub's. Null when none is found. */
 export function findDate(t: string, fallbackYear?: number, fallbackMonth?: number): { iso: string; real: boolean } | null {
   const r = locateDate(t, fallbackYear, fallbackMonth);
@@ -19,6 +27,7 @@ export function findDate(t: string, fallbackYear?: number, fallbackMonth?: numbe
 
 /** True when the text holds a date candidate: an ISO date, a bare ordinal, or a day beside a month name. */
 function hasDateCandidate(t: string): boolean {
+  if (hasSharedMonthRange(t)) return true;
   if (/\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}(?:st|nd|rd|th)\b/i.test(t)) return true;
   const named = [...t.matchAll(/\b\d{1,2}(?:st|nd|rd|th)?(?:\s+of)?\s+([a-z]{3,9})\b/gi), ...t.matchAll(/\b([a-z]{3,9})\.?\s+\d{1,2}\b/gi)];
   return named.some((m) => monthIndex(m[1].toLowerCase()) >= 0);
@@ -40,6 +49,7 @@ const yearQualifier = (after: string) => {
  * "year") reads as no date, so the caller asks and no qualifier is dropped silently.
  */
 function locateDate(t: string, fallbackYear?: number, fallbackMonth?: number): Located | null {
+  if (hasSharedMonthRange(t)) return null;
   const r = locateFirst(t, fallbackYear, fallbackMonth);
   if (!r) return null;
   const rest = without(t, r.span);
