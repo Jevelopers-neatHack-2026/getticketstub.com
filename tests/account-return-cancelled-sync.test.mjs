@@ -9,14 +9,21 @@ const h = new Proxy({}, { get: (_, key) => globalThis.accountReturnHarness[key] 
 export const useState = (...args) => h.useState(...args);
 export const useEffect = (...args) => h.useEffect(...args);
 export const useRef = (...args) => h.useRef(...args);
-export const useAccount = () => ({ status: h.status });
-export const refreshAccount = async () => {};
-export const getAccountState = () => ({ status: h.status });
+export const getAccountState = () => h.status === "in" ? { status: "in", account: { id: "account" } } : { status: h.status };
+export const useAccount = getAccountState;
+export const refreshAccount = async () => true;
+export const pendingAccountRefresh = () => null;
+export const signInToPublish = () => {};
+export const isSavingOff = () => false;
+export const SAVING_OFF_LINE = "Saving is off";
 export const haptic = (...args) => h.haptics.push(args);
 export const flow = () => {};
 export const useSignInRequest = () => null;
+export const getSignInRequest = () => null;
 export const closeSignIn = () => {};
 export const markPayResumed = () => {};
+export const isPaySignIn = () => false;
+export const payReturnTo = () => "/";
 export const openSignIn = () => {};
 export const Stamped = () => null;
 export const TearLink = () => null;
@@ -27,7 +34,9 @@ export default {};
 `;
 const mockUrl = `data:text/javascript,${encodeURIComponent(mock)}`;
 registerHooks({ resolve(specifier, context, nextResolve) {
-  if (context.parentURL?.endsWith('/customer/account/AccountRoot.tsx') && specifier !== './sync' && specifier !== 'react/jsx-runtime') {
+  const accountRoot = context.parentURL?.endsWith('/customer/account/AccountRoot.tsx');
+  const readSyncAccount = context.parentURL?.endsWith('/customer/account/sync.ts') && specifier === './useAccount';
+  if (readSyncAccount || (accountRoot && specifier !== './sync' && specifier !== 'react/jsx-runtime')) {
     return { url: mockUrl, shortCircuit: true };
   }
   return nextResolve(specifier, context);
@@ -44,7 +53,11 @@ function harness() {
     useState(initial) {
       const i = index++;
       if (!(i in state)) state[i] = typeof initial === 'function' ? initial() : initial;
-      return [state[i], value => { state[i] = typeof value === 'function' ? value(state[i]) : value; h.updates.push(state[i]); }];
+      return [state[i], value => {
+        const next = typeof value === 'function' ? value(state[i]) : value;
+        if (next !== state[i]) h.updates.push(next);
+        state[i] = next;
+      }];
     },
     useRef(value) { const i = index++; return state[i] ??= { current: value }; },
     useEffect(fn, deps) {

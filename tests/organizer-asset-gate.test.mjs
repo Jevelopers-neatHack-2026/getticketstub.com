@@ -36,35 +36,45 @@ async function setup(t, { stale = false, autoPublish = false, excluded = false }
   const mapping = organizer.initialRosterMapping(list.headers, list.rows);
   mapping.participants[0].included = false;
   Object.assign(mapping.participants[1], { seat: "B4", included: !excluded });
-  let draft = JSON.stringify({
+  let draft = {
     at: Date.now(), design, list, ...mapping, fileName: "guests.csv",
-    material: "print", finish: "foil", sizePick: null, publish: "claim", autoPublish,
-  });
+    material: "print", finish: "foil", sizePick: null, publish: "claim", expectedEmail: "guest@example.test", manualOnly: !autoPublish,
+  };
   const calls = { orders: [], retries: 0, publications: [], local: 0, signIns: 0 };
   const modules = {
     react, "react/jsx-runtime": {},
     "@/customer/pages/roster-preview": roster, "@/customer/pages/organizer-run": runs,
-    "./useClaimPublication": { useClaimPublication: () => ({ publishGuests: (send) => send(), invalidateClaims() {}, publishLocal() { calls.local++; } }) },
+    "./useClaimPublication": { useClaimPublication: () => ({ publishGuests: (_, send) => send(), invalidateClaims() {}, publishLocal() { calls.local++; } }) },
     "@/customer/pages/organizer": organizer, "@/customer/studio/types": types,
     "@/customer/studio/assets/assets": assets, "@/customer/pages/commerce": commerce,
     "@/customer/pages/ticket-stickers": stickers,
     "@/customer/studio/stub/fonts": { checkBatchTypography: () => ({ ok: true }) },
-    "@/customer/account/useAccount": { useAccount: () => ({ status: "in", account: {}, savingOff: false }) },
+    "@/customer/account/useAccount": { useAccount: () => ({ status: "in", account: { id: "guest", email: "guest@example.test" }, savingOff: false }) },
     "@/customer/pages/useMounted": { useMounted: () => false },
     "@/customer/feedback-messages/progress": { useProgress: () => ({ busy: false, run: (fn) => fn(), reset() {} }) },
-    "@/customer/account/signin": { openSignIn() { calls.signIns++; } },
+    "@/customer/account/signin": { useSignInRequest: () => null },
+    "@/customer/account/organizerSignIn": {
+      takeDraft() { const value = draft; draft = null; return value; },
+      recoverableDraft: () => null,
+      matchesPublishEmail: (account, email) => account?.email === email,
+      useUnsavedPublishReturn: () => true,
+      useOrganizerSignIn: () => () => { calls.signIns++; return {}; },
+      updatePublishDraft: () => "updated",
+      discardPublishDraft: () => true,
+      disarmPublishDraft: () => null,
+      finishPublishDraft() {},
+    },
     "@/customer/account/api": { api: { publishEvent: async (_, __, guests) => { calls.publications.push(guests); return { claims: [] }; } } },
     "@/customer/account/orders": {
       placeOrder: async (order) => { calls.orders.push(order); return { order: { id: "local" }, code: "offline" }; },
       resendOrder: async () => { calls.retries++; return { order: { id: "server" } }; },
       goToCheckout: () => false,
     },
-    "@/customer/flows/events": { flow() {}, storageFailure() {} },
+    "@/customer/flows/events": { errorCode: () => "unavailable", flow() {}, storageFailure() {} },
     "@/customer/studio/feedback": { play() {}, haptic() {} },
     "@/customer/pages/capabilities": { statusMark: () => null },
   };
-  const localStorage = { getItem: () => draft, setItem(_, value) { draft = value; }, removeItem() { draft = null; } };
-  const context = { exports: {}, require: (name) => modules[name] ?? {}, btoa, unescape, encodeURIComponent, localStorage };
+  const context = { exports: {}, require: (name) => modules[name] ?? {}, btoa, unescape, encodeURIComponent };
   vm.runInNewContext(compiled, context);
   const root = createRoot({
     nodeType: 1, namespaceURI: "http://www.w3.org/1999/xhtml", tagName: "DIV",
