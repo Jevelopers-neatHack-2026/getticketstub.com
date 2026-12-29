@@ -7,7 +7,7 @@ export interface RestrictedProviderSpec {
   hosts: readonly string[];
   subdomains: boolean;
   hostMatch?: (host: string) => boolean;
-  /** Defaults to true; set false when Discovery API / page parsing runs before falling back to manual entry. */
+  /** Defaults to true with eventMatch. Explicit true without eventMatch offers manual entry on every path. */
   shortCircuit?: boolean;
   /** When set, matching URLs short-circuit before fetching and non-matching URLs are refused. */
   eventMatch?: (url: URL) => boolean;
@@ -156,10 +156,10 @@ export const PROVIDERS: readonly RestrictedProviderSpec[] = [
   {
     id: "shotgun",
     label: "Shotgun",
-    hosts: ["shotgun.live"],
-    subdomains: true,
-    eventMatch: (url) => /^\/(?:[a-z]{2}\/)?events\/[^/]+\/?$/.test(url.pathname),
-    nonEventMessage: "Use a Shotgun event link, not a listing, venue, or artist page.",
+    hosts: ["shotgun.live", "www.shotgun.live"],
+    subdomains: false,
+    // Event paths are unverified; a slug is only a manual title suggestion.
+    shortCircuit: true,
   },
   {
     id: "etix",
@@ -388,10 +388,11 @@ export function restrictedMessageFor(id: ProviderId): string {
   return spec?.restrictedMessage ?? `${spec?.label ?? "This site"} doesn't let us read this page automatically. Enter the event details to make your stub.`;
 }
 
-/** Pre-fetch short-circuit for verified restricted event URL shapes. Listings and lookalikes are not events. */
+/** Whether to offer manual entry before fetching, not proof that the URL is an event. */
 export function isRestrictedEvent(url: URL): boolean {
   const provider = providerForUrl(url);
-  return Boolean(provider?.eventMatch?.(url) && provider.shortCircuit !== false);
+  if (!provider?.eventMatch) return provider?.shortCircuit === true;
+  return provider.shortCircuit !== false && provider.eventMatch(url);
 }
 
 /** Return a non-event refusal message when a restricted provider defines strict event paths and the URL does not match. */
