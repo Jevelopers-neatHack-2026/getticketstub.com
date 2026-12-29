@@ -571,7 +571,7 @@ test("server DB reopen preserves wall_revision, incarnations, and tombstones; de
   }
 
   // publicStub tolerates malformed legacy version/setlist entries without throwing.
-  const projected = publicStub({ ...s, versions: [null, ...s.versions], event: { ...s.event, setlist: [null, { title: "Encore" }] } });
+  const projected = (await publicStub({ ...s, versions: [null, ...s.versions], event: { ...s.event, setlist: [null, { title: "Encore" }] } }));
   assert.equal(projected.versions.length, 1);
   assert.equal(projected.event.setlist.length, 1);
 
