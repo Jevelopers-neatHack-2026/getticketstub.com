@@ -79,6 +79,7 @@ export const PROVIDERS: readonly RestrictedProviderSpec[] = [
     subdomains: true,
     eventMatch: (url) => /^\/(?:[a-z]{2}\/)?events\/\d+(?:\/[^/]+)?\/?$/.test(url.pathname),
     nonEventMessage: "Use an AXS event link, not a listing, venue, or artist page.",
+    restrictedMessage: "AXS doesn't let us read its event pages automatically. Check these details and we'll make your stub.",
   },
   {
     id: "seatgeek",
