@@ -67,6 +67,13 @@ function schemaTypes(node: Json, context?: JsonLdContext): string[] {
     : [node["@type"]];
   return values.flatMap((raw) => Array.isArray(raw) ? raw : [raw])
     .filter((t): t is string => typeof t === "string")
+    .map((t) => {
+      if (!context) return t;
+      const expanded = expandProperty(t, context.terms);
+      return expanded === t && context.vocab && !t.includes(":") && !t.startsWith("@")
+        ? `${context.vocab}${t}` : expanded;
+    })
+    .filter((t): t is string => typeof t === "string")
     .map((t) => t.replace(/^https?:\/\/schema\.org\//, ""));
 }
 

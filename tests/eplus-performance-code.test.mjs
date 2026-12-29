@@ -51,6 +51,28 @@ test("event type aliases use their active context for matching and fallback", ()
   assert.equal(eplusEvent(html(shadowed), link())?.event.title, "Recommendation");
 });
 
+test("event type values expand in their active JSON-LD context", () => {
+  const recommendation = node(undefined, "2028-01-01", "Recommendation");
+  const event = (type, url) => ({ "@type": type, name: "Alias", startDate: "2028-01-03", url });
+  for (const [context, type] of [
+    [{ Gig: "https://schema.org/Event" }, "Gig"],
+    [{ Gig: { "@id": "https://schema.org/MusicEvent" } }, "Gig"],
+    [{ schema: "https://schema.org/", Gig: "schema:MusicEvent" }, "Gig"],
+    [{ schema: "https://schema.org/" }, "schema:MusicEvent"],
+    [{ "@vocab": "https://schema.org/", Gig: "MusicEvent" }, ["Other", "Gig"]],
+  ]) {
+    const page = (url) => ({ "@context": context, "@graph": [event(type, url), recommendation] });
+    assert.equal(eplusEvent(html(page(path("P0030002"))), link()), undefined);
+    const exact = eplusEvent(html(page(path("P0030001"))), link());
+    assert.equal(exact?.event.title, "Alias");
+    if (JSON.stringify(context).includes("MusicEvent") || type === "schema:MusicEvent") assert.equal(exact.event.type, "concert");
+  }
+  const scoped = { "@context": { mainEntity: { "@id": "mainEntity", "@context": { Gig: "https://schema.org/Event" } } }, mainEntity: event("Gig", path("P0030002")), subEvent: recommendation };
+  assert.equal(eplusEvent(html(scoped), link()), undefined);
+  const shadowed = { "@context": { Gig: "https://schema.org/Event" }, "@graph": [{ ...event("Gig", path("P0030002")), "@context": { Gig: null } }, recommendation] };
+  assert.equal(eplusEvent(html(shadowed), link())?.event.title, "Recommendation");
+});
+
 test("exact suffix takes precedence over grouped children and URL-less recommendations", () => {
   const result = eplusEvent(html(
     node(undefined, "2028-01-01", "Recommendation"),
