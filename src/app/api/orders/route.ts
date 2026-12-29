@@ -176,6 +176,8 @@ function parseBulkSummary(
   const unitMinor = unitPriceMinor(line.material, line.finish);
   const live = runtimeMode({ TICKETSTUB_RUNTIME_MODE: process.env.TICKETSTUB_RUNTIME_MODE }) === "live";
   const shipments: OrderShipment[] = [];
+  const shipmentIds = new Set<string>();
+  const participantRowIds = new Set<string>();
   let sumTickets = 0;
   let sumProd = 0;
   let sumShip = 0;
@@ -183,8 +185,14 @@ function parseBulkSummary(
   for (const item of raw.shipments) {
     if (!isObject(item)) throw bad("Invalid shipment entry.");
     if (typeof item.shipmentId !== "string" || !/^[\w-]{1,64}$/.test(item.shipmentId)) throw bad("Invalid shipment id.");
+    if (shipmentIds.has(item.shipmentId)) throw bad("Shipment ids must be unique.");
+    shipmentIds.add(item.shipmentId);
     if (!Array.isArray(item.participantRowIds) || item.participantRowIds.length < 1 || item.participantRowIds.length > 200 || !item.participantRowIds.every((id) => typeof id === "string" && id.length > 0 && id.length <= 64)) {
       throw bad("Shipment participant rows are not valid.");
+    }
+    for (const rowId of item.participantRowIds as string[]) {
+      if (!rowId.trim() || participantRowIds.has(rowId)) throw bad("Participant row ids must be nonempty and unique.");
+      participantRowIds.add(rowId);
     }
     const ticketCount = minor(item.ticketCount, "Shipment ticket count");
     if (ticketCount < 1 || ticketCount > MAX_BULK_TICKETS) throw bad("Shipment ticket count is out of bounds.");
@@ -231,12 +239,19 @@ function parseBulkSummary(
   }
 
   if (sumTickets > MAX_BULK_TICKETS) throw bad(`Batch exceeds the ${MAX_BULK_TICKETS}-ticket limit.`);
-  if (raw.totalTickets !== sumTickets || raw.productionMinor !== sumProd || raw.shippingMinor !== sumShip || raw.totalMinor !== sumProd + sumShip || sumProd + sumShip !== orderTotalMinor) {
+  if ((deliveryMode === "shared" || !physical) && shipments.length !== 1) {
+    throw bad("Shared and digital bulk orders require one shipment group.");
+  }
+  if (physical && deliveryMode === "participant" && shipments.some((shipment) => shipment.participantRowIds.length !== 1)) {
+    throw bad("Participant delivery requires one recipient row per shipment.");
+  }
+  if (line.totalMinor !== sumProd || raw.totalTickets !== sumTickets || raw.productionMinor !== sumProd || raw.shippingMinor !== sumShip || raw.totalMinor !== sumProd + sumShip || sumProd + sumShip !== orderTotalMinor) {
     throw new HttpError(422, "amount_mismatch", "The batch total does not reconcile with its shipments.");
   }
   const totalParticipants = minor(raw.totalParticipants, "Participant count");
   const excludedParticipants = raw.excludedParticipants === undefined ? 0 : minor(raw.excludedParticipants, "Excluded count");
   if (totalParticipants < 1 || totalParticipants > 200 || excludedParticipants > 200) throw bad("Participant counts are out of bounds.");
+  if (totalParticipants !== participantRowIds.size) throw bad("Participant count does not match the included shipment rows.");
 
   return {
     deliveryMode,
