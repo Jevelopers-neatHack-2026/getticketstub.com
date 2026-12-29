@@ -7,11 +7,10 @@ import { StubView } from "../stub/StubView";
 import {
   FIELD_LABELS,
   inspectStubTypography,
-  resolveFieldTypography,
-  type FontLoadState,
   type StubTypographyInspection,
   type TypographyFinding,
 } from "../stub/fonts";
+import { readBrowserFontStates } from "./browser-fonts";
 import { includedExtraFacts } from "./inclusion";
 import {
   combineStubFactFit,
@@ -22,30 +21,6 @@ import {
   type FactFit,
   type StubLayoutFit,
 } from "./fit";
-
-function readBrowserFontStates(stub: Stub): Partial<Record<string, FontLoadState>> {
-  const states: Partial<Record<string, FontLoadState>> = {};
-  if (typeof document === "undefined" || !("fonts" in document)) return states;
-  const loadedFamilies = new Set<string>();
-  const loadingFamilies = new Set<string>();
-  for (const face of document.fonts) {
-    const fam = face.family.replace(/["']/g, "").toLowerCase();
-    if (face.status === "loaded") loadedFamilies.add(fam);
-    else if (face.status === "loading") loadingFamilies.add(fam);
-  }
-  for (const field of TYPOGRAPHY_FIELDS) {
-    const resolved = resolveFieldTypography(stub, field);
-    if (!resolved.font) continue;
-    const nameLower = resolved.font.name.toLowerCase();
-    // next/font/google registers hashed family names containing the base name or variable class
-    const matchLoaded = [...loadedFamilies].some((f) => f.includes(nameLower.replace(/\s+/g, "_")) || f.includes(nameLower));
-    const matchLoading = [...loadingFamilies].some((f) => f.includes(nameLower.replace(/\s+/g, "_")) || f.includes(nameLower));
-    if (matchLoaded) states[resolved.font.id] = "ready";
-    else if (matchLoading) states[resolved.font.id] = "loading";
-    else if (resolved.font.baseline) states[resolved.font.id] = "ready";
-  }
-  return states;
-}
 
 function measureDomTypographyOverflow(figure: HTMLElement, stub: Stub): TypographyFinding[] {
   const typo = stub.personal.typography;
