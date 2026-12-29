@@ -243,7 +243,7 @@ export function repairStoredUndos(history: Correction[] | undefined, facts: Fact
   });
   const ordered = orderStoredUndos(normalized, facts);
   const replay = new CorrectionHistory(facts);
-  const result = ordered.map((c) => {
+  const result = ordered.map((c): Correction => {
     const recovered = replay.recover(c);
     if (recovered !== c || c.kind !== "undo" || !c.undoes || c.unresolvedIdentity || c.deferredUndo) return recovered;
     // Old merges deduplicated corrections by ID, potentially discarding this
