@@ -847,7 +847,7 @@ const ticketSpiceAdapter: ResearchAdapter = {
           const next = parseTicketSpiceUrl(dest);
           return next && next.kind !== "event" ? next.message : undefined;
         },
-        extract: (html) => ticketSpiceEvent(html, parsed),
+        extract: (html, _url, documentUrl) => ticketSpiceEvent(html, parsed, documentUrl),
       },
     };
   },
@@ -874,7 +874,7 @@ const eventCreateAdapter: ResearchAdapter = {
           const next = parseEventCreateUrl(dest);
           return next && next.kind !== "event" ? next.message : undefined;
         },
-        extract: (html) => eventCreateEvent(html, parsed),
+        extract: (html, _url, documentUrl) => eventCreateEvent(html, parsed, documentUrl),
       },
     };
   },
@@ -901,7 +901,7 @@ const simpleTixAdapter: ResearchAdapter = {
           const next = parseSimpleTixUrl(dest);
           return next && next.kind !== "event" ? next.message : undefined;
         },
-        extract: (html) => simpleTixEvent(html, parsed),
+        extract: (html, _url, documentUrl) => simpleTixEvent(html, parsed, documentUrl),
       },
     };
   },

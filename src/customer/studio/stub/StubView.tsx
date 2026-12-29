@@ -6,12 +6,13 @@ import { factKey } from "../facts/identity";
 //   MATERIAL  paper + grain, edition edge (perforated stamp, admit-one corners, tear-off), foil + glare.
 // Back (flipped): setlist / score / cast / programme by event.type, note, friends, "Memory page" QR, Ts stamp.
 /* eslint-disable @next/next/no-img-element */
-import { useCallback, useId, useMemo, useRef, type CSSProperties, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useState, useCallback, useId, useMemo, useRef, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import { includedExtraFacts } from "../facts/inclusion";
 import { isFromOpenMeteo, planBackFacts } from "../facts/fit";
 import { currentVersion, type ArtLayer, type Edition, type Fact, type Stub } from "../types";
 import { EDITION_META, type EditionMeta } from "./editions";
-import { resolveFieldTypography } from "./fonts";
+import { loadFieldFonts } from "../facts/browser-fonts";
+import { inspectStubTypography, resolveFieldTypography, type StubTypographyInspection } from "./fonts";
 import { Foil, foilTextClass } from "./Foil";
 import { proceduralArt } from "./proceduralArt";
 import { hashSeed, rng } from "./rng";
@@ -25,6 +26,7 @@ export interface StubViewProps {
   flipped?: boolean;
   /** Export mode (src/customer/studio/download): one face, flat on the page, as printed. No tilt, flip, light, shadow or animation. */
   still?: "front" | "back";
+  recordedFallbacks?: StubTypographyInspection["recordedFallbacks"];
   tilt?: boolean;
   size?: "sm" | "md" | "lg";
   selected?: string | null;
@@ -205,7 +207,7 @@ function Facts({ c, className, sep = " · ", upper }: { c: Ctx; className?: stri
           {run.facts.map((f, i) => <span key={factKey(f)} data-fact-id={factKey(f)}>{i > 0 ? sep : ""}{upper ? f.label.toUpperCase() : f.label}</span>)}
         </Pick>
       ) : (
-        <span key={factKey(run.facts[0])} className={s.chips}>
+        <span key={factKey(run.facts[0])} className={s.chips} data-independent-font="">
           {run.facts.map((f) => (
             <Chip key={factKey(f)} c={c} f={f} />
           ))}
@@ -673,7 +675,19 @@ const FRONTS: Record<Edition, (p: { c: Ctx }) => ReactNode> = {
   classic: ClassicFront,
 };
 
-export function StubView({ stub, flipped = false, still, tilt = false, size = "md", selected = null, onSelect, onChipTap, className }: StubViewProps) {
+export function StubView({ stub, flipped = false, still, recordedFallbacks, tilt = false, size = "md", selected = null, onSelect, onChipTap, className }: StubViewProps) {
+  const frontRef = useRef<HTMLDivElement>(null);
+  const [preview, setPreview] = useState<{ stub: Stub; fallbacks: StubTypographyInspection["recordedFallbacks"] } | null>(null);
+  useEffect(() => {
+    const front = frontRef.current;
+    if (still || recordedFallbacks || !front || !stub.personal.typography) return;
+    let live = true;
+    void loadFieldFonts(stub, front).then((fieldFontStates) => {
+      if (live) setPreview({ stub, fallbacks: inspectStubTypography(stub, { fieldFontStates }).recordedFallbacks });
+    });
+    return () => { live = false; };
+  }, [stub, still, recordedFallbacks]);
+
   const tiltRef = useRef<HTMLDivElement | null>(null);
   const { requestGyro } = useTilt(tiltRef, tilt);
   const version = currentVersion(stub);
@@ -706,6 +720,7 @@ export function StubView({ stub, flipped = false, still, tilt = false, size = "m
   }, [tilt, requestGyro]);
 
   const Front = FRONTS[edition];
+  const activeBack = still ? still === "back" : flipped;
   const titleTypo = resolveFieldTypography(stub, "title");
   const subtitleTypo = resolveFieldTypography(stub, "subtitle");
   const metaTypo = resolveFieldTypography(stub, "meta");
@@ -731,20 +746,28 @@ export function StubView({ stub, flipped = false, still, tilt = false, size = "m
     ...(factsTypo.sizeCqw ? { "--facts-size": factsTypo.sizeCqw } : {}),
     "--title-color": stub.personal.titleColor || meta.titleColor,
   } as CSSProperties;
+  const fallbacks = recordedFallbacks ?? (!still && preview?.stub === stub ? preview.fallbacks : undefined);
+  for (const { field, fallbackId } of fallbacks ?? []) {
+    const { fallbackFont } = resolveFieldTypography(stub, field);
+    if (fallbackFont?.id === fallbackId) {
+      Object.assign(vars, { [`--${field}-font`]: fallbackFont.cssStack });
+    }
+  }
 
   // The name is short (what it is); the description carries the rest (when, where, which facts, how it is finished).
-  const label = `${e.title}, ${meta.label} edition stub${flipped || still === "back" ? ", back" : ""}`;
-  const unsureCount = c.facts.filter((f) => !(f.confidence >= 0.8)).length;
+  const label = `${e.title}, ${meta.label} edition stub${activeBack ? ", back" : ""}`;
+  const shownFacts = c.show("facts") ? c.facts : [];
+  const unsureCount = shownFacts.filter((f) => !(f.confidence >= 0.8)).length;
   const description = [
-    e.subtitle,
-    e.venue,
-    e.city,
-    c.date?.long,
+    c.show("subtitle") && e.subtitle,
+    c.show("venue") && e.venue,
+    c.show("city") && e.city,
+    c.show("date") && c.date?.long,
     stub.personal.guestName ? `Admits ${stub.personal.guestName}` : undefined,
-    c.facts.length ? `Facts on the stub: ${c.facts.map((f) => f.label).join(", ")}` : undefined,
+    shownFacts.length ? `Facts on the stub: ${shownFacts.map((f) => f.label).join(", ")}` : undefined,
     unsureCount ? `${unsureCount} unsure ${unsureCount === 1 ? "fact" : "facts"} to check` : undefined,
     `${stub.finish} finish`,
-    flipped || still === "back" ? "Showing the back" : "Showing the front",
+    activeBack ? "Showing the back" : "Showing the front",
   ]
     .filter(Boolean)
     .join(". ");
@@ -779,7 +802,7 @@ export function StubView({ stub, flipped = false, still, tilt = false, size = "m
       </span>
       <div ref={tiltRef} className={s.tilt}>
         <div className={s.flipper}>
-          <div className={cx(s.face, s.front)} aria-hidden={flipped || undefined}>
+          <div ref={frontRef} className={cx(s.face, s.front)} aria-hidden={activeBack || undefined}>
             <div className={s.paper} />
             <OwnAssetLayer c={c} layer="background" />
             <Front c={c} />
@@ -789,7 +812,7 @@ export function StubView({ stub, flipped = false, still, tilt = false, size = "m
             </div>
             <Foil finish={stub.finish} seed={stub.id} />
           </div>
-          <div className={cx(s.face, s.back)} aria-hidden={!flipped || undefined}>
+          <div className={cx(s.face, s.back)} aria-hidden={!activeBack || undefined}>
             <div className={s.paper} />
             <Back c={c} />
             <div className={s.grain} aria-hidden="true">

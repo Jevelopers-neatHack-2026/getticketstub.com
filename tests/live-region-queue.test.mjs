@@ -39,7 +39,7 @@ function setup() {
   const react = {
     useEffect(fn) { cleanup = fn(); },
     useRef() { return { current: null }; },
-    useSyncExternalStore(subscribe, get) { snapshot = get; subscribe(() => {}); return get(); },
+    useSyncExternalStore(subscribe, get) { snapshot ??= get; subscribe(() => {}); return get(); },
   };
   const source = readFileSync(new URL("../src/customer/a11y/announce.tsx", import.meta.url), "utf8");
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 } }).outputText;

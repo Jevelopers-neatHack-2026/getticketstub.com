@@ -282,6 +282,7 @@ export async function fetchAuthorizedArtifactFile(
     return { stubId, versionId, status: "error", serverRef: parsed.url, reason: "We couldn't reach the server for this artwork." };
   }
   if (signal?.aborted) {
+    await res.body?.cancel().catch(() => undefined);
     return { stubId, versionId, status: "error", serverRef: parsed.url, reason: "Artwork request was cancelled." };
   }
   if (res.status === 401 || res.status === 403) {
@@ -297,16 +298,58 @@ export async function fetchAuthorizedArtifactFile(
   const rawCt = res.headers?.get?.("content-type") ?? "";
   const ct = rawCt.split(";")[0].trim().toLowerCase();
   if (ct && ct !== parsed.mime && !(parsed.ext === "jpg" && ct === "image/jpg")) {
+    await res.body?.cancel().catch(() => undefined);
     return { stubId, versionId, status: "invalid", serverRef: parsed.url, reason: "Server returned an unexpected content type for this artwork." };
+  }
+
+  const rawLength = res.headers?.get?.("content-length");
+  const declaredLength = rawLength && /^\d+$/.test(rawLength.trim()) ? Number(rawLength.trim()) : NaN;
+  if (declaredLength > MAX_ARTIFACT_BYTES) {
+    await res.body?.cancel().catch(() => undefined);
+    return { stubId, versionId, status: "invalid", serverRef: parsed.url, reason: "Saved artwork size is outside safe bounds." };
   }
 
   let bytes: Uint8Array;
   try {
-    bytes = new Uint8Array(await res.arrayBuffer());
+    if (!res.body) {
+      bytes = new Uint8Array(await res.arrayBuffer());
+    } else {
+      const reader = res.body.getReader();
+      let buffer = new Uint8Array(0);
+      let total = 0;
+      const cancelOnAbort = () => { void reader.cancel().catch(() => undefined); };
+      signal?.addEventListener("abort", cancelOnAbort, { once: true });
+      try {
+        while (true) {
+          if (signal?.aborted) throw new Error("cancelled");
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value.byteLength > MAX_ARTIFACT_BYTES - total) {
+            await reader.cancel().catch(() => undefined);
+            return { stubId, versionId, status: "invalid", serverRef: parsed.url, reason: "Saved artwork size is outside safe bounds." };
+          }
+          const needed = total + value.byteLength;
+          if (needed > buffer.byteLength) {
+            const capacity = Math.min(MAX_ARTIFACT_BYTES, Math.max(needed, buffer.byteLength * 2, 1024));
+            const grown = new Uint8Array(capacity);
+            grown.set(buffer.subarray(0, total));
+            buffer = grown;
+          }
+          buffer.set(value, total);
+          total = needed;
+        }
+      } finally {
+        signal?.removeEventListener("abort", cancelOnAbort);
+        reader.releaseLock();
+      }
+      bytes = buffer.subarray(0, total);
+    }
   } catch {
-    return { stubId, versionId, status: "error", serverRef: parsed.url, reason: "Couldn't read saved artwork bytes." };
+    void res.body?.cancel().catch(() => undefined);
+    return { stubId, versionId, status: "error", serverRef: parsed.url, reason: signal?.aborted ? "Artwork request was cancelled." : "Couldn't read saved artwork bytes." };
   }
   if (signal?.aborted) {
+    await res.body?.cancel().catch(() => undefined);
     return { stubId, versionId, status: "error", serverRef: parsed.url, reason: "Artwork request was cancelled." };
   }
   if (bytes.byteLength === 0 || bytes.byteLength > MAX_ARTIFACT_BYTES) {
@@ -528,9 +571,18 @@ export async function resolveStubVersionArtifacts(
   }
 
   if (directFileFetch.length > 0) {
-    const settled = await Promise.all(
-      directFileFetch.map(({ version, ref }) => fetchAuthorizedArtifactFile(ref, stub.id, version.id, fetchImpl, signal)),
-    );
+    const settled: ResolvedArtifactRef[] = new Array(directFileFetch.length);
+    let next = 0;
+    const worker = async () => {
+      while (next < directFileFetch.length) {
+        const index = next++;
+        const { version, ref } = directFileFetch[index];
+        settled[index] = signal?.aborted
+          ? { stubId: stub.id, versionId: version.id, status: "error", serverRef: ref, reason: "Artwork request was cancelled." }
+          : await fetchAuthorizedArtifactFile(ref, stub.id, version.id, fetchImpl, signal);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, directFileFetch.length) }, () => worker()));
     for (const res of settled) {
       if (res.status === "resolved" && res.serverRef) rememberArtifactRef(stub.id, res.versionId, res.serverRef);
       out[res.versionId] = res;
