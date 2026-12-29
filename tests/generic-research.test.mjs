@@ -237,15 +237,26 @@ test("entity-encoded JSON-LD script type parses on generic page path (#151 / #18
   assert.equal(event.city, "Zurich");
 });
 
-test("saved platform home-page fixtures never yield stubs (#151 / #185 / #190 / #193)", async () => {
+test("saved platform home-page fixtures never yield stubs (#151 / #185 / #190 / #193 / #195)", async () => {
   for (const [file, url] of [
     ["../moshtix/au-home.html", "https://www.moshtix.com.au/v2/event/home-only/999"],
     ["../fatsoma/home.capture-shape.html", "https://www.fatsoma.com/e/00000000/home-only"],
     ["../weezevent/corporate-home.capture-shape.html", "https://my.weezevent.com/corporate-home"],
+    ["../fienta/home.html", "https://fienta.com/some-home-redirect"],
   ]) {
-    setTransport(async () => new Response(fixture(file)));
+    const html = fixture(file);
+    let calls = 0;
+    setTransport(async () => {
+      calls++;
+      return new Response(html);
+    });
+
     const res = await POST(request(url));
     assert.equal(res.status, 422, file);
+    assert.equal(calls, 1, file);
+    if (file === "../fienta/home.html") {
+      assert.equal((await res.json()).error.code, "unsupported_url", file);
+    }
   }
 });
 
