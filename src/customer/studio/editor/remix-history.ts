@@ -20,7 +20,12 @@ export function earlierArtChoices(stub: Stub, resolutions: ArtifactResolutions =
     // The shortcut restores the saved version directly, so it needs artwork that can render there.
     if (artNotComparable(art) || sameArt(art, currentArt)) continue;
     const lookup = resolutions[version.id];
-    if (lookup && lookup.stubId === stub.id && lookup.versionId === version.id &&
+    const src = art.src;
+    const local = art.kind === "procedural" || (!!src && (src.startsWith("data:") ||
+      (/^\/brand\/[A-Za-z0-9._/-]+$/.test(src) && !src.includes(".."))));
+    if (!local && (!lookup || lookup.stubId !== stub.id || lookup.versionId !== version.id ||
+      lookup.status !== "resolved" || !lookup.src || lookup.serverRef !== src)) continue;
+    if (local && lookup && lookup.stubId === stub.id && lookup.versionId === version.id &&
       lookup.status !== "inline" && lookup.status !== "resolved") continue;
     const index = earlier.findIndex((choice) => sameArt(choice.art, art));
     if (index < 0) earlier.push({ version, art });

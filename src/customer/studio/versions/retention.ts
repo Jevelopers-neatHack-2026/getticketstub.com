@@ -244,6 +244,8 @@ export interface CreativeVersionListResult {
 
 export interface ResolveArtifactOptions {
   signedIn?: boolean;
+  /** Resolve only these versions while retaining the full history for ancestry checks. */
+  versionIds?: ReadonlySet<string>;
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
   /** Optional explicit candidate server refs keyed by versionId (always validated and fetched with auth). */
@@ -386,7 +388,7 @@ export async function resolveStubVersionArtifacts(
   const fetchImpl = options.fetchImpl ?? fetch;
   const signedIn = options.signedIn === true;
   const signal = options.signal;
-  const versions = stub.versions.filter((v) => !v.id.startsWith("preview-"));
+  const versions = stub.versions.filter((v) => !v.id.startsWith("preview-") && (!options.versionIds || options.versionIds.has(v.id)));
   const out: Record<string, ResolvedArtifactRef> = {};
   const needsServerRef: DesignVersion[] = [];
   const directFileFetch: { version: DesignVersion; ref: string }[] = [];

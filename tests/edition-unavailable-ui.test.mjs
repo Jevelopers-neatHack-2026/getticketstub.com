@@ -38,7 +38,10 @@ test("Remix skips server artwork after a failed lookup and keeps available earli
   const render = (resolutions) => renderToStaticMarkup(React.createElement(RemixPanel, {
     stub: remixed, resolutions, generation, onChange() {}, onDescribe() {},
   }));
-  assert.match(render({}), /Go back to Your photo/);
+  assert.doesNotMatch(render({}), /Go back to Your photo/);
+  assert.match(render({}), /Go back to Neon/);
+  assert.doesNotMatch(render({ [photo.id]: { stubId: "other", versionId: photo.id, status: "resolved", src: "data:image/png;base64,AAAA", serverRef: photo.art.src } }), /Go back to Your photo/);
+  assert.match(render({ [photo.id]: { stubId: stub.id, versionId: photo.id, status: "resolved", src: "data:image/png;base64,AAAA", serverRef: photo.art.src } }), /Go back to Your photo/);
   const html = render({ [photo.id]: { stubId: stub.id, versionId: photo.id, status: "missing" } });
   assert.doesNotMatch(html, /Go back to Your photo/);
   assert.match(html, /Go back to Neon/);

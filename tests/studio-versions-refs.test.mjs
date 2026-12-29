@@ -343,6 +343,8 @@ async function mountHistory(t, stub = makeStub("history", `/api/files/${shaOf(PN
     history.jump = props.find((p) => p.children === "Jump to selected")?.onClick;
     history.select = props.find((p) => p["aria-label"]?.startsWith("Select version "))?.onClick;
     history.message = props.find((p) => p["data-announce"] === "change").children;
+    history.setStub = onChange;
+    history.retry = lookup.retryArtifacts;
     history.resolutions = lookup.resolutions;
     history.result = lookup.resolutions["history-v0"];
     return null;
@@ -350,6 +352,30 @@ async function mountHistory(t, stub = makeStub("history", `/api/files/${shaOf(PN
   await React.act(async () => root.render(React.createElement(Probe)));
   return history;
 }
+
+test("history growth retains verified art and resolves only new or changed versions", async (t) => {
+  const src = `/api/files/${shaOf(PNG_1X1)}.png`;
+  const stub = makeStub("history", src, dataUrlFor(PNG_2X2));
+  const h = await mountHistory(t, stub);
+  await React.act(async () => h.requests[0].succeed());
+  assert.equal(h.result.status, "resolved");
+  const added = { ...stub.versions[0], id: "new-version" };
+  await React.act(async () => h.setStub({ ...stub, versions: [...stub.versions, added] }));
+  assert.equal(h.result.status, "resolved");
+  assert.equal(h.requests.length, 2);
+  await React.act(async () => h.requests[1].refuse());
+  assert.equal(h.result.status, "resolved");
+  assert.equal(h.resolutions[added.id].status, "forbidden");
+  const changed = { ...stub.versions[0], art: { ...stub.versions[0].art, seed: 99 } };
+  await React.act(async () => h.setStub({ ...stub, versions: [changed, stub.versions[1], added] }));
+  assert.equal(h.result, undefined);
+  assert.equal(h.resolutions[added.id].status, "forbidden");
+  assert.equal(h.requests.length, 3);
+  await React.act(async () => h.requests[2].succeed());
+  await React.act(async () => h.retry());
+  assert.equal(h.result, undefined);
+  assert.equal(h.requests.length, 5);
+});
 
 test("signed-in account changes cancel pending verification and discard completed artwork", async (t) => {
   const h = await mountHistory(t);
