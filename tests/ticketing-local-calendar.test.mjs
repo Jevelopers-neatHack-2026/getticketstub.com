@@ -32,6 +32,7 @@ registerHooks({
 const { parseEventCreateUrl, eventCreateEvent } = await import("../src/customer/studio/research/eventcreate.ts");
 const { parseTicketSpiceUrl, ticketSpiceEvent } = await import("../src/customer/studio/research/ticketspice.ts");
 const { parseSimpleTixUrl, simpleTixEvent } = await import("../src/customer/studio/research/simpletix.ts");
+const { parseTryBookingUrl, tryBookingEvent } = await import("../src/customer/studio/research/trybooking.ts");
 
 const providers = [
   { name: "EventCreate", parse: parseEventCreateUrl, extract: eventCreateEvent, input: "https://springgala.eventcreate.com/register?ref=ad", canonical: "https://springgala.eventcreate.com/", marketing: "EventCreate - Event Websites" },
@@ -211,4 +212,53 @@ test("US city namesakes require a matching region before keeping UTC dates", () 
   const event = mapTailSchemaEvent(denver, opts);
   assert.equal(event.dateISO, "2026-07-01");
   assert.equal(event.facts.find(f => f.id === "date").confidence, 0.9);
+});
+
+test("weak provider defaults leave UTC dates and range ends reviewable", () => {
+  const opts = { sourceName: "Synthetic", canonicalUrl: "https://example.com/", defaultTimeZone: "Australia/Sydney" };
+  for (const location of [undefined, { "@type": "Place", name: "Perth venue" }, { "@type": "VirtualLocation" }]) {
+    const input = node({}, { location, startDate: "2026-07-01T15:00:00Z", endDate: "2026-07-03T15:00:00Z" });
+    const event = mapTailSchemaEvent(input, opts);
+    const date = event.facts.find(f => f.id === "date");
+    assert.equal(date.confidence, 0.5);
+    assert.equal(date.kept, undefined);
+    assert.ok(date.alternatives.includes("2026-07-01"));
+    assert.ok(date.alternatives.includes("2026-06-30"));
+    assert.equal(event.facts.find(f => f.id === "date_range").confidence, 0.5);
+    const explicit = mapTailSchemaEvent({ ...input, timeZone: "Australia/Perth" }, opts);
+    assert.equal(explicit.dateISO, "2026-07-01");
+    assert.equal(explicit.facts.find(f => f.id === "date").confidence, 0.9);
+  }
+  const endOnly = mapTailSchemaEvent(node({}, { location: undefined, startDate: "2026-07-01", endDate: "2026-07-03T15:00:00+00:00" }), opts);
+  assert.equal(endOnly.facts.find(f => f.id === "date").confidence, 0.9);
+  assert.equal(endOnly.facts.find(f => f.id === "date_range").confidence, 0.5);
+});
+
+test("TryBooking currency and region defaults cannot establish a venue zone", () => {
+  const link = parseTryBookingUrl("https://www.trybooking.com/ABCD");
+  for (const offers of [undefined, { priceCurrency: "AUD" }, { priceCurrency: "GBP" }]) {
+    const input = node({}, { location: { "@type": "Place", name: "Perth venue" }, offers, startDate: "2026-07-01T15:00:00Z" });
+    const result = tryBookingEvent(`<script type="application/ld+json">${JSON.stringify(input)}</script>`, link);
+    assert.equal(result.kind, "ok");
+    const date = result.event.facts.find(f => f.id === "date");
+    assert.equal(date.confidence, 0.5);
+    assert.equal(date.kept, undefined);
+    assert.ok(date.alternatives.includes("2026-07-01"));
+  }
+});
+
+test("Australian city namesakes require a matching region", () => {
+  const opts = { sourceName: "Synthetic", canonicalUrl: "https://example.com/", defaultTimeZone: "Australia/Sydney" };
+  const input = node({ addressLocality: "Perth", addressCountry: "AU" }, { startDate: "2026-07-01T15:00:00Z", endDate: "2026-07-03T15:00:00Z" });
+  for (const address of [input.location.address, { ...input.location.address, addressRegion: "TAS" }]) {
+    const event = mapTailSchemaEvent({ ...input, location: { ...input.location, address } }, opts);
+    assert.equal(event.facts.find(f => f.id === "date").confidence, 0.5);
+    assert.equal(event.facts.find(f => f.id === "date").kept, undefined);
+    assert.equal(event.facts.find(f => f.id === "date_range").confidence, 0.5);
+  }
+  const western = { ...input, location: { ...input.location, address: { ...input.location.address, addressRegion: "WA" } } };
+  const event = mapTailSchemaEvent(western, opts);
+  assert.equal(event.dateISO, "2026-07-01");
+  assert.equal(event.facts.find(f => f.id === "date").confidence, 0.9);
+  assert.equal(event.facts.find(f => f.id === "date").kept, true);
 });

@@ -80,6 +80,8 @@ const CITY_ZONES: Record<string, { countries: string[]; regions: string[]; zone:
 };
 // These US city names also occur in other US time zones.
 const US_CITIES_REQUIRING_REGION = new Set(["NEW YORK", "BROOKLYN", "SEATTLE", "CHICAGO", "AUSTIN", "DENVER"]);
+// Perth, Tasmania is in a different time zone from Perth, Western Australia.
+const AU_CITIES_REQUIRING_REGION = new Set(["PERTH"]);
 const ALBERTA = ["AB", "ALBERTA"];
 // All regions in these tables belong to countries outside SINGLE_ZONE_COUNTRIES.
 const VENUE_REGIONS = new Set([...ALBERTA, ...Object.values(CITY_ZONES).flatMap(city => city.regions)]);
@@ -119,7 +121,7 @@ export function resolveTailTimeZone(opts: {
   if (distinctive && country && !distinctive.countries.includes(country)) return undefined;
   if (match && (!country || match.countries.includes(country))) {
     if (region && !match.regions.includes(region)) return undefined;
-    if (country && !region && city && US_CITIES_REQUIRING_REGION.has(city)) return undefined;
+    if (!region && city && (US_CITIES_REQUIRING_REGION.has(city) || AU_CITIES_REQUIRING_REGION.has(city))) return undefined;
     if (country || region || match.standalone) return match.zone;
   }
   if (region && country && US.includes(country) && US_REGIONS.has(region)) {
@@ -268,12 +270,19 @@ export function mapTailSchemaEvent(
 
   const { online, venue, city, country } = extractNodeLocation(node);
 
+  const knownTimeZone = opts.timeZoneOverride === null ? undefined :
+    opts.timeZoneOverride ?? resolveTailNodeTimeZone(node);
   const timeZone = opts.timeZoneOverride === null ? undefined :
-    opts.timeZoneOverride ?? resolveTailNodeTimeZone(node, opts.defaultTimeZone);
+    knownTimeZone ?? resolveTailNodeTimeZone(node, opts.defaultTimeZone);
   const dateISO = localCalendarDate(node.startDate, timeZone);
   const endISO = localCalendarDate(node.endDate, timeZone);
-  const needsUtcConfirm = !!(dateISO && !timeZone && typeof node.startDate === "string" && /(?:Z|[+-]00:?00)$/i.test(node.startDate.trim()));
-  const uncertainEnd = !!(endISO && !timeZone && typeof node.endDate === "string" && /(?:Z|[+-]00:?00)$/i.test(node.endDate.trim()));
+  const needsUtcConfirm = !!(dateISO && !knownTimeZone && typeof node.startDate === "string" && /(?:Z|[+-]00:?00)$/i.test(node.startDate.trim()));
+  const uncertainEnd = !!(endISO && !knownTimeZone && typeof node.endDate === "string" && /(?:Z|[+-]00:?00)$/i.test(node.endDate.trim()));
+  const utcDate = needsUtcConfirm ? localCalendarDate(node.startDate) : undefined;
+  const alternatives = dateISO && utcDate ? [...new Set([
+    shiftCalendarDay(utcDate, -1), utcDate, shiftCalendarDay(utcDate, 1),
+    shiftCalendarDay(dateISO, -1), dateISO, shiftCalendarDay(dateISO, 1),
+  ])].sort() : undefined;
   const type = inferType(node["@type"], `${title} ${cleanStr(node.description) ?? ""}`, opts.defaultType);
 
   const makeFact = (id: string, label: string, value = label, kept?: boolean): Fact => ({
@@ -290,7 +299,7 @@ export function mapTailSchemaEvent(
   const facts: Fact[] = [];
   if (dateISO) facts.push({
     ...makeFact("date", shortDate(dateISO), dateISO, !needsUtcConfirm),
-    ...(needsUtcConfirm ? { confidence: 0.5, alternatives: [shiftCalendarDay(dateISO, -1), dateISO, shiftCalendarDay(dateISO, 1)] } : {}),
+    ...(needsUtcConfirm ? { confidence: 0.5, alternatives } : {}),
   });
   if (dateISO && endISO && endISO > dateISO) {
     facts.push({ ...makeFact("date_range", `${shortDate(dateISO)} – ${shortDate(endISO)}`, `${dateISO} – ${endISO}`), ...(needsUtcConfirm || uncertainEnd ? { confidence: 0.5 } : {}) });
