@@ -215,3 +215,66 @@ test("a scheduled child inherits show metadata but not its date range", () => {
   assert.equal(overridden.event.assets[0].sourceUrl, child.image);
   assert.equal(overridden.event.facts.find((fact) => fact.id === "organizer").value, child.organizer);
 });
+
+test("a canonical performance includes siblings but excludes recommendations", () => {
+  const first = event("2026-11-13T14:00", "Hadestown", { url: link.canonicalUrl, location: place });
+  const second = event("2026-11-13T19:00", "Hadestown", { location: place });
+  const others = [
+    event("2026-11-13T16:00", "Other show", { location: place }),
+    event("2026-11-13T17:00", "Hadestown", { location: { ...place, name: "Other theatre" } }),
+    event("2026-11-13T18:00", "Hadestown", { location: place, url: "/show/other/hadestown" }),
+  ];
+  for (const date of [undefined, "2026-11-13"]) {
+    assert.equal(outcome([first, ...others], date).kind, "ok");
+    assert.match(outcome([first, second, ...others], date).message, /multiple performances/);
+    assert.match(outcome([first, { ...second, url: first.url }, ...others], date).message, /multiple performances/);
+  }
+});
+
+test("an explicit local offset wins over UTC for one instant without a venue", () => {
+  const local = event("2026-11-13T19:30-06:00");
+  for (const suffix of ["Z", "+00:00"]) {
+    const utc = event("2026-11-14T01:30" + suffix);
+    for (const shows of [[utc, local], [local, utc]]) {
+      assert.equal(outcome(shows).event?.dateISO, "2026-11-13");
+      assert.equal(outcome(shows, "2026-11-13").kind, "ok");
+      assert.equal(outcome(shows, "2026-11-14").kind, "not_event");
+    }
+  }
+});
+
+test("online siblings and incompatible parents cannot override a physical performance", () => {
+  const online = event("2026-11-12T19:00", "Hadestown", {
+    location: { "@type": "VirtualLocation" }, eventAttendanceMode: "OnlineEventAttendanceMode",
+    organizer: "Guest Company", image: "https://example.com/guest.jpg",
+  });
+  const live = event("2026-11-13T19:00", "Hadestown", { location: place });
+  for (const shows of [[online, live], { ...online, subEvent: [live] }]) {
+    const { event } = outcome(shows, "2026-11-13");
+    assert.equal(event.venue, place.name);
+    assert.equal(event.city, "Chicago");
+    assert.equal(event.facts.some((fact) => fact.id === "organizer"), false);
+    assert.equal(event.assets?.length ?? 0, 0);
+  }
+});
+
+test("an unresolved Canadian venue keeps its own offset alongside Chicago", () => {
+  const chicago = event("2026-11-12T19:00", "Hadestown", { location: place });
+  const canada = event("2026-11-13T23:30-08:00", "Hadestown", {
+    location: { name: "Canadian Theatre", address: { addressCountry: "CA" } },
+  });
+  for (const shows of [[chicago, canada], [canada, chicago], { ...chicago, subEvent: [canada] }]) {
+    const result = outcome(shows, "2026-11-13");
+    assert.equal(result.kind, "ok");
+    assert.equal(result.event.dateISO, "2026-11-13");
+    assert.equal(result.event.facts.find((fact) => fact.id === "date").value, "2026-11-13");
+    assert.equal(outcome(shows, "2026-11-14").kind, "not_event");
+  }
+});
+
+test("a child naming the parent theatre can still use its time zone", () => {
+  const show = event("2026-11-12", "Hadestown", {
+    location: place, subEvent: [event("2026-11-14T01:30Z", "Evening", { location: place.name })],
+  });
+  assert.equal(outcome(show, "2026-11-13").event?.dateISO, "2026-11-13");
+});

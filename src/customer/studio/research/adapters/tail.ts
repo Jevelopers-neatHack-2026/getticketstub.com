@@ -167,7 +167,7 @@ function isOnlineLocation(node: Json, venue?: string, address?: string): boolean
   return (venue ?? "").trim().toLowerCase() === "online" || (address ?? "").trim().toLowerCase() === "online";
 }
 
-function extractNodeLocation(node: Json): {
+export function extractNodeLocation(node: Json): {
   online: boolean;
   venue?: string;
   city?: string;

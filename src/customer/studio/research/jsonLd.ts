@@ -156,6 +156,11 @@ function nodeMatchesTargets(node: Json, pageUrl: string, targets: Set<string>): 
   return false;
 }
 
+export function pageEventMatcher(html: string, pageUrl: string) {
+  const targets = extractPageIdentityUrls(html, pageUrl);
+  return (node: Json) => nodeMatchesTargets(node, pageUrl, targets);
+}
+
 export type JsonLdAnalysis =
   | { kind: "event"; node: Json }
   | { kind: "multi_event" }
@@ -185,8 +190,7 @@ export function analyzeJsonLdEvents(html: string, pageUrl: string): JsonLdAnalys
   if (events.length === 1) {
     return { kind: "event", node: events[0] };
   }
-  const targets = extractPageIdentityUrls(html, pageUrl);
-  const matches = events.filter((node) => nodeMatchesTargets(node, pageUrl, targets));
+  const matches = events.filter(pageEventMatcher(html, pageUrl));
   if (matches.length === 1) {
     return { kind: "event", node: matches[0] };
   }
