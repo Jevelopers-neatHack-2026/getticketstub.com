@@ -235,7 +235,18 @@ await okAsync("universe: Discovery source=universe + attribution + package sourc
     fetchImpl: async (u) => (urls.push(String(u)), json(200, { _embedded: { events: [uniSample] } })),
   });
   assert.equal(res.status, "ok");
+  assert.equal(urls.length, 1);
   assert.ok(urls[0].includes("source=universe"));
+  assert.equal(res.matchedBy, "keyword");
+  assert.equal(res.platform, "universe");
+  assert.equal(res.sourceUrl, uniSample.url);
+  assert.equal(res.event.sourceUrl, uniSample.url);
+  assert.ok(res.event.facts.every((f) => f.sourceUrl === uniSample.url));
+  assert.equal(res.event.dateISO, "2026-11-14");
+  assert.equal(res.event.venue, "Pier 40 Hudson");
+  assert.equal(res.event.city, "New York");
+  assert.equal(res.fields.statusCode, "onsale");
+  assert.ok(!res.event.facts.some((f) => f.id === "status" || f.id === "lineup"));
   assert.equal(res.event.title, "Harbour Quartet");
   assert.ok(res.event.facts.every((f) => f.source === "Universe via Ticketmaster"));
   const upkg = pkgMod.buildEventIntelligencePackage(res, { environment: "test" });
@@ -253,7 +264,19 @@ await okAsync("frontgate: storefront Discovery single-day & multi-day festival p
     fetchImpl: async (u) => (urls.push(String(u)), json(200, { _embedded: { events: [fgtSample] } })),
   });
   assert.equal(res.status, "ok");
+  assert.equal(urls.length, 1);
   assert.ok(urls[0].includes("source=frontgate"));
+  assert.equal(res.matchedBy, "keyword");
+  assert.equal(res.platform, "frontgate");
+  assert.equal(res.sourceUrl, fgtSample.url);
+  assert.equal(res.event.sourceUrl, fgtSample.url);
+  assert.ok(res.event.facts.every((f) => f.sourceUrl === fgtSample.url));
+  assert.equal(res.event.title, "Above & Beyond");
+  assert.equal(res.event.dateISO, "2026-10-17");
+  assert.equal(res.event.venue, "BMO Stadium");
+  assert.equal(res.event.city, "Los Angeles");
+  assert.equal(res.fields.statusCode, "onsale");
+  assert.ok(!res.event.facts.some((f) => f.id === "status" || f.id === "lineup"));
   assert.ok(res.event.facts.every((f) => f.source === "FrontGate via Ticketmaster"));
 
   const festLink = tm.parseTicketmasterUrl("https://solstice-sound.frontgatetickets.com/");
@@ -266,5 +289,28 @@ await okAsync("frontgate: storefront Discovery single-day & multi-day festival p
   assert.equal(multi.choices[0].dateISO, "2026-10-02");
   assert.equal(multi.choices[1].dateISO, "2026-10-03");
 });
+
+for (const [platform, sample, headliner] of [
+  ["universe", uniSample, "Harbour Quartet"],
+  ["frontgate", fgtSample, "Above & Beyond"],
+]) {
+  await okAsync(`${platform}: supporting lineup and postponed status`, async () => {
+    const synthetic = structuredClone(sample);
+    synthetic._embedded.attractions.push({ name: "Supporting Artist" });
+    synthetic.dates.status.code = "postponed";
+    const link = tm.parseTicketmasterUrl(synthetic.url);
+    const urls = [];
+    const res = await tm.lookupTicketmaster(link, {
+      apiKey: "KEY",
+      fetchImpl: async (u) => (urls.push(String(u)), json(200, { _embedded: { events: [synthetic] } })),
+    });
+
+    assert.equal(res.status, "ok");
+    assert.equal(urls.length, 1);
+    assert.equal(res.fields.statusCode, "postponed");
+    assert.equal(res.event.facts.find((f) => f.id === "lineup")?.value, `${headliner}, Supporting Artist`);
+    assert.equal(res.event.facts.find((f) => f.id === "status")?.value, "Ticketmaster lists this event as postponed");
+  });
+}
 
 console.log(`\n${n} checks passed`);
