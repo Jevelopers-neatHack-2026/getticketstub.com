@@ -1,5 +1,5 @@
 import type { EventData, EventType, Fact, ReviewAsset } from "../../types";
-import { localCalendarDate } from "../dates";
+import { isValidTimeZone, localCalendarDate } from "../dates";
 import { decodeHtmlEntities } from "../jsonLd";
 import { cleanEventName } from "../names";
 
@@ -151,10 +151,16 @@ export function physicalLocation(node: Json) {
   );
   const place = location && typeof location === "object" ? location as Json : undefined;
   const raw = place?.address;
+  const name = cleanStr(typeof location === "string" ? location : place?.name);
+  const addressText = cleanStr(raw);
+  const attendance = detectAttendance(node, name, addressText);
+  if (attendance === "online") return { attendance, address: {} };
+
   const address = raw && typeof raw === "object" ? raw as Json : undefined;
   return {
-    name: cleanStr(typeof location === "string" ? location : place?.name),
-    addressText: cleanStr(raw),
+    attendance,
+    name,
+    addressText,
     streetAddress: cleanStr(address?.streetAddress),
     address: {
       city: cleanStr(address?.addressLocality),
@@ -178,10 +184,14 @@ export function inferEventType(schemaTypes: string[], text: string): EventType {
 
 export type AttendanceKind = "online" | "hybrid" | "offline";
 
+function schemaEventStatus(node: Json): string | undefined {
+  return typeof node.eventStatus === "string" ? node.eventStatus.replace(/^https?:\/\/schema\.org\//, "") : undefined;
+}
+
 export function detectAttendance(node: Json, locationName?: string, addressText?: string): AttendanceKind {
   const mode = typeof node.eventAttendanceMode === "string" ? node.eventAttendanceMode : "";
   if (/MixedEventAttendanceMode/i.test(mode)) return "hybrid";
-  if (/OnlineEventAttendanceMode/i.test(mode)) return "online";
+  if (/OnlineEventAttendanceMode/i.test(mode) || schemaEventStatus(node) === "EventMovedOnline") return "online";
 
   const locs = Array.isArray(node.location) ? node.location : node.location ? [node.location] : [];
   const hasVirtual = locs.some((loc) => loc && typeof loc === "object" && schemaTypesOf(loc as Json).includes("VirtualLocation"));
@@ -239,9 +249,7 @@ export function extractPerformerNames(node: Json): string[] {
 }
 
 export function mapSchemaEventStatus(node: Json): { label: string; value: string } | undefined {
-  const raw = typeof node.eventStatus === "string" ? node.eventStatus : "";
-  const token = raw.replace(/^https?:\/\/schema\.org\//, "");
-  switch (token) {
+  switch (schemaEventStatus(node)) {
     case "EventCancelled":
       return { label: "Cancelled", value: "Cancelled" };
     case "EventPostponed":
@@ -384,12 +392,12 @@ export function mapSchemaOrgEvent(node: Json, opts: SchemaOrgMapOptions): EventD
 
   const dateISO = localCalendarDate(node.startDate, opts.timeZone);
   const endISO = localCalendarDate(node.endDate, opts.timeZone);
+  const confirmUtc = opts.uncertainUtcDateAlternatives && !(opts.timeZone && isValidTimeZone(opts.timeZone));
   const unresolvedUtc = (value: unknown) =>
-    opts.uncertainUtcDateAlternatives && !opts.timeZone && typeof value === "string" && UTC_SUFFIX_RE.test(value.trim());
+    confirmUtc && typeof value === "string" && UTC_SUFFIX_RE.test(value.trim());
   const needsUtcConfirm = unresolvedUtc(node.startDate);
 
-  const { name: rawVenue, address, addressText: addrStr, streetAddress: streetAddr } = physicalLocation(node);
-  const attendance = detectAttendance(node, rawVenue, addrStr);
+  const { attendance, name: rawVenue, address, addressText: addrStr, streetAddress: streetAddr } = physicalLocation(node);
   const hiddenVenue = !!(opts.hiddenVenuePattern && rawVenue && opts.hiddenVenuePattern.test(rawVenue));
   const venueLooksStreet = !!(
     opts.redactStreetAddress &&
@@ -440,8 +448,11 @@ export function mapSchemaOrgEvent(node: Json, opts: SchemaOrgMapOptions): EventD
   }
 
   if (opts.extractDoors) {
-    const doors = extractTimeHHMM(node.doorTime, opts.timeZone) ?? extractTimeHHMM(node.startDate, opts.timeZone);
-    if (doors) facts.push(makeFact("doors", `Doors ${doors}`, doors));
+    const explicitDoors = extractTimeHHMM(node.doorTime, opts.timeZone);
+    const doors = explicitDoors ?? extractTimeHHMM(node.startDate, opts.timeZone);
+    if (doors && !unresolvedUtc(explicitDoors ? node.doorTime : node.startDate)) {
+      facts.push(makeFact("doors", `Doors ${doors}`, doors));
+    }
   }
 
   if (attendance === "online") {

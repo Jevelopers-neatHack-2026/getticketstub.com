@@ -167,6 +167,31 @@ test("Austin needs state evidence across the midnight boundary", () => {
   }
 });
 
+test("Songkick requires state or explicit zone evidence even for familiar US city names", () => {
+  for (const addressLocality of ["Los Angeles", "San Francisco", "Seattle", "New York", "Chicago", "Minneapolis"]) {
+    const event = eventFor({
+      startDate: "2026-07-18T06:00:00Z",
+      location: venue({ addressLocality, addressCountry: " US " }),
+    });
+    dateIs(event, "2026-07-18");
+    const date = fact(event, "date");
+    assert.equal(date.confidence, 0.5, addressLocality);
+    assert.deepEqual(date.alternatives, ["2026-07-17", "2026-07-18", "2026-07-19"]);
+    assert.notEqual(date.kept, true);
+  }
+  for (const [addressRegion, timeZone, day] of [
+    ["US-CA", undefined, "2026-07-17"],
+    [undefined, "America/Chicago", "2026-07-18"],
+  ]) {
+    const event = eventFor({
+      startDate: "2026-07-18T06:00:00Z", timeZone,
+      location: venue({ addressLocality: "Los Angeles", addressRegion, addressCountry: "US" }),
+    });
+    dateIs(event, day);
+    assert.equal(fact(event, "date").kept, true);
+  }
+});
+
 test("split Australian regions use known localities at the Sydney midnight boundary", () => {
   for (const [city, day] of [["Broken Hill", "2026-07-18"], ["Sydney", "2026-07-19"]]) {
     const event = eventFor({

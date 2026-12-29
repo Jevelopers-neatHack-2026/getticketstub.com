@@ -186,19 +186,28 @@ test("Partiful keeps local festival ranges for US state codes and ISO subdivisio
   assert.equal(unknown.facts.find((f) => f.id === "date_range"), undefined);
 });
 
-test("full US country name converts Los Angeles UTC dates", () => {
+test("Partiful requires a state to confirm Los Angeles UTC dates", () => {
   const link = parsePartifulUrl("https://partiful.com/e/sunset1234");
-  const html = `<script type="application/ld+json">${JSON.stringify({
-    "@context": "https://schema.org", "@type": "Event", name: "Synthetic Celebration",
-    startDate: "2026-07-18T02:00:00Z",
-    location: { "@type": "Place", name: "The Hall", address: {
-      "@type": "PostalAddress", addressCountry: "United States of America", addressLocality: "Los Angeles",
-    } },
-  })}</script>`;
-  const result = partifulEvent(html, link);
-  assert.equal(result?.kind, "ok");
-  assert.equal(result.event.dateISO, "2026-07-17");
-  assert.equal(result.event.facts.find((fact) => fact.id === "date").confidence, 0.9);
+  for (const addressRegion of [undefined, "CA"]) {
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@context": "https://schema.org", "@type": "Event", name: "Synthetic Celebration",
+      startDate: "2026-07-18T06:00:00Z",
+      location: { "@type": "Place", name: "The Hall", address: {
+        "@type": "PostalAddress", addressCountry: "United States of America", addressLocality: "Los Angeles", addressRegion,
+      } },
+    })}</script>`;
+    const result = partifulEvent(html, link);
+    assert.equal(result?.kind, "ok");
+    const date = result.event.facts.find((fact) => fact.id === "date");
+    if (addressRegion) {
+      assert.equal(result.event.dateISO, "2026-07-17");
+      assert.equal(date.kept, true);
+    } else {
+      assert.equal(result.event.dateISO, "2026-07-18");
+      assert.notEqual(date.kept, true);
+      assert.deepEqual(date.alternatives, ["2026-07-17", "2026-07-18", "2026-07-19"]);
+    }
+  }
 });
 
 test("Canadian three-letter country code converts Vancouver UTC dates", () => {

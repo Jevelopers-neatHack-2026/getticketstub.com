@@ -146,8 +146,8 @@ export function weezeventEvent(html: string, link: WeezeventLink, documentUrl = 
   }
   if (analysis.kind !== "event") return undefined;
 
-  const address = physicalLocation(analysis.node).address;
-  const postal = address.city && address.country ? undefined : extractPostalCity(analysis.node);
+  const { attendance, address } = physicalLocation(analysis.node);
+  const postal = attendance === "online" || (address.city && address.country) ? undefined : extractPostalCity(analysis.node);
   const city = address.city ?? postal?.postalCity;
   const postalConflict = !!(address.postalCode && postal && address.postalCode !== postal.postalCode);
   const timeZone = resolveEventTimeZone({

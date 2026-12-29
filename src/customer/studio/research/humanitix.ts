@@ -70,10 +70,11 @@ export function parseHumanitixUrl(input: string | URL): HumanitixUrlMatch | unde
 }
 
 function resolveHumanitixTimeZone(node: Json, html: string): string | undefined {
-  const tzMatch = /\b((?:Australia|Pacific|America|Europe|Asia)\/[A-Za-z_]+)\b/.exec(html);
+  const { attendance, address } = physicalLocation(node);
+  const tzMatch = attendance === "online" ? undefined : /\b((?:Australia|Pacific|America|Europe|Asia)\/[A-Za-z_]+)\b/.exec(html);
 
   return resolveEventTimeZone({
-    ...physicalLocation(node).address,
+    ...address,
     explicit: cleanStr(node.timeZone) ?? tzMatch?.[1],
   });
 }

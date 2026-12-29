@@ -71,8 +71,13 @@ test("full country names resolve their supported cities and local dates", () => 
 });
 
 
-test("full US name resolves localities and regions across midnight", () => {
-  const zone = resolveEventTimeZone({ country: " United States of America ", city: "Los Angeles" });
+test("US localities require state evidence across midnight", () => {
+  const country = " United States of America ";
+  const city = "Los Angeles";
+  assert.equal(resolveEventTimeZone({ country, city }), undefined);
+  assert.equal(resolveEventTimeZone({ city }), undefined);
+  assert.equal(resolveEventTimeZone({ city, region: "DE" }), undefined);
+  const zone = resolveEventTimeZone({ country, city, region: "California" });
   assert.equal(zone, "America/Los_Angeles");
   assert.equal(localCalendarDate("2026-07-18T02:00:00Z", zone), "2026-07-17");
   assert.equal(resolveEventTimeZone({ country: "United States of America", region: "Delaware" }), "America/New_York");
@@ -89,7 +94,6 @@ test("Brazil needs a supported locality or explicit zone", () => {
 
 test("three-letter country codes resolve supported localities", () => {
   for (const [country, city, zone] of [
-    ["USA", "Seattle", "America/Los_Angeles"],
     ["CAN", "Toronto", "America/Toronto"],
     ["NZL", "Auckland", "Pacific/Auckland"],
     ["AUS", "Melbourne", "Australia/Melbourne"],
@@ -104,6 +108,7 @@ test("three-letter country codes resolve supported localities", () => {
   ]) {
     assert.equal(resolveEventTimeZone({ country, city }), zone, country);
   }
+  assert.equal(resolveEventTimeZone({ country: "USA", city: "Seattle", region: "WA" }), "America/Los_Angeles");
   assert.equal(resolveEventTimeZone({ country: "CAN", city: "London" }), undefined);
 });
 

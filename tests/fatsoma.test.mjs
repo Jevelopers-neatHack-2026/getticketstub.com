@@ -192,7 +192,7 @@ test("Fatsoma uses the venue address before a GBP offer", () => {
   assert.equal(date.confidence, 0.5);
   assert.notEqual(date.kept, true);
   assert.ok(date.alternatives.includes("2026-07-19"));
-  assert.equal(iceland.facts.find((f) => f.id === "doors").label, "Doors 23:30");
+  assert.equal(iceland.facts.find((f) => f.id === "doors"), undefined);
   const unresolved = parse({}, "Summer Show in El Paso, TX");
   assert.equal(unresolved.facts.find((f) => f.id === "date").confidence, 0.5);
   const uk = parse({ addressLocality: "Manchester", addressRegion: "United Kingdom" });
@@ -424,6 +424,28 @@ test("Newcastle uses a valid explicit zone and stays uncertain with an invalid z
       assert.equal(date.confidence, 0.5);
       assert.deepEqual(date.alternatives, ["2026-07-17", "2026-07-18", "2026-07-19"]);
     }
+  }
+});
+
+test("Fatsoma only emits doors with a venue zone or a written local clock", () => {
+  const link = parseFatsomaUrl("https://www.fatsoma.com/e/1234abcd/synthetic");
+  for (const [addressLocality, startDate, doorTime, expected] of [
+    ["Newcastle", "2026-07-18T14:30:00Z", undefined, undefined],
+    ["Newcastle", "2026-07-19T00:30:00+10:00", "2026-07-18T13:30:00+00:00", undefined],
+    ["Newcastle", "2026-07-18T14:30:00Z", "2026-07-18T23:30:00+10:00", "23:30"],
+    ["Sydney", "2026-07-18T14:30:00Z", undefined, "00:30"],
+    ["Sydney", "2026-07-18T14:30:00Z", "2026-07-18T13:30:00-0000", "23:30"],
+  ]) {
+    const node = {
+      "@type": "Event", name: "Synthetic event", startDate, doorTime,
+      location: { "@type": "Place", name: "Synthetic Hall", address: {
+        addressLocality, addressRegion: "NSW", addressCountry: "AU",
+      } },
+    };
+    const result = fatsomaEvent(`<script type="application/ld+json">${JSON.stringify(node)}</script>`, link);
+    assert.equal(result?.kind, "ok");
+    const doors = result.event.facts.find((fact) => fact.id === "doors");
+    assert.equal(doors?.value, expected, `${addressLocality}: ${doorTime ?? startDate}`);
   }
 });
 

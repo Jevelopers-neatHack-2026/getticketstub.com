@@ -268,7 +268,7 @@ for (const [description, addressRegion, addressLocality] of [
     assert.equal(date.confidence, 0.5);
     assert.notEqual(date.kept, true);
     assert.ok(date.alternatives.includes("2026-07-19"));
-    assert.equal(result.event.facts.find((fact) => fact.id === "doors")?.value, "23:30");
+    assert.equal(result.event.facts.find((fact) => fact.id === "doors"), undefined);
   });
 }
 
@@ -363,7 +363,9 @@ test("structured Reims postal evidence resolves the venue and rejects conflicts"
     assert.equal(result?.kind, "ok");
     assert.equal(result.event.dateISO, resolved ? "2026-07-18" : "2026-07-17");
     assert.equal(result.event.facts.find((fact) => fact.id === "date")?.confidence, resolved ? 0.9 : 0.5);
-    assert.equal(result.event.facts.find((fact) => fact.id === "doors")?.value, resolved ? "01:00" : "23:00");
+    const doors = result.event.facts.find((fact) => fact.id === "doors");
+    if (resolved) assert.equal(doors?.value, "01:00");
+    else assert.equal(doors, undefined);
   }
 });
 

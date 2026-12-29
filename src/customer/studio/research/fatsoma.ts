@@ -88,7 +88,7 @@ function titleStateForCity(title: string, city: string): string | undefined {
 }
 
 function inferFatsomaTimeZone(node: Json): string | undefined {
-  const { address: { country, region, city }, addressText, streetAddress } = physicalLocation(node);
+  const { attendance, address: { country, region, city }, addressText, streetAddress } = physicalLocation(node);
   const title = cleanStr(node.name) ?? "";
   // A title like "Toronto, CA" can end in a country code. Only fill a missing US state.
   const titleState = !region && city && country && isUSCountry(country) ? titleStateForCity(title, city) : undefined;
@@ -100,7 +100,7 @@ function inferFatsomaTimeZone(node: Json): string | undefined {
     // Fatsoma's bare locality can be a namesake or part of a different place in the title.
     city: venueRegion || (country && !isUSCountry(country)) ? city : undefined,
   });
-  if (resolved) return resolved;
+  if (resolved || attendance === "online") return resolved;
 
   // Fatsoma sometimes puts the UK country name in addressRegion.
   if (!country && region?.trim().toUpperCase() === "UNITED KINGDOM") {

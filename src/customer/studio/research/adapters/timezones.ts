@@ -314,7 +314,7 @@ export function resolveEventTimeZone(opts: {
   if (country === "US" || !country) {
     const match = lookup(CITY_TZ, locality);
     // DE and IN can be country codes instead of US state abbreviations.
-    if (!country && region === "DE") return match?.zone;
+    if (!country && region === "DE") return match?.country === "US" ? undefined : match?.zone;
     if (!country && region === "IN" && match?.country === "IN") return match.zone;
 
     if (region) {
@@ -334,6 +334,8 @@ export function resolveEventTimeZone(opts: {
 
   for (const place of [locality, region]) {
     const match = lookup(CITY_TZ, place);
+    // US city names can refer to places in different time zones. Use the state evidence above.
+    if (match?.country === "US") continue;
     if (match && (country ? match.country === country : match.country !== "FR")) return match.zone;
   }
   return lookup(COUNTRY_TZ, country);
