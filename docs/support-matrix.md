@@ -214,7 +214,7 @@ Registered in `src/customer/studio/research/adapters/index.ts` alongside `ticket
 
 ## Support Matrix Summary Table (#152)
 
-Last updated: **2026-12-25**. Covers all `#152` open-question domains/short links/APIs alongside current application support buckets, dated evidence, and production parity status.
+Last updated: **2026-12-29** (offline review). The table distinguishes application behavior from dated provider observations and outstanding production checks. The dates on earlier probes are unchanged.
 
 Facebook status: in live mode, direct numeric event URLs on `facebook.com`, `www.facebook.com`, and `m.facebook.com` offer the shipped blank manual-entry form without fetching Facebook or inferring event details. In demo mode, these URLs return `demo_only` unless the full URL matches a demo fixture keyword, in which case the simulated fixture is returned. Automated Facebook extraction is unsupported. Issue #150 remains **Waiting**; the Meta terms and Graph API decisions, `fb.me` mapping, and authorized Preview/production parity checks remain pending.
 
@@ -232,6 +232,21 @@ Polite single-request header probes (`curl -sSIL -m 10 -A "TicketStubResearch/0.
 | `qkt.io` (#177) | 2026-10-14 / 2026-12-24 probe: `302` -> `www.quicket.co.za` (Cloudflare 403) | 1 | Mapped in `quicket.ts` (canonicalized post-resolve to `www.quicket.co.za/events/{id}`). |
 | `luma.link`, `o.lu.ma` (#142) | Luma help docs (personal per-guest email/message short links) | — | Refused pre-fetch in `luma.ts` (`"That's a personal Luma link..."`). |
 | `bnds.us` (#166, #152) | Unverified | — | Unmapped until live short-link resolution is separately verified. |
+
+The recorded root redirects for Meetup and Facebook do not verify event codes. Both short-link formats remain unmapped. The [DICE tests](../tests/dice.test.mjs) simulate redirects offline. Ticket Tailor’s two-hop root redirect is separate from [local event-path canonicalization](../tests/tickettailor.test.mjs). The recorded root responses alone cannot establish the redirect chain for a particular event.
+
+### Country domains: evidence limits (#152)
+
+**2026-12-29 — offline review only; no new probes.** The wildcard labels below are shorthand, not matching rules. The reviewed files did not provide official country-by-country evidence for additional domains, so those remain unverified. Recognition in code does not establish ownership or live availability.
+
+| Service | Implemented scope | Offline evidence |
+| --- | --- | --- |
+| Eventbrite | Dedicated adapter: 26 listed suffixes, bare and `www`. One saved event does not verify all of them. | [Adapter](../src/customer/studio/research/eventbrite.ts), [country tests](../tests/eventbrite.test.mjs) |
+| Resident Advisor | Manual entry: six host entries, including German and Japanese locales. | [Registry](../src/customer/studio/research/access.ts), [tests](../tests/research-access.test.mjs) |
+| SeatGeek | Manual entry: three exact hosts. The Canadian domain is recognized without `www` only. | [Registry](../src/customer/studio/research/access.ts), [tests](../tests/research-access.test.mjs) |
+| StubHub | Manual entry: North American hosts are separate from 18 international roots and their `www` variants. The Australian domain is excluded. | [Registry](../src/customer/studio/research/access.ts), [tests](../tests/research-access.test.mjs) |
+| AXS | Manual entry: one root and its subdomains, not other country suffixes. | [Registry](../src/customer/studio/research/access.ts), [tests](../tests/research-access.test.mjs) |
+| EVENTIM | Manual entry: five roots, bare and `www` only. See Tickets uses a separate list. | [Registry](../src/customer/studio/research/access.ts), [host tests](../tests/eventim-hosts.test.mjs) |
 
 ### Production parity (#152)
 
