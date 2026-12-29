@@ -17,6 +17,10 @@ export const OWN_ASSET_AUDIENCE = {
   note: "Both organizers (batch-reused logos, artwork, backgrounds) and individual studio users share this validated asset pipeline.",
 } as const;
 
+export function isOwnerAssetId(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9_-]{4,64}$/.test(value);
+}
+
 export const ASSET_POLICY = {
   allowedMimes: ["image/png", "image/jpeg", "image/webp"] as readonly OwnAssetMime[],
   maxBytes: 6 * 1024 * 1024,
@@ -330,9 +334,9 @@ export function updateOwnAssetPlacement(stub: Stub, patch: Partial<OwnAssetPlace
 }
 
 /** Replaces an existing uploaded asset with a new version, updating active overlay/artwork and invalidating prior approvals. */
-export function replaceOwnAsset(stub: Stub, assetId: string, replacement: Omit<OwnAssetRecord, "id" | "version">): Stub {
+export function replaceOwnAsset(stub: Stub, assetId: string, replacement: Omit<OwnAssetRecord, "id" | "version">, confirmedVersion?: number): Stub {
   const prev = (stub.ownAssets ?? []).find((a) => a.id === assetId);
-  const nextVersionNum = (prev?.version ?? 0) + 1;
+  const nextVersionNum = confirmedVersion ?? (prev?.version ?? 0) + 1;
   const updatedRecord: OwnAssetRecord = {
     ...replacement,
     id: assetId,
@@ -340,16 +344,21 @@ export function replaceOwnAsset(stub: Stub, assetId: string, replacement: Omit<O
     status: "active",
     replacedAt: new Date().toISOString(),
   };
-  const role: OwnAssetRole = stub.personal.assetOverlay?.assetId === assetId ? stub.personal.assetOverlay.role : "overlay";
-  return applyOwnAsset(
-    {
-      ...stub,
-      ownAssets: (stub.ownAssets ?? []).map((a) => (a.id === assetId ? updatedRecord : a)),
-    },
-    updatedRecord,
-    role,
-    stub.personal.assetOverlay?.assetId === assetId ? stub.personal.assetOverlay : {},
-  );
+  return applyConfirmedReplacement(stub, assetId, updatedRecord);
+}
+
+/** A draft-only asset receives a new ID on its first confirmed owner save. */
+export function applyConfirmedReplacement(stub: Stub, assetId: string, record: OwnAssetRecord): Stub {
+  const overlay = stub.personal.assetOverlay;
+  const placement = overlay?.assetId === assetId ? overlay : undefined;
+  const next = { ...stub, ownAssets: (stub.ownAssets ?? []).filter((a) => a.id !== assetId) };
+  if (currentVersion(stub).art.assetId === assetId && placement?.role !== "artwork") {
+    // Artwork can still be current after a different placement was applied.
+    const updated = applyOwnAsset(next, record, "artwork");
+    if (!placement) return { ...updated, personal: stub.personal };
+    return applyOwnAsset(updated, record, placement.role, placement);
+  }
+  return applyOwnAsset(next, record, placement?.role ?? "overlay", placement);
 }
 
 /** Removes an asset from active use (or leaves explicit removed state if keepReference is true so output gates catch it). */

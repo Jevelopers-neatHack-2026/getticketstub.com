@@ -90,6 +90,8 @@ function parseStub(v: unknown, now: number): Stub {
       }
       sanitizedAssets.push({
         ...(rawAsset as unknown as OwnAssetRecord),
+        // Preserve legacy offline drafts before externalizeArt rewrites their data URLs.
+        ...(rawAsset.src.startsWith("data:image/") ? { draftOnly: true } : {}),
         origin: "user_provided",
         name: String(rawAsset.name ?? "asset").slice(0, 120),
       });

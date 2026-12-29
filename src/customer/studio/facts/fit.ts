@@ -127,7 +127,7 @@ function isElementVisibleInAncestors(el: HTMLElement, root: HTMLElement): boolea
   if (!rects.length || rects.some((r) => !r.width || !r.height)) return false;
   for (let parent: HTMLElement | null = el; parent; parent = parent.parentElement) {
     const style = getComputedStyle(parent);
-    if (style.display === "none" || style.visibility === "hidden") return false;
+    if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) return false;
     const bound = parent.getBoundingClientRect();
     const clipX = parent === root || parent.hasAttribute("data-safe-area") || /hidden|clip|scroll|auto/.test(style.overflowX);
     const clipY = parent === root || parent.hasAttribute("data-safe-area") || /hidden|clip|scroll|auto/.test(style.overflowY);
