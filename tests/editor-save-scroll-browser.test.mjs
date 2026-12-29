@@ -13,6 +13,7 @@ test("phone editor and tear warning text stays clear of the fixed cart and rail"
   const css = path => readFileSync(new URL(`../src/customer/${path}.module.css`, import.meta.url), "utf8");
   const dir = mkdtempSync(join(tmpdir(), "save-scroll-"));
   try {
+    const phoneWidth = 390;
     const html = `<!doctype html><style>
       * { box-sizing:border-box }
       :root { --nav-w:56px; --corner-reserve:calc(96px + env(safe-area-inset-right, 0px)) }
@@ -29,23 +30,29 @@ test("phone editor and tear warning text stays clear of the fixed cart and rail"
         <p class="sticky" role="status"></p><main class="phone"><button id="edit" style="margin-top:1800px">Edit</button></main>
       </div></div>
     </div>
-    <pre id="result"></pre><script>
+    <script>
       const notice = document.querySelector('[role=status]');
       const edit = document.querySelector('#edit');
       edit.onclick = () => { notice.textContent = ${JSON.stringify(warning)} };
+      const cart = document.querySelector('.btn').getBoundingClientRect();
+      const rail = document.querySelector('.side').getBoundingClientRect();
+      function overlaps(a, b) {
+        return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+      }
       function measure(element) {
         const range = document.createRange();
         range.selectNodeContents(element);
         const lines = [...range.getClientRects()];
-        const cart = document.querySelector('.btn').getBoundingClientRect();
-        const rail = document.querySelector('.side').getBoundingClientRect();
         return {
+          scroll: scrollY,
           top: element.getBoundingClientRect().top,
           visible: lines.length > 0 && lines.every(line => line.top >= 0 && line.bottom <= innerHeight &&
-            line.left >= rail.right && line.right <= innerWidth && (line.top >= cart.bottom || line.right <= cart.left))
+            line.left >= 0 && line.right <= innerWidth),
+          overlapsCart: lines.some(line => overlaps(line, cart)),
+          overlapsRail: lines.some(line => overlaps(line, rail))
         };
       }
-      window.scrollTo(0, 1700);
+      window.scrollTo(0, 1600);
       edit.click();
       const first = measure(notice);
       window.scrollTo(0, 2000);
@@ -53,25 +60,39 @@ test("phone editor and tear warning text stays clear of the fixed cart and rail"
       document.body.insertAdjacentHTML('beforeend', '<div class="stage" role="dialog"><p class="notice"></p><div class="track"></div><div class="area"></div></div>');
       const tear = document.querySelector('.notice');
       tear.textContent = notice.textContent;
-      document.querySelector('#result').textContent = JSON.stringify({
-        scroll: scrollY, first, second, tear: measure(tear),
-        rail: document.querySelector('.side').getBoundingClientRect().right,
-        cart: document.querySelector('.btn').getBoundingClientRect().left
+      const viewport = { top: 0, left: 0, right: innerWidth, bottom: innerHeight };
+      parent.document.querySelector('#result').textContent = JSON.stringify({
+        width: innerWidth, first, second, tear: measure(tear),
+        cartInView: cart.width > 0 && cart.height > 0 && overlaps(cart, viewport),
+        railInView: rail.width > 0 && rail.height > 0 && overlaps(rail, viewport)
       });
     </script>`;
     const file = join(dir, "test.html");
-    writeFileSync(file, html);
-    const proc = spawnSync(browser, ["--headless", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--hide-scrollbars", "--window-size=390,700", "--dump-dom", `file://${file}`], { encoding: "utf8", timeout: 30000 });
+    // Headless Chromium can clamp the outer window size. The frame controls the CSS viewport.
+    const srcdoc = html.replaceAll("&", "&amp;").replaceAll('"', "&quot;");
+    writeFileSync(file, `<!doctype html><style>#result{display:none}</style><pre id="result"></pre>
+      <iframe title="Phone layout" style="width:${phoneWidth}px;height:700px;border:0" srcdoc="${srcdoc}"></iframe>`);
+    const proc = spawnSync(browser, ["--headless", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--hide-scrollbars", "--window-size=800,800", "--dump-dom", `file://${file}`], { encoding: "utf8", timeout: 30000 });
     assert.equal(proc.status, 0, proc.stderr);
     const match = proc.stdout.match(/<pre id="result">(.*?)<\/pre>/);
     assert.ok(match, proc.stdout);
     const result = JSON.parse(match[1]);
-    assert.ok(result.scroll > 1000);
-    assert.equal(result.rail, 56);
-    assert.equal(result.cart, 306);
+    assert.equal(result.width, phoneWidth);
+    assert.ok(result.cartInView, "fixed cart is in view");
+    assert.ok(result.railInView, "fixed rail is in view");
+    assert.ok(result.first.scroll > 1000, "edit happens well below the top");
+    assert.ok(result.second.scroll > result.first.scroll, "page scrolls again after the edit");
     assert.equal(result.first.top, 0);
     assert.equal(result.second.top, 0);
-    assert.deepEqual([result.first.visible, result.second.visible, result.tear.visible], [true, true, true]);
+    for (const [stage, measured] of Object.entries({
+      "after the failed edit": result.first,
+      "after another scroll": result.second,
+      "in the tear dialog": result.tear,
+    })) {
+      assert.ok(measured.visible, `warning text is in view ${stage}`);
+      assert.ok(!measured.overlapsCart, `warning text clears the cart ${stage}`);
+      assert.ok(!measured.overlapsRail, `warning text clears the rail ${stage}`);
+    }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
