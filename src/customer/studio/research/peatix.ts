@@ -1,3 +1,4 @@
+import { decodeHtmlEntities } from "./jsonLd";
 import {
   analyzeTailHtml,
   coercePublicHttpUrl,
@@ -59,6 +60,30 @@ export function parsePeatixUrl(input: string | URL): PeatixUrlMatch | undefined 
   return { kind: "not_event", message: PEATIX_NOT_EVENT_MESSAGE };
 }
 
+/** Inspect only page identity metadata, never ordinary links such as organizer links. */
+function pageIdentityUrls(html: string): string[] {
+  const active = html.replace(/<!--[\s\S]*?(?:-->|$)/g, "").replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, "");
+  const urls: string[] = [];
+  for (const tag of active.matchAll(/<(link|meta)\b((?:[^>"']|"[^"]*"|'[^']*')*)>/gi)) {
+    const attrs: Record<string, string> = {};
+    for (const attr of tag[2].matchAll(/([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
+      attrs[attr[1].toLowerCase()] ??= decodeHtmlEntities(attr[2] ?? attr[3] ?? attr[4] ?? "");
+    }
+    if (tag[1].toLowerCase() === "link" && attrs.rel?.toLowerCase().split(/\s+/).includes("canonical") && attrs.href) urls.push(attrs.href);
+    if (tag[1].toLowerCase() === "meta" && (attrs.property ?? attrs.name)?.toLowerCase() === "og:url" && attrs.content) urls.push(attrs.content);
+  }
+  return urls;
+}
+
+function peatixIdentity(raw: unknown, base: string): PeatixUrlMatch | undefined {
+  if (typeof raw !== "string" || !raw.trim()) return undefined;
+  try {
+    return parsePeatixUrl(new URL(raw.trim(), base));
+  } catch {
+    return undefined;
+  }
+}
+
 function inferPeatixTz(node: Json): string | undefined {
   const offers = Array.isArray(node.offers) ? node.offers : node.offers ? [node.offers] : [];
   for (const o of offers) {
@@ -79,11 +104,24 @@ export function peatixEvent(html: string, link: PeatixEventLink): TailExtractOut
     return { kind: "not_event", message: PEATIX_NOT_EVENT_MESSAGE };
   }
 
+  for (const raw of pageIdentityUrls(html)) {
+    const identity = peatixIdentity(raw, link.url);
+    if (identity && (identity.kind !== "event" || identity.id !== link.id)) {
+      return { kind: "not_event", message: PEATIX_NOT_EVENT_MESSAGE };
+    }
+  }
+
   const analysis = analyzeTailHtml(html, link.url);
   if (analysis.kind === "multi_event") {
     return { kind: "not_event", message: PEATIX_NOT_EVENT_MESSAGE };
   }
   if (analysis.kind === "event") {
+    for (const raw of [analysis.node.url, analysis.node["@id"]]) {
+      const identity = peatixIdentity(raw, link.url);
+      if (identity?.kind === "event" && identity.id !== link.id) {
+        return { kind: "not_event", message: PEATIX_NOT_EVENT_MESSAGE };
+      }
+    }
     const event = mapTailSchemaEvent(analysis.node, {
       sourceName: "Peatix",
       canonicalUrl: link.url,
