@@ -7,6 +7,7 @@ import {
   titleFromSlug,
   type TailExtractOutcome,
 } from "./adapters/tail";
+import { decodeHtmlEntities } from "./jsonLd";
 
 const QUICKET_HOSTS = new Set([
   "quicket.co.za",
@@ -95,10 +96,33 @@ export function parseQuicketUrl(input: string | URL): QuicketUrlMatch | undefine
 /** Extracts Quicket event data in SAST (`Africa/Johannesburg`) while refusing organiser/listing pages. */
 export function quicketEvent(html: string, link: QuicketEventLink): TailExtractOutcome {
   const ogUrl = extractMeta(html, "og:url");
+  const classifyReference = (raw: unknown): QuicketUrlMatch | undefined => {
+    if (typeof raw !== "string" || !raw.trim()) return undefined;
+    try {
+      return parseQuicketUrl(new URL(raw.trim(), link.url));
+    } catch {
+      return undefined;
+    }
+  };
+  const ids = new Set<string>(link.shortLink ? [] : [link.id]);
+  const addEventId = (raw: unknown) => {
+    const match = classifyReference(raw);
+    if (match?.kind === "event" && !match.shortLink) ids.add(match.id);
+  };
+  addEventId(ogUrl);
+  const activeHtml = html.replace(/<!--[\s\S]*?(?:-->|$)/g, "");
+  for (const tag of activeHtml.matchAll(/<link\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi)) {
+    const rel = /\brel\s*=\s*["']([^"']*)["']/i.exec(tag[0])?.[1];
+    const href = /\bhref\s*=\s*["']([^"']*)["']/i.exec(tag[0])?.[1];
+    if (rel?.split(/\s+/).some((value) => value.toLowerCase() === "canonical") && href) {
+      addEventId(decodeHtmlEntities(href));
+    }
+  }
   if (
     /<title[^>]*>[^<]*Quicket\s*-\s*Find and Sell Tickets/i.test(html) ||
     /\/organisers\//i.test(link.url) ||
-    (ogUrl && parseQuicketUrl(ogUrl)?.kind === "not_event")
+    (ogUrl && classifyReference(ogUrl)?.kind === "not_event") ||
+    ids.size > 1
   ) {
     return { kind: "not_event", message: QUICKET_NOT_EVENT_MESSAGE };
   }
@@ -108,6 +132,9 @@ export function quicketEvent(html: string, link: QuicketEventLink): TailExtractO
     return { kind: "not_event", message: QUICKET_NOT_EVENT_MESSAGE };
   }
   if (analysis.kind === "event") {
+    addEventId(analysis.node.url);
+    addEventId(analysis.node["@id"]);
+    if (ids.size > 1) return { kind: "not_event", message: QUICKET_NOT_EVENT_MESSAGE };
     const event = mapTailSchemaEvent(analysis.node, {
       sourceName: "Quicket",
       canonicalUrl: link.shortLink ? link.url : link.canonicalUrl,
