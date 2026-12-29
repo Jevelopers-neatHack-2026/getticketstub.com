@@ -127,6 +127,8 @@ export interface OwnAssetUsagePermission {
 }
 
 export interface OwnAssetRecord {
+  /** Wall sync can store the file before the ID is registered in owner storage. */
+  draftOnly?: true;
   id: string;
   version: number;
   assetHash: string;
