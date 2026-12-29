@@ -294,6 +294,32 @@ test("peer merges preserve both undo occurrences when a venue becomes ambiguous 
   }
 });
 
+test("peer merges keep the keyed undo after a legacy undo reserves the first use of an ID", async () => {
+  const { mergePeerStub } = await import("../src/customer/studio/wall-merge.ts");
+  const { older, newer, target, undo } = venuePeers();
+  const keyed = { ...target, clientEntityKey: "ce_A" };
+  const legacy = { ...undo };
+  delete legacy.clientEntityKey;
+  const reused = { ...keyed, corrected: { value: "Again", label: "Again" } };
+  const secondUndo = { ...undo, id: "u2" };
+  const history = [keyed, legacy, reused, secondUndo];
+  const deferred = { ...legacy, unresolvedIdentity: true, deferredUndo: true };
+
+  for (const copy of await mergeAndResubmit({ ...older, corrections: history }, newer)) {
+    assert.deepEqual(copy.corrections, [keyed, deferred, reused, secondUndo]);
+    assert.equal(activeCorrection(copy, "ce_A"), copy.corrections[0]);
+    assert.equal(activeCorrection(copy, "ce_B"), undefined);
+    const pending = { ...copy, corrections: copy.corrections.slice(0, -1) };
+    const undone = undoCorrection(pending, "ce_A");
+    assert.equal(undone.corrections.length, history.length);
+    assert.equal(undone.corrections.at(-1).undoes, reused.id);
+    assert.equal(activeCorrection(undone, "ce_A"), copy.corrections[0]);
+    const restored = mergePeerStub({ ...older, updatedAt: 300, corrections: undefined }, copy);
+    assert.deepEqual(restored.corrections, history);
+    assert.equal(activeCorrection(restored, "ce_A"), undefined);
+  }
+});
+
 test("both cross-tab choices defer legacy undos made ambiguous by local facts", async () => {
   const { detectCrossTabSelectionConflict, keepCrossTabSelection, adoptCrossTabSelection } = await import("../src/customer/studio/versions/versions.ts");
   const { older, newer, target, undo } = venuePeers();

@@ -23,7 +23,7 @@ function undoMatch(target: Correction, undo: Correction, facts: Fact[]): "match"
 }
 
 /** Only a unique outstanding match can be consumed. Null distinguishes duplicates from no match. */
-export function uniqueUndoTarget(outstanding: Correction[], matches: (c: Correction) => boolean): Correction | null | undefined {
+function uniqueUndoTarget(outstanding: Correction[], matches: (c: Correction) => boolean): Correction | null | undefined {
   let match: Correction | undefined;
   for (const target of outstanding) {
     if (!matches(target)) continue;
@@ -44,12 +44,25 @@ export class CorrectionHistory {
     this.facts = facts;
   }
 
+  private compatibleTargets(c: Correction): Correction[] {
+    return this.targets.filter(target => undoMatch(target, c, this.facts) !== "invalid");
+  }
+
+  isOutstanding(c: Correction): boolean {
+    return this.outstanding.includes(c);
+  }
+
   targetFor(c: Correction): Correction | null | undefined {
     if (c.kind !== "undo" || !c.undoes || (c.unresolvedIdentity && !c.deferredUndo)) return undefined;
-    const match = uniqueUndoTarget(this.outstanding, target => undoMatch(target, c, this.facts) === "match");
+    const matches = (target: Correction) => undoMatch(target, c, this.facts) === "match";
+    const match = uniqueUndoTarget(this.outstanding, matches);
+    // A deferred undo can leave an exact match outstanding while reserving it.
+    if (match === null) {
+      return uniqueUndoTarget(this.outstanding, target => !this.pairedTargets.has(target) && matches(target)) ?? null;
+    }
     if (match !== undefined) return match;
 
-    const compatible = this.targets.filter(target => undoMatch(target, c, this.facts) !== "invalid");
+    const compatible = this.compatibleTargets(c);
     // A deferred link reserves its occurrence without applying the undo. A
     // later use of the ID can be paired in order within the same row.
     if (compatible.length < 2) return compatible[0];
@@ -57,9 +70,10 @@ export class CorrectionHistory {
     return uniqueUndoTarget(compatible, target => !this.pairedTargets.has(target));
   }
 
-  private advance(c: Correction, allowAmbiguous: boolean): "apply" | "defer" | "invalid" | "audit" {
+  private advance(c: Correction, allowAmbiguous: boolean, expected?: "apply" | "defer"): "apply" | "defer" | "invalid" | "audit" {
     if (c.unresolvedIdentity && !c.deferredUndo) return "audit";
     if (c.kind !== "undo") {
+      if (expected === "defer") return "invalid";
       this.targets.push(c);
       this.outstanding.push(c);
       return "apply";
@@ -68,19 +82,17 @@ export class CorrectionHistory {
     if (!target) return "invalid";
     const match = undoMatch(target, c, this.facts);
     if (match === "invalid" || (match === "ambiguous" && !allowAmbiguous)) return "invalid";
-    this.pairedTargets.add(target);
     const index = this.outstanding.indexOf(target);
-    if (match === "match" && index >= 0) {
-      this.outstanding.splice(index, 1);
-      return "apply";
-    }
-    return "defer";
+    const disposition = match === "match" && index >= 0 ? "apply" : "defer";
+    if (expected && disposition !== expected) return "invalid";
+    this.pairedTargets.add(target);
+    if (disposition === "apply") this.outstanding.splice(index, 1);
+    return disposition;
   }
 
   /** Incoming histories must already be in replay order with the correct markers. */
   accept(c: Correction): boolean {
-    const disposition = this.advance(c, c.deferredUndo === true);
-    return disposition === "audit" || disposition === (c.deferredUndo ? "defer" : "apply");
+    return this.advance(c, c.deferredUndo === true, c.deferredUndo ? "defer" : "apply") !== "invalid";
   }
 
   /** Only stored recovery or a verified peer link can upgrade an unmarked ambiguous undo. */
@@ -91,6 +103,20 @@ export class CorrectionHistory {
       case "audit": return c;
       case "invalid": return undefined;
     }
+  }
+
+  recover(c: Correction): Correction {
+    const entry = this.reconcile(c, true);
+    if (entry) return entry;
+    if (!c.undoes) return c;
+
+    // An old merge could record another undo after every occurrence on its
+    // row had already been undone. Preserve the audit entry and its snapshots.
+    const compatible = this.compatibleTargets(c);
+    if (compatible.length && compatible.every(target => !this.isOutstanding(target) && undoMatch(target, c, this.facts) === "match")) {
+      return { ...replayCandidate(c), unresolvedIdentity: true };
+    }
+    return c;
   }
 }
 
@@ -218,6 +244,6 @@ export function repairStoredUndos(history: Correction[] | undefined, facts: Fact
   const ordered = orderStoredUndos(normalized, facts);
   const replay = new CorrectionHistory(facts);
   // Preserve invalid stored references for server validation.
-  const result = ordered.map((c) => replay.reconcile(c, true) ?? c);
+  const result = ordered.map((c) => replay.recover(c));
   return result.every((c, i) => c === history[i]) ? history : result;
 }

@@ -1,7 +1,7 @@
 // Pure logic for reviewing researched facts (GT-05): grouping, targeted questions, and the correction history.
 // A correction never rewrites the research. It adds an entry to stub.corrections (oldest first) that keeps the original
 // value, the new value, who, when and why. Undo is another entry. The fact itself is updated only so the stub renders the new value.
-import { CorrectionHistory, uniqueUndoTarget } from "./correction-history";
+import { CorrectionHistory } from "./correction-history";
 import { factKey, resolveFact, uniqueFacts } from "./identity";
 import type { Correction, Fact, ReviewAsset, Stub } from "../types";
 
@@ -43,20 +43,19 @@ export function entries(stub: History, factId?: string): Correction[] {
     : !c.clientEntityKey && c.factId === factId));
 }
 
-function outstandingCorrections(stub: History, factId: string): Correction[] {
-  const stack: Correction[] = [];
-  for (const c of entries(stub, factId)) {
-    if (c.kind === "undo") {
-      const target = uniqueUndoTarget(stack, s => s.id === c.undoes);
-      if (target) stack.splice(stack.indexOf(target), 1);
-    } else stack.push(c);
+function activeCorrectionHistory(stub: History, factId: string) {
+  const entriesForFact = entries(stub, factId);
+  const history = new CorrectionHistory(stub.event?.facts ?? []);
+  const sourceId = entriesForFact[0]?.factId;
+  for (const c of stub.corrections ?? []) {
+    if (!factId || c.factId === sourceId) history.accept(c);
   }
-  return stack;
+  return { history, active: entriesForFact.filter(c => history.isOutstanding(c)).at(-1) };
 }
 
 /** The entry that currently decides a fact: corrections and confirmations not yet undone, latest first. Undefined when there is none. */
 export function activeCorrection(stub: History, factId: string): Correction | undefined {
-  return outstandingCorrections(stub, factId).at(-1);
+  return activeCorrectionHistory(stub, factId).active;
 }
 
 /** The original researched value of a fact: the first thing the history recorded about it, or the fact as it stands. */
@@ -266,10 +265,9 @@ export function applyCorrection(stub: Stub, input: CorrectionInput): Stub {
 
 /** Undo the entry currently deciding a fact by adding a new entry that restores the value before it. Nothing is rewritten. */
 export function undoCorrection(stub: Stub, factId: string, now = new Date()): Stub {
-  const stack = outstandingCorrections(stub, factId);
-  const active = stack.at(-1);
+  const { history, active } = activeCorrectionHistory(stub, factId);
   const f = resolveFact(stub.event.facts, factId);
-  if (!active || !f || !uniqueUndoTarget(stack, c => c.id === active.id)) return stub;
+  if (!active || !f) return stub;
   const back = active.original;
   const entry: Correction = {
     id: entryId(stub, now),
@@ -282,6 +280,7 @@ export function undoCorrection(stub: Stub, factId: string, now = new Date()): St
     at: now.toISOString(),
     undoes: active.id,
   };
+  if (history.targetFor(entry) !== active) return stub;
   const restored = { ...stub, corrections: [...(stub.corrections ?? []), entry] };
   // Back to what the research said, unless an earlier correction of yours still stands.
   const still = activeCorrection(restored, factId);
@@ -326,12 +325,12 @@ export function unresolvedHistory(stub: Stub): boolean {
   for (const c of stub.corrections ?? []) {
     const fact = resolveFact(facts, c.clientEntityKey || c.factId);
     if (!fact || fact.id !== c.factId) return true;
+    const accepted = history.accept(c);
     if (c.unresolvedIdentity) {
       if (c.kind !== "undo" || !c.undoes) return true;
       auditUndos.push({ fact, targetId: c.undoes });
       continue;
     }
-    const accepted = history.accept(c);
     if (accepted && c.kind === "undo" && c.undoes) appliedUndos.push({ fact, targetId: c.undoes });
   }
   // A peer's redundant undo is audit-only too. Device clocks can sort it before the effective undo.
