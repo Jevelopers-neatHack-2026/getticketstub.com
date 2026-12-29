@@ -4,9 +4,9 @@ import { PaperButton, PunchTabs, TearLink } from "@/customer/desk/Desk";
 import type { OwnAssetCropMode, OwnAssetRecord, OwnAssetRole, Stub } from "../types";
 import {
   ASSET_POLICY,
+  applyConfirmedReplacement,
   applyOwnAsset,
   removeOwnAsset,
-  replaceOwnAsset,
   revokeOwnAsset,
   sha256HexBytes,
   updateOwnAssetPlacement,
@@ -72,6 +72,9 @@ export function OwnAssetPanel({ stub, onChange, scope, lockedLogo }: Props) {
   const handleFile = async () => {
     const file = selectedFile;
     const replacingId = replaceId;
+    // Offline drafts embed image data. Owner records always point to /api/files/.
+    const target = assets.find((asset) => asset.id === replacingId);
+    const ownerId = target?.src.startsWith("data:image/") ? null : replacingId;
     if (!file || uploadingRef.current) return;
     setError(null);
     if (!rightsConfirmed) {
@@ -112,7 +115,7 @@ export function OwnAssetPanel({ stub, onChange, scope, lockedLogo }: Props) {
             declaredMime: checked.header.mime,
             scope,
             ownerDeclaredRights: true,
-            ...(replacingId ? { replaceAssetId: replacingId } : {}),
+            ...(ownerId ? { replaceAssetId: ownerId } : {}),
             ...(stub.personal.stubSize ? { targetWidthIn: stub.personal.stubSize.widthIn } : {}),
           }),
         });
@@ -141,8 +144,8 @@ export function OwnAssetPanel({ stub, onChange, scope, lockedLogo }: Props) {
           candidate.status === "active" &&
           typeof candidate.createdAt === "string";
         const previous = assets.find((item) => item.id === candidate?.id);
-        if (!validRecord || (replacingId
-          ? candidate.id !== replacingId || !previous || candidate.version! <= previous.version
+        if (!validRecord || (ownerId
+          ? candidate.id !== ownerId || !previous || candidate.version! <= previous.version
           : previous !== undefined)) {
           throw new Error("The server returned an invalid or outdated upload record. The save could not be confirmed; check owner storage before retrying.");
         }
@@ -178,7 +181,7 @@ export function OwnAssetPanel({ stub, onChange, scope, lockedLogo }: Props) {
       };
 
       const nextStub = replacingId
-        ? replaceOwnAsset(stub, replacingId, record, record.version)
+        ? applyConfirmedReplacement(stub, replacingId, record)
         : applyOwnAsset(stub, record, role);
       onChange(nextStub);
       const saved = nextStub.ownAssets?.find((asset) => asset.id === record.id) ?? record;

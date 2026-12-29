@@ -33,10 +33,10 @@ const hash = createHash('sha256').update(png).digest('hex');
 const file = name => new File([png],name,{type:'image/png'});
 function flatten(n) { if(!n || typeof n !== 'object') return []; return [n,...(Array.isArray(n.props?.children)?n.props.children:[n.props?.children]).flatMap(flatten)]; }
 function text(n) { if(n == null) return ''; if(typeof n !== 'object') return String(n); return (Array.isArray(n.props?.children)?n.props.children:[n.props?.children]).map(text).join(' '); }
-function mount(assets=[]) {
+function mount(assets=[], draft) {
   hooks.reset(); const calls=[], changes=[]; let response=()=>({ok:false,status:400,json:async()=>({error:{message:'whatever the server says'}})});
   globalThis.fetch=async (...args)=>{calls.push(args); return response()};
-  const stub={personal:{},ownAssets:assets,versions:[{id:'v1',art:{}}],currentVersionId:'v1'};
+  const stub=draft ?? {personal:{},ownAssets:assets,versions:[{id:'v1',art:{}}],currentVersionId:'v1'};
   const render=()=>{hooks.begin(); return flatten(OwnAssetPanel({stub,onChange:s=>changes.push(s),scope:'personal_stub'}));};
   const get=(type, label)=>render().find(n=>n.type===type && (label===undefined || text(n).includes(label)));
   const click=async label=>{const n=get('button',label); assert.ok(n, label); await n.props.onClick(); for(let i=0;i<200 && get('button','Uploading…');i++) await new Promise(resolve=>setTimeout(resolve,5));};
@@ -146,4 +146,69 @@ test('creation rejects an existing ID and retry preserves the original asset', a
   m.setResponse(()=>({ok:true,status:201,json:async()=>({asset:asset('new',1)})}));
   await m.click('Retry upload');
   assert.deepEqual(m.changes[0].ownAssets,[original,asset('new',1)]);
+});
+
+test('replacing offline artwork creates an owner record and only switches references after confirmation', async () => {
+  const create = mount();
+  create.get('tabs').props.onChange('artwork');
+  await create.select(file('offline.png'));
+  create.confirm();
+  create.setResponse(() => { throw new TypeError('offline'); });
+  await create.click('Save asset');
+  const draft = structuredClone(create.changes[0]);
+  const local = draft.ownAssets[0];
+  draft.personal.assetOverlay.xPct = 37;
+  const before = structuredClone(draft);
+  const m = mount([], draft);
+  await chooseReplacement(m);
+  const stored = asset('owner-id', 1);
+  for (const response of [
+    () => { throw new TypeError('offline'); },
+    () => ({ok:false, status:403}),
+    () => ({ok:true, json:async () => ({asset:asset(local.id, 2)})}),
+    () => ({ok:true, json:async () => ({asset:{...stored, bytes:0}})}),
+  ]) {
+    m.setResponse(response);
+    await m.click(m.calls.length ? 'Retry upload' : 'Save asset');
+    assert.equal(m.changes.length, 0);
+    assert.deepEqual(draft, before);
+  }
+  m.setResponse(() => ({ok:true, status:201, json:async () => ({asset:stored})}));
+  await m.click('Retry upload');
+  for (const [, request] of m.calls) {
+    assert.equal(Object.hasOwn(JSON.parse(request.body), 'replaceAssetId'), false);
+  }
+  assert.equal(m.changes.length, 1);
+  const [saved] = m.changes;
+  assert.deepEqual(saved.ownAssets, [stored]);
+  assert.deepEqual(saved.personal.assetOverlay, {
+    ...before.personal.assetOverlay, assetId:stored.id, assetVersion:stored.version, assetHash:stored.assetHash,
+  });
+  assert.deepEqual(saved.versions.slice(0, -1), before.versions);
+  const {art} = saved.versions.find(v => v.id === saved.currentVersionId);
+  assert.equal(art.assetId, stored.id);
+  assert.equal(art.assetVersion, stored.version);
+  assert.equal(art.src, stored.src);
+
+  const again = mount([], saved);
+  await chooseReplacement(again);
+  await again.click('Save asset');
+  assert.equal(JSON.parse(again.calls[0][1].body).replaceAssetId, stored.id);
+});
+
+test('saving local artwork preserves a separate overlay and its placement', async () => {
+  const local = {...asset('local', 1), src:'data:image/png;base64,' + Buffer.from(png).toString('base64')};
+  const logo = asset('logo');
+  const {applyOwnAsset} = await import('../src/customer/studio/assets/assets.ts');
+  const base = {personal:{}, versions:[{id:'v1', art:{}}], currentVersionId:'v1'};
+  const draft = applyOwnAsset(applyOwnAsset(base, local, 'artwork'), logo, 'overlay', {xPct:23});
+  const m = mount([], draft);
+  await chooseReplacement(m);
+  const stored = asset('new-art', 1);
+  m.setResponse(() => ({ok:true, status:201, json:async () => ({asset:stored})}));
+  await m.click('Save asset');
+  const [saved] = m.changes;
+  assert.deepEqual(saved.ownAssets, [logo, stored]);
+  assert.deepEqual(saved.personal.assetOverlay, draft.personal.assetOverlay);
+  assert.equal(saved.versions.at(-1).art.assetId, stored.id);
 });
