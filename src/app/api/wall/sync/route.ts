@@ -95,7 +95,8 @@ function assertSyncStubValid(stub: Stub): Stub {
       const { original, corrected } = c;
       if (
         !isObject(original) || typeof original.value !== "string" || typeof original.label !== "string" ||
-        typeof original.source !== "string" || typeof original.provenance !== "string" ||
+        (original.source !== undefined && typeof original.source !== "string") ||
+        (original.provenance !== undefined && typeof original.provenance !== "string") ||
         (original.confidence != null && !Number.isFinite(original.confidence)) ||
         (original.kept !== undefined && typeof original.kept !== "boolean") ||
         !isObject(corrected) || typeof corrected.value !== "string" || typeof corrected.label !== "string" ||

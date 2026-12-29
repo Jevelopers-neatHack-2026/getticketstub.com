@@ -484,6 +484,23 @@ test("POST /api/wall/sync rejects corrupted or partial stub and deleted payloads
   assert.equal(legacyRes.status, 200);
 });
 
+test("wall sync preserves legacy correction snapshots missing source or provenance", async () => {
+  const { account, cookie } = await makeAccountSession();
+  const corrections = ["source", "provenance", "both"].map((missing, index) => {
+    const entry = makeCorrection(`legacy-${index}`, `Venue ${index}`, "2026-10-12T00:00:00.000Z");
+    if (missing !== "provenance") delete entry.original.source;
+    if (missing !== "source") delete entry.original.provenance;
+    return entry;
+  });
+  const legacy = makeStub("legacy-snapshots", 200, { corrections });
+  const unrelated = makeStub("unrelated-change", 201);
+  const response = await POST_WALL_SYNC(syncReq({ stubs: [legacy, unrelated], deleted: [] }, cookie));
+  assert.equal(response.status, 200);
+  const saved = await storage.syncWall(account.id, [], [], Date.now());
+  assert.deepEqual(saved.stubs.find(s => s.id === legacy.id).corrections, corrections);
+  assert.ok(saved.stubs.some(s => s.id === unrelated.id));
+});
+
 test("POST /api/wall/sync rejects malformed correction replay lists and snapshots", async () => {
   const { account, cookie } = await makeAccountSession();
   const answered = applyCorrection(makeStub("date-snapshot"), { factId: "date", value: "2026-05-01" });
@@ -496,6 +513,7 @@ test("POST /api/wall/sync rejects malformed correction replay lists and snapshot
     .flatMap(field => [{ [field]: {} }, { [field]: "c1" }, { [field]: [true] }]);
   const malformedSnapshots = [
     { original: undefined }, { original: { ...answer.original, value: [] } },
+    { original: { ...answer.original, source: 42 } }, { original: { ...answer.original, provenance: null } },
     { corrected: null }, { corrected: { ...answer.corrected, label: 1 } },
     { previousDateISO: {} }, { previousDateAnswerId: [] }, { previousDateClearedBy: false },
   ].map(fields => ({ corrections: [{ ...answer, ...fields }] }));
