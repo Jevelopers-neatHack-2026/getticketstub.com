@@ -211,6 +211,9 @@ export function NewStub() {
             });
             const unique = [...new Map(safe.map((choice) => [choice.url, choice])).values()];
             if (unique.length) { setChoices(unique); setError(null); return; }
+            setChoices(null);
+            setError("Try a different link, or search for the show instead.");
+            return;
           }
           setChoices(null);
           setError(message || "Try a different link, or search for the show instead.");

@@ -153,15 +153,28 @@ test('cancel returns to intake and a successful selected-day save happens once',
   assert.deepEqual(success.removed, ['ticketstub.pick.v1']);
 });
 
-test('an unusable choice list keeps the safe general error', () => {
-  const h = harness();
-  h.prints[0].onError('Festival choices unavailable', ambiguity([
+test('empty and invalid choice lists offer actionable recovery on initial and retry paths', () => {
+  const invalid = [
     { name: 'Unsafe', url: 'javascript:alert(1)' },
     { name: '', url: 'https://festival.example/empty-name' },
-  ]));
-  h.render();
-  assert.equal(h.byType('Stamp').length, 1, 'only the generic recovery action remains');
-  assert.ok(h.all().some(node => node.type === 'h1' && node.props.children === "We couldn't read that link."));
+  ];
+  for (const choices of [[], invalid]) {
+    for (const retry of [false, true]) {
+      const h = harness();
+      if (retry) {
+        h.prints[0].onError(ambiguity().message, ambiguity());
+        h.render();
+        h.byType('Stamp')[0].props.onClick();
+        h.render();
+      }
+      const error = ambiguity(choices);
+      h.prints.at(-1).onError(error.message, error);
+      h.render();
+      assert.equal(h.byType('p')[0].props.children, 'Try a different link, or search for the show instead.');
+      assert.ok(h.clickLabel('Stamp', 'Paste another link'));
+      assert.ok(h.clickLabel('PaperButton', 'Search for your show'));
+    }
+  }
 });
 
 test('a later manual fallback replaces the festival list and can return to intake', () => {
