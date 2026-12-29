@@ -70,19 +70,22 @@ export function readBrowserFontStates(
 }
 
 /** Probe the face and unicode subsets used by each field, excluding next/font's system substitute. */
-export async function loadFieldFonts(stub: Stub, figure: HTMLElement): Promise<FieldFontStates> {
+export async function loadFieldFonts(stub: Stub, root: HTMLElement): Promise<FieldFontStates> {
   const states: FieldFontStates = {};
+  // The preview front inherits a delayed visibility switch during a flip.
+  // Its text still needs a font even while the whole face is hidden.
+  const rootHidden = getComputedStyle(root).visibility === "hidden";
   await Promise.all(TYPOGRAPHY_FIELDS.map(async (field) => {
     const { font, fallbackFont } = resolveFieldTypography(stub, field);
     if (!font) return;
-    const elements = Array.from(figure.querySelectorAll<HTMLElement>(`[data-typo-field="${field}"]`));
+    const elements = Array.from(root.querySelectorAll<HTMLElement>(`[data-typo-field="${field}"]`));
     const runs: { element: HTMLElement; text: string }[] = [];
     function collect(element: HTMLElement) {
       if (element.dataset?.independentFont !== undefined) return;
       const style = getComputedStyle(element);
       if (style.display === "none") return;
       for (const node of Array.from(element.childNodes)) {
-        if (node.nodeType === 3 && node.textContent?.trim() && style.visibility !== "hidden" && style.visibility !== "collapse") {
+        if (node.nodeType === 3 && node.textContent?.trim() && (rootHidden || style.visibility !== "hidden") && style.visibility !== "collapse") {
           // Stub styles use uppercase or none, including overrides on child runs.
           const text = style.textTransform === "uppercase" ? node.textContent.toUpperCase() : node.textContent;
           runs.push({ element, text });
@@ -93,10 +96,10 @@ export async function loadFieldFonts(stub: Stub, figure: HTMLElement): Promise<F
     }
     for (const element of elements) {
       let ancestor = element.parentElement;
-      while (ancestor && ancestor !== figure && getComputedStyle(ancestor).display !== "none") {
+      while (ancestor && ancestor !== root && getComputedStyle(ancestor).display !== "none") {
         ancestor = ancestor.parentElement;
       }
-      if (ancestor === figure || !ancestor) collect(element);
+      if (ancestor === root || !ancestor) collect(element);
     }
     if (!runs.length) return;
 

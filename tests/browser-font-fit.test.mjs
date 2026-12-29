@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import "./analytics-hooks.mjs";
 
@@ -150,4 +151,41 @@ test("only confirmed facts use the field font alongside independently styled chi
   stub.event.facts.push({ ...chip, id: "score", label: "Final", value: "Final", confidence: 1 });
   assert.deepEqual(await probe(() => {}), { fraunces: "missing", "playfair-display": "ready" });
   assert.deepEqual(requests.map(([, text]) => text).filter((text) => text !== "Proof"), ["Final", "Final"]);
+});
+
+test("editing typography on the back applies the approved fallback when flipped forward", async () => {
+  const { JSDOM } = await import("jsdom");
+  const { act, createElement } = await import("react");
+  const { StubView } = await import("../src/customer/studio/stub/StubView.tsx");
+  const { stub } = browser("loaded");
+  const dom = new JSDOM("<main></main>");
+  const style = globalThis.getComputedStyle;
+  dom.window.document.fonts = document.fonts;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  // Model the settled visibility inherited from the flipped face.
+  globalThis.getComputedStyle = (element) => ({
+    ...style(element),
+    visibility: element.closest('[aria-hidden="true"]') ? "hidden" : "visible",
+  });
+  const root = createRoot(document.querySelector("main"));
+  const render = (value, flipped) => act(async () => {
+    root.render(createElement(StubView, { stub: value, flipped }));
+  });
+  try {
+    const original = { ...stub, personal: { ...stub.personal, typography: undefined } };
+    await render(original, false);
+    await render(original, true);
+    await render(stub, true);
+    await render(stub, false);
+    assert.match(document.querySelector("figure").style.getPropertyValue("--title-font"), /^var\(--font-serif-editorial\)/);
+  } finally {
+    await act(async () => root.unmount());
+    dom.window.close();
+    delete globalThis.window;
+    delete globalThis.document;
+    delete globalThis.getComputedStyle;
+    delete globalThis.IS_REACT_ACT_ENVIRONMENT;
+  }
 });

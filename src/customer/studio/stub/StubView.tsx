@@ -676,13 +676,13 @@ const FRONTS: Record<Edition, (p: { c: Ctx }) => ReactNode> = {
 };
 
 export function StubView({ stub, flipped = false, still, recordedFallbacks, tilt = false, size = "md", selected = null, onSelect, onChipTap, className }: StubViewProps) {
-  const figureRef = useRef<HTMLElement>(null);
+  const frontRef = useRef<HTMLDivElement>(null);
   const [preview, setPreview] = useState<{ stub: Stub; fallbacks: StubTypographyInspection["recordedFallbacks"] } | null>(null);
   useEffect(() => {
-    const figure = figureRef.current;
-    if (still || recordedFallbacks || !figure || !stub.personal.typography) return;
+    const front = frontRef.current;
+    if (still || recordedFallbacks || !front || !stub.personal.typography) return;
     let live = true;
-    void loadFieldFonts(stub, figure).then((fieldFontStates) => {
+    void loadFieldFonts(stub, front).then((fieldFontStates) => {
       if (live) setPreview({ stub, fallbacks: inspectStubTypography(stub, { fieldFontStates }).recordedFallbacks });
     });
     return () => { live = false; };
@@ -774,7 +774,6 @@ export function StubView({ stub, flipped = false, still, recordedFallbacks, tilt
 
   return (
     <figure
-      ref={figureRef}
       className={cx(s.stub, s[edition], s[orientation], flipped && !still && s.flipped, still && s.still, still === "back" && s.stillBack, className)}
       style={vars}
       aria-label={label}
@@ -801,7 +800,7 @@ export function StubView({ stub, flipped = false, still, recordedFallbacks, tilt
       </span>
       <div ref={tiltRef} className={s.tilt}>
         <div className={s.flipper}>
-          <div className={cx(s.face, s.front)} aria-hidden={flipped || undefined}>
+          <div ref={frontRef} className={cx(s.face, s.front)} aria-hidden={flipped || undefined}>
             <div className={s.paper} />
             <OwnAssetLayer c={c} layer="background" />
             <Front c={c} />
