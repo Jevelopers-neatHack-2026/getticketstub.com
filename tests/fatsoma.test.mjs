@@ -47,7 +47,7 @@ delete process.env.ANTHROPIC_API_KEY;
 delete process.env.OPENAI_API_KEY;
 delete process.env.TICKETMASTER_API_KEY;
 
-const { parseFatsomaUrl } = await import("../src/customer/studio/research/fatsoma.ts");
+const { fatsomaEvent, parseFatsomaUrl } = await import("../src/customer/studio/research/fatsoma.ts");
 const { parseBatchPaste } = await import("../src/customer/start/make.ts");
 const { POST } = await import("../src/app/api/research/route.ts");
 const { setTransport } = await import("../src/server/intake-url.ts");
@@ -145,4 +145,170 @@ test("refuses Fatsoma home and /discover pre-fetch and rejects home HTML without
   assert.equal(cfBody.error.code, "access_restricted");
   assert.equal(cfBody.fallback.provider, "fatsoma");
   assert.equal(pageCalls.length, 1);
+});
+
+
+test("keeps timezone-free UTC dates uncertain across year and leap-day boundaries", () => {
+  const link = parseFatsomaUrl("https://www.fatsoma.com/e/1234abcd/synthetic");
+  assert.equal(link?.kind, "event");
+  for (const [startDate, expected, alternatives] of [
+    ["2028-01-01T00:30:00Z", "2028-01-01", ["2027-12-31", "2028-01-01", "2028-01-02"]],
+    ["2028-02-29T00:30:00Z", "2028-02-29", ["2028-02-28", "2028-02-29", "2028-03-01"]],
+    ["2028-03-01T00:30:00Z", "2028-03-01", ["2028-02-29", "2028-03-01", "2028-03-02"]],
+  ]) {
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@context": "https://schema.org", "@type": "Event", name: "Synthetic Celebration", startDate,
+      location: { "@type": "Place", name: "The Hall" },
+    })}</script>`;
+    const result = fatsomaEvent(html, link);
+    assert.equal(result?.kind, "ok");
+    assert.equal(result.event.dateISO, expected);
+    const date = result.event.facts.find((fact) => fact.id === "date");
+    assert.ok(date);
+    assert.equal(date.value, expected);
+    assert.equal(date.confidence, 0.5);
+    assert.notEqual(date.kept, true);
+    assert.deepEqual(date.alternatives, alternatives);
+    assert.equal(date.source, "Fatsoma");
+    assert.equal(date.sourceUrl, link.canonicalUrl);
+  }
+});
+
+test("resolves floating, offset and GBP-inferred summer dates without alternatives", () => {
+  const link = parseFatsomaUrl("https://www.fatsoma.com/e/1234abcd/synthetic");
+  assert.equal(link?.kind, "event");
+  for (const [startDate, offers, expected] of [
+    ["2028-01-01T00:30:00", undefined, "2028-01-01"],
+    ["2028-01-01T00:30:00+05:30", undefined, "2028-01-01"],
+    ["2028-07-01T23:30:00Z", { "@type": "Offer", priceCurrency: "GBP" }, "2028-07-02"],
+  ]) {
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@context": "https://schema.org", "@type": "Event", name: "Synthetic Celebration", startDate,
+      location: { "@type": "Place", name: "The Hall" }, offers,
+    })}</script>`;
+    const result = fatsomaEvent(html, link);
+    assert.equal(result?.kind, "ok");
+    assert.equal(result.event.dateISO, expected);
+    const date = result.event.facts.find((fact) => fact.id === "date");
+    assert.ok(date);
+    assert.equal(date.value, expected);
+    assert.equal(date.confidence, 0.9);
+    assert.equal(date.kept, true);
+    assert.equal(date.alternatives, undefined);
+    assert.equal(date.source, "Fatsoma");
+    assert.equal(date.sourceUrl, link.canonicalUrl);
+  }
+});
+
+test("country evidence constrains title and currency time zone fallbacks", () => {
+  const link = parseFatsomaUrl("https://www.fatsoma.com/e/1234abcd/synthetic");
+  for (const [country, name, offers, startDate = "2026-07-18T05:00:00Z"] of [
+    [{ "@type": "Country", name: "Canada" }, "Concert in London, CA", { priceCurrency: "GBP" }, "2026-07-18T23:30:00Z"],
+    ["CA", "Concert in London, CA", undefined],
+    ["Canada", "Concert in London", { priceCurrency: "GBP" }],
+    ["Unknown country", "Concert in London, CA", { priceCurrency: "GBP" }],
+    ["US", "Concert in London", { priceCurrency: "GBP" }],
+  ]) {
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@context": "https://schema.org", "@type": "Event", name,
+      startDate,
+      location: { "@type": "Place", name: "The Hall", address: {
+        "@type": "PostalAddress", addressCountry: country, addressLocality: "London",
+      } }, offers,
+    })}</script>`;
+    const result = fatsomaEvent(html, link);
+    assert.equal(result?.kind, "ok");
+    assert.equal(result.event.dateISO, "2026-07-18");
+    const date = result.event.facts.find((fact) => fact.id === "date");
+    assert.equal(date.confidence, 0.5);
+    assert.notEqual(date.kept, true);
+    assert.deepEqual(date.alternatives, ["2026-07-17", "2026-07-18", "2026-07-19"]);
+  }
+});
+
+
+test("unsupported Brazilian cities leave UTC dates uncertain", () => {
+  const link = parseFatsomaUrl("https://www.fatsoma.com/e/1234abcd/synthetic");
+  for (const country of ["Brazil", "BR"]) {
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@context": "https://schema.org", "@type": "Event", name: "Synthetic Celebration",
+      startDate: "2026-07-18T03:30:00Z",
+      location: { "@type": "Place", name: "The Hall", address: {
+        "@type": "PostalAddress", addressCountry: country, addressLocality: "Manaus",
+      } },
+    })}</script>`;
+    const result = fatsomaEvent(html, link);
+    assert.equal(result?.kind, "ok");
+    assert.equal(result.event.dateISO, "2026-07-18");
+    const date = result.event.facts.find((fact) => fact.id === "date");
+    assert.equal(date.confidence, 0.5);
+    assert.notEqual(date.kept, true);
+    assert.deepEqual(date.alternatives, ["2026-07-17", "2026-07-18", "2026-07-19"]);
+  }
+});
+
+for (const [country, city, currency] of [
+  ["GBR", "London", "GBP"],
+  ["FRA", "Reims", "EUR"],
+]) {
+  test(`Fatsoma converts late UTC events across midnight in ${city}, ${country}`, () => {
+    const link = parseFatsomaUrl("https://www.fatsoma.com/e/1234abcd/synthetic");
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@context": "https://schema.org", "@type": "Event", name: "Synthetic Celebration",
+      startDate: "2026-07-18T23:30:00Z", offers: { priceCurrency: currency },
+      location: { "@type": "Place", name: "The Hall", address: {
+        "@type": "PostalAddress", addressCountry: country, addressLocality: city,
+      } },
+    })}</script>`;
+    const result = fatsomaEvent(html, link);
+    assert.equal(result?.kind, "ok");
+    assert.equal(result.event.dateISO, "2026-07-19");
+    assert.equal(result.event.facts.find((fact) => fact.id === "date")?.kept, true);
+  });
+}
+
+test("Newcastle uses a valid explicit zone and stays uncertain with an invalid zone", () => {
+  const link = parseFatsomaUrl("https://www.fatsoma.com/e/1234abcd/synthetic");
+  for (const timeZone of ["Australia/Sydney", "invalid/zone"]) {
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@context": "https://schema.org", "@type": "Event", name: "Synthetic event",
+      startDate: "2026-07-18T15:00:00Z", timeZone,
+      location: { "@type": "Place", name: "Synthetic Hall", address: {
+        "@type": "PostalAddress", addressLocality: "Newcastle", addressCountry: "AU",
+      } },
+    })}</script>`;
+    const result = fatsomaEvent(html, link);
+    assert.equal(result?.kind, "ok");
+    const date = result.event.facts.find((fact) => fact.id === "date");
+    if (timeZone === "Australia/Sydney") {
+      assert.equal(result.event.dateISO, "2026-07-19");
+      assert.equal(date.kept, true);
+    } else {
+      assert.equal(result.event.dateISO, "2026-07-18");
+      assert.equal(date.confidence, 0.5);
+      assert.deepEqual(date.alternatives, ["2026-07-17", "2026-07-18", "2026-07-19"]);
+    }
+  }
+});
+
+test("an ambiguous region cannot be overridden by a conflicting title or GBP offer", () => {
+  const link = parseFatsomaUrl("https://www.fatsoma.com/e/1234abcd/synthetic");
+  for (const [addressCountry, addressRegion, name] of [
+    ["US", "TX", "Concert, CA"],
+    [undefined, "Florida", "Concert"],
+    [undefined, "DE", "Concert, NY"],
+    [undefined, "DE", "Concert"],
+    [undefined, undefined, "Concert, TX"],
+  ]) {
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@context": "https://schema.org", "@type": "Event", name,
+      startDate: "2026-07-18T05:30:00Z", offers: { priceCurrency: "GBP" },
+      location: { "@type": "Place", name: "Synthetic Hall", address: {
+        "@type": "PostalAddress", addressCountry, addressRegion,
+      } },
+    })}</script>`;
+    const result = fatsomaEvent(html, link);
+    assert.equal(result?.kind, "ok");
+    assert.equal(result.event.facts.find((fact) => fact.id === "date").confidence, 0.5);
+  }
 });

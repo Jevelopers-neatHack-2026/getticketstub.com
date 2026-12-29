@@ -9,6 +9,7 @@ import type { Order } from "@/customer/pages/commerce";
 import { PaperLink } from "@/customer/pages/ui";
 import { loadWall } from "@/customer/studio/store";
 import s from "./account.module.css";
+import { isProjectEventsReply, projectReference } from "./project-history-reply";
 
 interface ProjectOption {
   selector: string;
@@ -68,7 +69,8 @@ function normalizeProjectSelector(raw: string | null): string | null {
   return trimmed;
 }
 
-function eventTitle(type: string): string {
+function eventTitle({ type, fields }: ProjectEventRecord): string {
+  if (type === "artifact_downloaded" && fields.method === "failed") return "Stub download failed";
   return Object.hasOwn(EVENT_LABELS, type) ? EVENT_LABELS[type] : type.replaceAll("_", " ");
 }
 
@@ -156,8 +158,15 @@ export function ProjectHistory({ orders, initialProject }: { orders: Order[] | n
     const key = `${activeSelector}#${refreshTick}`;
     api
       .projectEvents(activeSelector)
-      .then((reply) => {
-        if (live) setResult({ key, value: { status: "ready", reply } });
+      .then(async (reply) => {
+        const project = await projectReference(activeSelector);
+        if (!live) return;
+        setResult({
+          key,
+          value: project && isProjectEventsReply(reply, project)
+            ? { status: "ready", reply }
+            : { status: "error", code: "unavailable" },
+        });
       })
       .catch((e) => {
         if (!live) return;
@@ -253,7 +262,7 @@ export function ProjectHistory({ orders, initialProject }: { orders: Order[] | n
                   <li key={`${ev.requestId}-${ev.type}-${ev.at}-${i}`} className={s.historyItem}>
                     <div className={s.historyRow}>
                       <span className={s.historyType}>
-                        {eventTitle(ev.type)}
+                        {eventTitle(ev)}
                         <SourceMark p={ev.mode === "live" ? "live" : "sandbox"} />
                       </span>
                       <span className={`${s.muted} ${s.num}`}>{formatTime(ev.at)}</span>

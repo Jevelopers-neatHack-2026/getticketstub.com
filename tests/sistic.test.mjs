@@ -109,6 +109,81 @@ test("Westlife dateless fixture keeps full title 'Westlife - A Gala Evening' in 
   assert.equal(body.fallback.url, "https://www.sistic.com.sg/events/westlife0226");
 });
 
+const structuredPage = (startDate, extra = {}) => `<!doctype html>
+  <title>SISTIC, Part of AXS Tickets</title>
+  <meta property="og:title" content="SISTIC, Part of AXS Tickets">
+  <script type="application/ld+json">${JSON.stringify({
+    "@context": "https://schema.org",
+    "@type": "MusicEvent",
+    name: "Midnight Ensemble - A New Year Concert",
+    startDate,
+    location: { "@type": "Place", name: "Harbour Hall", ...(extra.locality && { address: { "@type": "PostalAddress", addressLocality: extra.locality } }) },
+    ...(extra.endDate && { endDate: extra.endDate }),
+  })}</script>`;
+
+test("structured SISTIC MusicEvent uses Singapore calendar dates on both sides of the new year", async () => {
+  const canonical = "https://www.sistic.com.sg/events/midnight2027";
+  for (const [start, date, label] of [
+    ["2026-12-31T15:59:00Z", "2026-12-31", "31 Dec 2026"],
+    ["2026-12-31T16:01:00Z", "2027-01-01", "1 Jan 2027"],
+  ]) {
+    setTransport(async (u) => {
+      pageCalls.push(u.href);
+      return new Response(structuredPage(start));
+    });
+    const res = await POST(request("https://sistic.com.sg/events/midnight2027?utm=synthetic"));
+    assert.equal(res.status, 200);
+    const event = await res.json();
+    assert.equal(event.title, "Midnight Ensemble - A New Year Concert");
+    assert.equal(event.type, "concert");
+    assert.equal(event.dateISO, date);
+    assert.equal(event.venue, "Harbour Hall");
+    assert.equal(event.city, "Singapore");
+    assert.equal(event.sourceUrl, canonical);
+    const facts = event.facts.filter((f) => f.source === "SISTIC");
+    assert.deepEqual(facts.map((f) => f.id), ["date", "venue", "city"]);
+    assert.deepEqual(facts.map((f) => f.value), [date, "Harbour Hall", "Singapore"]);
+    assert.equal(facts[0].label, label);
+    assert.equal(facts[0].kept, true);
+    assert.ok(facts.every((f) => f.sourceUrl === canonical && f.provenance === "live"));
+  }
+  assert.deepEqual(pageCalls, [canonical, canonical]);
+});
+
+test("structured SISTIC locality takes precedence and a later end creates a date range", async () => {
+  const canonical = "https://www.sistic.com.sg/events/midnight2027";
+  setTransport(async () => new Response(structuredPage("2026-12-31T16:01:00Z", {
+    locality: "Sentosa",
+    endDate: "2027-01-02T16:01:00Z",
+  })));
+  const res = await POST(request(`${canonical}?ref=synthetic`));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.dateISO, "2027-01-01");
+  assert.equal(event.city, "Sentosa");
+  assert.equal(event.venue, "Harbour Hall");
+  const facts = event.facts.filter((f) => f.source === "SISTIC");
+  assert.deepEqual(facts.map((f) => f.id), ["date", "date_range", "venue", "city"]);
+  assert.equal(facts[0].kept, true);
+  assert.equal(facts[1].value, "2027-01-01 – 2027-01-03");
+  assert.equal(facts[1].label, "1 Jan 2027 – 3 Jan 2027");
+  assert.equal(facts[3].value, "Sentosa");
+  assert.equal(event.sourceUrl, canonical);
+  assert.ok(facts.every((f) => f.sourceUrl === canonical && f.provenance === "live"));
+});
+
+test("invalid structured start with a preview title offers SISTIC manual entry", async () => {
+  const html = structuredPage("not-a-date").replace('content="SISTIC, Part of AXS Tickets"', 'content="Preview Artist - Evening Show"');
+  setTransport(async () => new Response(html));
+  const res = await POST(request("https://sistic.com.sg/events/midnight2027?utm=synthetic"));
+  assert.equal(res.status, 422);
+  const body = await res.json();
+  assert.equal(body.error.code, "access_restricted");
+  assert.equal(body.fallback.provider, "sistic");
+  assert.equal(body.fallback.title, "Preview Artist - Evening Show");
+  assert.equal(body.fallback.url, "https://www.sistic.com.sg/events/midnight2027");
+});
+
 test("homepage, /events listing, and unknown-code 200 shells never yield a stub", async () => {
   for (const url of ["https://www.sistic.com.sg/", "https://www.sistic.com.sg/events"]) {
     const res = await POST(request(url));

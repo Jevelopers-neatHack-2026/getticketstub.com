@@ -74,8 +74,17 @@ export const printedSummary = (stub: Pick<Stub, "event">): ApprovalSummary => ({
 export function parseSummary(json: string | null): ApprovalSummary | null {
   if (!json) return null;
   try {
-    const s = JSON.parse(json) as ApprovalSummary;
-    return Array.isArray(s?.printed) ? s : null;
+    const s: unknown = JSON.parse(json);
+    if (!s || typeof s !== "object" || Array.isArray(s) || !("printed" in s) || !Array.isArray(s.printed)) return null;
+    const printed: PrintedLine[] = [];
+    for (const row of s.printed) {
+      if (!row || typeof row !== "object" || Array.isArray(row) ||
+          typeof row.key !== "string" || typeof row.label !== "string" || typeof row.value !== "string" ||
+          ("provenance" in row && typeof row.provenance !== "string")) return null;
+      const { key, label, value, provenance } = row;
+      printed.push(provenance === undefined ? { key, label, value } : { key, label, value, provenance });
+    }
+    return { printed };
   } catch {
     return null;
   }

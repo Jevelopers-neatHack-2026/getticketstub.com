@@ -110,7 +110,8 @@ const stubMonth = (state: StateSummary) => (state.dateISO ? Number(state.dateISO
 
 const tidy = (s: string) => s.trim().replace(/^["'“”‘’]+|["'“”‘’.!?]+$/g, "").trim();
 
-const VERB = String.raw`(?:fix|set|change|correct|update|switch|make|remix|regenerate|redo|show|see|flip|view|turn|keep|include|add|print|unkeep|drop|remove|hide|use|try|go|frame\s+it|simulate|force)\b`;
+const EDIT_VERB = "fix|set|change|correct|update|switch";
+const VERB = String.raw`(?:${EDIT_VERB}|make|remix|regenerate|redo|show|see|flip|view|turn|keep|include|add|print|unkeep|drop|remove|hide|use|try|go|frame\s+it|simulate|force)\b`;
 const CONJUNCTION = "(?:and|then|also|but)";
 const LEAD = String.raw`(?:(?:hi|hey|hello|ok(?:ay)?|so|well|actually|oh|u+m+|uh+|sorry|${CONJUNCTION}|please|pls|kindly|(?:can|could|would|will) you(?: please)?|i'd like you to|i want you to|i (?:want|need|would like) to|i'd like to|let's|lets)\b[\s,.:;!-]*)*`;
 const SEPARATOR = String.raw`(?:[,:;.!?]\s*|\s+${CONJUNCTION}\s+)`;
@@ -119,20 +120,37 @@ const FIELD = String.raw`(?:title|subtitle|venue|date|note)`;
 const description = String.raw`(?:(?!\b(?:${FIELD}|but)\b|${SEPARATOR})[^"])*?`;
 const connector = String.raw`(?::\s*|\b(?:from\s+"\s+to|to\s+be(?=\s+")|should\s+be|to|is|was|be|as)\b\s+)`;
 const fieldIntro = (field: string, details = description) => String.raw`\b${field}\b${details}${connector}`;
-const CHOICE = String.raw`(?:finish|style|edition|look|material)`;
+const styleLabel = "(?:style|edition|look)";
+const CHOICE = `(?:finish|${styleLabel}|material)`;
 const assignment = fieldIntro(`(?:${FIELD}|${CHOICE})`);
 const assignedValue = new RegExp(String.raw`${assignment}(?:the\s+)?$`, "i");
 // Allow descriptive words such as "the show's" without crossing into another clause or field.
 const fieldModifier = String.raw`(?!(?:${FIELD}|${CHOICE}|${CONJUNCTION}|keep|at|for)\s)[\p{L}\p{N}'’-]+\s+`;
 const possessiveModifier = new RegExp(String.raw`^\s+(?:${fieldModifier})*(?:${FIELD}|${CHOICE})\b`, "iu");
+const editTarget = String.raw`(?:${EDIT_VERB})\s+(?:${fieldModifier})*`;
+const dateValueIntro = fieldIntro("date");
+const dateAssignment = new RegExp(dateValueIntro, "i");
+const dateCue = new RegExp(String.raw`\b(?:${EDIT_VERB}|wrong|should|was|is|to)\b`, "i");
+const dateCommand = new RegExp(String.raw`^${LEAD}(?:(?:${editTarget}|wrong\s+|(?:the\s+)?)(?:${dateValueIntro}|date\b\s*)|(?:make|use)\s+(?:${fieldModifier})*${dateValueIntro})`, "iu");
 const venueError = String.raw`(?:wrong|incorrect)\b`;
 const venueStatement = String.raw`venue\s+(?:is|was)\s+${venueError}(?=\s*(?:$|[,:;.!?]|\b${CONJUNCTION}\b))`;
 const venueDeterminer = String.raw`(?:(?:the|my|our)\s+)?`;
 const venueReport = String.raw`(?:${venueError}\s+venue\b|${venueStatement})`;
 const reportedVenue = new RegExp(`^${venueStatement}`, "i");
-const venueRequest = new RegExp(String.raw`\b(?:(?<!\bkeep\s+${venueDeterminer})${venueReport}|(?:fix|change|correct|set|update|switch)\s+(?:${fieldModifier})*venue\b)`, "iu");
-const requestStart = String.raw`(?:${VERB}|(?:new\s+art|another\s+version|wrong\s+date)\b|${venueDeterminer}${venueReport})`;
-const COMMAND = String.raw`${LEAD}(?:${requestStart}|(?:the\s+)?${assignment})`;
+const venueRequest = new RegExp(String.raw`\b(?:(?<!\bkeep\s+${venueDeterminer})${venueReport}|${editTarget}venue\b)`, "iu");
+
+const EDITION_WORDS: Record<string, Edition> = { letterpress: "letterpress", risograph: "risograph", riso: "risograph", minimal: "minimal", classic: "classic", researched: "researched" };
+const editionWord = `(?:${Object.keys(EDITION_WORDS).join("|")})`;
+const finishWord = `(?:${FINISHES.join("|")}|holographic)`;
+const bareMaterial = "(?:framed|digital)";
+const paperMaterial = "(?:card|print)";
+const materialWord = `(?:${bareMaterial}|${paperMaterial})`;
+const choicePair = (value: string, label: string) => String.raw`(?:${value}\s+${label}|${label}\s+${value})`;
+const choiceRequest = String.raw`(?:(?:a|the)\s+)?(?:${choicePair(editionWord, styleLabel)}|${choicePair(finishWord, "finish")}|${choicePair(materialWord, "material")}|${paperMaterial}\s+stock|as\s+a\s+${materialWord})\b`;
+// Bare finishes and materials can start a separate clause, but can also be a whole pending text answer.
+const bareChoice = String.raw`(?:${finishWord}|${bareMaterial})\b(?=\s*(?:$|${SEPARATOR}))`;
+const requestStart = String.raw`(?:${VERB}|(?:new\s+art|another\s+version|wrong\s+date)\b|${venueDeterminer}${venueReport}|${choiceRequest})`;
+const COMMAND = String.raw`${LEAD}(?:${requestStart}|${bareChoice}|(?:the\s+)?${assignment})`;
 const commandStart = new RegExp(String.raw`(?:^|${SEPARATOR})${COMMAND}`, "i");
 const nextCommand = new RegExp(String.raw`${SEPARATOR}(?=${COMMAND})`, "i");
 const quotedSuffix = new RegExp(String.raw`^\s*${nextCommand.source}`, "i");
@@ -144,8 +162,10 @@ const afterValue = new RegExp(String.raw`^\s*${answerSeparator}`, "i");
 const namedChoice = String.raw`(?:(?:set|change|update|switch|make)\s+)?(?:the\s+)?${fieldIntro(`(${CHOICE})`)}`;
 const directChoice = String.raw`(?:switch\s+to|change\s+to|go\s+(?:with|for)|try|use|make\s+it)\s+(?:(?:a|the)\s+)?`;
 const choiceIntro = new RegExp(String.raw`(?:^|${SEPARATOR})${LEAD}(?:${namedChoice}|${directChoice})$`, "i");
-const quotedDateIntro = new RegExp(`${fieldIntro("date")}"$`, "i");
-const materialPattern = new RegExp(String.raw`\b(?:framed|digital|frame\s+it)\b|\b(?:as a\s+|${fieldIntro("material")}(?:(?:a|the)\s+)?|material\s+|${directChoice})\b(card|print)\b|\b(card|print)\s+(?:stock|material)\b`, "g");
+const quotedDateIntro = new RegExp(`${dateValueIntro}"$`, "i");
+const materialPattern = new RegExp(String.raw`\b(?:${bareMaterial}|frame\s+it)\b|\b(?:as\s+a\s+|${fieldIntro("material")}(?:(?:a|the)\s+)?|material\s+|${directChoice})\b(${paperMaterial})\b|\b(${paperMaterial})\s+(?:stock|material)\b`, "g");
+const styleCue = new RegExp(String.raw`\b(?:${styleLabel}|switch|use|change|make it|go|try)\b`);
+const finishPattern = new RegExp(String.raw`\b${finishWord}\b`, "g");
 const choiceLabel = new RegExp(String.raw`^\s+(${CHOICE})\b`, "i");
 type Choices = Partial<Pick<StateSummary, "edition" | "finish" | "material">>;
 
@@ -170,7 +190,7 @@ function quotedChoice(value: string, label?: string): Choices | undefined {
 // the stub only after all corrections, including changes back to the original.
 function readPlainChoices(text: string, choices: Choices) {
   const t = text.toLowerCase();
-  if (/\b(style|edition|look|switch|use|change|make it|go|try)\b/.test(t)) {
+  if (styleCue.test(t)) {
     for (const [word] of t.matchAll(/\b[a-z]+\b/g)) {
       if (Object.hasOwn(EDITION_WORDS, word)) choices.edition = EDITION_WORDS[word];
     }
@@ -178,7 +198,7 @@ function readPlainChoices(text: string, choices: Choices) {
   for (const m of t.matchAll(materialPattern)) {
     choices.material = (m[1] ?? m[2] ?? (m[0] === "digital" ? "digital" : "framed")) as Material;
   }
-  for (const [word] of t.matchAll(/\b(?:matte|foil|holo(?:graphic)?)\b/g)) {
+  for (const [word] of t.matchAll(finishPattern)) {
     choices.finish = word === "matte" || word === "foil" ? word : "holo";
   }
 }
@@ -262,7 +282,6 @@ function quotedValues(raw: string, pendingDate = false, includeNote = false) {
         }
         return true;
       });
-      const dateCommand = new RegExp(String.raw`^${LEAD}(?:(?:fix|change|correct|set|update)\s+)?(?:the\s+)?(?:${fieldIntro("date")}|date\b\s*)`, "i");
       for (const [i, separator] of separators.entries()) {
         const begin = separator.index + separator[0].length;
         const clause = masked.slice(begin, separators[i + 1]?.index);
@@ -355,7 +374,6 @@ function quotedValues(raw: string, pendingDate = false, includeNote = false) {
   return { commands, unresolvedDate, values, choices, hasQuotedAssignment, standaloneQuotedDate, competingDates: false, ambiguous: undefined };
 }
 
-const EDITION_WORDS: Record<string, Edition> = { letterpress: "letterpress", risograph: "risograph", riso: "risograph", minimal: "minimal", classic: "classic", researched: "researched" };
 const VIBES = ["neon", "70s", "moodier", "minimal", "risograph"] as const;
 
 const ask = (question: string, options?: string[], field?: AskField): Action => ({ type: "ask_user", question, ...(options?.length ? { options } : {}), ...(field ? { field } : {}) });
@@ -402,8 +420,8 @@ function planCommands(quoted: ReturnType<typeof quotedValues>, state: StateSumma
   }
 
   // date
-  if (quoted.unresolvedDate || t.split(nextCommand).some((clause) => /\bdate\s*:/.test(clause) || /\bdate\b/.test(clause) && /\b(fix|change|correct|set|update|wrong|should|was|is|to)\b/.test(clause))) {
-    const intro = new RegExp(fieldIntro("date"), "i").exec(raw);
+  if (quoted.unresolvedDate || t.split(nextCommand).some((clause) => /\bdate\s*:/.test(clause) || /\bdate\b/.test(clause) && dateCue.test(clause))) {
+    const intro = dateAssignment.exec(raw);
     const found = quoted.unresolvedDate ? null : findDate(intro ? raw.slice(intro.index + intro[0].length) : raw, year, stubMonth(state));
     if (found?.real) actions.push({ type: "set_fact", field: "date", value: found.iso });
     else
@@ -483,6 +501,50 @@ const REASON_WORDS: Record<string, string> = {
   unavailable: "that is not available from here",
 };
 
+/** Core corrections can only return not_found when the matching rows are ambiguous. */
+export function ambiguousCoreField(result: ActionResult): "date" | "venue" | "title" | undefined {
+  if (result.status === "applied" || result.code !== "not_found") return undefined;
+  const a = result.action;
+  if (a.type === "set_fact" && (a.field === "date" || a.field === "venue")) return a.field;
+  if (a.type === "set_text" && a.field === "title") return a.field;
+  return undefined;
+}
+
+/** Avoid suggesting a retry after cancellation or when the saved version is uncertain. */
+export function needsRemixCheck({ action, status, code }: ActionResult): boolean {
+  return action.type === "remix_art" && status !== "applied" && (code === "version_conflict" || code === "commit_unknown" || code === "canceled");
+}
+
+function remixFollowUp({ action, status, code }: ActionResult): AgentPlan | undefined {
+  if (action.type !== "remix_art") return undefined;
+  if (code === "canceled") {
+    return { reply: "You canceled the remix. The art service may still finish, but the app will ignore the result locally.", actions: [] };
+  }
+  if (code === "commit_unknown") {
+    return { reply: "I couldn't confirm whether the new art was applied or saved. Check the open design and your wall before generating again.", actions: [] };
+  }
+  if (code === "version_conflict") {
+    return { reply: "The draft and saved project histories differ. Please reopen the project from your wall.", actions: [] };
+  }
+  if (status === "rejected") {
+    let reply = "The art remix was declined.";
+    if (code === "review_required") reply = "Review the required details in Facts before remixing the art.";
+    if (code === "needs_review") reply = "Your new art is ready for review. You can apply it to your stub.";
+    if (code === "art_unverifiable") reply = "I cannot compare the two copies of an earlier picture, so the new art is on hold. Discard it and try again, or reopen the project.";
+    if (code === "project_removed") reply = "This project was removed from this device. This open draft cannot start another art generation request.";
+    if (code === "project_changed") reply = "The project changed or was removed, so the new art was not applied. Check your wall and reopen the project if available.";
+    if (code === "busy") reply = "Art generation is already in progress.";
+    return { reply, actions: [] };
+  }
+  if (status !== "failed" || action.procedural) return undefined;
+  const reason = REASON_WORDS[code ?? ""] ?? "something went wrong";
+  const retry: Action = { type: "remix_art", ...(action.vibe ? { vibe: action.vibe } : {}) };
+  return {
+    reply: `The art was not remixed: ${reason}. I can use procedural art instead, which needs no art service, or try the remix again.`,
+    actions: [{ ...retry, procedural: true }, retry],
+  };
+}
+
 function fromResults(results: ActionResult[], state: StateSummary): AgentPlan {
   const done = results.filter((r) => r.status === "applied");
   const failed = results.filter((r) => r.status !== "applied");
@@ -494,17 +556,31 @@ function fromResults(results: ActionResult[], state: StateSummary): AgentPlan {
     if (recovered) return { reply: report((details) => `Recovered: ${details}. It is procedural art, labelled simulated. ${where} Say “remix the art” to try generated art again.`), actions: [] };
     return { reply: report((details) => `Done: ${details}. ${where}`), actions: [] };
   }
-  const first = failed[0];
-  const reason = REASON_WORDS[first.code ?? ""] ?? "something went wrong";
-  const failure = (message: string, retry = "") => report((details) => `${message} ${done.length ? `${details} went through.` : "Your stub is unchanged."}${retry}`);
-  const a = first.action;
-  if (a.type === "remix_art" && !a.procedural) {
-    const retry: Action = { type: "remix_art", ...(a.vibe ? { vibe: a.vibe } : {}) };
-    return {
-      reply: failure(`The art was not remixed: ${reason}.`, " I can use procedural art instead, which needs no art service, or try the remix again."),
-      actions: [{ type: "remix_art", procedural: true, ...(a.vibe ? { vibe: a.vibe } : {}) }, retry],
-    };
+  const conflicts = [...new Set(failed.map(ambiguousCoreField).filter((field) => field !== undefined))];
+  const applied = done.length ? ` ${summary} went through.` : "";
+  const check = failed.find(needsRemixCheck);
+  if (conflicts.length || check) {
+    const remix = check ?? failed.find((r) => r.action.type === "remix_art" && (r.status === "rejected" || !r.action.procedural));
+    const fields = conflicts.join(", ");
+    const conflict = fields ? `I could not identify a unique ${fields} fact to change. Please review the conflicting ${fields} rows on your stub.` : "";
+    const otherFailures = failed.some((r) => r !== remix && !ambiguousCoreField(r)) ? "Other changes also could not be applied." : "";
+    const followUp = remix && remixFollowUp(remix);
+    const reply = [conflict, otherFailures, followUp?.reply].filter(Boolean).join(" ");
+    const progress = reply.length + applied.length <= LIMITS.reply ? applied : " Other changes went through.";
+    return { reply: reply + progress, actions: followUp?.actions ?? [] };
   }
+  const first = failed[0];
+  const followUp = remixFollowUp(first);
+  if (followUp) {
+    const reply = report((details) => {
+      if (done.length) return `${followUp.reply} ${details} went through.`;
+      return first.status === "failed" ? `${followUp.reply} Your stub is unchanged.` : followUp.reply;
+    });
+    return { ...followUp, reply };
+  }
+  const reason = REASON_WORDS[first.code ?? ""] ?? "something went wrong";
+  const failure = (message: string) => report((details) => `${message} ${done.length ? `${details} went through.` : "Your stub is unchanged."}`);
+  const a = first.action;
   if (a.type === "set_fact" || a.type === "set_text") {
     return { reply: failure(`I could not apply that: ${reason}.`), actions: [a.type === "set_fact" ? (a.field === "date" || a.field === "venue" ? ask(a.field === "date" ? "Which date was it? Give a day, month and year." : "Where was it?", undefined, a.field) : ask("What should it say instead?")) : ask("What should it say instead?", undefined, a.field)] };
   }
@@ -515,7 +591,7 @@ const FIELD_LABEL: Record<AskField, string> = { date: "date", venue: "venue", ti
 const FIELD_MAX: Record<AskField, number> = { date: LIMITS.value, venue: LIMITS.value, title: LIMITS.title, subtitle: LIMITS.subtitle, note: LIMITS.note };
 
 /**
- * A verb or an explicit venue correction can open a new instruction.
+ * A request can open a new instruction.
  * A bare field word is not enough. "The Venue" or "Title Bar" can be a literal answer.
  */
 export const INSTRUCTION = new RegExp(String.raw`(?:^|[,:;]|\b${CONJUNCTION}\b)[\s,.:;!-]*${LEAD}${requestStart}`, "i");
@@ -524,7 +600,7 @@ const FIELDS = ["date", "venue", "title", "subtitle"];
 /** An explicit instruction naming a field other than the one being asked about, wherever it sits in the message. */
 export function namesOtherField(raw: string, field?: string): boolean {
   if (field !== "venue" && venueRequest.test(raw)) return true;
-  return FIELDS.filter((f) => f !== field).some((f) => new RegExp(String.raw`\b(?:fix|set|change|update|correct)\s+(?:the\s+)?${f}\b|\bthe\s+${f}\s+(?:is|was|should be)\b`, "i").test(raw));
+  return FIELDS.filter((f) => f !== field).some((f) => new RegExp(String.raw`\b(?:${EDIT_VERB})\s+(?:the\s+)?${f}\b|\bthe\s+${f}\s+(?:is|was|should be)\b`, "i").test(raw));
 }
 function isInstruction(raw: string, state: StateSummary, parsed: ReturnType<typeof quotedValues>, field?: string): boolean {
   if (parsed.hasQuotedAssignment) return true;

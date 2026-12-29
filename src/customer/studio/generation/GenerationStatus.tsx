@@ -43,6 +43,10 @@ export function GenerationStatus({ controller, stubId, onOpenRemix }: { controll
   useEffect(() => () => focusHandoff.current?.cancel(), []);
   if (!op) return null;
   const { runId, phase } = op;
+  const canRetry = controller.canRetry(runId);
+  const message = phase === "failed" && !canRetry
+    ? op.message.replace(/Try again starts a new request\.$/, "Open Remix to start a new request.")
+    : op.message;
   const trackFocus = (event: FocusEvent<HTMLElement>) => {
     if (!(event.target instanceof HTMLButtonElement)) return;
     focusHandoff.current?.cancel();
@@ -69,7 +73,7 @@ export function GenerationStatus({ controller, stubId, onOpenRemix }: { controll
       <p className={styles.title}>{phase === "interrupted" && op.code === "ready_unavailable" ? "Preview unavailable" : phase === "pending" && op.via === "photo" ? "Adding your photo…" : TITLES[phase]}</p>
       {phase === "pending" && <div className={styles.bar} aria-hidden="true" />}
       <p className={styles.text}>
-        {op.message}
+        {message}
         {phase === "pending" && slowRun === runId ? " Still waiting. A long wait does not mean it failed." : ""}
       </p>
       <div className={styles.actions}>
@@ -80,7 +84,7 @@ export function GenerationStatus({ controller, stubId, onOpenRemix }: { controll
             <PaperButton onClick={(event) => act(event, () => controller.discard(runId))}>Discard</PaperButton>
           </>
         )}
-        {(phase === "failed" || phase === "canceled" || phase === "interrupted") && <PaperButton onClick={(event) => act(event, retry)}>{phase === "interrupted" && !controller.canRetry(runId) ? "Open Remix" : "Try again"}</PaperButton>}
+        {(phase === "failed" || phase === "canceled" || phase === "interrupted") && <PaperButton onClick={(event) => act(event, retry)}>{canRetry ? "Try again" : "Open Remix"}</PaperButton>}
         {phase !== "pending" && phase !== "ready" && <PaperButton onClick={() => controller.dismiss(runId)}>Dismiss</PaperButton>}
       </div>
     </section>

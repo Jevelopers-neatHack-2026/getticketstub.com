@@ -152,6 +152,7 @@ function EditorLoaded({ id }: { id: string }) {
   const [panels, setPanels] = useState<Panels>(readPanels);
   const desktop = useMediaQuery("(min-width: 960px)");
 
+  const phoneHeader = useRef<HTMLElement>(null);
   const areaRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<HTMLDivElement>(null);
   const matRef = useRef<HTMLDivElement>(null);
@@ -344,6 +345,7 @@ function EditorLoaded({ id }: { id: string }) {
   }, [visitId]);
 
   const flip = useCallback((method: "button" | "keyboard" = "button") => {
+    setPeek(false);
     flow("studio_flip", { method });
     setFlipped((f) => {
       announce(f ? "Showing the front." : "Showing the back.");
@@ -354,6 +356,7 @@ function EditorLoaded({ id }: { id: string }) {
   }, []);
 
   const showBack = useCallback(() => {
+    setPeek(false);
     setFlipped(true);
     setSelected(null);
     play("flip");
@@ -503,8 +506,10 @@ function EditorLoaded({ id }: { id: string }) {
       node.style.transform = "";
     }
   };
-  const onPointerCancel = () => {
+  const cancelGesture = (pointerId?: number) => {
     const s = g.current;
+    if (pointerId !== undefined && pointerId !== s.id) return;
+    const draggedPointer = s.dragging ? s.id : undefined;
     s.id = -1;
     clearPress();
     if (s.dragging && dragRef.current) {
@@ -512,6 +517,7 @@ function EditorLoaded({ id }: { id: string }) {
       dragRef.current.style.transform = "";
     }
     s.dragging = false;
+    return draggedPointer;
   };
   const onClickCapture = (e: React.MouseEvent) => {
     if (g.current.suppress) {
@@ -527,7 +533,7 @@ function EditorLoaded({ id }: { id: string }) {
     onPointerDown,
     onPointerMove,
     onPointerUp,
-    onPointerCancel,
+    onPointerCancel: (e: React.PointerEvent) => cancelGesture(e.pointerId),
     onClickCapture,
     onClick: onStageClick,
     onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
@@ -542,7 +548,7 @@ function EditorLoaded({ id }: { id: string }) {
     layoutKey: `${stub?.currentVersionId}|${stub?.material}`,
     inchesWide,
     numClass: styles.num,
-    onCancelGesture: () => onPointerCancel(),
+    onCancelGesture: cancelGesture,
   });
 
   const frameCam = camera.frame;
@@ -568,7 +574,7 @@ function EditorLoaded({ id }: { id: string }) {
   }, [desktop, readCam]);
 
   // Phone: pinch the stub to look closer; it springs back on release.
-  const pinch = usePinchLook({ enabled: !desktop, areaRef, onStart: () => onPointerCancel() });
+  const pinch = usePinchLook({ enabled: !desktop, areaRef, onStart: () => cancelGesture() });
 
   const shareToken = useMemo(() => (stub ? encodeStub(stub) : ""), [stub]);
 
@@ -658,7 +664,7 @@ function EditorLoaded({ id }: { id: string }) {
   );
 
   const toolbar = (
-    <DockedToolbar container={areaRef} clip={desktop} active={!!selected && !flipped} track={`${version.id}|${selected}|${stub.material}|${desktop}`}>
+    <DockedToolbar container={areaRef} header={phoneHeader} clip={desktop} active={!!selected && !flipped} track={`${version.id}|${selected}|${stub.material}|${desktop}`}>
       {selected && <FloatingToolbar stub={stub} selected={selected} onChange={update} onDone={() => setSelected(null)} onRemix={() => openSheet("remix")} onZoom={desktop ? zoomToSelection : undefined} />}
     </DockedToolbar>
   );
@@ -852,7 +858,7 @@ function EditorLoaded({ id }: { id: string }) {
                         onShowBack={showBack}
                         variant="pin"
                         skipQuestions={panels.insp}
-                        folded={camAway && !peek}
+                        folded={(flipped || camAway) && !peek}
                         onUnfold={() => {
                           play("open", { emphasis: "subtle" });
                           setPeek(true);
@@ -961,7 +967,7 @@ function EditorLoaded({ id }: { id: string }) {
   return (
     <div className={`${styles.root} desk-surface`}>
       <main className={styles.phone}>
-        <header className={styles.topBar}>
+        <header ref={phoneHeader} className={styles.topBar}>
           <Breadcrumbs className={styles.crumbs} />
           <h1 className={styles.title}>{ev.title}</h1>
         </header>

@@ -518,6 +518,16 @@ test("long proposals keep the recovery actions when the remix fails", () => {
   assert.ok(result.reply.length <= LIMITS.reply);
 });
 
+test("long applied edits keep the reason a remix was declined", () => {
+  const applied = fullFields.map((action) => ({ action, status: "applied" }));
+  const refusal = { action: { type: "remix_art" }, status: "rejected", code: "art_unverifiable" };
+  const { reply, actions } = planDemo({ state, results: [...applied, refusal] });
+  assert.match(reply, /the new art is on hold/);
+  assert.match(reply, /3 changes went through/);
+  assert.ok(reply.length <= LIMITS.reply);
+  assert.deepEqual(actions, []);
+});
+
 test("long successful follow-ups still report what happened", () => {
   const applied = fullFields.map((action) => ({ action, status: "applied" }));
   const recovered = { type: "remix_art", procedural: true };
@@ -764,4 +774,60 @@ test("standalone art and date requests have the same boundaries as other command
       assert.deepEqual(plan(`${field}: "Encore, then ${request}"`).actions, [{ type, field, value: `Encore, then ${request}` }], request);
     }
   }
+});
+
+test("date edits compete across an unclear assignment for every correction verb", () => {
+  const introductions = [
+    ...["fix", "set", "change", "correct", "update", "switch"].map((verb) => `${verb} the date to`),
+    "please switch our show's date to",
+    "switch the date:",
+    "use the date:",
+    "wrong date:",
+  ];
+  for (const intro of introductions) {
+    for (const date of ["October 13", '"October 13"']) {
+      const edit = `${intro} ${date}`;
+      assert.deepEqual(plan(edit).actions, [{ ...october12, value: "2024-10-13" }], edit);
+      for (const [field, value] of [["title", "Encore"], ["subtitle", "Live"], ["venue", "Hall"]]) {
+        const message = `2024-10-12 and set ${field} to ${value}, then ${edit}`;
+        assert.deepEqual(dateReply(message), [{ type: "ask_user", ...pendingDate }], message);
+      }
+    }
+  }
+});
+
+test("standalone choices stay outside quoted assignments and pending answers", () => {
+  const cases = [
+    ["foil finish", { type: "set_finish", finish: "foil" }],
+    ["the holographic finish", { type: "set_finish", finish: "holo" }],
+    ["finish holo", { type: "set_finish", finish: "holo" }],
+    ["letterpress style", { type: "set_style", edition: "letterpress" }],
+    ["riso look", { type: "set_style", edition: "risograph" }],
+    ["edition minimal", { type: "set_style", edition: "minimal" }],
+    ["digital material", { type: "set_material", material: "digital" }],
+    ["material framed", { type: "set_material", material: "framed" }],
+    ["print stock", { type: "set_material", material: "print" }],
+    ["foil", { type: "set_finish", finish: "foil" }],
+    ["framed", { type: "set_material", material: "framed" }],
+    ["as a print", { type: "set_material", material: "print" }],
+  ];
+  for (const [request, action] of cases) {
+    assert.deepEqual(plan(request).actions, [action], request);
+    for (const field of ["title", "subtitle", "venue", "note"]) {
+      const type = field === "venue" ? "set_fact" : "set_text";
+      const edit = { type, field, value: "Encore" };
+      const pending = { field, question: `What should the ${field} be?` };
+      const quoted = `"Encore", then ${request}`;
+      const literal = `"Encore, then ${request}"`;
+      assert.deepEqual(planDemo({ state, pending, message: quoted }).actions, [edit, action], quoted);
+      assert.deepEqual(planDemo({ state, pending, message: literal }).actions, [{ ...edit, value: `Encore, then ${request}` }], literal);
+      if (field === "note") continue;
+      assert.deepEqual(plan(`${field}: ${quoted}`).actions, [edit, action], quoted);
+      assert.deepEqual(plan(`${field}: Encore, then ${request}`).actions.map(({ type, field }) => [type, field]), [["ask_user", field]], request);
+      assert.deepEqual(plan(`${field}: ${literal}`).actions, [{ ...edit, value: `Encore, then ${request}` }], literal);
+    }
+  }
+  assert.deepEqual(plan("title: Foil Finish at Midnight").actions, [{ ...encore, value: "Foil Finish at Midnight" }]);
+  assert.deepEqual(planDemo({ state, pending: { field: "title", question: "What title?" }, message: "Foil" }).actions,
+    [{ ...encore, value: "Foil" }]);
 });

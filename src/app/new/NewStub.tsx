@@ -43,6 +43,7 @@ export function NewStub() {
   const demo = isDemoKey(demoParam) ? demoParam : undefined;
   const pick = params.get("pick") === "1";
   const [error, setError] = useState<string | null>(null);
+  const [unsaved, setUnsaved] = useState<EventData | null>(null);
   const [manual, setManual] = useState<ManualFallback | undefined>();
   const [manualEvent, setManualEvent] = useState<EventData | undefined>();
   const client = useIsClient();
@@ -53,6 +54,7 @@ export function NewStub() {
     return ev && (!q || ev.title === q) ? ev : undefined;
   }, [pick, client, q]);
   const done = useRef(false);
+  const saved = useRef(false);
   // One id for the whole print so the preview and the finished stub match. A demo has a fixed id.
   const [freshId] = useState(() => Math.random().toString(36).slice(2, 10));
   const stubId = demo ? demoStubId(demo) : freshId;
@@ -84,6 +86,36 @@ export function NewStub() {
   useEffect(() => {
     if (ready && !input) router.replace("/make");
   }, [ready, input, router]);
+
+  const saveCompleted = (event: EventData, first: boolean) => {
+    if (saved.current) return;
+    const kept = keepStubResult(event, stubId);
+    if (first && input) flow("creation_complete", { entry: "new_page", input_source: inputSource(input, !!picked), result: kept.created ? "created" : "reopened", storage: kept.stored ? "ok" : "failed" });
+    if (!kept.stored) {
+      setUnsaved(event);
+      return;
+    }
+    saved.current = true;
+    try {
+      sessionStorage.removeItem(PICK_KEY);
+    } catch {
+      /* ignore */
+    }
+    router.replace(`/studio/${kept.id}`);
+  };
+
+  if (unsaved) return (
+    <main className={`desk-surface ${styles.stage} ${styles.errorPage}`}>
+      <div className={styles.card} role="alert">
+        <h1 className={styles.errorTitle}>Your wall could not be saved.</h1>
+        <p className={styles.muted}>{unsaved.title} is ready. Retry saving it, or return to intake.</p>
+        <div className={styles.actions}>
+          <Stamp onClick={() => saveCompleted(unsaved, false)}>Retry save</Stamp>
+          <PaperButton onClick={() => router.push("/make")}>Return to intake</PaperButton>
+        </div>
+      </div>
+    </main>
+  );
 
   if (manual) return (
     <main className={`desk-surface ${styles.stage} ${styles.errorPage}`}>
@@ -124,15 +156,7 @@ export function NewStub() {
         onDone={(event) => {
           if (done.current) return;
           done.current = true;
-          const kept = keepStubResult(event, stubId);
-          flow("creation_complete", { entry: "new_page", input_source: inputSource(input, !!picked), result: kept.created ? "created" : "reopened", storage: kept.stored ? "ok" : "failed" });
-          const id = kept.id;
-          try {
-            sessionStorage.removeItem(PICK_KEY);
-          } catch {
-            /* ignore */
-          }
-          router.replace(`/studio/${id}`);
+          saveCompleted(event, true);
         }}
         onError={(message, err) => {
           flow("creation_error", { entry: "new_page", input_source: inputSource(input, !!picked), error_code: errorCode(err) });

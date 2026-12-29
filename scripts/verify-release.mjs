@@ -8,6 +8,31 @@ const ROOT = fileURLToPath(new URL("..", import.meta.url));
 export const RECEIPT_SCHEMA = "ticketstub.release-verification/1";
 const rejected = (code) => ({ schema: RECEIPT_SCHEMA, passed: false, code, acceptance: "not_recorded" });
 
+function successReceipt(value) {
+  const identity = (item) => item && typeof item === "object" && !Array.isArray(item) &&
+    typeof item.revision === "string" && /^[a-f0-9]{40}$/.test(item.revision) &&
+    typeof item.tree === "string" && /^[a-f0-9]{40}$/.test(item.tree);
+  const digest = (item) => typeof item === "string" && /^[a-f0-9]{64}$/.test(item);
+  const count = (item) => Number.isSafeInteger(item) && item >= 0;
+  const strings = (item) => Array.isArray(item) && item.length > 0 &&
+    item.every((entry) => typeof entry === "string" && entry.trim().length > 0);
+  if (!identity(value.app) || !identity(value.evaluator) || !digest(value.manifestSha256) ||
+      !digest(value.historySha256) || !count(value.requiredCases) || value.requiredCases === 0 ||
+      !count(value.retainedRuns) || value.retainedRuns === 0 || !count(value.requiredPassedSamples) ||
+      !count(value.evidenceItems) || !Number.isSafeInteger(value.requiredCases * value.retainedRuns) ||
+      value.requiredPassedSamples !== value.requiredCases * value.retainedRuns ||
+      !strings(value.modes) || !strings(value.limits)) return null;
+  return {
+    schema: RECEIPT_SCHEMA, passed: true, code: "release_evidence_consistent", acceptance: "not_recorded",
+    app: { revision: value.app.revision, tree: value.app.tree },
+    evaluator: { revision: value.evaluator.revision, tree: value.evaluator.tree },
+    manifestSha256: value.manifestSha256, historySha256: value.historySha256,
+    requiredCases: value.requiredCases, retainedRuns: value.retainedRuns,
+    requiredPassedSamples: value.requiredPassedSamples, evidenceItems: value.evidenceItems,
+    modes: value.modes, limits: value.limits,
+  };
+}
+
 export function parseReleaseArgs(argv) {
   if (argv.length === 1 && argv[0] === "--help") return { help: true };
   const allowed = new Set(["--manifest", "--evidence-dir", "--workspace", "--python"]);
@@ -45,12 +70,12 @@ export function verifyRelease(argv) {
   let receipt;
   try { receipt = JSON.parse(child.stdout); } catch { return rejected("release_validator_protocol_invalid"); }
   if (receipt?.schema !== RECEIPT_SCHEMA || receipt.acceptance !== "not_recorded" ||
-      typeof receipt.passed !== "boolean" || !/^[a-z][a-z0-9_]{0,79}$/.test(receipt.code ?? "")) {
+      typeof receipt.passed !== "boolean" || typeof receipt.code !== "string" || !/^[a-z][a-z0-9_]{0,79}$/.test(receipt.code)) {
     return rejected("release_validator_protocol_invalid");
   }
   if (child.status !== 0) return rejected(receipt.passed ? "release_validator_nonzero" : receipt.code);
   if (!receipt.passed || receipt.code !== "release_evidence_consistent") return rejected("release_validator_protocol_invalid");
-  return receipt;
+  return successReceipt(receipt) ?? rejected("release_validator_protocol_invalid");
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
