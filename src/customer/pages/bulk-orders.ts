@@ -38,6 +38,8 @@ export interface RosterParticipant {
   extra?: string;
   quantity: number;
   included: boolean;
+  /** Whether the organizer explicitly chose inclusion for this row. */
+  inclusionOverride?: boolean;
   address: ShippingAddress;
 }
 
@@ -332,16 +334,38 @@ export function extractRosterParticipants(rows: string[][], map: BulkColumnMap):
       quantity,
       included: name.length > 0,
       address: {
-        recipient: read(r, map.recipient) || name || undefined,
+        recipient: read(r, map.recipient) || undefined,
         line1: read(r, map.line1),
         line2: read(r, map.line2) || undefined,
         city: read(r, map.city),
         region: read(r, map.region),
         postalCode: read(r, map.postalCode),
-        country: read(r, map.country) || "US",
+        country: read(r, map.country),
       },
     };
   });
+}
+
+export function initialRosterMapping(headers: string[], rows: string[][]) {
+  const bulkMap = autoMatchBulkColumns(headers);
+  const { name, seat, extra } = bulkMap;
+  return { map: { name, seat, extra }, bulkMap, participants: extractRosterParticipants(rows, bulkMap) };
+}
+
+export function remapRosterParticipants(
+  participants: RosterParticipant[], rows: string[][], previous: Pick<BulkColumnMap, "name" | "seat" | "extra">, next: BulkColumnMap,
+): RosterParticipant[] {
+  const extracted = extractRosterParticipants(rows, next);
+  return participants.map((p, i) => ({
+    ...p,
+    ...(next.name !== previous.name ? { name: extracted[i].name, included: p.inclusionOverride ?? extracted[i].included } : {}),
+    ...(next.seat !== previous.seat ? { seat: extracted[i].seat } : {}),
+    ...(next.extra !== previous.extra ? { extra: extracted[i].extra } : {}),
+  }));
+}
+
+export function patchRosterParticipant(participant: RosterParticipant, patch: Partial<RosterParticipant>): RosterParticipant {
+  return { ...participant, ...patch, ...(patch.included !== undefined ? { inclusionOverride: patch.included } : {}) };
 }
 
 export function buildBulkOrderQuote(input: {

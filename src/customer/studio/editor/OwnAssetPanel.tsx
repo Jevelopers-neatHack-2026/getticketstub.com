@@ -49,25 +49,36 @@ export function OwnAssetPanel({ stub, onChange, scope, lockedLogo }: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
   const id = useId();
   const [role, setRole] = useState<OwnAssetRole>(stub.personal.assetOverlay?.role ?? "overlay");
-  const [rightsConfirmed, setRightsConfirmed] = useState(true);
+  const [rightsConfirmed, setRightsConfirmed] = useState(false);
   const [replaceId, setReplaceId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [lastFile, setLastFile] = useState<File | null>(null);
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const uploadingRef = useRef(false);
 
   const assets = stub.ownAssets ?? [];
   const activeOverlay = stub.personal.assetOverlay;
   const outputCheck = validateOwnAssetsForOutput(stub);
 
-  const handleFile = async (file: File | undefined, replacingId: string | null) => {
-    if (!file) return;
-    setLastFile(file);
+  const clearSelection = () => {
+    setSelectedFile(null);
+    setRightsConfirmed(false);
+    setReplaceId(null);
+    setError(null);
+    if (inputRef.current) inputRef.current.value = "";
+  };
+
+  const handleFile = async () => {
+    const file = selectedFile;
+    const replacingId = replaceId;
+    if (!file || uploadingRef.current) return;
     setError(null);
     if (!rightsConfirmed) {
       setError("Confirm usage rights before uploading your asset.");
       return;
     }
+    uploadingRef.current = true;
     setBusy(true);
     setStatus("Validating image format, size, and dimensions…");
     try {
@@ -151,13 +162,13 @@ export function OwnAssetPanel({ stub, onChange, scope, lockedLogo }: Props) {
           ? `Saved ${record.name} v${record.version} (low print resolution: ${record.width}×${record.height} px).`
           : `Saved ${record.name} v${record.version} (${record.width}×${record.height} px).`,
       );
-      setReplaceId(null);
+      clearSelection();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Upload failed. Check the file and try again.");
       setStatus("");
     } finally {
+      uploadingRef.current = false;
       setBusy(false);
-      if (inputRef.current) inputRef.current.value = "";
     }
   };
 
@@ -172,9 +183,10 @@ export function OwnAssetPanel({ stub, onChange, scope, lockedLogo }: Props) {
           id={`${id}-rights`}
           type="checkbox"
           checked={rightsConfirmed}
+          disabled={!selectedFile || busy}
           onChange={(e) => setRightsConfirmed(e.target.checked)}
         />
-        <span>I hold rights to use this asset on these stubs.</span>
+        <span> {selectedFile ? `I hold rights to use ${selectedFile.name} on these stubs${replaceId ? ` as the replacement for ${assets.find((asset) => asset.id === replaceId)?.name ?? "the selected asset"}` : ""}.` : "Select an image to confirm your usage rights."}</span>
       </label>
 
       <div className={styles.uploadRow}>
@@ -186,7 +198,8 @@ export function OwnAssetPanel({ stub, onChange, scope, lockedLogo }: Props) {
           type="button"
           disabled={busy || (lockedLogo && role === "overlay")}
           onClick={() => {
-            setReplaceId(null);
+            clearSelection();
+            setStatus("");
             inputRef.current?.click();
           }}
         >
@@ -198,9 +211,25 @@ export function OwnAssetPanel({ stub, onChange, scope, lockedLogo }: Props) {
           accept="image/png,image/jpeg,image/webp"
           aria-label="Upload PNG, JPEG, or WebP asset"
           className={styles.hiddenInput}
-          onChange={(e) => void handleFile(e.currentTarget.files?.[0], replaceId)}
+          disabled={busy}
+          onChange={(e) => {
+            setSelectedFile(e.currentTarget.files?.[0] ?? null);
+            setRightsConfirmed(false);
+            setError(null);
+            setStatus("");
+            e.currentTarget.value = "";
+          }}
         />
       </div>
+
+      {selectedFile ? (
+        <div className={styles.uploadRow}>
+          <PaperButton type="button" disabled={busy} onClick={() => void handleFile()}>
+            Save asset
+          </PaperButton>
+          <TearLink type="button" disabled={busy} onClick={clearSelection}>Cancel</TearLink>
+        </div>
+      ) : null}
 
       {status ? (
         <p className={styles.hint} role="status">
@@ -211,8 +240,8 @@ export function OwnAssetPanel({ stub, onChange, scope, lockedLogo }: Props) {
       {error ? (
         <div className={styles.error} role="alert">
           <p>{error}</p>
-          {lastFile ? (
-            <TearLink type="button" onClick={() => void handleFile(lastFile, replaceId)}>
+          {selectedFile ? (
+            <TearLink type="button" disabled={busy} onClick={() => void handleFile()}>
               Retry upload
             </TearLink>
           ) : null}
@@ -246,6 +275,8 @@ export function OwnAssetPanel({ stub, onChange, scope, lockedLogo }: Props) {
                   type="button"
                   disabled={busy}
                   onClick={() => {
+                    clearSelection();
+                    setStatus("");
                     setReplaceId(asset.id);
                     inputRef.current?.click();
                   }}
@@ -254,10 +285,10 @@ export function OwnAssetPanel({ stub, onChange, scope, lockedLogo }: Props) {
                 </TearLink>
                 {asset.status === "active" ? (
                   <>
-                    <TearLink type="button" onClick={() => onChange(removeOwnAsset(stub, asset.id))}>
+                    <TearLink type="button" disabled={busy} onClick={() => onChange(removeOwnAsset(stub, asset.id))}>
                       Remove
                     </TearLink>
-                    <TearLink type="button" onClick={() => onChange(revokeOwnAsset(stub, asset.id))}>
+                    <TearLink type="button" disabled={busy} onClick={() => onChange(revokeOwnAsset(stub, asset.id))}>
                       Revoke
                     </TearLink>
                   </>

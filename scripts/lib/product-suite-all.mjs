@@ -70,8 +70,12 @@ function inspectReceipt({ suite, directory, source, processResult }) {
       const totals = { passed: 0, failed: 0, skipped: 0 };
       let countsValid = true;
       for (const step of data.steps) {
+        const hasCount = COUNT_KEYS.some((key) => Object.hasOwn(step ?? {}, key));
+        const isScript = Object.hasOwn(step ?? {}, "command");
+        if ((hasCount || isScript) && (!validCounts(step) || (step.ok === true && (step.passed === 0 || step.failed !== 0 || step.skipped !== 0)))) countsValid = false;
+        if (isScript && step.exitCode !== 0) countsValid = false;
         for (const key of COUNT_KEYS) {
-          const count = step?.[key] ?? (key === "passed" ? Number(step?.ok === true) : key === "failed" ? Number(step?.ok !== true) : 0);
+          const count = hasCount || isScript ? step?.[key] : (key === "passed" ? Number(step?.ok === true) : key === "failed" ? Number(step?.ok !== true) : 0);
           if (!validCount(count)) countsValid = false;
           else totals[key] += count;
         }

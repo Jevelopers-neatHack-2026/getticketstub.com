@@ -103,7 +103,7 @@ test("recognizes Ticket Pia eventBundleCd with and without /en/ and refuses home
   }
 });
 
-test("sanitized live Ticket Pia bundle capture extracts Schema.org Microdata dates, venue, and city with source Ticket Pia", async () => {
+test("sanitized live Ticket Pia bundle capture extracts dates and venue with source Ticket Pia", async () => {
   setTransport(async () => new Response(fixture("bundle-b2451557.html")));
   const res = await POST(request("https://t.pia.jp/en/pia/event/event.do?eventBundleCd=b2451557"));
   assert.equal(res.status, 200);
@@ -111,7 +111,7 @@ test("sanitized live Ticket Pia bundle capture extracts Schema.org Microdata dat
   assert.equal(event.title, "「おかあさんといっしょ」ファンターネ！がやってきた");
   assert.equal(event.dateISO, "2027-01-24");
   assert.equal(event.venue, "Ｊ：ＣＯＭホール八王子");
-  assert.equal(event.city, "東京都");
+  assert.equal(event.city, undefined);
   assert.deepEqual(event.facts.find((f) => f.id === "date")?.alternatives, ["2027-01-24", "2027-01-30"]);
   assert.ok(event.facts.filter((f) => f.id !== "weather").every((f) => f.source === "Ticket Pia" && f.provenance === "live"));
 });
@@ -157,9 +157,202 @@ test("extracts all performances when tagList contains nested <li> elements and s
   const event = await res.json();
   assert.equal(event.title, "東京シンフォニー2027");
   assert.equal(event.venue, "宇都宮市文化会館 大ホール");
-  assert.equal(event.city, "栃木県");
+  assert.equal(event.city, undefined);
   assert.deepEqual(event.facts.find((f) => f.id === "date")?.alternatives, ["2027-01-24", "2027-01-30"]);
   const rangeFact = event.facts.find((f) => f.id === "date_range");
   assert.equal(rangeFact?.value, "2027-01-24 – 2027-01-30");
   assert.equal(rangeFact?.label, "24 Jan 2027 – 30 Jan 2027");
+});
+
+const syntheticCard = (date, venue, nested = "") => `
+  <li itemscope itemtype="http://schema.org/Event">
+    <time itemprop="startDate" datetime="${date}"></time>
+    <span class="ticketSalesCard-2024__place">${venue}</span>${nested}
+  </li>`;
+const inactiveCard = syntheticCard("2025-02-01", "Inactive Venue");
+const nestedTags = '<ul><li>First tag<ul><li>Nested tag</li></ul></li><li>Second tag</li></ul>';
+const activeCards = syntheticCard("2027-01-30", "Active Venue", nestedTags)
+  + syntheticCard("2027-01-24", "Other Venue", nestedTags);
+
+test("ignores template and script cards while retaining adjacent active cards with nested lists", async () => {
+  const html = `<title>Active show</title><template><template>${inactiveCard}</template></template>
+    <script>const example = '${inactiveCard}';</script><ul>${activeCards}</ul>`;
+  setTransport(async () => new Response(html));
+  const res = await POST(request("https://t.pia.jp/pia/event/event.do?eventBundleCd=b9999999"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.dateISO, "2027-01-30");
+  assert.equal(event.venue, "Active Venue");
+  assert.deepEqual(event.facts.find((f) => f.id === "date")?.alternatives, ["2027-01-24", "2027-01-30"]);
+  assert.equal(event.facts.find((f) => f.id === "date_range")?.value, "2027-01-24 – 2027-01-30");
+  assert.doesNotMatch(JSON.stringify(event.facts), /Inactive Venue|2025-02-01/);
+});
+
+test("inactive-only markup retains the manual details outcome", async () => {
+  const html = `<title>Manual show</title><template>${inactiveCard}</template><script>const example = '${inactiveCard}';</script>`;
+  setTransport(async () => new Response(html));
+  const res = await POST(request("https://t.pia.jp/pia/event/event.do?eventBundleCd=b9999999"));
+  assert.equal(res.status, 422);
+  const body = await res.json();
+  assert.equal(body.error.code, "access_restricted");
+  assert.equal(body.fallback.provider, "ticketpia");
+  assert.equal(body.fallback.title, "Manual show");
+  assert.ok(readManualFallback(body.fallback));
+  assert.doesNotMatch(JSON.stringify(body), /Inactive Venue|2025-02-01/);
+});
+
+test("keeps active performances after a self-closing SVG title", async () => {
+  const html = `<title>Active show</title><svg><title/></svg><ul>${activeCards}</ul>`;
+  setTransport(async () => new Response(html));
+  const res = await POST(request("https://t.pia.jp/pia/event/event.do?eventBundleCd=b9999999"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.venue, "Active Venue");
+  assert.deepEqual(event.facts.find((f) => f.id === "date")?.alternatives, ["2027-01-24", "2027-01-30"]);
+});
+
+test("ignores cards in double-escaped script text", async () => {
+  const html = `<title>Manual show</title><script><!-- <script></script> ${inactiveCard} --></script>`;
+  setTransport(async () => new Response(html));
+  const res = await POST(request("https://t.pia.jp/pia/event/event.do?eventBundleCd=b9999999"));
+  assert.equal(res.status, 422);
+  const body = await res.json();
+  assert.equal(body.error.code, "access_restricted");
+  assert.ok(readManualFallback(body.fallback));
+  assert.doesNotMatch(JSON.stringify(body), /Inactive Venue|2025-02-01/);
+});
+
+test("encoded card in an attribute retains manual fallback", async () => {
+  const encoded = inactiveCard.replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&#39;");
+  setTransport(async () => new Response(`<title>Manual show</title><div data-example="${encoded}"></div>`));
+  const res = await POST(request("https://t.pia.jp/pia/event/event.do?eventBundleCd=b9999999"));
+  assert.equal(res.status, 422);
+  const body = await res.json();
+  assert.equal(body.error.code, "access_restricted");
+  assert.equal(body.fallback.title, "Manual show");
+});
+
+test("quoted greater-than in a card attribute preserves both performances", async () => {
+  const cards = activeCards.replace('<li itemscope', '<li aria-label="A &gt; B" itemscope');
+  setTransport(async () => new Response(`<title>Active show</title><ul>${cards}</ul>`));
+  const res = await POST(request("https://t.pia.jp/pia/event/event.do?eventBundleCd=b9999999"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.dateISO, "2027-01-30");
+  assert.equal(event.venue, "Active Venue");
+  assert.deepEqual(event.facts.find((f) => f.id === "date")?.alternatives, ["2027-01-24", "2027-01-30"]);
+});
+
+test("uses the complete decoded microdata name without a page title", async () => {
+  const card = syntheticCard("2027-01-30", "Active Venue", '<meta itemprop="name" content="New Year&#39;s Concert">');
+  setTransport(async () => new Response(`<ul>${card}</ul>`));
+  const res = await POST(request("https://t.pia.jp/pia/event/event.do?eventBundleCd=b9999999"));
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).title, "New Year's Concert");
+});
+
+test("uses the first valid startDate after missing and invalid datetime attributes", async () => {
+  const html = `<ul><li itemscope itemtype="https://schema.org/Event">
+    <meta itemprop="name" content="Active show">
+    <time itemprop="startDate">2027-01-30</time>
+    <time itemprop="startDate" datetime="invalid"></time>
+    <time itemprop="startDate" datetime="2027-01-30"></time>
+    <time itemprop="startDate" datetime="2027-02-01"></time>
+  </li></ul>`;
+  setTransport(async () => new Response(html));
+  const res = await POST(request("https://t.pia.jp/pia/event/event.do?eventBundleCd=b9999999"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.title, "Active show");
+  assert.equal(event.dateISO, "2027-01-30");
+});
+
+test("reads venue text and its fact from a strong inside the location", async () => {
+  const html = `<title>Active show</title><ul><li itemscope itemtype="https://schema.org/Event">
+    <time itemprop="startDate" datetime="2027-01-30"></time>
+    <div itemprop="location" itemscope>
+      <template><span itemprop="name">Inactive Venue</span></template>
+      <span><strong itemprop="name">Active Venue</strong></span>
+    </div>
+  </li></ul>`;
+  setTransport(async () => new Response(html));
+  const res = await POST(request("https://t.pia.jp/pia/event/event.do?eventBundleCd=b9999999"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.venue, "Active Venue");
+  assert.equal(event.facts.find((f) => f.id === "venue")?.value, "Active Venue");
+});
+
+test("offers manual entry without a title when only a template names the show", async () => {
+  const card = syntheticCard("2025-02-01", "Inactive Venue", '<meta itemprop="name" content="Inactive show">');
+  for (const metadata of ["", '<title>Inactive title</title><meta property="og:title" content="Inactive preview">']) {
+    setTransport(async () => new Response(`<template>${metadata}${card}</template>`));
+    const res = await POST(request("https://t.pia.jp/pia/event/event.do?eventBundleCd=b9999999"));
+    assert.equal(res.status, 422);
+    const body = await res.json();
+    assert.equal(body.error.code, "access_restricted");
+    assert.equal(body.fallback.provider, "ticketpia");
+    assert.equal(body.fallback.title, "");
+    assert.ok(readManualFallback(body.fallback));
+    assert.doesNotMatch(JSON.stringify(body), /Inactive|2025-02-01/);
+  }
+});
+
+test("uses the active Open Graph title after inactive metadata", async () => {
+  const html = `<template><meta property="og:title" content="Inactive show"></template>
+    <title>Page title</title><meta property="og:title" content="New Year's Concert">
+    <ul>${activeCards}</ul>`;
+  setTransport(async () => new Response(html));
+  const res = await POST(request("https://t.pia.jp/pia/event/event.do?eventBundleCd=b9999999"));
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).title, "New Year's Concert");
+});
+
+test("accepts case variants of microdata properties across a bundle", async () => {
+  const html = `<ul><li itemscope itemtype="https://schema.org/Event">
+    <meta itemprop="NAME" content="Case Show">
+    <time itemprop="startdate" datetime="2027-01-30"></time>
+    <div itemprop="LOCATION"><span itemprop="Name">Central Hall</span></div>
+  </li><li itemscope itemtype="https://schema.org/Event">
+    <time itemprop="startDate" datetime="2027-01-24"></time>
+  </li></ul>`;
+  setTransport(async () => new Response(html));
+  const res = await POST(request("https://t.pia.jp/pia/event/event.do?eventBundleCd=b9999999"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.title, "Case Show");
+  assert.equal(event.venue, "Central Hall");
+  assert.equal(event.facts.find((f) => f.id === "venue")?.value, "Central Hall");
+  assert.deepEqual(event.facts.find((f) => f.id === "date")?.alternatives, ["2027-01-24", "2027-01-30"]);
+});
+
+test("finds a named venue after locations with no active name", async () => {
+  const html = `<title>Hybrid show</title><ul><li itemscope itemtype="https://schema.org/Event">
+    <time itemprop="startDate" datetime="2027-01-30"></time>
+    <a itemprop="location" href="https://example.com">Stream</a>
+    <div itemprop="location"><span itemprop="name"> </span><template><span itemprop="name">Inactive Hall</span></template></div>
+    <div itemprop="location"><span itemprop="name">Central Hall</span></div>
+  </li></ul>`;
+  setTransport(async () => new Response(html));
+  const res = await POST(request("https://t.pia.jp/pia/event/event.do?eventBundleCd=b9999999"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.venue, "Central Hall");
+  assert.equal(event.facts.find((f) => f.id === "venue")?.value, "Central Hall");
+});
+
+test("reads venue and city facts from lowercase card classes without location microdata", async () => {
+  const html = `<title>Case Show</title><ul><li itemscope itemtype="https://schema.org/Event">
+    <time itemprop="startDate" datetime="2027-01-30"></time>
+    <span class="ticketsalescard-2024__place">Central Hall</span>
+    <span class="ticketsalescard-2024__region">Tokyo</span>
+  </li></ul>`;
+  setTransport(async () => new Response(html));
+  const res = await POST(request("https://t.pia.jp/pia/event/event.do?eventBundleCd=b9999999"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.venue, "Central Hall");
+  assert.equal(event.city, "Tokyo");
+  assert.equal(event.facts.find((f) => f.id === "venue")?.value, "Central Hall");
+  assert.equal(event.facts.find((f) => f.id === "city")?.value, "Tokyo");
 });

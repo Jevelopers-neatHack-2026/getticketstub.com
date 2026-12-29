@@ -232,6 +232,213 @@ test("receiver responses: empty is success, partial success is surfaced, garbage
   assert.equal(rejectedSpans(Uint8Array.from([0x0a, 0x09]), "application/x-protobuf"), -1);
 });
 
+test("response counts and shapes must be valid", () => {
+  const json = (value) => rejectedSpans(Buffer.from(JSON.stringify(value)), "application/json");
+  for (const value of [{}, { partialSuccess: {} }, { partial_success: { rejected_spans: "0" } },
+    { partialSuccess: { rejectedSpans: 0 } }]) assert.equal(json(value), 0);
+  for (const value of [{ partialSuccess: { rejectedSpans: "42" } }, { partial_success: { rejected_spans: 42 } }]) assert.equal(json(value), 42);
+  for (const value of [null, [], 1, "text", { partialSuccess: [] },
+    ...["no", "", " ", "1.5", -1, 0.5, 9007199254740992, "9007199254740992", true, {}, []]
+      .map((count) => ({ partialSuccess: { rejectedSpans: count } }))]) assert.equal(json(value), -1, JSON.stringify(value));
+  const cases = [
+    [[0x0a, 0x00], 0], [[0x0a, 0x02, 0x08, 0x00], 0], [[0x0a, 0x02, 0x08, 0x03], 3],
+    [[0x0a, 0x02, 0x0a, 0x00], -1], // count has a length-delimited wire type
+    [[0x08, 0x00], -1], [[0x0a, 0x01, 0x08], -1], [[0x00, 0x00], -1],
+    [[0x0a, 0x09, 0x08, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x10], -1], // 2^53
+    [[0x0a, 0x0b, 0x08, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01], -1], // -1 (int64)
+  ];
+  for (const [bytes, expected] of cases) assert.equal(rejectedSpans(Uint8Array.from(bytes), "application/x-protobuf"), expected, String(bytes));
+});
+
+test("ProtoJSON null fields and exact quoted numeric counts", () => {
+  const read = (value) => rejectedSpans(Buffer.from(JSON.stringify(value)), "application/json");
+  for (const value of [{ partialSuccess: null }, { partial_success: null },
+    { partialSuccess: { rejectedSpans: null, errorMessage: null } },
+    { partial_success: { rejected_spans: null, error_message: null } }]) assert.equal(read(value), 0);
+  for (const [token, expected] of [["1e2", 100], ["1.2e1", 12], ["1.00", 1], ["9007199254740991", Number.MAX_SAFE_INTEGER],
+    ["1e-400", -1], ["1.0000000000000001", -1], ["9007199254740991.1", -1], ["1e9999", -1], ["-1", -1]]) {
+    for (const key of ["rejectedSpans", "rejected_spans"]) assert.equal(read({ partialSuccess: { [key]: token } }), expected, token);
+  }
+});
+
+test("raw JSON rejects duplicate keys and inexact counts", () => {
+  const read = (text) => rejectedSpans(Buffer.from(text), "application/json");
+  for (const text of [
+    '{"partialSuccess":{"rejectedSpans":3,"rejectedSpans":0}}',
+    '{"partialSuccess":{"rejectedSpans":3,"rejected\\u0053pans":0}}',
+    '{"extra":[{"a":1,"a":2}]}',
+    ...["1e-400", "-1e-400", "1.0000000000000001", "9007199254740991.1", "1e9999"].map((n) => `{"partialSuccess":{"rejectedSpans":${n}}}`),
+  ]) assert.equal(read(text), -1, text);
+  for (const [n, expected] of [["0e-400", 0], ["1.00", 1], ["1.2e1", 12], ["9007199254740991", Number.MAX_SAFE_INTEGER]]) {
+    assert.equal(read(`{"partial_success":{"rejected_spans":${n}}}`), expected, n);
+  }
+});
+
+test("fractional raw numeric counts cannot round into integers", () => {
+  for (const token of ["1e-400", "-1e-400", "1.0000000000000001"]) {
+    assert.equal(rejectedSpans(Buffer.from(`{"partialSuccess":{"rejectedSpans":${token}}}`), "application/json"), -1, token);
+  }
+});
+
+test("long fractional counts are rejected without quadratic scanning", () => {
+  const zeros = "0".repeat(100_000);
+  const read = (suffix) => rejectedSpans(Buffer.from(`{"partialSuccess":{"rejectedSpans":1.${zeros}${suffix}}}`), "application/json");
+  const start = process.cpuUsage();
+  assert.equal(read("1"), -1);
+  assert.equal(read(""), 1);
+  // Allow ample CPU time for linear parsing without counting time waiting for a CI worker.
+  assert.ok(process.cpuUsage(start).user < 2_000_000, "fraction parsing used over two CPU seconds");
+});
+
+test("protobuf skips complete unknown fixed-width fields within message bounds", () => {
+  const read = (...bytes) => rejectedSpans(Uint8Array.from(bytes), "application/x-protobuf");
+  const partial = (...bytes) => [10, bytes.length, ...bytes];
+  const count = partial(8, 2);
+  for (const [wire, width] of [[5, 4], [1, 8]]) {
+    const payload = Array(width).fill(0);
+    const field = [24 + wire, ...payload];
+    const short = field.slice(0, -1);
+    for (const extra of [field, partial(...field)]) {
+      assert.equal(read(...extra, ...count), 2);
+      assert.equal(read(...count, ...extra), 2);
+    }
+    assert.equal(read(...partial(...field, 8, 2)), 2);
+    assert.equal(read(...partial(8, 2, ...field)), 2);
+    assert.equal(read(...partial(...short), ...count), -1);
+    assert.equal(read(...count, ...partial(...short)), -1);
+    assert.equal(read(...count, ...short), -1);
+    assert.equal(read(8 + wire, ...payload), -1);
+    assert.equal(read(...partial(8 + wire, ...payload)), -1);
+    assert.equal(read(...partial(16 + wire, ...payload)), -1);
+  }
+});
+
+test("protobuf error message must be length-delimited", () => {
+  assert.equal(rejectedSpans(Uint8Array.from([10, 2, 16, 1]), "application/x-protobuf"), -1);
+});
+
+test("error message fields must have the right type and unambiguous names", () => {
+  for (const partial of [{ errorMessage: false }, { errorMessage: "a", error_message: "b" }]) {
+    assert.equal(rejectedSpans(Buffer.from(JSON.stringify({ partialSuccess: partial })), "application/json"), -1);
+  }
+  assert.equal(rejectedSpans(Buffer.from('{"partialSuccess":{"error_message":"ok"}}'), "application/json"), 0);
+  for (const bytes of [[10, 2, 16, 1], [10, 4, 18, 0, 16, 1], [10, 4, 16, 1, 18, 0]]) {
+    assert.equal(rejectedSpans(Uint8Array.from(bytes), "application/x-protobuf"), -1);
+  }
+  assert.equal(rejectedSpans(Uint8Array.from([10, 2, 18, 0]), "application/x-protobuf"), 0);
+});
+
+test("protobuf merges disjoint partial success fragments and validates each one", () => {
+  const read = (...bytes) => rejectedSpans(Uint8Array.from(bytes), "application/x-protobuf");
+  const message = [10, 3, 18, 1, 120], count = [10, 2, 8, 2];
+  assert.equal(read(...message, ...count), 2);
+  assert.equal(read(...count, 10, 0, ...message), 2);
+  assert.equal(read(...count, 10, 2, 8, 0), -1);
+  assert.equal(read(10, 1, 8, ...count), -1);
+  assert.equal(read(...count, 10, 3, 18, 1, 255), -1);
+});
+
+test("protobuf repeated counts must agree within and across partial success fragments", () => {
+  const read = (...bytes) => rejectedSpans(Uint8Array.from(bytes), "application/x-protobuf");
+  assert.equal(read(10, 4, 8, 2, 8, 2), 2);
+  assert.equal(read(10, 2, 8, 0, 10, 2, 8, 0), 0);
+  assert.equal(read(10, 4, 8, 0, 8, 2), -1);
+});
+
+test("protobuf validates every repeated error message within and across fragments", () => {
+  const read = (...bytes) => rejectedSpans(Uint8Array.from(bytes), "application/x-protobuf");
+  const message = [18, 1, 120], invalid = [18, 1, 255];
+  assert.equal(read(10, 6, ...message, ...message), 0);
+  assert.equal(read(10, 3, ...message, 10, 3, 18, 1, 121), 0);
+  assert.equal(read(10, 6, ...message, ...invalid), -1);
+  assert.equal(read(10, 3, ...invalid, 10, 3, ...message), -1);
+});
+
+test("unknown protobuf integers use the full uint64 range at both levels", () => {
+  const read = (...bytes) => rejectedSpans(Uint8Array.from(bytes), "application/x-protobuf");
+  const count = [10, 2, 8, 3];
+  const large = [...Array(7).fill(0x80), 0x10]; // 2^53
+  const max = [...Array(9).fill(0xff), 1];
+  for (const value of [large, max]) {
+    assert.equal(read(...count, 16, ...value), 3);
+    assert.equal(read(10, 3 + value.length, 24, ...value, 8, 3), 3);
+    assert.equal(read(10, 1 + value.length, 8, ...value), -1);
+  }
+  assert.equal(read(...count, 16, ...Array(9).fill(0x80), 2), -1);
+  assert.equal(read(...count, 16, ...Array(10).fill(0x80), 0), -1);
+  assert.equal(read(...count, 16, 0x80), -1);
+});
+
+test("JSON error messages require paired Unicode surrogates", () => {
+  for (const key of ["errorMessage", "error_message"]) {
+    const read = (message) => rejectedSpans(Buffer.from('{"partialSuccess":{"' + key + '":"' + message + '"}}'), "application/json");
+    assert.equal(read("\\uD800"), -1);
+    assert.equal(read("\\uDC00"), -1);
+    assert.equal(read("\\uD83D\\uDE00"), 0);
+  }
+});
+
+test("sink counts only confirmed responses and never logs response content", async () => {
+  const { resetNeatlogsNotes } = await import("../src/server/observability/neatlogs.ts");
+  const replies = [
+    [null, "application/x-protobuf", 0],
+    [null, "text/plain", 0],
+    ["Error", "text/plain", -1],
+    ["{}", "application/problem+json", -1],
+    ['{"partialSuccess":null}', "application/json", 0],
+    ['{"partialSuccess":{"rejectedSpans":"1e2"}}', "application/json", 100],
+    ['{"partial_success":{"rejected_spans":null,"error_message":null}}', "application/json", 0],
+    ['{"partialSuccess":{"rejectedSpans":"1.0000000000000001"}}', "application/json", -1],
+    [Buffer.from("Error"), "", -1],
+    [Buffer.from("Error"), "Application/X-Protobuf ; version=1", 0],
+    ["00", "application/JSON", -1],
+    ['{"partialSuccess":{"rejectedSpans":4}}', "Application/JsOn; charset=UTF-8", 4],
+    [Uint8Array.of(0x30, 0x30), "application/x-protobuf; note=json", 0],
+    ['{"partialSuccess":{"rejectedSpans":"0","errorMessage":"' + SEED + '"}}', "application/json", 0],
+    [Uint8Array.of(10, 2, 8, 2, 10, 2, 8, 2), "application/x-protobuf", 2],
+    [Uint8Array.from([0x0a, 0x02, 0x08, 0x03]), "application/x-protobuf", 3],
+    ['{"partial_success":{"rejected_spans":"2","error_message":"' + SEED + '"}}', "application/json", 2],
+    ['{"partialSuccess":{"rejectedSpans":"' + SEED + '"}}', "application/json", -1],
+    [Uint8Array.from([0x0a, 0x02, 0x0a, 0x00]), "application/x-protobuf", -1],
+    ['{"partialSuccess":{"errorMessage":false,"other":"' + SEED + '"}}', "application/json", -1],
+    [Uint8Array.from([0x0a, 0x02, 0x10, 0x01]), "application/x-protobuf", -1],
+    ['{"partialSuccess":{"rejectedSpans":3,"rejectedSpans":0,"errorMessage":"' + SEED + '"}}', "application/json", -1],
+    ['{"partialSuccess":{"rejectedSpans":1e-400}}', "application/json", -1],
+    [Buffer.concat([Buffer.from('{"partialSuccess":{"errorMessage":"'), Buffer.of(0xff), Buffer.from('"}}')]), "application/json", -1],
+    [Uint8Array.from([10, 3, 18, 1, 0xff]), "application/x-protobuf", -1],
+  ];
+  const observed = [], logs = [];
+  const warn = console.warn, info = console.info;
+  console.warn = (...args) => logs.push(["warn", ...args]);
+  console.info = (...args) => logs.push(["info", ...args]);
+  try {
+    const sink = neatlogsSink({ config: { apiKey: KEY, endpoint: "https://ingest.neatlogs.com", tags: ["ticketstub"] },
+      fetchImpl: async () => { const [body, type] = replies[observed.length]; return new Response(body, { status: 200, headers: { "content-type": type } }); },
+      onSent: (result) => observed.push(result.rejectedSpans) });
+    for (let i = 0; i < replies.length; i++) {
+      // Give each reply its own first log, including those containing SEED.
+      resetNeatlogsNotes();
+      logs.length = 0;
+      await sink.write({ schema: "ticketstub.ops/1", name: "api_request", at: Date.now(), environment: "test", mode: "live",
+        operationId: `op_${String(i).padStart(16, "A")}`, fields: { route: "research", status: 200, outcome: "success", durationMs: 5 } });
+      const rejected = replies[i][2];
+      const expectedLog = rejected === 0 ? ["info", "[ops] neatlogs: export accepted (HTTP 200)"]
+        : rejected > 0 ? ["warn", `[ops] neatlogs: receiver rejected ${rejected} span(s)`]
+        : ["warn", "[ops] neatlogs: export response unreadable; acceptance unknown"];
+      assert.deepEqual(logs, [expectedLog], `reply ${i} should log only its outcome`);
+      const expected = replies.slice(0, i + 1).map((reply) => reply[2]);
+      assert.deepEqual(neatlogsStats(), {
+        traces: i + 1,
+        accepted: expected.filter((n) => n === 0).length,
+        rejectedSpans: expected.reduce((sum, n) => sum + Math.max(n, 0), 0),
+        failed: expected.filter((n) => n < 0).length,
+        dropped: 0,
+      });
+    }
+  } finally { console.warn = warn; console.info = info; }
+  assert.deepEqual(observed, replies.map((r) => r[2]));
+});
+
 test("open operations are bounded and a trace without a closing event is never sent", () => {
   const at = Date.now();
   assert.equal(buildTrace([{ schema: "ticketstub.ops/1", name: "provider_attempt", at, environment: "test", mode: "live", operationId: "op_AAAAAAAAAAAAAAAA", fields: {} }], ["ticketstub"]), undefined);
