@@ -6,6 +6,7 @@ import {
   titleFromSlug,
   type TailExtractOutcome,
 } from "./adapters/tail";
+import { hasMismatchedTailIdentity } from "./adapters/tailIdentity";
 
 const EXCLUDED_HOSTS = new Set([
   "eventcreate.com",
@@ -64,15 +65,25 @@ export function parseEventCreateUrl(input: string | URL): EventCreateUrlMatch | 
 }
 
 /** Parses Schema.org Event or OpenGraph event data on `{event}.eventcreate.com`, rejecting marketing HTML cleanly. */
-export function eventCreateEvent(html: string, link: EventCreateLink): TailExtractOutcome {
+export function eventCreateEvent(html: string, link: EventCreateLink, documentUrl = link.url): TailExtractOutcome {
   if (/<title[^>]*>[^<]*EventCreate\s*[-|]/i.test(html) && !/"@type"\s*:\s*"[A-Za-z]*Event"/i.test(html)) {
     return { kind: "not_event", message: EVENTCREATE_NOT_EVENT_MESSAGE };
   }
 
-  const analysis = analyzeTailHtml(html, link.url);
-  if (analysis.kind === "multi_event") {
+  const analysis = analyzeTailHtml(html, documentUrl, link.url, (url) => {
+    const match = parseEventCreateUrl(url);
+    return match?.kind === "event" ? match.canonicalId === link.canonicalId : undefined;
+  });
+  if (analysis.kind === "multi_event" ||
+      analysis.declarations.some((node) => hasMismatchedTailIdentity(node, link, parseEventCreateUrl, documentUrl))) {
     return { kind: "not_event", message: EVENTCREATE_NOT_EVENT_MESSAGE };
   }
+  if (analysis.kind === "event" && analysis.primaryDeclarations.some(
+    (node) => hasMismatchedTailIdentity(node, link, parseEventCreateUrl, documentUrl),
+  )) {
+    return { kind: "not_event", message: EVENTCREATE_NOT_EVENT_MESSAGE };
+  }
+
   if (analysis.kind === "event") {
     const event = mapTailSchemaEvent(analysis.node, {
       sourceName: "EventCreate",
