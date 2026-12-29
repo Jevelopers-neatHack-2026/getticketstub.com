@@ -1,0 +1,118 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { existsSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
+import { registerHooks } from "node:module";
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.startsWith(".") && context.parentURL) {
+      for (const suffix of [".ts", "/index.ts", ""]) {
+        const url = new URL(`${specifier}${suffix}`, context.parentURL);
+        if (existsSync(fileURLToPath(url))) return { url: url.href, shortCircuit: true };
+      }
+    }
+    return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (url.endsWith(".ts")) {
+      return {
+        format: "module",
+        shortCircuit: true,
+        source: ts.transpileModule(readFileSync(fileURLToPath(url), "utf8"), {
+          compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+        }).outputText,
+      };
+    }
+    return nextLoad(url, context);
+  },
+});
+
+const { onTheStageEvent } = await import("../src/customer/studio/research/onthestage.ts");
+const link = {
+  kind: "event",
+  org: "civic-theatre",
+  show: "hadestown",
+  canonicalId: "onthestage:civic-theatre:hadestown",
+  canonicalUrl: "https://www.onthestage.com/show/civic-theatre/hadestown",
+  url: "https://www.onthestage.com/show/civic-theatre/hadestown",
+  fallbackTitle: "Hadestown",
+};
+const place = {
+  "@type": "Place",
+  name: "Civic Theatre",
+  address: { "@type": "PostalAddress", addressLocality: "Chicago", addressRegion: "IL", addressCountry: "US" },
+};
+const event = (startDate, name = "Performance", extra = {}) => ({ "@type": "TheaterEvent", name, startDate, ...extra });
+const html = (data) => `<!doctype html><html><head><title>Hadestown | On The Stage</title>
+  <script type="application/ld+json">${JSON.stringify(data)}</script></head><body></body></html>`;
+const outcome = (data, selectedDate) => onTheStageEvent(html(data), {
+  ...link,
+  ...(selectedDate ? { selectedDate } : {}),
+});
+
+test("same-day matinee and evening remain ambiguous in either standalone order", () => {
+  const matinee = event("2026-11-13T19:00:00-06:00", "Matinee", { location: place });
+  const evening = event("2026-11-14T02:00:00Z", "Evening", { name: "Evening Show" });
+  for (const performances of [[matinee, evening], [evening, matinee]]) {
+    const result = outcome(performances);
+    assert.equal(result.kind, "not_event");
+    assert.match(result.message, /multiple performances/i);
+    assert.match(result.message, /pick the performance you attended/i);
+    assert.match(result.message, /2026-11-13/);
+  }
+});
+
+test("equivalent timestamps collapse while a later local date remains selectable", () => {
+  const parent = {
+    "@context": "https://schema.org",
+    "@type": "TheaterEvent",
+    name: "Hadestown Teen Edition",
+    startDate: "2026-11-14T01:30:00Z",
+    location: place,
+    subEvent: [
+      event("2026-11-14T01:30:00Z", "Description A"),
+      event("2026-11-13T20:30:00-05:00", "Description B"),
+      event("2026-11-15T01:30:00Z", "Next Date"),
+    ],
+  };
+
+  const ambiguous = outcome(parent);
+  assert.equal(ambiguous.kind, "not_event");
+  assert.deepEqual(ambiguous.message.match(/2026-11-\d\d/g), ["2026-11-13", "2026-11-14"]);
+
+  const selected = outcome(parent, "2026-11-14");
+  assert.equal(selected.kind, "ok");
+  assert.equal(selected.event.title, "Hadestown Teen Edition");
+  assert.equal(selected.event.dateISO, "2026-11-14");
+  assert.equal(selected.event.venue, "Civic Theatre");
+  assert.equal(selected.event.city, "Chicago");
+});
+
+test("same-day subEvent performances use inherited show and venue details", () => {
+  const parent = {
+    "@context": "https://schema.org",
+    "@type": "TheaterEvent",
+    name: "Hadestown Teen Edition",
+    startDate: "2026-11-14T15:00:00-06:00",
+    location: place,
+    subEvent: [
+      event("2026-11-14T15:00:00-06:00", "Matinee"),
+      event("2026-11-14T20:00:00-06:00", "Evening"),
+      event("2026-11-15T15:00:00-06:00", "Next day"),
+    ],
+  };
+
+  const ambiguous = outcome(parent);
+  assert.equal(ambiguous.kind, "not_event");
+  assert.match(ambiguous.message, /2026-11-14/);
+  assert.match(ambiguous.message, /2026-11-15/);
+
+  const selected = outcome(parent, "2026-11-15");
+  assert.equal(selected.kind, "ok");
+  assert.equal(selected.event.title, "Hadestown Teen Edition");
+  assert.equal(selected.event.dateISO, "2026-11-15");
+  assert.equal(selected.event.venue, "Civic Theatre");
+  assert.equal(selected.event.city, "Chicago");
+});
