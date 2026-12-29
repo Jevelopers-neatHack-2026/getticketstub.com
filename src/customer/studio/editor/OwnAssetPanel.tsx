@@ -124,24 +124,26 @@ export function OwnAssetPanel({ stub, onChange, scope, lockedLogo }: Props) {
         const asset = (payload as { asset?: unknown } | null)?.asset;
         const candidate = asset as Partial<OwnAssetRecord> | null;
         const permission = candidate?.usagePermission;
+        const { mime, width, height, hasTransparency } = checked.header;
+        const extension = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" }[mime];
         const validRecord = !!candidate && typeof candidate === "object" &&
           typeof candidate.id === "string" && candidate.id.length > 0 &&
           Number.isInteger(candidate.version) && (candidate.version ?? 0) >= 1 &&
-          typeof candidate.assetHash === "string" && /^[a-f\d]{64}$/i.test(candidate.assetHash) &&
+          candidate.assetHash === hash && candidate.src === `/api/files/${hash}.${extension}` &&
           typeof candidate.name === "string" && candidate.name.length > 0 &&
-          ASSET_POLICY.allowedMimes.includes(candidate.mime as (typeof ASSET_POLICY.allowedMimes)[number]) &&
-          Number.isInteger(candidate.width) && (candidate.width ?? 0) > 0 &&
-          Number.isInteger(candidate.height) && (candidate.height ?? 0) > 0 &&
-          Number.isFinite(candidate.bytes) && (candidate.bytes ?? 0) >= 0 &&
-          typeof candidate.hasTransparency === "boolean" && typeof candidate.src === "string" && candidate.src.length > 0 &&
+          candidate.mime === mime && candidate.bytes === buf.byteLength &&
+          candidate.width === width && candidate.height === height &&
+          candidate.hasTransparency === hasTransparency && candidate.lowPrintRes === checked.lowPrintRes &&
           candidate.origin === "user_provided" && typeof permission === "object" && permission !== null &&
           permission.granted === true && permission.ownerDeclaredRights === true &&
           permission.scope === scope &&
           typeof permission.recordedAt === "string" && permission.generativeRefAllowed === false &&
-          typeof candidate.lowPrintRes === "boolean" && candidate.status === "active" &&
+          candidate.status === "active" &&
           typeof candidate.createdAt === "string";
-        const previous = replacingId ? assets.find((item) => item.id === replacingId) : undefined;
-        if (!validRecord || (replacingId && (candidate.id !== replacingId || !previous || candidate.version! <= previous.version))) {
+        const previous = assets.find((item) => item.id === candidate?.id);
+        if (!validRecord || (replacingId
+          ? candidate.id !== replacingId || !previous || candidate.version! <= previous.version
+          : previous !== undefined)) {
           throw new Error("The server returned an invalid or outdated upload record. The save could not be confirmed; check owner storage before retrying.");
         }
         uploaded = candidate as OwnAssetRecord;
@@ -181,7 +183,7 @@ export function OwnAssetPanel({ stub, onChange, scope, lockedLogo }: Props) {
       onChange(nextStub);
       const saved = nextStub.ownAssets?.find((asset) => asset.id === record.id) ?? record;
       setStatus(
-        `${localDraft ? "Local draft available in this tab only; reloading may lose it" : "Saved to owner storage"}: ${saved.name} v${saved.version}${checked.lowPrintRes ? ` (low print resolution: ${saved.width}×${saved.height} px)` : ` (${saved.width}×${saved.height} px)`}.`,
+        `${localDraft ? "Added to this draft" : "Saved to owner storage"}: ${saved.name} v${saved.version}${checked.lowPrintRes ? ` (low print resolution: ${saved.width}×${saved.height} px)` : ` (${saved.width}×${saved.height} px)`}.${localDraft ? " Owner save is unconfirmed. Reloading may lose it." : ""}`,
       );
       clearSelection();
     } catch (e) {

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { registerHooks } from "node:module";
@@ -26,8 +27,9 @@ registerHooks({
 });
 const hooks = await import(hookUrl);
 const { OwnAssetPanel } = await import('../src/customer/studio/editor/OwnAssetPanel.tsx');
-globalThis.FileReader = class { readAsDataURL() { this.result='data:image/png;base64,c3ludGhldGlj'; queueMicrotask(()=>this.onload()); } };
+globalThis.FileReader = class { readAsDataURL() { this.result='data:image/png;base64,' + Buffer.from(png).toString('base64'); queueMicrotask(()=>this.onload()); } };
 const png = new Uint8Array(26); png.set([137,80,78,71,13,10,26,10]); png.set([73,72,68,82],12); png[19]=64; png[23]=64; png[25]=6;
+const hash = createHash('sha256').update(png).digest('hex');
 const file = name => new File([png],name,{type:'image/png'});
 function flatten(n) { if(!n || typeof n !== 'object') return []; return [n,...(Array.isArray(n.props?.children)?n.props.children:[n.props?.children]).flatMap(flatten)]; }
 function text(n) { if(n == null) return ''; if(typeof n !== 'object') return String(n); return (Array.isArray(n.props?.children)?n.props.children:[n.props?.children]).map(text).join(' '); }
@@ -43,7 +45,7 @@ function mount(assets=[]) {
   const confirm=()=>check().props.onChange({target:{checked:true}});
   return {render,get,click,select,check,confirm,calls,changes,setResponse:r=>response=r};
 }
-const asset = (id, version=3) => ({id,name:id+'.png',version,status:'active',width:64,height:64,assetHash:'a'.repeat(64),src:'data:',hasTransparency:false,bytes:128,mime:'image/png',origin:'user_provided',usagePermission:{granted:true,ownerDeclaredRights:true,scope:'personal_stub',recordedAt:'2026-01-01T00:00:00.000Z',generativeRefAllowed:false},lowPrintRes:false,createdAt:'2026-01-01T00:00:00.000Z'});
+const asset = (id, version=3) => ({id,name:id+'.png',version,status:'active',width:64,height:64,assetHash:hash,src:`/api/files/${hash}.png`,hasTransparency:true,bytes:png.byteLength,mime:'image/png',origin:'user_provided',usagePermission:{granted:true,ownerDeclaredRights:true,scope:'personal_stub',recordedAt:'2026-01-01T00:00:00.000Z',generativeRefAllowed:false},lowPrintRes:true,createdAt:'2026-01-01T00:00:00.000Z'});
 const replacementButton = m => m.render().find(n=>n.type==='button' && text(n)==='Replace');
 async function chooseReplacement(m, name='next.png') { await replacementButton(m).props.onClick(); await m.select(file(name)); m.confirm(); }
 
@@ -70,10 +72,12 @@ test('explicit refusals and malformed success cannot replace the existing record
   }
 });
 
-test('offline creation is labeled local and retains a local draft record', async()=>{
+test('offline creation warns about unconfirmed storage and possible draft loss', async()=>{
   const m=mount(); await m.select(file('offline.png')); m.confirm();
   m.setResponse(()=>{throw new TypeError('Failed to fetch')}); await m.click('Save asset');
-  assert.equal(m.changes.length,1); assert.match(m.render().map(text).join(' '),/local draft available in this tab only; reloading may lose it/i);
+  assert.equal(m.changes.length,1); const status=m.render().map(text).join(' ');
+  assert.match(status,/added to this draft.*owner save is unconfirmed.*reloading may lose it/i);
+  assert.doesNotMatch(status,/this tab only|saved to owner storage/i);
   const local=m.changes[0].ownAssets[0]; assert.match(local.src,/^data:/);
 });
 
@@ -81,11 +85,11 @@ test('a successful retry after refusal uses the validated server record and vers
   const m=mount(); await m.select(file('retry.png')); m.confirm();
   m.setResponse(()=>({ok:false,status:403,json:async()=>({error:{message:'No access today'}})}));
   await m.click('Save asset'); assert.equal(m.changes.length,0);
-  const stored=asset('server-id',8); stored.name='server-record.png'; stored.src='/api/files/server.png';
+  const stored=asset('server-id',8); stored.name='server-record.png';
   m.setResponse(()=>({ok:true,status:201,json:async()=>({asset:stored})}));
   await m.click('Retry upload');
   assert.equal(m.changes.length,1); assert.equal(m.changes[0].ownAssets[0].version,8);
-  assert.equal(m.changes[0].ownAssets[0].src,'/api/files/server.png');
+  assert.equal(m.changes[0].ownAssets[0].src,stored.src);
   assert.match(m.render().map(text).join(' '),/v8/);
 });
 
@@ -93,11 +97,11 @@ test('offline replacement never overwrites owner record; successful retry applie
   const original=asset('existing',4), m=mount([original]); await chooseReplacement(m);
   m.setResponse(()=>{throw new TypeError('Failed to fetch')}); await m.click('Save asset');
   assert.equal(m.changes.length,0); assert.match(m.render().map(text).join(' '),/Retry upload/);
-  m.confirm(); const stored=asset('existing',6); stored.name='replacement.png'; stored.src='/api/files/replacement.png';
+  m.confirm(); const stored=asset('existing',6); stored.name='replacement.png';
   m.setResponse(()=>({ok:true,status:200,json:async()=>({asset:stored})})); await m.click('Retry upload');
   assert.equal(m.changes.length,1); assert.equal(m.changes[0].ownAssets[0].version,6);
   assert.equal(m.changes[0].personal.assetOverlay.assetVersion,6);
-  assert.equal(m.changes[0].ownAssets[0].src,'/api/files/replacement.png'); assert.match(m.render().map(text).join(' '),/v6/);
+  assert.equal(m.changes[0].ownAssets[0].src,stored.src); assert.match(m.render().map(text).join(' '),/v6/);
 });
 
 
@@ -113,4 +117,33 @@ test('malformed success reports an unconfirmed save', async()=>{
   const m=mount(); await m.select(file('create.png')); m.confirm();
   m.setResponse(()=>({ok:true,status:200,json:async()=>({})})); await m.click('Save asset');
   assert.equal(m.changes.length,0); assert.match(m.render().map(text).join(' '),/save could not be confirmed/i);
+});
+
+test('a newer replacement must match the selected image and its storage path', async()=>{
+  const otherHash = 'b'.repeat(64);
+  for (const patch of [
+    {assetHash:otherHash}, {src:`/api/files/${otherHash}.png`}, {src:`/api/files/${hash}.jpg`},
+    {bytes:128}, {mime:'image/jpeg'}, {width:1}, {width:65}, {height:65},
+    {hasTransparency:false}, {lowPrintRes:false},
+  ]) {
+    const m=mount([asset('existing',4)]);
+    await chooseReplacement(m);
+    m.setResponse(()=>({ok:true,status:200,json:async()=>({asset:{...asset('existing',5),...patch}})}));
+    await m.click('Save asset');
+    assert.equal(m.changes.length,0,JSON.stringify(patch));
+    assert.ok(m.get('button','Retry upload'));
+  }
+});
+
+test('creation rejects an existing ID and retry preserves the original asset', async()=>{
+  const original=asset('existing',4), m=mount([original]);
+  await m.click('Upload image asset');
+  await m.select(file('new.png'));
+  m.confirm();
+  m.setResponse(()=>({ok:true,status:201,json:async()=>({asset:asset('existing',1)})}));
+  await m.click('Save asset');
+  assert.equal(m.changes.length,0);
+  m.setResponse(()=>({ok:true,status:201,json:async()=>({asset:asset('new',1)})}));
+  await m.click('Retry upload');
+  assert.deepEqual(m.changes[0].ownAssets,[original,asset('new',1)]);
 });

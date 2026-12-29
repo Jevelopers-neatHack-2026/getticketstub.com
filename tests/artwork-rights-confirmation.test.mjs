@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { registerHooks } from "node:module";
@@ -28,8 +29,9 @@ registerHooks({
 });
 const hooks = await import(hookUrl);
 const { OwnAssetPanel } = await import('../src/customer/studio/editor/OwnAssetPanel.tsx');
-globalThis.FileReader = class { readAsDataURL() { this.result='data:image/png;base64,c3ludGhldGlj'; queueMicrotask(()=>this.onload()); } };
+globalThis.FileReader = class { readAsDataURL() { this.result='data:image/png;base64,' + Buffer.from(png).toString('base64'); queueMicrotask(()=>this.onload()); } };
 const png = new Uint8Array(26); png.set([137,80,78,71,13,10,26,10]); png.set([73,72,68,82],12); png[19]=64; png[23]=64; png[25]=6;
+const hash = createHash('sha256').update(png).digest('hex');
 const file = name => new File([png],name,{type:'image/png'});
 function flatten(n) { if(!n || typeof n !== 'object') return []; return [n,...(Array.isArray(n.props?.children)?n.props.children:[n.props?.children]).flatMap(flatten)]; }
 function text(n) { if(n == null) return ''; if(typeof n !== 'object') return String(n); return (Array.isArray(n.props?.children)?n.props.children:[n.props?.children]).map(text).join(''); }
@@ -77,7 +79,7 @@ test('replacement success records the selected file and a new choice is required
   await m.render().find(n=>n.type==='button' && text(n)==='Replace').props.onClick();
   await m.select(file('new.png')); assert.equal(m.calls.length,0); assert.equal(m.changes.length,0);
   m.check().props.onChange({target:{checked:true}});
-  m.setResponse(()=>({ok:true,status:200,json:async()=>({asset:{...asset('a'),name:'new.png',version:2,assetHash:'a'.repeat(64),bytes:26,mime:'image/png',origin:'user_provided',usagePermission:{granted:true,ownerDeclaredRights:true,scope:'personal_stub',recordedAt:'2026-01-01',generativeRefAllowed:false},lowPrintRes:false,createdAt:'2026-01-01'}})})); await m.click('Save asset');
+  m.setResponse(()=>({ok:true,status:200,json:async()=>({asset:{...asset('a'),name:'new.png',version:2,assetHash:hash,src:`/api/files/${hash}.png`,hasTransparency:true,bytes:png.byteLength,mime:'image/png',origin:'user_provided',usagePermission:{granted:true,ownerDeclaredRights:true,scope:'personal_stub',recordedAt:'2026-01-01',generativeRefAllowed:false},lowPrintRes:true,createdAt:'2026-01-01'}})})); await m.click('Save asset');
   assert.equal(m.calls.length,1); assert.equal(JSON.parse(m.calls[0][1].body).replaceAssetId,'a');
   assert.equal(m.changes[0].ownAssets[0].version,2);
   assert.equal(m.changes[0].ownAssets[0].usagePermission.generativeRefAllowed,false);
