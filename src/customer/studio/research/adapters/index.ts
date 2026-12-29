@@ -1028,6 +1028,7 @@ const oztixAdapter: ResearchAdapter = {
         id: "oztix",
         url: parsed.url,
         sourceName: "Oztix",
+        failOnOversize: true,
         destinationAllowed: (destination) => {
           const next = parseOztixUrl(destination);
           return next?.kind === "event";

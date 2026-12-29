@@ -49,7 +49,7 @@ delete process.env.OPENAI_API_KEY;
 delete process.env.TICKETMASTER_API_KEY;
 
 const { POST } = await import("../src/app/api/research/route.ts");
-const { setTransport } = await import("../src/server/intake-url.ts");
+const { INTAKE_LIMITS, setTransport } = await import("../src/server/intake-url.ts");
 const { parseOztixUrl } = await import("../src/customer/studio/research/oztix.ts");
 
 const fixture = (name) => readFileSync(new URL(`../fixtures/research/oztix/${name}`, import.meta.url), "utf8");
@@ -621,6 +621,31 @@ const eventScript = `<script type="application/ld+json">${JSON.stringify({
   "@type": "Event", "@id": "#event", name: "Summer Show", startDate: "2027-02-20", url: desired,
 })}</script>`;
 const conflictScript = '<script type="application/ld+json">{"@id":"#event","url":"/events/other-show"}</script>';
+
+test("Oztix accepts a complete event page at the byte limit", async () => {
+  setTransport(async () => new Response(eventScript.padEnd(INTAKE_LIMITS.pageBytes)));
+  const res = await POST(request(desired));
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).dateISO, "2027-02-20");
+});
+
+test("Oztix refuses a page with a conflicting event description beyond the byte limit", async () => {
+  const encoder = new TextEncoder();
+  setTransport(async () => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(encoder.encode(eventScript.padEnd(INTAKE_LIMITS.pageBytes)));
+      controller.enqueue(encoder.encode(conflictScript));
+      controller.close();
+    },
+  })));
+  const res = await POST(request(desired));
+  const body = await res.json();
+  assert.equal(res.status, 422);
+  assert.equal(body.error.code, "too_large");
+  assert.equal(body.fallback.kind, "manual_event");
+  assert.equal(body.fallback.provider, "oztix");
+  assert.equal(body.facts, undefined);
+});
 
 for (const [label, html, error] of [
   ["ignores a description in textarea text", eventScript + `<textarea>${conflictScript}</textarea>`],
