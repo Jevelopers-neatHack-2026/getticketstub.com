@@ -262,6 +262,27 @@ test("Universe requires verified listing codes for keyword results", async () =>
   }
 });
 
+test("Universe manual titles decode listing paths before removing ticket codes", async () => {
+  const inputs = [
+    ["lunar-jazz-tickets-%41BCD1234", "lunar jazz"],
+    ["lunar%2Djazz%2Dtickets%2DABCD1234", "lunar jazz"],
+    ["lunar%252Djazz-tickets-ABCD1234", "lunar%2Djazz"],
+  ];
+  for (const apiKey of [false, true]) {
+    if (apiKey) process.env.TICKETMASTER_API_KEY = "test-tm-key";
+    globalThis.fetch = async () => Response.json({ _embedded: { events: [] } });
+    for (const [slug, title] of inputs) {
+      const url = `https://www.universe.com/events/${slug}`;
+      const response = await POST(request(url));
+      assert.equal(response.status, 422, slug);
+      const body = await response.json();
+      assert.equal(body.fallback.title, title, slug);
+      assert.equal(body.fallback.url, url);
+      assert.deepEqual(readManualFallback(body.fallback), body.fallback);
+    }
+  }
+});
+
 const uniDatedHtml = `<script type="application/ld+json">
   {"@context":"https://schema.org","@type":"Event","name":"Mock Page Event","startDate":"2027-05-01"}
 </script>`;
