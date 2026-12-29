@@ -183,7 +183,10 @@ export function versionsShareIdentity(local: DesignVersion, remote: DesignVersio
     local.edition === remote.edition &&
     local.createdAt === remote.createdAt &&
     local.art.seed === remote.art.seed &&
-    (local.art.vibe ?? "") === (remote.art.vibe ?? "")
+    (local.art.vibe ?? "") === (remote.art.vibe ?? "") &&
+    local.art.provenance === remote.art.provenance &&
+    local.art.assetId === remote.art.assetId &&
+    local.art.assetVersion === remote.art.assetVersion
   );
 }
 
