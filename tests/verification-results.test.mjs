@@ -15,7 +15,7 @@ const ROOT = fileURLToPath(new URL("..", import.meta.url));
 function runDispatcher(t, { output = "", errorOutput = "", exitCode = 0, suite = "creative", missingFixture = false, probeWarning = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "ticketstub-verification-result-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  for (const file of ["scripts/verify-product.mjs", "scripts/lib/fixture-network-guard.mjs", "scripts/lib/check-result.mjs"]) {
+  for (const file of ["scripts/verify-product.mjs", "scripts/lib/fixture-network-guard.mjs", "scripts/lib/check-result.mjs", "scripts/lib/render-error-evidence.mjs"]) {
     if (!existsSync(join(ROOT, file))) continue; // Enables the same CLI regression on the pre-fix source.
     mkdirSync(dirname(join(root, file)), { recursive: true });
     copyFileSync(join(ROOT, file), join(root, file));

@@ -168,7 +168,7 @@ test("verify:product --suite versions aliases review and passes", () => {
 test("verify:product --suite handoff dispatches order-auth", () => {
   const sandbox = mkdtempSync(join(tmpdir(), "ticketstub-handoff-alias-"));
   try {
-    for (const file of ["scripts/verify-product.mjs", "scripts/lib/fixture-network-guard.mjs", "scripts/lib/check-result.mjs"]) {
+    for (const file of ["scripts/verify-product.mjs", "scripts/lib/fixture-network-guard.mjs", "scripts/lib/check-result.mjs", "scripts/lib/render-error-evidence.mjs"]) {
       mkdirSync(dirname(join(sandbox, file)), { recursive: true });
       copyFileSync(join(ROOT, file), join(sandbox, file));
     }

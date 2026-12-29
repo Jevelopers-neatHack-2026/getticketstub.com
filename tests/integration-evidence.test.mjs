@@ -222,6 +222,7 @@ test("the actual dispatcher recognizes integration and fails named missing prere
     mkdirSync(join(temp, "scripts/lib"), { recursive: true });
     copyFileSync(new URL("../scripts/verify-product.mjs", import.meta.url), join(temp, "scripts/verify-product.mjs"));
     copyFileSync(new URL("../scripts/lib/check-result.mjs", import.meta.url), join(temp, "scripts/lib/check-result.mjs"));
+    copyFileSync(new URL("../scripts/lib/render-error-evidence.mjs", import.meta.url), join(temp, "scripts/lib/render-error-evidence.mjs"));
     const evidence = join(temp, "evidence");
     const result = spawnSync(process.execPath, [join(temp, "scripts/verify-product.mjs"), "--suite", "integration", "--mode", "fixture", "--evidence-dir", evidence], { encoding: "utf8", timeout: 10_000 });
     assert.equal(result.status, 1, result.stderr); assert.match(result.stdout, /required files and build present/); assert.doesNotMatch(result.stderr, /unknown suite/);
