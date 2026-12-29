@@ -3,7 +3,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { Edition, Material, Stub } from "../types";
 import { EDITIONS, currentVersion } from "../types";
-import { WALL_CHANGED, WALL_STORAGE_KEY, encodeStub, getStub, loadDeleted, readStubRevision, saveStubIfRevision, stubPresence, upsertStub, wallPresenceFromValue } from "../store";
+import { WALL_CHANGED, WALL_STORAGE_KEY, encodeStub, loadDeleted, readStubWithRevision, saveStubIfRevision, saveStubWithRevision, stubPresence, wallPresenceFromValue } from "../store";
 import { StubView } from "@/customer/studio/stub/StubView";
 import { EDITION_META } from "@/customer/studio/stub/editions";
 import { announce } from "@/customer/a11y/announce";
@@ -125,7 +125,8 @@ export function Editor({ id }: { id: string }) {
 
 function EditorLoaded({ id }: { id: string }) {
   const router = useRouter();
-  const [stub, setStub] = useState<Stub | null>(() => getStub(id) ?? null);
+  const [initial] = useState(() => readStubWithRevision(id));
+  const [stub, setStub] = useState<Stub | null>(initial?.stub ?? null);
   const [saveUnavailable, setSaveUnavailable] = useState(false);
   useRegisterWebMcpProject(stub);
   const status = stub ? "ready" : "missing";
@@ -184,11 +185,7 @@ function EditorLoaded({ id }: { id: string }) {
   }, []);
 
   const stubRef = useRef(stub);
-  const [initialRevision] = useState(() => {
-    const revision = readStubRevision(id);
-    return revision && JSON.stringify(JSON.parse(revision)[0]) === JSON.stringify(stub) ? revision : null;
-  });
-  const storedRevision = useRef(initialRevision);
+  const storedRevision = useRef(initial?.revision ?? null);
   const saveConflict = useRef(false);
   const [conflictVisible, setConflictVisible] = useState(false);
   const guardStyling = useRef(false);
@@ -204,16 +201,15 @@ function EditorLoaded({ id }: { id: string }) {
     // persist: false is the generation controller refusing to write into a wall it cannot read
     let stored = false;
     if (opts?.persist !== false && !saveConflict.current) {
-      if (guardStyling.current) {
-        const result = saveStubIfRevision(s, storedRevision.current);
-        stored = result === "ok";
-        if (result === "conflict") {
-          saveConflict.current = true;
-          setConflictVisible(true);
-        }
-      } else stored = upsertStub(s);
+      const result = saveStubWithRevision(s, guardStyling.current ? storedRevision.current : undefined);
+      if (result.status === "ok") {
+        stored = true;
+        storedRevision.current = result.revision;
+      } else if (result.status === "conflict") {
+        saveConflict.current = true;
+        setConflictVisible(true);
+      }
     }
-    if (stored) storedRevision.current = readStubRevision(s.id);
     if (opts?.persist !== false) setSaveUnavailable(!stored);
     // One event per committed change, named by what changed (never the values); a deal says how it was dealt.
     if (prev) {

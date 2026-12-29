@@ -61,8 +61,8 @@ for (const layout of ["phone", "desktop"]) test(`${layout} refused sheet edits a
       <SheetNoticeContext.Provider value={<EditSaveNotice show={saveUnavailable} sticky />}>
         <PaperSheet title="Facts" open={true} onClose={() => {}}><button onClick={() => update({id:'one'})}>Edit fact</button></PaperSheet>
       </SheetNoticeContext.Provider></>;
-  }`, common, { ...React, EditSaveNotice, SheetNoticeContext, PaperSheet, layout, upsertStub: () => stored,
-    readStubRevision: () => "revision", editChanges: () => [], getAccountState: () => ({ status: "out" }) });
+  }`, common, { ...React, EditSaveNotice, SheetNoticeContext, PaperSheet, layout, saveStubWithRevision: () => stored ? { status: "ok", revision: "revision" } : { status: "failed" },
+    editChanges: () => [], getAccountState: () => ({ status: "out" }) });
   await React.act(() => root.render(React.createElement(fixture.Fixture)));
   const dialog = window.document.querySelector('[role="dialog"]');
   assert.equal(dialog.getAttribute("aria-modal"), "true");
@@ -153,7 +153,7 @@ test("after a tear conflict further styling stays in the draft", async t => {
     const setConflictVisible = () => {};
     ${editor.slice(start, end)}
     return <button onClick={() => update({id:'one', title:'draft'})}>{stub.title}:{String(saveUnavailable)}</button>;
-  }`, { react: React, "react/jsx-runtime": runtime }, { ...React, upsertStub: () => { writes++; return true; }, readStubRevision: () => "new", editChanges: () => [], getAccountState: () => ({ status: "out" }) });
+  }`, { react: React, "react/jsx-runtime": runtime }, { ...React, saveStubWithRevision: () => { writes++; return { status: "ok", revision: "new" }; }, editChanges: () => [], getAccountState: () => ({ status: "out" }) });
   await React.act(() => root.render(React.createElement(fixture.Fixture)));
   await React.act(() => dom.window.document.querySelector("button").click());
   assert.equal(writes, 0);

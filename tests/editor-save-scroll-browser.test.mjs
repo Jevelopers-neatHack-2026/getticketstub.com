@@ -107,7 +107,7 @@ test("desktop editor keeps the warning visible while its inspector scrolls", { s
   const editor = readFileSync(new URL('../src/customer/studio/editor/Editor.tsx', import.meta.url), 'utf8');
   const css = readFileSync(new URL('../src/customer/studio/editor/Editor.module.css', import.meta.url), 'utf8');
   const notice = readFileSync(new URL('../src/customer/studio/editor/EditSaveNotice.module.css', import.meta.url), 'utf8');
-  assert.match(editor, /styles\.root\} \$\{styles\.desktopRoot\} desk-surface`\}>\s*<EditSaveNotice show=\{saveUnavailable\} sticky \/>\s*<div className=\{styles\.desk\}>/);
+  assert.match(editor, /styles\.root\} \$\{styles\.desktopRoot\} desk-surface`\}>\s*<EditSaveNotice show=\{saveUnavailable\} conflict=\{conflictVisible\} sticky \/>\s*<div className=\{styles\.desk\}>/);
   const dir = mkdtempSync(join(tmpdir(), 'save-desktop-'));
   try {
     const file = join(dir, 'test.html');
