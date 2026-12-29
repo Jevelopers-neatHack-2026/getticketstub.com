@@ -7,5 +7,5 @@ export const GET = route(async (req: Request, ctx: { params: Promise<{ token: st
   requireStorage();
   limit(`wallet-handoff-read:ip:${clientIp(req)}`, 120, 60_000);
   const { token } = await ctx.params;
-  return json(await resolvePhoneHandoff(token));
+  return json(await resolvePhoneHandoff(token, req));
 });
