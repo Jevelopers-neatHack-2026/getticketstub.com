@@ -40,6 +40,26 @@ async function research(t, url, html) {
 
 const seasonPass = readFileSync(new URL("../fixtures/research/generic/ticketweb-season-pass.synthetic.html", import.meta.url), "utf8");
 
+for (const [title, host, expected] of [
+  ["Lantern Hall 2026 Season Pass", "www.ticketweb.com", undefined],
+  ["Lantern Hall Season Tickets – Season Pass Members Only", "ticketweb.ca", undefined],
+  ["New Year Matinee – Season Pass & Ticket Holders Only", "www.ticketweb.com", "2026-01-01"],
+  ["Lantern Hall 2026 Season Pass", "ticketweb.com.evil.example", "2026-01-01"],
+]) {
+  test(`title fallback handles ${title} on ${host}`, async (t) => {
+    const event = await research(t, `https://${host}/event/lantern-hall/123456`, `
+      <meta property="og:title" content="${title}">
+      <meta property="og:description" content="Valid January 1 – December 31, 2026">`);
+    assert.equal(event.dateISO, expected);
+    const date = event.facts.find((fact) => fact.id === "date");
+    assert.equal(date?.provenance, expected ? "live" : "pending");
+    if (!expected) {
+      assert.ok(!event.facts.some((fact) => fact.id === "date_range"));
+      assert.ok(requiredBlockers(newStub(event)).some((q) => q.factId === "date"));
+    }
+  });
+}
+
 test("TicketWeb season passes require date review instead of keeping the January 1 placeholder", async (t) => {
   const event = await research(t, "https://www.ticketweb.com/event/lantern-hall-season-pass/123456", seasonPass);
   assert.equal(event.title, "Lantern Hall 2026 Season Pass");

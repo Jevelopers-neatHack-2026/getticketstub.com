@@ -258,6 +258,13 @@ function shortDate(iso: string): string {
   return new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
 }
 
+// TicketWeb season products can list the start of validity, not a performance date.
+function isTicketWebSeasonProduct(name: string, url: string): boolean {
+  // Remove eligibility phrases before looking for an independent product name.
+  const withoutEligibilityRestrictions = name.replace(/\bseason[\s-]+(?:pass(?:es)?|tickets?)(?:(?:[\s-]+(?:and|or)[\s-]+|\s*&\s*)(?:season[\s-]+)?(?:pass(?:es)?|tickets?))?[\s-]+(?:holders?|members?)\b/gi, "");
+  return /\bseason[\s-]+(?:pass(?:es)?|tickets?)\b/i.test(withoutEligibilityRestrictions) && isTicketWebHost(new URL(url).hostname);
+}
+
 type ExtractResult =
   | { kind: "ok"; parser: "schema_org" | "title"; event: EventData; text: string; dateConfidence: number }
   | { kind: "not_event"; message: string }
@@ -296,12 +303,7 @@ function extract(html: string, url: string, adapter?: MatchedEventAdapter, docum
     const venue = typeof loc === "string" ? str(loc) : str(locObj?.name);
     const addr = locObj?.address;
     const city = typeof addr === "string" ? str(addr.split(",").slice(-2, -1)[0] ?? addr) : str((addr as Json | undefined)?.addressLocality);
-    // TicketWeb season products can list the start of validity, not a performance date.
-    // Remove eligibility phrases before looking for an independent product name.
-    const withoutEligibilityRestrictions = (name ?? "").replace(/\bseason[\s-]+(?:pass(?:es)?|tickets?)(?:(?:[\s-]+(?:and|or)[\s-]+|\s*&\s*)(?:season[\s-]+)?(?:pass(?:es)?|tickets?))?[\s-]+(?:holders?|members?)\b/gi, "");
-    const seasonProductName = /\bseason[\s-]+(?:pass(?:es)?|tickets?)\b/i.test(withoutEligibilityRestrictions);
-    const seasonProduct = seasonProductName && isTicketWebHost(new URL(url).hostname);
-    const dateISO = seasonProduct ? undefined : localCalendarDate(node.startDate);
+    const dateISO = isTicketWebSeasonProduct(name ?? "", url) ? undefined : localCalendarDate(node.startDate);
     const endISO = localCalendarDate(node.endDate);
     const performers = names(node.performer);
     const schemaTypes = typesOf(node);
@@ -332,7 +334,8 @@ function extract(html: string, url: string, adapter?: MatchedEventAdapter, docum
   const desc = metaContent(html, "og:description") ?? metaContent(html, "description") ?? "";
   const src = "event page (title)";
   const cleanTitle = cleanTitleFallback(title);
-  const range = guessDateRangeFromText(`${title} ${desc}`) ?? guessDateRangeFromText(text.slice(0, 3000));
+  const range = isTicketWebSeasonProduct(cleanTitle, url) ? undefined :
+    guessDateRangeFromText(`${title} ${desc}`) ?? guessDateRangeFromText(text.slice(0, 3000));
   const dateISO = range?.startISO;
   if (dateISO) {
     facts.push({ id: "date", label: shortDate(dateISO), value: dateISO, source: src, sourceUrl: url, confidence: 0.5, alternatives: [dateISO, shiftDay(dateISO, -1), shiftDay(dateISO, 1)], provenance: "live" });
