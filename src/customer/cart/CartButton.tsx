@@ -7,7 +7,7 @@ import { CartIcon } from "@/customer/nav/icons";
 import { haptic, play } from "@/customer/studio/feedback";
 import { StubView } from "@/customer/studio/stub/StubView";
 import { useMounted } from "@/customer/pages/useMounted";
-import { CART_FLY, closeMiniCart, openMiniCart, releaseCount, useCartCount, useMiniCartOpen, type CartFlyDetail } from "./cartStore";
+import { CART_FLY, closeMiniCart, openMiniCart, useCartCount, useMiniCartOpen, type CartFlyDetail } from "./cartStore";
 import c from "./CartButton.module.css";
 
 const FLIGHT_MS = 640;
@@ -24,7 +24,7 @@ function Flight({ detail, onDone }: { detail: CartFlyDetail; onDone: () => void 
     const land = () => {
       if (landed) return;
       landed = true;
-      if (detail.hold) releaseCount(1);
+      detail.release();
       onDone();
     };
     if (!el || !target) {
@@ -47,11 +47,20 @@ function Flight({ detail, onDone }: { detail: CartFlyDetail; onDone: () => void 
       const scale = 1 - 0.72 * p;
       frames.push({ transform: `translate(${x - box.width / 2}px, ${y - box.height / 2}px) scale(${scale}) rotate(${-6 + 14 * p}deg)`, opacity: t > 0.85 ? 1 - (t - 0.85) / 0.15 * 0.6 : 1, offset: t });
     }
-    const anim = el.animate(frames, { duration: FLIGHT_MS, easing: "linear", fill: "forwards" });
+    let anim: Animation;
+    try {
+      anim = el.animate(frames, { duration: FLIGHT_MS, easing: "linear", fill: "forwards" });
+    } catch {
+      land();
+      return;
+    }
     anim.onfinish = land;
+    anim.oncancel = land;
     // a flight the browser never finishes (a background tab) must not hold the count back
     const safety = setTimeout(land, FLIGHT_MS + 800);
     return () => {
+      detail.release();
+      anim.oncancel = null;
       anim.cancel();
       clearTimeout(safety);
     };
@@ -89,8 +98,11 @@ export function CartButton() {
   useEffect(() => {
     const onFly = (e: Event) => {
       // reduced motion: no flight, the count crossfades in instead (flyToCart already took no hold)
-      if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
       const detail = (e as CustomEvent<CartFlyDetail>).detail;
+      if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        detail.release();
+        return;
+      }
       setFlights((f) => [...f, { id: nextId.current++, detail }]);
     };
     window.addEventListener(CART_FLY, onFly);

@@ -2,7 +2,7 @@
 // The start section: paste a link onto a paper ticket and the stub prints right here. Self-contained,
 // so a landing page can drop it under its hero. It brings its own paper desk; nothing outside it is assumed.
 import { useRouter } from "next/navigation";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { PaperButton, Stamp, Tag, Tags, TearLink } from "@/customer/desk/Desk";
 import { LeavesMark } from "@/customer/pages/ui";
 import {
@@ -12,6 +12,7 @@ import {
   type DemoKey,
 } from "@/customer/studio/fixtures";
 import { Printing } from "@/customer/studio/research/Printing";
+import type { EventData } from "@/customer/studio/types";
 import { StubView } from "@/customer/studio/stub/StubView";
 import {
   DEMO_TAGS,
@@ -37,7 +38,7 @@ import { setWebMcpIntakeHandler } from "@/customer/studio/webmcp/context";
 import type { WebMcpIntakeOutcome } from "@/customer/studio/webmcp/types";
 import s from "./StudioStart.module.css";
 
-type Phase = "idle" | "feeding" | "printing" | "leaving";
+type Phase = "idle" | "feeding" | "printing" | "recovery" | "leaving";
 interface Job {
   input: PrintInput;
   stubId: string;
@@ -71,16 +72,31 @@ export function StudioStart({ fill = false }: { fill?: boolean } = {}) {
   const titleId = useId();
   const section = useRef<HTMLElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const printingRef = useRef<HTMLDivElement>(null);
+  const errorFocus = useRef<{ origin: Element | null; cancel: () => void } | null>(null);
   const showcase = useRef<HTMLDivElement>(null);
   const timers = useRef<number[]>([]);
   const [link, setLink] = useState("");
   const [message, setMessage] = useState<string | null>(null);
   const [phase, setPhase] = useState<Phase>("idle");
   const [job, setJob] = useState<Job | null>(null);
+  const [unsaved, setUnsaved] = useState<EventData | null>(null);
+  const completed = useRef(false);
+  const printed = useRef(false);
   const [manual, setManual] = useState<ManualFallback | undefined>();
   const [choices, setChoices] = useState<EventChoice[]>([]);
   const [batchMode, setBatchMode] = useState<{ summary: BatchSummary | null; rawText: string } | null>(null);
   const [mailMode, setMailMode] = useState(false);
+  useLayoutEffect(() => {
+    if (phase !== "idle" || !message || !errorFocus.current) return;
+    const pending = errorFocus.current;
+    pending.cancel();
+    errorFocus.current = null;
+    if (document.activeElement === document.body || document.activeElement === pending.origin) {
+      inputRef.current?.focus();
+    }
+  }, [phase, message]);
+  useEffect(() => () => errorFocus.current?.cancel(), []);
   const phaseRef = useRef(phase);
   useEffect(() => {
     phaseRef.current = phase;
@@ -121,6 +137,9 @@ export function StudioStart({ fill = false }: { fill?: boolean } = {}) {
   const begin = (next: Job) => {
     setManual(undefined);
     setMessage(null);
+    setUnsaved(null);
+    completed.current = false;
+    printed.current = false;
     setJob(next);
     setPhase("feeding");
     section.current?.scrollIntoView({
@@ -247,6 +266,26 @@ export function StudioStart({ fill = false }: { fill?: boolean } = {}) {
     }
   };
 
+  const saveCompleted = (event: EventData, currentJob: Job, first: boolean) => {
+    if (completed.current) return;
+    const kept = keepStubResult(event, currentJob.stubId);
+    if (first) flow("creation_complete", { entry, input_source: inputSource(currentJob.input), result: kept.created ? "created" : "reopened", storage: kept.stored ? "ok" : "failed" });
+    if (!kept.stored) {
+      setUnsaved(event);
+      setPhase("recovery");
+      return;
+    }
+    completed.current = true;
+    setUnsaved(null);
+    const resolvePending = pendingWebMcpRef.current;
+    if (resolvePending) {
+      pendingWebMcpRef.current = null;
+      resolvePending({ ok: true, stubId: kept.id, title: event.title, created: kept.created, stored: true });
+    }
+    if (!first) setJob(null);
+    open(kept.id);
+  };
+
   const printing = phase === "printing" || phase === "leaving";
 
   return (
@@ -266,9 +305,25 @@ export function StudioStart({ fill = false }: { fill?: boolean } = {}) {
           <ManualEvent fallback={manual}
             onDone={(event) => begin({ input: { event }, stubId: freshId() })}
             onCancel={() => { setManual(undefined); requestAnimationFrame(() => inputRef.current?.focus()); }} />
+        ) : phase === "recovery" && unsaved && job ? (
+          <div className={s.entry} role="alert">
+            <h2 id={titleId} className={s.title}>Your wall could not be saved.</h2>
+            <p className={s.lede}>{unsaved.title} is ready. Retry saving it, or return to intake.</p>
+            <Stamp onClick={() => saveCompleted(unsaved, job, false)}>Retry save</Stamp>
+            <PaperButton onClick={() => {
+              const pending = pendingWebMcpRef.current;
+              pendingWebMcpRef.current = null;
+              pending?.({ ok: false, error: { code: "cancelled", message: "Intake was abandoned before the wall was saved." } });
+              setUnsaved(null);
+              setJob(null);
+              setPhase("idle");
+              requestAnimationFrame(() => inputRef.current?.focus());
+            }}>Return to intake</PaperButton>
+          </div>
         ) : printing ? (
           job && (
             <div
+              ref={printingRef}
               className={cx(s.printing, phase === "leaving" && s.printingOut)}
             >
               <Printing
@@ -276,14 +331,9 @@ export function StudioStart({ fill = false }: { fill?: boolean } = {}) {
                 stubId={job.stubId}
                 entry={entry}
                 onDone={(event) => {
-                  const kept = keepStubResult(event, job.stubId);
-                  flow("creation_complete", { entry, input_source: inputSource(job.input), result: kept.created ? "created" : "reopened", storage: kept.stored ? "ok" : "failed" });
-                  const resolvePending = pendingWebMcpRef.current;
-                  if (resolvePending) {
-                    pendingWebMcpRef.current = null;
-                    resolvePending({ ok: true, stubId: kept.id, title: event.title, created: kept.created, stored: kept.stored });
-                  }
-                  open(kept.id);
+                  if (printed.current) return;
+                  printed.current = true;
+                  saveCompleted(event, job, true);
                 }}
                 onError={(msg, err) => {
                   flow("creation_error", { entry, input_source: inputSource(job.input), error_code: errorCode(err) });
@@ -308,8 +358,21 @@ export function StudioStart({ fill = false }: { fill?: boolean } = {}) {
                   setMessage(
                     msg || "Try a different link, or search for your show.",
                   );
-                  // back to the field with the problem, so the next key goes where the fix is
-                  requestAnimationFrame(() => inputRef.current?.focus());
+                  // Restore only if focus still belongs to the departing print (or was lost to body).
+                  // A later pointer, key or focus action cancels the handoff before React commits.
+                  const origin = document.activeElement;
+                  if (origin === document.body || (origin && printingRef.current?.contains(origin))) {
+                    const cancel = () => {
+                      document.removeEventListener("pointerdown", abandon, true);
+                      document.removeEventListener("keydown", abandon, true);
+                      document.removeEventListener("focusin", abandon, true);
+                    };
+                    const abandon = () => { cancel(); errorFocus.current = null; };
+                    errorFocus.current = { origin, cancel };
+                    document.addEventListener("pointerdown", abandon, true);
+                    document.addEventListener("keydown", abandon, true);
+                    document.addEventListener("focusin", abandon, true);
+                  }
                 }}
               />
             </div>

@@ -18,18 +18,41 @@ const reducedMotion = () => typeof window !== "undefined" && !!window.matchMedia
 
 export function PrintRun({ stubs, names, orderId, problem, onClose, onClaim }: { stubs: Stub[]; names: string[]; orderId: string; problem?: string; onClose: () => void; onClaim: () => void }) {
   const n = stubs.length;
-  const [count, setCount] = useState(0);
-  const [done, setDone] = useState(false);
+  const [initiallyReduced] = useState(reducedMotion);
+  const [count, setCount] = useState(initiallyReduced ? n : 0);
+  const [done, setDone] = useState(initiallyReduced);
   const [leaving, setLeaving] = useState(false);
-  const [reduced] = useState(reducedMotion);
+  const runTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const exitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const exiting = useRef(false);
   const stage = useRef<HTMLElement>(null);
   useDialogFocus(stage, true, "self");
   // A run of 6 prints leisurely; a run of 200 still ends in about six seconds.
-  const per = reduced ? 60 : clamp(Math.round(5600 / Math.max(1, n)), 160, 700);
+  const per = clamp(Math.round(5600 / Math.max(1, n)), 160, 700);
 
   useEffect(() => {
-    play("print");
+    if (!initiallyReduced) play("print");
     return () => stopPrint();
+  }, [initiallyReduced]);
+
+  useEffect(() => {
+    const media = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    if (!media) return;
+    const settle = () => {
+      if (media.matches) {
+        if (runTimer.current !== null) clearTimeout(runTimer.current);
+        stopPrint();
+        setCount(n);
+        setDone(true);
+      }
+    };
+    media.addEventListener("change", settle);
+    if (media.matches && !initiallyReduced) settle();
+    return () => media.removeEventListener("change", settle);
+  }, [n, initiallyReduced]);
+
+  useEffect(() => () => {
+    if (exitTimer.current !== null) clearTimeout(exitTimer.current);
   }, []);
 
   useEffect(() => {
@@ -39,7 +62,8 @@ export function PrintRun({ stubs, names, orderId, problem, onClose, onClaim }: {
         stopPrint();
         setDone(true);
         haptic([18, 40, 28]);
-      }, reduced ? 200 : per + 350);
+      }, per + 350);
+      runTimer.current = t;
       return () => clearTimeout(t);
     }
     const t = setTimeout(
@@ -49,13 +73,16 @@ export function PrintRun({ stubs, names, orderId, problem, onClose, onClaim }: {
       },
       count === 0 ? 450 : per,
     );
+    runTimer.current = t;
     return () => clearTimeout(t);
-  }, [count, n, per, done, reduced]);
+  }, [count, n, per, done]);
 
   function close(after: () => void) {
+    if (exiting.current) return;
+    exiting.current = true;
     setLeaving(true);
     play("close");
-    setTimeout(after, 600);
+    exitTimer.current = setTimeout(after, 600);
   }
 
   const first = Math.max(0, count - PILE);

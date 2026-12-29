@@ -144,48 +144,54 @@ export async function uploadOwnerAsset(ctx: RequestContext, input: UploadOwnerAs
     throw new HttpError(check.code === "too_large" ? 413 : 400, "bad_image", check.message);
   }
 
-  const normalizedDataUrl = `data:${check.header.mime};base64,${bytes.toString("base64")}`;
-  const fileUrl = storeDataUrl(normalizedDataUrl);
-  const fileMatch = FILE_FROM_SRC.exec(fileUrl);
-  if (!fileMatch) throw new HttpError(500, "internal", "Failed to persist stored file.");
-  const fileName = fileMatch[1];
-  const assetHash = await sha256HexBytes(bytes);
-
   const db = storageDb();
   ensureOwnerAssetsTable(db);
+  const replaceId = input.replaceAssetId;
+  const findReplacement = () => {
+    if (typeof replaceId !== "string" || !ASSET_ID_RE.test(replaceId)) {
+      throw new HttpError(404, "not_found", "Asset not found.");
+    }
+    const row = db.prepare("SELECT * FROM owner_assets WHERE owner_tenant = ? AND asset_id = ?")
+      .get(owner, replaceId) as unknown as OwnerAssetDbRow | undefined;
+    if (!row) throw new HttpError(404, "not_found", "Asset not found.");
+    return row;
+  };
+  if (replaceId !== undefined) findReplacement();
+
+  const assetHash = await sha256HexBytes(bytes);
   const now = Date.now();
   const cleanName = input.name.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 120) || "asset";
+  const persistFile = () => {
+    const fileUrl = storeDataUrl(`data:${check.header.mime};base64,${bytes.toString("base64")}`);
+    const fileMatch = FILE_FROM_SRC.exec(fileUrl);
+    if (!fileMatch) throw new HttpError(500, "internal", "Failed to persist stored file.");
+    return fileMatch[1];
+  };
 
-  if (input.replaceAssetId !== undefined) {
-    if (!ASSET_ID_RE.test(input.replaceAssetId)) throw new HttpError(404, "not_found", "Asset not found.");
-    const existing = db
-      .prepare("SELECT * FROM owner_assets WHERE owner_tenant = ? AND asset_id = ?")
-      .get(owner, input.replaceAssetId) as unknown as OwnerAssetDbRow | undefined;
-    if (!existing) throw new HttpError(404, "not_found", "Asset not found.");
-    const nextVer = Number(existing.version) + 1;
-    db.prepare(
-      "UPDATE owner_assets SET version = ?, asset_hash = ?, file_name = ?, name = ?, mime = ?, width = ?, height = ?, bytes = ?, has_transparency = ?, scope = ?, owner_declared_rights = 1, low_print_res = ?, status = 'active', replaced_at = ? WHERE owner_tenant = ? AND asset_id = ?",
-    ).run(
-      nextVer,
-      assetHash,
-      fileName,
-      cleanName,
-      check.header.mime,
-      check.header.width,
-      check.header.height,
-      bytes.length,
-      check.header.hasTransparency ? 1 : 0,
-      input.scope,
-      check.lowPrintRes ? 1 : 0,
-      now,
-      owner,
-      input.replaceAssetId,
-    );
-    const updated = db
-      .prepare("SELECT * FROM owner_assets WHERE owner_tenant = ? AND asset_id = ?")
-      .get(owner, input.replaceAssetId) as unknown as OwnerAssetDbRow;
-    return toRecord(updated);
+  if (replaceId !== undefined) {
+    // Recheck under a write lock after hashing, so deletion or another replacement cannot
+    // invalidate the target or the version between this check and the update.
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      findReplacement();
+      const fileName = persistFile();
+      db.prepare(
+        "UPDATE owner_assets SET version = version + 1, asset_hash = ?, file_name = ?, name = ?, mime = ?, width = ?, height = ?, bytes = ?, has_transparency = ?, scope = ?, owner_declared_rights = 1, low_print_res = ?, status = 'active', replaced_at = ? WHERE owner_tenant = ? AND asset_id = ?",
+      ).run(
+        assetHash, fileName, cleanName, check.header.mime, check.header.width, check.header.height,
+        bytes.length, check.header.hasTransparency ? 1 : 0, input.scope, check.lowPrintRes ? 1 : 0,
+        now, owner, replaceId,
+      );
+      const updated = findReplacement();
+      db.exec("COMMIT");
+      return toRecord(updated);
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
   }
+
+  const fileName = persistFile();
 
   const assetId = `ast_${randomBytes(9).toString("base64url")}`;
   db.prepare(

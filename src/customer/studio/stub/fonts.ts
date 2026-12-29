@@ -2,6 +2,7 @@
 // Pure data & functions (no React, no storage, no DOM requirement except optional font check).
 // Commercial print PDF/press shaping parity remains gated on print-production#8; only SIL OFL 1.1 fonts self-hosted
 // via next/font/google appear in CURATED_FONTS.
+import { includedExtraFacts } from "../facts/inclusion";
 import {
   TYPOGRAPHY_FIELDS,
   currentVersion,
@@ -355,6 +356,16 @@ export function isTypographyFieldLocked(stub: Pick<Stub, "personal">, field: Typ
   return stub.personal.typography?.lockedFields?.includes(field) === true;
 }
 
+function effectiveFieldTypography(typography: TypographySettings | undefined, field: TypographyField): FieldTypography {
+  const override = typography?.fields?.[field];
+  const def = typography?.defaults?.[field];
+  return {
+    familyId: override?.familyId ?? def?.familyId,
+    sizePt: override?.sizePt ?? def?.sizePt,
+    fallbackFamilyId: override?.fallbackFamilyId ?? def?.fallbackFamilyId,
+  };
+}
+
 export function resolveFieldTypography(stub: Stub, field: TypographyField): ResolvedFieldTypography {
   const typo = stub.personal.typography;
   const locked = isTypographyFieldLocked(stub, field);
@@ -362,10 +373,9 @@ export function resolveFieldTypography(stub: Stub, field: TypographyField): Reso
   const def = typo?.defaults?.[field];
   const { widthIn } = stubDimensionsIn(stub);
 
-  const familyId = override?.familyId ?? def?.familyId;
+  const { familyId, sizePt, fallbackFamilyId } = effectiveFieldTypography(typo, field);
   const font = curatedFontById(familyId);
-  const fallbackFont = curatedFontById(override?.fallbackFamilyId ?? def?.fallbackFamilyId);
-  const sizePt = override?.sizePt ?? def?.sizePt;
+  const fallbackFont = curatedFontById(fallbackFamilyId);
   const source: ResolvedFieldTypography["source"] =
     override?.familyId !== undefined || override?.sizePt !== undefined
       ? "override"
@@ -394,6 +404,7 @@ function sanitizeFieldEntry(
   field: TypographyField,
   bounds: TypographyBounds,
   label: string,
+  clampSizes: boolean,
 ): { ok: true; entry: FieldTypography } | { ok: false; message: string } {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return { ok: false, message: `${label} typography for ${field} must be an object.` };
@@ -414,13 +425,13 @@ function sanitizeFieldEntry(
     if (typeof obj.sizePt !== "number" || !Number.isInteger(obj.sizePt)) {
       return { ok: false, message: `Font size for ${FIELD_LABELS[field]} must be a whole point number.` };
     }
-    if (obj.sizePt < bounds.minPt || obj.sizePt > bounds.maxPt) {
+    if (!clampSizes && (obj.sizePt < bounds.minPt || obj.sizePt > bounds.maxPt)) {
       return {
         ok: false,
         message: `${FIELD_LABELS[field]} size (${obj.sizePt} pt) must stay between ${bounds.minPt} and ${bounds.maxPt} pt.`,
       };
     }
-    out.sizePt = obj.sizePt;
+    out.sizePt = clampSizes ? Math.min(bounds.maxPt, Math.max(bounds.minPt, obj.sizePt)) : obj.sizePt;
   }
   if (obj.fallbackFamilyId !== undefined) {
     if (typeof obj.fallbackFamilyId !== "string") return { ok: false, message: `Fallback font for ${field} must be a string.` };
@@ -435,6 +446,7 @@ function sanitizeFieldEntry(
 export function validateTypographySettings(
   raw: unknown,
   stub: Pick<Stub, "versions" | "currentVersionId" | "personal">,
+  options: { clampSizes?: boolean } = {},
 ): TypographyValidationResult {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return { ok: false, message: "Typography settings must be an object." };
@@ -457,7 +469,7 @@ export function validateTypographySettings(
       }
       const field = key as TypographyField;
       if (g[field] === undefined) continue;
-      const checked = sanitizeFieldEntry(g[field], field, typographyBoundsFor(stub, field), name);
+      const checked = sanitizeFieldEntry(g[field], field, typographyBoundsFor(stub, field), name, options.clampSizes === true);
       if (!checked.ok) return checked;
       if (Object.keys(checked.entry).length > 0) map[field] = checked.entry;
     }
@@ -476,8 +488,9 @@ export function validateTypographySettings(
     }
     const unique = new Set<TypographyField>();
     for (const item of obj.lockedFields) {
-      if (typeof item !== "string" || !(TYPOGRAPHY_FIELDS as readonly string[]).includes(item)) {
-        return { ok: false, message: `Unknown locked typography field "${String(item)}".` };
+      if (typeof item !== "string") return { ok: false, message: "Locked typography fields must be strings." };
+      if (!(TYPOGRAPHY_FIELDS as readonly string[]).includes(item)) {
+        return { ok: false, message: `Unknown locked typography field "${item}".` };
       }
       unique.add(item as TypographyField);
     }
@@ -518,8 +531,8 @@ export function enforceTypographyLocks(
     if (!nextLocked.includes(field)) {
       return { ok: false, field, message: `${FIELD_LABELS[field]} typography lock cannot be removed.` };
     }
-    const prevEffective = prevTypo?.fields?.[field] ?? prevTypo?.defaults?.[field];
-    const nextEffective = nextTypo?.fields?.[field] ?? nextTypo?.defaults?.[field];
+    const prevEffective = effectiveFieldTypography(prevTypo, field);
+    const nextEffective = effectiveFieldTypography(nextTypo, field);
     if (!sameFieldValue(prevEffective, nextEffective)) {
       return { ok: false, field, message: `${FIELD_LABELS[field]} typography is locked by the organizer.` };
     }
@@ -594,7 +607,7 @@ export function fieldTextFor(stub: Stub, field: TypographyField): string {
     case "meta":
       return [e.venue, e.city, e.dateISO, e.seat].filter(Boolean).join(" · ");
     case "facts":
-      return (e.facts ?? []).filter((f) => f.kept).map((f) => f.label).join(" · ");
+      return includedExtraFacts(stub).map((f) => f.label).join(" · ");
   }
 }
 

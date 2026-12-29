@@ -78,6 +78,33 @@ test("legacy missing and malformed projections ask once per existing row or once
   }
 });
 
+test("performance choices leave an impossible event date open for normal date recovery", () => {
+  const stub = makeStub();
+  stub.event.dateISO = "2026-02-30";
+  stub.event.venue = "Hall A";
+  stub.event.facts = uniqueFacts([
+    { id: "date", value: stub.event.dateISO, label: "Date", source: "page", confidence: 1, provenance: "live", performances: [
+      { dateISO: "2026-02-30", venue: "Hall B" },
+      { dateISO: "2026-03-01", venue: "Hall B" },
+      { dateISO: "2026-04-31", venue: "Hall A" },
+      { dateISO: "2026-05-01", venue: "Hall A" },
+    ] },
+    { id: "venue", value: "Hall A", label: "Venue", source: "page", confidence: 1, provenance: "live" },
+  ]);
+  const [date, venue] = stub.event.facts.map(factKey);
+  assert.deepEqual(requiredBlockers(stub).map(q => [questionKey(q), q.alternatives]), [[date, []]]);
+
+  const mismatched = applyCorrection(stub, { factId: date, value: "2026-03-01" });
+  assert.deepEqual(requiredBlockers(mismatched).map(q => [questionKey(q), q.alternatives]), [
+    [date, ["2026-05-01"]], [venue, ["Hall B"]],
+  ]);
+  const repaired = applyCorrection(mismatched, { factId: date, value: "2026-05-01" });
+  assert.deepEqual(requiredBlockers(repaired), []);
+  const restored = undoCorrection(repaired, date);
+  assert.deepEqual(requiredBlockers(restored), requiredBlockers(mismatched));
+  assert.deepEqual(requiredBlockers(undoCorrection(restored, date)), requiredBlockers(stub));
+});
+
 test("duplicate source rows retain distinct question identities without duplicate prompts", () => {
   const s = makeStub();
   s.event.dateISO = undefined;
@@ -292,30 +319,37 @@ test("sequential legacy answers on different rows can confirm the same date", ()
   }
 });
 
-test("a classified losing peer date does not hide a sequential legacy confirmation", () => {
-  const { s, keys } = offlineDates();
-  const value = "2026-04-01";
-  Object.assign(s.event.facts[1], { value, label: "1 Apr", kept: true });
-  const first = applyCorrection(s, { factId: keys[0], value, now: new Date(100) });
-  const winner = applyCorrection(first, { factId: keys[1], value, now: new Date(200) });
-  for (const entry of winner.corrections) delete entry.previousDateISO;
-  const peer = applyCorrection(s, { factId: keys[0], value: "2026-05-01", now: new Date(150) });
-  const reload = stub => normalizeStubFacts(JSON.parse(JSON.stringify(stub)));
-  for (const merged of [
-    mergePeerStub({ ...winner, updatedAt: 300 }, { ...peer, updatedAt: 200 }),
-    keepCrossTabSelection(winner, { stubId: s.id, remoteStub: peer }),
-  ]) {
-    const saved = reload(merged);
-    assert.ok(saved.auditOnlyDateIds.includes(peer.corrections[0].id));
-    assert.equal(activeCorrection(saved, keys[1])?.id, winner.corrections[1].id);
-    for (const [firstKey, secondKey] of [[keys[0], keys[1]], [keys[1], keys[0]]]) {
-      const back = reload(undoCorrection(saved, firstKey));
-      assert.equal(back.event.dateISO, value);
-      assert.deepEqual(blockers(back), []);
-      assert.deepEqual(blockers(undoCorrection(back, secondKey)).map(questionKey), keys);
+for (const peerFact of ["date", "venue"]) {
+  test(`a classified losing peer ${peerFact} edit preserves a sequential legacy confirmation`, () => {
+    const { s, keys } = offlineDates();
+    const value = "2026-04-01";
+    Object.assign(s.event.facts[1], { value, label: "1 Apr", kept: true });
+    const first = applyCorrection(s, { factId: keys[0], value, now: new Date(100) });
+    const winner = applyCorrection(first, { factId: keys[1], value, now: new Date(200) });
+    for (const entry of winner.corrections) delete entry.previousDateISO;
+    const peer = applyCorrection(s, {
+      factId: peerFact === "date" ? keys[0] : "venue",
+      value: peerFact === "date" ? "2026-05-01" : "Town Hall",
+      now: new Date(150),
+    });
+    const reload = stub => normalizeStubFacts(JSON.parse(JSON.stringify(stub)));
+    for (const merged of [
+      mergePeerStub({ ...winner, updatedAt: 300 }, { ...peer, updatedAt: 200 }),
+      keepCrossTabSelection(winner, { stubId: s.id, remoteStub: peer }),
+    ]) {
+      for (const saved of withVenueMerges(reload(merged))) {
+        assert.ok(saved.corrections.some(c => c.id === peer.corrections[0].id));
+        assert.equal(activeCorrection(saved, keys[1])?.id, winner.corrections[1].id);
+        for (const [firstKey, secondKey] of [[keys[0], keys[1]], [keys[1], keys[0]]]) {
+          const back = reload(undoCorrection(saved, firstKey));
+          assert.equal(back.event.dateISO, value);
+          assert.deepEqual(blockers(back), []);
+          assert.deepEqual(blockers(undoCorrection(back, secondKey)).map(questionKey), keys);
+        }
+      }
     }
-  }
-});
+  });
+}
 
 test("a losing legacy confirmation matching the printed date cannot keep it after undo", () => {
   const value = "2026-04-01";

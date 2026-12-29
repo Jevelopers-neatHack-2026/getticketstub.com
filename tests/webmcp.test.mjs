@@ -236,3 +236,54 @@ test("route changes, project switches, expired sessions, and sign-out abort stal
   assert.equal(studioRes.studioStatus, "ready");
   assert.equal(studioRes.activeProject.stubId, "s1");
 });
+
+test("status returns safe route templates without changing project, account, or intake behavior", async () => {
+  const stub = newStub(PALE_HOURS, "owned-route-test");
+  const snapshot = projectSnapshotOf(stub);
+  const cases = [
+    ["/s/SHARE_SECRET_encoded_payload", "/s/:token", "idle", "SHARE_SECRET_encoded_payload"],
+    ["/u/WALL_SECRET_token", "/u/:token", "idle", "WALL_SECRET_token"],
+    ["/claim/g/CLAIM_SECRET_token", "/claim/g/:token", "idle", "CLAIM_SECRET_token"],
+    ["/claim/SET_SECRET_token", "/claim/:set", "idle", "SET_SECRET_token"],
+    ["/wallet/h/HANDOFF_SECRET_token", "/wallet/h/:token", "idle", "HANDOFF_SECRET_token"],
+    ["/studio/STUDIO_SECRET_id", "/studio/:id", "ready", "STUDIO_SECRET_id"],
+    ["/unrecognized/UNKNOWN_SECRET_value", "/unknown", "idle", "UNKNOWN_SECRET_value"],
+    ["/help", "/help", "idle", null],
+    ["/", "/", "idle", null],
+    ["/make", "/make", "idle", null],
+  ];
+  for (const [pathname, route, studioStatus, secret] of cases) {
+    const submissions = [];
+    const tools = buildWebMcpTools({
+      config: { enabled: true, runtimeMode: "demo" },
+      pathname,
+      accountStatus: "in",
+      accountId: "acct-route-test",
+      signal: new AbortController().signal,
+      getWall: () => [stub],
+      getStubById: (id) => id === stub.id ? stub : undefined,
+      getActiveProject: () => snapshot,
+      getIntakeHandler: () => async (url) => {
+        submissions.push(url);
+        return { ok: true, stubId: stub.id, title: stub.event.title, created: true, stored: true };
+      },
+      verifySession: async () => true,
+    });
+    const response = await tools[0].execute({ stubId: stub.id });
+    assert.equal(response.ok, true, pathname);
+    assert.equal(response.route, route, pathname);
+    assert.equal(response.studioStatus, studioStatus, pathname);
+    assert.equal(response.accountStatus, "in", pathname);
+    assert.equal(response.wallCount, 1, pathname);
+    assert.deepEqual(response.activeProject, snapshot, pathname);
+    assert.deepEqual(response.requestedProject, snapshot, pathname);
+    assert.equal(response.stubs[0].id, stub.id, pathname);
+    if (secret) assert.equal(JSON.stringify(response).includes(secret), false, pathname);
+    const intake = tools.find((tool) => tool.name === "submit_event_link");
+    assert.equal(Boolean(intake), pathname === "/" || pathname === "/make", pathname);
+    if (intake) {
+      assert.equal((await intake.execute({ url: "https://example.com/event" })).ok, true);
+      assert.deepEqual(submissions, ["https://example.com/event"]);
+    }
+  }
+});

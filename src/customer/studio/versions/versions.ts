@@ -119,6 +119,21 @@ export interface VersionChange {
 
 const list = (items: string[]) => (items.length ? items.join(", ") : "none");
 
+/** Match each occurrence once; unmatched labels retain their order on each side. */
+function compareKeptFacts(before: readonly string[], after: readonly string[]): { added: string[]; removed: string[] } {
+  const unmatched = (items: readonly string[], matches: readonly string[]): string[] => {
+    const counts = new Map<string, number>();
+    for (const label of matches) counts.set(label, (counts.get(label) ?? 0) + 1);
+    return items.filter((label) => {
+      const remaining = counts.get(label) ?? 0;
+      if (!remaining) return true;
+      counts.set(label, remaining - 1);
+      return false;
+    });
+  };
+  return { added: unmatched(after, before), removed: unmatched(before, after) };
+}
+
 function personalLines(a: VersionContext["personal"], b: VersionContext["personal"]): string[] {
   const out: string[] = [];
   if (a.titleFont !== b.titleFont) out.push(`title font ${a.titleFont + 1} to ${b.titleFont + 1}`);
@@ -164,8 +179,7 @@ export function compareVersions(stub: Stub, aId: string, bId: string): VersionCh
   }
   if (ca.material !== cb.material) out.push({ field: "material", text: `Material: ${ca.material} became ${cb.material}.` });
   if (ca.finish !== cb.finish) out.push({ field: "finish", text: `Finish: ${ca.finish} became ${cb.finish}.` });
-  const added = cb.keptFacts.filter((f) => !ca.keptFacts.includes(f));
-  const dropped = ca.keptFacts.filter((f) => !cb.keptFacts.includes(f));
+  const { added, removed: dropped } = compareKeptFacts(ca.keptFacts, cb.keptFacts);
   if (added.length || dropped.length) {
     out.push({ field: "facts", text: `Kept facts: ${added.length ? `added ${list(added)}` : ""}${added.length && dropped.length ? "; " : ""}${dropped.length ? `removed ${list(dropped)}` : ""}.` });
   }
@@ -312,8 +326,9 @@ export function compareFactRevisions(stub: Stub, aId: string, bId: string): Fact
   if (!a || !b) return null;
   const fa = factRevisionForVersion(stub, a);
   const fb = factRevisionForVersion(stub, b);
-  const addedKeptFacts = fa.hasContext && fb.hasContext ? fb.keptFacts.filter((f) => !fa.keptFacts.includes(f)) : [];
-  const removedKeptFacts = fa.hasContext && fb.hasContext ? fa.keptFacts.filter((f) => !fb.keptFacts.includes(f)) : [];
+  const { added: addedKeptFacts, removed: removedKeptFacts } = fa.hasContext && fb.hasContext
+    ? compareKeptFacts(fa.keptFacts, fb.keptFacts)
+    : { added: [], removed: [] };
   const entriesDelta = fb.revision - fa.revision;
   const totalChanges = Math.abs(entriesDelta) + addedKeptFacts.length + removedKeptFacts.length;
 

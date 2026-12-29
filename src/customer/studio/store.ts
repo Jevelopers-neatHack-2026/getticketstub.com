@@ -2,13 +2,13 @@
 // Local persistence: the cache and the signed-out mode. Signed in, account/sync.ts merges it with the account's wall.
 // Old share links carry the stub itself (see encodeStub),
 // so memory pages work without a backend. Storage can throw (private mode): every access is guarded.
-import type { Correction, Stub } from "./types";
+import { readablePerformances, type Correction, type Provenance, type Stub } from "./types";
 import { normalizeStubFacts } from "./facts/identity";
 import { releasable, releaseOldest, retainArt } from "./versions/retention";
 import { applyCorrection, entries, undoCorrection, type CorrectionInput } from "./facts/corrections";
 import { storageFailure, storageReason } from "@/customer/flows/events";
 import { forgetStatus } from "./generation/status-store";
-import { readableGenerationHistory } from "./generation/readable-history";
+import { resumableGenerationHistory } from "./generation/readable-history";
 
 const KEY = "ticketstub.wall.v1";
 /** The localStorage key of the wall, for code that reads a `storage` event's payload. */
@@ -113,10 +113,27 @@ export function readWallMeta(): WallMetaRead {
     return { status: "unknown" };
   }
 }
+/** Fields used by identity, review, and alternative choices must be safe to consume. */
+const factProvenances: readonly Provenance[] = ["live", "sandbox", "simulated", "estimated", "pending", "customer"];
+function readableFact(value: unknown): boolean {
+  return record(value) && typeof value.id === "string" && typeof value.label === "string"
+    && typeof value.value === "string" && typeof value.source === "string"
+    && (value.kept === undefined || typeof value.kept === "boolean")
+    && (value.retrievedAt === undefined || typeof value.retrievedAt === "string")
+    && (value.sourceUrl === undefined || typeof value.sourceUrl === "string")
+    && (value.confidence == null || typeof value.confidence === "number"
+      && Number.isFinite(value.confidence) && value.confidence >= 0 && value.confidence <= 1)
+    && (factProvenances as readonly unknown[]).includes(value.provenance)
+    && (value.clientEntityKey === undefined || typeof value.clientEntityKey === "string")
+    && readablePerformances(value.performances)
+    && (value.alternatives === undefined || Array.isArray(value.alternatives)
+      && Array.from(value.alternatives).every(alt => typeof alt === "string"));
+}
 /** Local consumer readability, not a canonical schema or a data migration. Unknown fields are retained. */
 export function readableWall(value: unknown): value is Stub[] {
-  return Array.isArray(value) && value.every(s => readableGenerationHistory(s) && record(s)
+  return Array.isArray(value) && value.every(s => resumableGenerationHistory(s) && record(s)
     && record(s.event) && typeof s.event.title === "string" && Array.isArray(s.event.facts)
+    && Array.from(s.event.facts).every(readableFact)
     && record(s.personal) && Array.isArray(s.personal.hiddenFields) && Array.isArray(s.personal.friends)
     && (s.photos === undefined || Array.isArray(s.photos))
     && (s.updatedAt === undefined || typeof s.updatedAt === "number" && Number.isFinite(s.updatedAt)));
@@ -279,6 +296,13 @@ function writeWallAndDeletedDetailed(
 // Stable session identities for readable legacy rows even if persistence is refused.
 let cachedRaw: string | null | undefined;
 let cachedWall: Stub[] = [];
+function normalizedWall(raw: string | null, stubs: Stub[]): Stub[] {
+  if (raw !== cachedRaw) {
+    cachedWall = stubs.map(normalizeStubFacts);
+    cachedRaw = raw;
+  }
+  return structuredClone(cachedWall);
+}
 /** Null alone means first use. An exception, empty string or malformed row/history is unknown. */
 export function readWall(): WallRead {
   try {
@@ -286,11 +310,7 @@ export function readWall(): WallRead {
     metaFromValue(localStorage.getItem(WALL_META_KEY));
     const raw = localStorage.getItem(KEY);
     const read = wallFromValue(raw); // Validate exact stored bytes before allocating local identities.
-    if (raw !== cachedRaw) {
-      cachedWall = read.stubs.map(normalizeStubFacts);
-      cachedRaw = raw;
-    }
-    return { status: "known", stubs: structuredClone(cachedWall) };
+    return { status: "known", stubs: normalizedWall(raw, read.stubs) };
   }
   catch (e) { storageFailure("wall", "read", e); return { status: "unknown" }; }
 }
@@ -409,7 +429,7 @@ export function readWallSyncSnapshot(): WallSyncSnapshot {
     const meta = metaFromValue(rawMeta);
     return {
       status: "known",
-      stubs: structuredClone(wall.stubs.map(normalizeStubFacts)),
+      stubs: normalizedWall(rawWall, wall.stubs),
       deleted: ids,
       meta,
       raw: { wall: rawWall, deleted: rawDeleted, meta: rawMeta },
@@ -518,21 +538,21 @@ export function correctionsFor(id: string): Correction[] {
   return stub ? entries(stub) : [];
 }
 
-/** Record the person's answer for one fact on a saved stub and keep it. Returns the saved stub, or undefined when there is none. */
+/** Record the person's answer for one fact on a saved stub. Returns undefined if absent or the write fails. */
 export function recordCorrection(id: string, input: CorrectionInput): Stub | undefined {
   const stub = getStub(id);
   if (!stub) return undefined;
   const next = applyCorrection(stub, input);
-  if (next !== stub) upsertStub(next);
+  if (next !== stub && !upsertStub(next)) return undefined;
   return next;
 }
 
-/** Undo the standing correction for a fact by appending a new entry. */
+/** Undo the standing correction by appending an entry, or return undefined if absent or the write fails. */
 export function undoStubCorrection(id: string, factId: string): Stub | undefined {
   const stub = getStub(id);
   if (!stub) return undefined;
   const next = undoCorrection(stub, factId);
-  if (next !== stub) upsertStub(next);
+  if (next !== stub && !upsertStub(next)) return undefined;
   return next;
 }
 
