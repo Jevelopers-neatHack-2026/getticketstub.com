@@ -377,6 +377,26 @@ for (const [label, requested, identity, status, context, markup = ""] of [
   ["propagating graph context", desired, {
     "@context": { "@vocab": "https://schema.org/" }, url: "/events/other-show",
   }, 200, { "@propagate": true, url: null }],
+  ["conflicting URL after a non-propagating graph context array", desired, {
+    "@context": { "@vocab": "https://schema.org/" }, url: "/events/other-show",
+  }, 422, [{ "@propagate": false, url: null }]],
+  ["matching URL after a non-propagating graph context array", desired, {
+    "@context": { "@vocab": "https://schema.org/" }, url: "/events/desired-show",
+  }, 200, [{ "@propagate": false, url: null }]],
+  ["propagation flag in a later graph context entry", desired, {
+    "@context": { "@vocab": "https://schema.org/" }, url: other,
+  }, 422, [{ url: null }, { "@propagate": false }]],
+  ["propagating type context array", desired, {
+    "@id": "#event", related: { "@id": "#event", page: other },
+  }, 422, {
+    Event: { "@id": "https://schema.org/Event", "@context": [{ "@propagate": true }, { page: "https://schema.org/url" }] },
+  }],
+  ["reset inside a second non-propagating type context", desired, {
+    "@type": ["Event", "MusicEvent"], "@id": "#event", related: { "@id": "#event", url: other },
+  }, 422, {
+    Event: { "@id": "https://schema.org/Event", "@context": { url: null } },
+    MusicEvent: { "@id": "https://schema.org/MusicEvent", "@context": [{ "@propagate": false }, null] },
+  }],
   ["compact URL", desired, { "@context": { schema: "https://schema.org/" }, "schema:url": "/events/other-show" }, 422],
   ["matching compact URL", desired, { "s:url": "/events/desired-show" }, 200, { s: "http://schema.org/" }],
   ["inherited URL and ID aliases", desired, { page: { ref: other } }, 422, [

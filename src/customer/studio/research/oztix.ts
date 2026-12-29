@@ -175,14 +175,19 @@ function expandPrefix(raw: string, prefixes: Map<string, string>): string {
 // A prefix can appear after its use. Remote contexts are never fetched.
 function localContext(raw: unknown, inherited: IdentityContext, documentBase: string, propagate = true): IdentityContext {
   if (raw === undefined) return inherited;
-  if (raw && typeof raw === "object" && "@propagate" in raw && typeof raw["@propagate"] === "boolean") {
-    propagate = raw["@propagate"];
+  const entries: unknown[] = Array.isArray(raw) ? raw : [raw];
+  // The first explicit propagation setting applies to the entire local context.
+  for (const entry of entries) {
+    if (entry && typeof entry === "object" && "@propagate" in entry && typeof entry["@propagate"] === "boolean") {
+      propagate = entry["@propagate"];
+      break;
+    }
   }
   let { base, vocab, definitions, terms, prefixes } = inherited;
   let previous = inherited.previous ?? (propagate ? undefined : inherited);
-  for (const entry of Array.isArray(raw) ? raw : [raw]) {
-    if (entry === null) {
-      previous = propagate ? undefined : inherited;
+  for (const rawEntry of entries) {
+    if (rawEntry === null) {
+      if (propagate) previous = undefined;
       base = documentBase;
       vocab = undefined;
       definitions = new Map();
@@ -190,7 +195,8 @@ function localContext(raw: unknown, inherited: IdentityContext, documentBase: st
       prefixes = new Map();
       continue;
     }
-    if (!entry || typeof entry !== "object") continue;
+    if (!rawEntry || typeof rawEntry !== "object") continue;
+    const entry = rawEntry as Json;
     if (entry["@base"] === null) base = undefined;
     else if (typeof entry["@base"] === "string") base = URL.parse(entry["@base"], base)?.href;
 
