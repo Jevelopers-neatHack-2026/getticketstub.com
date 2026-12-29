@@ -330,9 +330,9 @@ export function updateOwnAssetPlacement(stub: Stub, patch: Partial<OwnAssetPlace
 }
 
 /** Replaces an existing uploaded asset with a new version, updating active overlay/artwork and invalidating prior approvals. */
-export function replaceOwnAsset(stub: Stub, assetId: string, replacement: Omit<OwnAssetRecord, "id" | "version">): Stub {
+export function replaceOwnAsset(stub: Stub, assetId: string, replacement: Omit<OwnAssetRecord, "id" | "version">, confirmedVersion?: number): Stub {
   const prev = (stub.ownAssets ?? []).find((a) => a.id === assetId);
-  const nextVersionNum = (prev?.version ?? 0) + 1;
+  const nextVersionNum = confirmedVersion ?? (prev?.version ?? 0) + 1;
   const updatedRecord: OwnAssetRecord = {
     ...replacement,
     id: assetId,

@@ -120,7 +120,7 @@ export function OwnAssetPanel({ stub, onChange, scope, lockedLogo }: Props) {
           throw new Error(`The server refused this upload (HTTP ${res.status}). Check the file and try again.`);
         }
         let payload: unknown;
-        try { payload = await res.json(); } catch { throw new Error("The server returned an unreadable upload result. Try again."); }
+        try { payload = await res.json(); } catch { throw new Error("The server returned an unreadable upload result. The save could not be confirmed; check owner storage before retrying."); }
         const asset = (payload as { asset?: unknown } | null)?.asset;
         const candidate = asset as Partial<OwnAssetRecord> | null;
         const permission = candidate?.usagePermission;
@@ -140,13 +140,14 @@ export function OwnAssetPanel({ stub, onChange, scope, lockedLogo }: Props) {
           typeof permission.recordedAt === "string" && permission.generativeRefAllowed === false &&
           typeof candidate.lowPrintRes === "boolean" && candidate.status === "active" &&
           typeof candidate.createdAt === "string";
-        if (!validRecord || (replacingId && candidate.id !== replacingId)) {
-          throw new Error("The server returned an invalid upload record. Your asset was not saved; try again.");
+        const previous = replacingId ? assets.find((item) => item.id === replacingId) : undefined;
+        if (!validRecord || (replacingId && (candidate.id !== replacingId || !previous || candidate.version! <= previous.version))) {
+          throw new Error("The server returned an invalid or outdated upload record. The save could not be confirmed; check owner storage before retrying.");
         }
         uploaded = candidate as OwnAssetRecord;
       } catch (uploadErr) {
         if (!(uploadErr instanceof TypeError) && !(uploadErr instanceof DOMException && uploadErr.name === "NetworkError")) throw uploadErr;
-        if (replacingId) throw new Error("Could not reach owner storage. The replacement was not applied; reconnect and retry.");
+        if (replacingId) throw new Error("Could not confirm the save with owner storage. The replacement was not applied to this draft; reconnect and check owner storage before retrying.");
         localDraft = true;
       }
 
@@ -175,12 +176,12 @@ export function OwnAssetPanel({ stub, onChange, scope, lockedLogo }: Props) {
       };
 
       const nextStub = replacingId
-        ? replaceOwnAsset(stub, replacingId, record)
+        ? replaceOwnAsset(stub, replacingId, record, record.version)
         : applyOwnAsset(stub, record, role);
       onChange(nextStub);
       const saved = nextStub.ownAssets?.find((asset) => asset.id === record.id) ?? record;
       setStatus(
-        `${localDraft ? "Saved to this device as a local draft" : "Saved to owner storage"}: ${saved.name} v${saved.version}${checked.lowPrintRes ? ` (low print resolution: ${saved.width}×${saved.height} px)` : ` (${saved.width}×${saved.height} px)`}.`,
+        `${localDraft ? "Local draft available in this tab only; reloading may lose it" : "Saved to owner storage"}: ${saved.name} v${saved.version}${checked.lowPrintRes ? ` (low print resolution: ${saved.width}×${saved.height} px)` : ` (${saved.width}×${saved.height} px)`}.`,
       );
       clearSelection();
     } catch (e) {

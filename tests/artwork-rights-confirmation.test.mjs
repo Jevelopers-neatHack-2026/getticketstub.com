@@ -52,7 +52,7 @@ test('selection requires explicit confirmation, then saves and resets', async()=
   assert.match(m.render().map(text).join(' '),/first\.png/);
   await m.click('Save asset'); assert.equal(m.calls.length,0); assert.equal(m.changes.length,0);
   m.check().props.onChange({target:{checked:true}}); // native Space on the focused checkbox fires change
-  m.setResponse(()=>{throw new Error('offline')}); await m.click('Save asset');
+  m.setResponse(()=>{throw new TypeError('offline')}); await m.click('Save asset');
   assert.equal(m.calls.length,1); assert.equal(JSON.parse(m.calls[0][1].body).ownerDeclaredRights,true);
   assert.equal(m.changes.length,1); assert.equal(m.changes[0].ownAssets[0].usagePermission.generativeRefAllowed,false);
   assert.equal(m.check()?.props.checked,false);
@@ -77,7 +77,7 @@ test('replacement success records the selected file and a new choice is required
   await m.render().find(n=>n.type==='button' && text(n)==='Replace').props.onClick();
   await m.select(file('new.png')); assert.equal(m.calls.length,0); assert.equal(m.changes.length,0);
   m.check().props.onChange({target:{checked:true}});
-  m.setResponse(()=>{throw new Error('offline')}); await m.click('Save asset');
+  m.setResponse(()=>({ok:true,status:200,json:async()=>({asset:{...asset('a'),name:'new.png',version:2,assetHash:'a'.repeat(64),bytes:26,mime:'image/png',origin:'user_provided',usagePermission:{granted:true,ownerDeclaredRights:true,scope:'personal_stub',recordedAt:'2026-01-01',generativeRefAllowed:false},lowPrintRes:false,createdAt:'2026-01-01'}})})); await m.click('Save asset');
   assert.equal(m.calls.length,1); assert.equal(JSON.parse(m.calls[0][1].body).replaceAssetId,'a');
   assert.equal(m.changes[0].ownAssets[0].version,2);
   assert.equal(m.changes[0].ownAssets[0].usagePermission.generativeRefAllowed,false);

@@ -73,7 +73,7 @@ test('explicit refusals and malformed success cannot replace the existing record
 test('offline creation is labeled local and retains a local draft record', async()=>{
   const m=mount(); await m.select(file('offline.png')); m.confirm();
   m.setResponse(()=>{throw new TypeError('Failed to fetch')}); await m.click('Save asset');
-  assert.equal(m.changes.length,1); assert.match(m.render().map(text).join(' '),/local draft/i);
+  assert.equal(m.changes.length,1); assert.match(m.render().map(text).join(' '),/local draft available in this tab only; reloading may lose it/i);
   const local=m.changes[0].ownAssets[0]; assert.match(local.src,/^data:/);
 });
 
@@ -93,8 +93,24 @@ test('offline replacement never overwrites owner record; successful retry applie
   const original=asset('existing',4), m=mount([original]); await chooseReplacement(m);
   m.setResponse(()=>{throw new TypeError('Failed to fetch')}); await m.click('Save asset');
   assert.equal(m.changes.length,0); assert.match(m.render().map(text).join(' '),/Retry upload/);
-  m.confirm(); const stored=asset('existing',5); stored.name='replacement.png'; stored.src='/api/files/replacement.png';
+  m.confirm(); const stored=asset('existing',6); stored.name='replacement.png'; stored.src='/api/files/replacement.png';
   m.setResponse(()=>({ok:true,status:200,json:async()=>({asset:stored})})); await m.click('Retry upload');
-  assert.equal(m.changes.length,1); assert.equal(m.changes[0].ownAssets[0].version,5);
-  assert.equal(m.changes[0].ownAssets[0].src,'/api/files/replacement.png'); assert.match(m.render().map(text).join(' '),/v5/);
+  assert.equal(m.changes.length,1); assert.equal(m.changes[0].ownAssets[0].version,6);
+  assert.equal(m.changes[0].personal.assetOverlay.assetVersion,6);
+  assert.equal(m.changes[0].ownAssets[0].src,'/api/files/replacement.png'); assert.match(m.render().map(text).join(' '),/v6/);
+});
+
+
+test('stale replacement responses leave the draft unchanged and report an unconfirmed save', async()=>{
+  const m=mount([asset('existing',4)]); await chooseReplacement(m);
+  m.setResponse(()=>({ok:true,status:200,json:async()=>({asset:asset('existing',4)})}));
+  await m.click('Save asset');
+  assert.equal(m.changes.length,0);
+  assert.match(m.render().map(text).join(' '),/save could not be confirmed/i);
+});
+
+test('malformed success reports an unconfirmed save', async()=>{
+  const m=mount(); await m.select(file('create.png')); m.confirm();
+  m.setResponse(()=>({ok:true,status:200,json:async()=>({})})); await m.click('Save asset');
+  assert.equal(m.changes.length,0); assert.match(m.render().map(text).join(' '),/save could not be confirmed/i);
 });
