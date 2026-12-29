@@ -78,12 +78,28 @@ test("a failed render can be retried and each attempt has one outcome", async t 
   assert.equal(button.disabled, false);
   await act(async () => button.click());
   assert.equal(button.disabled, false);
-  assert.match(document.body.textContent, /story image download is starting/i);
+  assert.match(document.body.textContent, /if your download does not start.*try again.*screenshot/i);
   assert.doesNotMatch(document.body.textContent, /Story saved/);
   // The app reports one result per try through the flow event sink.
   outcomes.push(...exports());
   assert.equal(attempt, 2);
-  assert.deepEqual(outcomes.map(([, fields]) => fields.result), ["failed", "generated"]);
+  assert.deepEqual(outcomes.map(([, fields]) => fields.result), ["failed", "attempted"]);
+});
+
+test("the analytics catalog accepts attempted handoffs without claiming generated", async () => {
+  const { validateEvent } = await import("../src/customer/analytics/validate.ts");
+  assert.equal(validateEvent("story_export", { action: "download", result: "attempted" }).ok, true);
+  assert.equal(validateEvent("story_export", { action: "download", result: "generated" }).ok, false);
+});
+
+test("a silently blocked download offers recovery and records only an attempted handoff", async t => {
+  const m = await mount(t, async () => new Blob(["png"], { type: "image/png" }), () => true);
+  const button = m.button();
+  await act(async () => button.click());
+  assert.equal(button.disabled, false);
+  assert.match(document.body.textContent, /if your download does not start.*try again.*screenshot/i);
+  assert.doesNotMatch(document.body.textContent, /download is starting|story saved/i);
+  assert.deepEqual(exports().map(([, fields]) => fields.result), ["attempted"]);
 });
 
 test("a throwing browser handoff is recoverable and does not claim success", async t => {

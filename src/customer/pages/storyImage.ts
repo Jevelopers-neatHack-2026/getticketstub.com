@@ -149,6 +149,7 @@ export async function renderStoryPng(stub: Stub): Promise<Blob | null> {
   });
 }
 
+// A true result means click() returned, not that the browser allowed the download.
 export function downloadBlob(blob: Blob, filename: string): boolean {
   let url: string | null = null;
   let anchor: HTMLAnchorElement | null = null;
@@ -167,7 +168,7 @@ export function downloadBlob(blob: Blob, filename: string): boolean {
     try {
       anchor?.remove();
     } catch {
-      // Anchor cleanup must not mask whether the browser accepted the download.
+      // Anchor cleanup must not mask whether the click returned.
     }
     if (url) {
       if (handedOff) {
@@ -176,14 +177,14 @@ export function downloadBlob(blob: Blob, filename: string): boolean {
             try {
               URL.revokeObjectURL(url!);
             } catch {
-              // Cleanup failure does not change a successful browser handoff.
+              // Cleanup failure does not change an attempted browser handoff.
             }
           }, 2000);
         } catch {
           try {
             URL.revokeObjectURL(url);
           } catch {
-            // Cleanup failure does not change a successful browser handoff.
+            // Cleanup failure does not change an attempted browser handoff.
           }
         }
       } else {

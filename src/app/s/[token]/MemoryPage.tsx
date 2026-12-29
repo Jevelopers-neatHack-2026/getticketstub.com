@@ -276,7 +276,7 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
     const attempt = ++storyAttempt.current;
     const memory = { token, id: stub.id };
     const stillCurrent = () => storyAttempt.current === attempt && storyMemory.current.token === memory.token && storyMemory.current.id === memory.id;
-    let result: "generated" | "failed" = "failed";
+    let result: "attempted" | "failed" = "failed";
     setBusy(true);
     say("Building your story image…");
     try {
@@ -285,8 +285,8 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
       if (!blob) throw new Error("Story image render returned no image");
       const slug = e.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "stub";
       if (!downloadBlob(blob, `ticketstub-${slug}-story.png`)) throw new Error("Story image download was not handed off");
-      result = "generated";
-      if (stillCurrent()) say("Your story image download is starting.", true);
+      result = "attempted";
+      if (stillCurrent()) say("We requested your story image download. If your download does not start, try again or take a screenshot of the preview.", true);
     } catch {
       if (stillCurrent()) say("We couldn't start the story image download. Try again, or take a screenshot of the preview.");
     } finally {
