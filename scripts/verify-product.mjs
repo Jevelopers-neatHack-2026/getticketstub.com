@@ -224,7 +224,8 @@ async function startServer(extraEnv = {}) {
 
 async function startServerOnce(extraEnv = {}) {
   const port = await freePort();
-  const env = childEnv({ PORT: String(port), NODE_ENV: "production", NEXT_TELEMETRY_DISABLED: "1", ...extraEnv });
+  const base = `http://127.0.0.1:${port}`;
+  const env = childEnv({ PORT: String(port), APP_URL: base, NODE_ENV: "production", NEXT_TELEMETRY_DISABLED: "1", ...extraEnv });
   // An extra set to undefined means "not in the environment at all", not the string "undefined".
   for (const [k, v] of Object.entries(extraEnv)) if (v === undefined) delete env[k];
   const next = join(root, "node_modules/next/dist/bin/next");
@@ -232,7 +233,6 @@ async function startServerOnce(extraEnv = {}) {
   let log = "";
   child.stdout.on("data", (d) => (log += d));
   child.stderr.on("data", (d) => (log += d));
-  const base = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 60; i++) {
     if (child.exitCode !== null) throw new Error(`server exited early:\n${log}`);
     try {
@@ -630,7 +630,7 @@ async function backupDrill() {
     record("a share (with its own art file) is created", share.status === 200 && typeof shareToken === "string", `got ${share.status}`);
     const order = await member.send("POST", "/api/orders", { order: { stubIds: ["drill-1"], lines: [{ title: "Drill card", material: "card", finish: "matte", size: "classic", totalMinor: 3500 }], totalMinor: 3500, method: "card" } });
     record("a sandbox order is placed", order.status === 200, `got ${order.status}`);
-    const org = await member.send("POST", "/api/organizer/events", { title: "Drill party", stub: drillStub("drill-evt", "Drill party"), guests: [{ name: "Ada", seat: "A1" }, { name: "Grace" }], expiresInDays: 7 });
+    const org = await member.send("POST", "/api/organizer/events", { expectedAccountId: parse(await member.get("/api/auth/me")).account.id, title: "Drill party", stub: drillStub("drill-evt", "Drill party"), guests: [{ name: "Ada", seat: "A1" }, { name: "Grace" }], expiresInDays: 7 });
     record("an organizer event with two claims is created", org.status === 200 && parse(org)?.claims?.length === 2, `got ${org.status}`);
 
     // Only staff may back up.
