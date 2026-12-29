@@ -38,6 +38,8 @@ export interface RosterParticipant {
   extra?: string;
   quantity: number;
   included: boolean;
+  /** Whether the organizer explicitly chose inclusion for this row. */
+  inclusionOverride?: boolean;
   address: ShippingAddress;
 }
 
@@ -322,7 +324,7 @@ export function extractRosterParticipants(rows: string[][], map: BulkColumnMap):
   return rows.map((r, index) => {
     const rawQty = read(r, map.quantity);
     const parsedQty = rawQty === "" ? 1 : Number(rawQty);
-    const quantity = Number.isInteger(parsedQty) ? parsedQty : 0;
+    const quantity = Number.isFinite(parsedQty) ? parsedQty : 0;
     const name = read(r, map.name);
     return {
       rowId: `row_${index + 1}`,
@@ -332,7 +334,7 @@ export function extractRosterParticipants(rows: string[][], map: BulkColumnMap):
       quantity,
       included: name.length > 0,
       address: {
-        recipient: read(r, map.recipient) || name || undefined,
+        recipient: read(r, map.recipient) || undefined,
         line1: read(r, map.line1),
         line2: read(r, map.line2) || undefined,
         city: read(r, map.city),
@@ -342,6 +344,28 @@ export function extractRosterParticipants(rows: string[][], map: BulkColumnMap):
       },
     };
   });
+}
+
+export function initialRosterMapping(headers: string[], rows: string[][]) {
+  const bulkMap = autoMatchBulkColumns(headers);
+  const { name, seat, extra } = bulkMap;
+  return { map: { name, seat, extra }, bulkMap, participants: extractRosterParticipants(rows, bulkMap) };
+}
+
+export function remapRosterParticipants(
+  participants: RosterParticipant[], rows: string[][], previous: Pick<BulkColumnMap, "name" | "seat" | "extra">, next: BulkColumnMap,
+): RosterParticipant[] {
+  const extracted = extractRosterParticipants(rows, next);
+  return participants.map((p, i) => ({
+    ...p,
+    ...(next.name !== previous.name ? { name: extracted[i].name, included: p.inclusionOverride ?? extracted[i].included } : {}),
+    ...(next.seat !== previous.seat ? { seat: extracted[i].seat } : {}),
+    ...(next.extra !== previous.extra ? { extra: extracted[i].extra } : {}),
+  }));
+}
+
+export function patchRosterParticipant(participant: RosterParticipant, patch: Partial<RosterParticipant>): RosterParticipant {
+  return { ...participant, ...patch, ...(patch.included !== undefined ? { inclusionOverride: patch.included } : {}) };
 }
 
 export function buildBulkOrderQuote(input: {
@@ -372,6 +396,7 @@ export function buildBulkOrderQuote(input: {
   const validParticipants: { participant: RosterParticipant; address: ShippingAddress; country: SupportedCountry }[] = [];
 
   for (const p of included) {
+    let rowInvalid = false;
     if (!p.name.trim()) {
       rowErrors.push({
         rowId: p.rowId,
@@ -380,7 +405,7 @@ export function buildBulkOrderQuote(input: {
         fields: ["name"],
         message: "Participant name is required, or exclude this row.",
       });
-      continue;
+      rowInvalid = true;
     }
     if (!Number.isInteger(p.quantity) || p.quantity < 1 || p.quantity > MAX_PARTICIPANT_QUANTITY) {
       rowErrors.push({
@@ -390,6 +415,9 @@ export function buildBulkOrderQuote(input: {
         fields: ["quantity"],
         message: `Quantity must be a whole number between 1 and ${MAX_PARTICIPANT_QUANTITY}.`,
       });
+      rowInvalid = true;
+    }
+    if (rowInvalid) {
       continue;
     }
     totalTickets += p.quantity;

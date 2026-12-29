@@ -1,12 +1,10 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import {
   api,
   ApiError,
   type GoogleWalletSaveReply,
-  type WalletHandoffReply,
   type WalletOverviewReply,
-  type WalletPassSummary,
 } from "@/customer/account/api";
 import { MarkLegend, PaperButton, PunchTabs, SourceMark, Stamp, Stamped } from "@/customer/desk/Desk";
 import { messageFor } from "@/customer/feedback-messages/messages";
@@ -17,6 +15,9 @@ import { useMounted } from "@/customer/pages/useMounted";
 import { haptic } from "@/customer/studio/feedback";
 import { getStub } from "@/customer/studio/store";
 import { currentVersion, type Stub } from "@/customer/studio/types";
+import { handoffReducer, initialHandoff, visibleHandoff } from "./handoff-state";
+import { initialRevocations, revocationReducer, selectedPassState } from "./revocation-state";
+import { createOverviewReader } from "./overview-reader";
 import s from "./wallet.module.css";
 
 type Provider = "apple" | "google";
@@ -46,75 +47,65 @@ export default function WalletClient({ id }: { id: string }) {
   const [stub, setStub] = useState<Stub | null | undefined>(undefined);
   const [provider, setProvider] = useState<Provider>("apple");
   const [includeMemoryQr, setIncludeMemoryQr] = useState(false);
-  const [overview, setOverview] = useState<WalletOverviewReply | null>(null);
+  const [overviewRecord, setOverviewRecord] = useState<{ stubId: string; value: WalletOverviewReply | null } | null>(null);
+  const overview = overviewRecord?.stubId === id ? overviewRecord.value : null;
+  const [loadedId, setLoadedId] = useState(id);
   const [outcome, setOutcome] = useState<OutcomeState>(null);
   const [busy, setBusy] = useState(false);
-  const [revoking, setRevoking] = useState(false);
-  const [revokeNote, setRevokeNote] = useState<string | null>(null);
-  const [handoff, setHandoff] = useState<WalletHandoffReply | null>(null);
-  const [handoffError, setHandoffError] = useState<string | null>(null);
-  const [handoffBusy, setHandoffBusy] = useState(false);
+  const [revocations, dispatchRevocation] = useReducer(revocationReducer, initialRevocations);
+  const { pass: activePass, status, pending: revoking, note: revokeNote, eligible: passEligible } =
+    selectedPassState(revocations, { stubId: id, provider }, overview);
+  const [handoffState, dispatchHandoff] = useReducer(handoffReducer, initialHandoff);
+  const handoffRequest = useRef(0);
+  const [overviewReader] = useState(() => createOverviewReader(api.walletOverview, (stubId, value) => {
+    setOverviewRecord({ stubId, value });
+    if (value) dispatchRevocation({ type: "overview", stubId, passes: value.passes });
+  }));
 
-  if (mounted && stub === undefined) setStub(getStub(id) ?? null);
+  useLayoutEffect(() => {
+    overviewReader.select(id);
+    return () => overviewReader.select(null);
+  }, [id, overviewReader]);
 
-  const refreshOverview = useCallback(async (stubId: string) => {
-    try {
-      const next = await api.walletOverview(stubId);
-      setOverview(next);
-    } catch {
-      setOverview(null);
-    }
-  }, []);
+  if (mounted && (stub === undefined || loadedId !== id)) {
+    setLoadedId(id);
+    setStub(getStub(id) ?? null);
+  }
+
+  const refreshOverview = useCallback((stubId: string) => overviewReader.read(stubId), [overviewReader]);
 
   useEffect(() => {
-    if (!mounted || !stub) return;
-    let alive = true;
-    api
-      .walletOverview(stub.id)
-      .then((next) => alive && setOverview(next))
-      .catch(() => alive && setOverview(null));
-    return () => {
-      alive = false;
-    };
-  }, [mounted, stub]);
+    if (!mounted || !stub || stub.id !== id) return;
+    void refreshOverview(stub.id);
+    return () => overviewReader.invalidate();
+  }, [mounted, stub, id, refreshOverview, overviewReader]);
+
+  const invalidateHandoff = useCallback(() => {
+    dispatchHandoff({ type: "invalidate", request: ++handoffRequest.current });
+  }, []);
 
   const mintHandoff = useCallback(async (stubId: string, selected: Provider) => {
-    setHandoffBusy(true);
-    setHandoffError(null);
+    const request = ++handoffRequest.current;
+    dispatchHandoff({ type: "start", selection: { stubId, provider: selected }, request });
     try {
-      const res = await api.createWalletHandoff(stubId, selected);
-      setHandoff(res);
+      const reply = await api.createWalletHandoff(stubId, selected);
+      dispatchHandoff({ type: "success", request, reply });
     } catch (err) {
       const code = err instanceof ApiError ? err.code : "unknown";
-      setHandoff(null);
-      setHandoffError(messageFor(code).message);
-    } finally {
-      setHandoffBusy(false);
+      dispatchHandoff({ type: "failure", request, error: messageFor(code).message });
     }
   }, []);
 
-  const selectedPassRevoked = overview?.passes.some((p) => p.provider === provider && p.status === "revoked") ?? false;
+  const eligible = Boolean(mounted && stub && stub.id === id && passEligible);
+  const { reply: handoff, error: handoffError, pending: handoffBusy } = visibleHandoff(
+    handoffState, { stubId: id, provider }, eligible,
+  );
 
   useEffect(() => {
-    if (!mounted || !stub || !overview?.signedIn || selectedPassRevoked) return;
-    let alive = true;
-    api
-      .createWalletHandoff(stub.id, provider)
-      .then((res) => {
-        if (!alive) return;
-        setHandoff(res);
-        setHandoffError(null);
-      })
-      .catch((err) => {
-        if (!alive) return;
-        const code = err instanceof ApiError ? err.code : "unknown";
-        setHandoff(null);
-        setHandoffError(messageFor(code).message);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [mounted, stub, overview?.signedIn, provider, selectedPassRevoked]);
+    if (!eligible || !stub) return;
+    void mintHandoff(stub.id, provider);
+    return () => invalidateHandoff();
+  }, [eligible, stub, provider, mintHandoff, invalidateHandoff]);
 
   if (!mounted || stub === undefined) return <PageShell back={{ href: "/wall", label: "Wall" }}>{null}</PageShell>;
   if (stub === null) {
@@ -134,12 +125,11 @@ export default function WalletClient({ id }: { id: string }) {
   const providerLabel = PROVIDERS.find((p) => p.value === provider)?.label ?? "Wallet";
   const providerStatus = overview?.capabilities[provider];
   const providerCap = providerStatus?.capability ?? "unconfigured";
-  const activePass: WalletPassSummary | undefined = overview?.passes.find((p) => p.provider === provider);
   const canAttemptLive = providerCap === "live" || providerCap === "demo";
 
   const handleAdd = async () => {
     haptic([20]);
-    setRevokeNote(null);
+    dispatchRevocation({ type: "clear", selection: { stubId: stub.id, provider } });
 
     if (!canAttemptLive) {
       flow("wallet_select", { provider, capability: "simulated" });
@@ -202,20 +192,20 @@ export default function WalletClient({ id }: { id: string }) {
   };
 
   const handleRevoke = async () => {
-    setRevoking(true);
-    setRevokeNote(null);
+    const selection = { stubId: stub.id, provider };
+    invalidateHandoff();
+    dispatchRevocation({ type: "start", selection });
+    let note: string;
     try {
-      await api.revokeWalletPass(stub.id, provider);
-      setHandoff(null);
-      setHandoffError(null);
-      setRevokeNote("Server pass record marked revoked. Copies already saved in Wallet stay on your device until you remove them there.");
-      await refreshOverview(stub.id);
+      await api.revokeWalletPass(selection.stubId, selection.provider);
+      dispatchRevocation({ type: "confirmed", selection });
+      note = "Server pass record marked revoked. Copies already saved in Wallet stay on your device until you remove them there.";
+      await refreshOverview(selection.stubId);
     } catch (err) {
       const code = err instanceof ApiError ? err.code : "unknown";
-      setRevokeNote(messageFor(code).message);
-    } finally {
-      setRevoking(false);
+      note = messageFor(code).message;
     }
+    dispatchRevocation({ type: "finish", selection, note });
   };
 
   return (
@@ -291,9 +281,9 @@ export default function WalletClient({ id }: { id: string }) {
               value={provider}
               onChange={(v) => {
                 if (v !== provider) flow("wallet_option", { provider: v });
+                if (v !== provider) invalidateHandoff();
                 setProvider(v);
                 setOutcome(null);
-                setRevokeNote(null);
               }}
             />
             <Stamp block disabled={busy} onClick={() => void handleAdd()}>
@@ -384,14 +374,14 @@ export default function WalletClient({ id }: { id: string }) {
               <p className="desk-label">Saved pass identity</p>
               <div className={s.metaList}>
                 <span>
-                  Status: <strong>{activePass.status}</strong>
+                  Status: <strong>{status}</strong>
                   {activePass.needsReissue ? " · Approved stub edited since last issue (reissue to update)" : ""}
                 </span>
                 <span>
                   Serial / Object ID: <code>{activePass.serialNumber}</code>
                 </span>
                 <span>Reissues: {activePass.reissueCount}</span>
-                {activePass.status === "active" ? (
+                {status === "active" ? (
                   <div className={s.actionsRow}>
                     <PaperButton type="button" disabled={revoking} onClick={() => void handleRevoke()}>
                       {revoking ? "Revoking…" : "Revoke pass record"}
@@ -412,7 +402,9 @@ export default function WalletClient({ id }: { id: string }) {
           <h2 id="phone-h" className={s.phoneTitle}>
             Send to your phone
           </h2>
-          {selectedPassRevoked ? (
+          {revoking ? (
+            <p className={ui.muted}>Revoking pass record…</p>
+          ) : status === "revoked" ? (
             <p className={ui.muted}>
               Phone handoffs are blocked because this {providerLabel} pass record was revoked. Issue a new pass to enable phone handoffs again.
             </p>

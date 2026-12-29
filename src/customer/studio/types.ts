@@ -19,10 +19,17 @@ export interface Fact {
   source: string; // e.g. "setlist.fm", "Open-Meteo", "event page (schema.org)"
   sourceUrl?: string;
   confidence: number; // 0..1; under 0.8 renders as a pulsing chip
+  performances?: { dateISO: string; venue?: string }[]; // card evidence for related date and venue choices
   alternatives?: string[]; // top guesses for an unsure fact
   provenance: Provenance;
   kept?: boolean; // studio-only: user tapped "Keep on stub"
   retrievedAt?: string; // ISO time the source was read, when known (live research only)
+}
+
+export function readablePerformances(value: unknown): value is Fact["performances"] {
+  return value === undefined || (Array.isArray(value) && Array.from(value).every(card =>
+    card !== null && typeof card === "object" && !Array.isArray(card)
+    && typeof card.dateISO === "string" && (card.venue === undefined || typeof card.venue === "string")));
 }
 
 /** A permission-sensitive asset found while researching (an image on a page whose rights we can't confirm). Never "allowed" unless a source says so. */
@@ -118,6 +125,8 @@ export interface OwnAssetUsagePermission {
 }
 
 export interface OwnAssetRecord {
+  /** Wall sync can store the file before the ID is registered in owner storage. */
+  draftOnly?: true;
   id: string;
   version: number;
   assetHash: string;

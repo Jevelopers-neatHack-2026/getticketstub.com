@@ -56,6 +56,9 @@ const {
   autoMatchBulkColumns,
   buildBulkOrderQuote,
   extractRosterParticipants,
+  initialRosterMapping,
+  patchRosterParticipant,
+  remapRosterParticipants,
   quoteBulkShipmentShipping,
   sanitizeBulkSummaryForLog,
   splitParcels,
@@ -82,6 +85,39 @@ const SAMPLE_CARD_ADDRESS_GB = {
   postalCode: "EC1R 0DP",
   country: "GB",
 };
+
+test("name remapping recomputes automatic inclusion and retains explicit choices and edits", () => {
+  const rows = [["Alex", "Alex"], ["", "Sam"], ["Pat", ""], ["", "Lee"]];
+  const initial = initialRosterMapping(["name", "attendee"], rows);
+  const edited = initial.participants.map((p, i) => i === 0 ? patchRosterParticipant(p, { included: false, seat: "B2" }) : i === 3 ? patchRosterParticipant(p, { included: true }) : p);
+  const next = { ...initial.bulkMap, name: 1 };
+  const remapped = remapRosterParticipants(JSON.parse(JSON.stringify(edited)), rows, initial.map, next);
+  assert.deepEqual(remapped.map(p => [p.name, p.included]), [["Alex", false], ["Sam", true], ["", false], ["Lee", true]]);
+  assert.equal(remapped[0].seat, "B2");
+  const back = remapRosterParticipants(remapped, rows, next, initial.bulkMap);
+  assert.deepEqual(back.map(p => p.included), [false, false, true, true]);
+});
+
+test("participant shipment uses remapped name unless an explicit recipient exists", () => {
+  const headers = ["name", "attendee", "recipient", "address", "city", "state", "zip", "country"];
+  const rows = [["Alex", "Sam", "", "100 Market St", "San Francisco", "CA", "94105", "US"], ["Pat", "Lee", "Taylor", "100 Market St", "San Francisco", "CA", "94105", "US"]];
+  const initial = initialRosterMapping(headers, rows);
+  assert.equal(initial.participants[0].address.recipient, undefined);
+  initial.participants[0].address.line1 = "200 Market St";
+  const participants = remapRosterParticipants(initial.participants, rows, initial.map, { ...initial.bulkMap, name: 1 });
+  const quote = buildBulkOrderQuote({ participants, deliveryMode: "participant", sharedAddress: SANDBOX_SHARED_ADDRESS, material: "print", finish: "foil" });
+  assert.equal(quote.valid, true);
+  assert.deepEqual(quote.shipments.map(s => s.recipientLabel), ["Sam", "Taylor"]);
+  assert.equal(quote.shipments[0].destination.line1, "200 Market St");
+});
+
+test("initial visible extra mapping matches extracted roster values", () => {
+  const initial = initialRosterMapping(["name", "seat", "quantity", "team"], [["Alex", "A1", "2", "Blue"]]);
+  assert.equal(initial.map.extra, 3);
+  assert.equal(initial.map.extra, initial.bulkMap.extra);
+  assert.equal(initial.participants[0].extra, "Blue");
+  assert.equal(initial.participants[0].quantity, 2);
+});
 
 test("parses organizer bulk CSV and preserves distinct rows even with shared names or addresses", () => {
   const { headers, rows } = parseCsv(SAMPLE_BULK_CSV);
@@ -119,6 +155,50 @@ test("parses organizer bulk CSV and preserves distinct rows even with shared nam
   assert.equal(blankQuote.includedCount, 3);
   assert.equal(blankQuote.excludedCount, 1);
   assert.equal(blankQuote.totalTickets, 3);
+});
+
+test("validates CSV and edited quantities consistently across delivery modes and after corrections", () => {
+  const headers = ["name", "quantity", "address_line1", "city", "state", "postal_code", "country"];
+  const map = autoMatchBulkColumns(headers);
+  const imported = extractRosterParticipants(
+    [["Fraction", "1.5", "", "", "", "", ""], ["Blank", "", "", "", "", "", ""], ["Too many", "51", "", "", "", "", ""]],
+    map,
+  );
+  assert.equal(imported[0].quantity, 1.5);
+  assert.equal(imported[1].quantity, 1);
+  assert.equal(imported[2].quantity, 51);
+
+  const participants = [
+    ...imported,
+    { rowId: "row_4", name: "", quantity: 2, included: true, address: { line1: "", city: "", region: "", postalCode: "", country: "" } },
+    { rowId: "row_5", name: "Blank edit", quantity: 0, included: true, address: { line1: "", city: "", region: "", postalCode: "", country: "" } },
+  ];
+  const shared = buildBulkOrderQuote({ participants, deliveryMode: "shared", sharedAddress: SANDBOX_SHARED_ADDRESS, material: "card", finish: "matte" });
+  assert.deepEqual(shared.rowErrors.map(({ rowId, reason }) => [rowId, reason]), [
+    ["row_1", "invalid_quantity"], ["row_3", "invalid_quantity"], ["row_4", "invalid_name"], ["row_5", "invalid_quantity"],
+  ]);
+
+  const excluded = participants.map((p) => ["row_3", "row_5"].includes(p.rowId) ? { ...p, included: false } : p);
+  const participantMode = buildBulkOrderQuote({ participants: excluded, deliveryMode: "participant", sharedAddress: SANDBOX_SHARED_ADDRESS, material: "card", finish: "matte" });
+  assert.deepEqual(participantMode.rowErrors.map(({ rowId, reason }) => [rowId, reason]), [
+    ["row_1", "invalid_quantity"], ["row_2", "missing_fields"], ["row_4", "invalid_name"],
+  ]);
+  assert.equal(shared.rowErrors.some((err) => err.rowId === "row_2"), false);
+  assert.deepEqual(participantMode.rowErrors.find((err) => err.rowId === "row_2").fields, ["line1", "city", "postalCode", "country"]);
+
+  const corrected = excluded.map((p) => p.rowId === "row_1" ? patchRosterParticipant(p, { quantity: 2 }) : p);
+  assert.deepEqual(
+    buildBulkOrderQuote({ participants: corrected, deliveryMode: "shared", sharedAddress: SANDBOX_SHARED_ADDRESS, material: "card", finish: "matte" }).rowErrors.map((e) => e.rowId),
+    ["row_4"],
+  );
+  const fullyCorrected = corrected.map((p) => ({
+    ...p,
+    ...(p.rowId === "row_4" ? { name: "Corrected", quantity: 2 } : {}),
+    ...(p.included ? { address: SAMPLE_CARD_ADDRESS_US } : {}),
+  }));
+  const quote = buildBulkOrderQuote({ participants: fullyCorrected, deliveryMode: "participant", sharedAddress: SANDBOX_SHARED_ADDRESS, material: "card", finish: "matte" });
+  assert.equal(quote.rowErrors.length, 0);
+  assert.equal(quote.valid, true);
 });
 
 test("validates shipping addresses across supported destinations and rejects malformed or unsupported ones", () => {

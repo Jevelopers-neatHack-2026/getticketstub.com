@@ -23,6 +23,9 @@ beforeEach(() => {
 const live = { ...fact, provenance: "live", value: "2026-01-01" };
 const extra = { ...live, id: "opener", label: "Opener", value: "The Waves" };
 const unsafeReviewFacts = [
+  { ...live, performances: "bad" },
+  { ...live, performances: [null] },
+  { ...live, performances: [{ dateISO: "2027-01-02", venue: {} }] },
   { ...live, retrievedAt: { toString: null } },
   { ...live, retrievedAt: null },
   { ...live, sourceUrl: ["https://example.org"] },

@@ -123,7 +123,7 @@ test('wheel over a scrolling toolbar leaves native scrolling available and the c
   }).outputText;
   const exports = {};
   const react = { useRef: current => ({ current }), useCallback: fn => fn, useEffect: fn => fn() };
-  vm.runInNewContext(camera, { exports, require: () => react, performance, requestAnimationFrame: () => 1, window: { addEventListener() {} } });
+  vm.runInNewContext(camera, { exports, require: () => react, performance, requestAnimationFrame: () => 1, document: { addEventListener() {} }, window: { addEventListener() {} } });
   let wheel;
   const area = {
     clientWidth: 320, clientHeight: 600,
