@@ -1,5 +1,5 @@
 import type { EventData } from "../types";
-import { decodeHtmlEntities, analyzeJsonLdEvents } from "./jsonLd";
+import { decodeHtmlEntities, analyzeJsonLdEvents } from "./jsonLdStructured";
 import { extractMetaTag, extractTitleTag, mapSchemaOrgEvent } from "./adapters/schemaOrg";
 
 const EVENT_HOSTS = new Set(["luma.com", "www.luma.com", "lu.ma", "www.lu.ma"]);

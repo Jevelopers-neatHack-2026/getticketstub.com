@@ -1,5 +1,5 @@
 import type { EventData } from "../types";
-import { analyzeJsonLdEvents } from "./jsonLd";
+import { analyzeJsonLdEvents } from "./jsonLdStructured";
 import { mapSchemaOrgEvent } from "./adapters/schemaOrg";
 
 /** Official Eventbrite country TLDs verified in #146 (plus bare and www host variants). */

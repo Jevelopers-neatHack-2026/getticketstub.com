@@ -1,6 +1,6 @@
 import type { EventData, EventType, Fact } from "../types";
 import { localCalendarDate } from "./dates";
-import { decodeHtmlEntities, findJsonLdEvents } from "./jsonLd";
+import { decodeHtmlEntities, findJsonLdEvents } from "./jsonLdStructured";
 import { cleanEventName } from "./names";
 
 const HOSTS = new Set(["eplus.jp", "www.eplus.jp"]);

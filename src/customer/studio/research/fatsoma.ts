@@ -1,7 +1,7 @@
 import type { EventData } from "../types";
-import { analyzeJsonLdEvents } from "./jsonLd";
-import { cleanStr, coerceHttpUrl, firstItem, mapSchemaOrgEvent, readAddressCountry, type Json } from "./adapters/schemaOrg";
-import { isSplitUSState, normalizeEventCountry, resolveEventTimeZone } from "./adapters/timezones";
+import { analyzeJsonLdEvents } from "./jsonLdStructured";
+import { cleanStr, coerceHttpUrl, mapSchemaOrgEvent, physicalLocation, type Json } from "./adapters/schemaOrg";
+import { isUSCountry, resolveEventTimeZone } from "./adapters/timezones";
 
 const FATSOMA_HOSTS = new Set(["fatsoma.com", "www.fatsoma.com"]);
 const CODE_RE = /^[a-z0-9]{8}$/i;
@@ -67,29 +67,50 @@ function cleanFatsomaTitle(raw: string): string {
   return stripped.length >= 3 ? stripped : raw.trim();
 }
 
-function inferFatsomaTimeZone(node: Json): string | undefined {
-  const loc = firstItem(node.location) as Json | undefined;
-  const addr = loc?.address as Json | undefined;
-  const country = readAddressCountry(addr?.addressCountry);
-  const region = cleanStr(addr?.addressRegion);
-  const city = cleanStr(addr?.addressLocality);
-  const resolved = resolveEventTimeZone({ explicit: cleanStr(node.timeZone), country, region, city });
-  if (resolved) return resolved;
-  const countryCode = normalizeEventCountry(country);
+const TITLE_STATE = /,\s*(NJ|NY|MA|PA|CT|CA|TX|FL|IL|WA)\b/i;
+// A space alone can be part of a longer locality, as in "West Hollywood".
+const TITLE_CITY_BOUNDARY = /(?:[|,:;(@–—] ?| - |(?:^| )(?:IN|AT|FROM|TO|AND) )$/;
 
-  // A title or currency cannot disambiguate an ambiguous region in the address.
-  if (!country && region?.toUpperCase() === "DE") return undefined;
-  if ((!country || countryCode === "US") && isSplitUSState(region)) return undefined;
-
-  const title = cleanStr(node.name) ?? "";
-  const stateMatch = /,\s*(NJ|NY|MA|PA|CT|CA|TX|FL|IL|WA)\b/i.exec(title);
-  if (stateMatch && (!country || countryCode === "US")) {
-    return resolveEventTimeZone({ country: "US", region: stateMatch[1], city });
+function titleStateForCity(title: string, city: string): string | undefined {
+  const locality = city.toUpperCase().replace(/\s+/g, " ");
+  const normalizedTitle = title.toUpperCase().replace(/\s+/g, " ");
+  let state: string | undefined;
+  for (const match of normalizedTitle.matchAll(/,\s*([A-Z]{2})\b/g)) {
+    const before = normalizedTitle.slice(0, match.index).trimEnd();
+    if (!before.endsWith(locality)) continue;
+    const prefix = before.slice(0, -locality.length);
+    if (prefix && !TITLE_CITY_BOUNDARY.test(prefix)) continue;
+    // A second state for this city is ambiguous, even if we cannot resolve that state.
+    if (!TITLE_STATE.test(match[0]) || (state && state !== match[1])) return undefined;
+    state = match[1];
   }
+  return state;
+}
 
+function inferFatsomaTimeZone(node: Json): string | undefined {
+  const { attendance, address: { country, region, city }, addressText, streetAddress } = physicalLocation(node);
+  const title = cleanStr(node.name) ?? "";
+  // A title like "Toronto, CA" can end in a country code. Only fill a missing US state.
+  const titleState = !region && city && country && isUSCountry(country) ? titleStateForCity(title, city) : undefined;
+  const venueRegion = region ?? titleState;
+  const resolved = resolveEventTimeZone({
+    explicit: cleanStr(node.timeZone),
+    country,
+    region: venueRegion,
+    // Fatsoma's bare locality can be a namesake or part of a different place in the title.
+    city: venueRegion || (country && !isUSCountry(country)) ? city : undefined,
+  });
+  if (resolved || attendance === "online") return resolved;
+
+  // Fatsoma sometimes puts the UK country name in addressRegion.
+  if (!country && region?.trim().toUpperCase() === "UNITED KINGDOM") {
+    return "Europe/London";
+  }
+  // Only use currency when there are no unresolved location hints.
+  if (country || region || city || addressText || streetAddress || TITLE_STATE.test(title)) return undefined;
   const offers = Array.isArray(node.offers) ? node.offers : node.offers ? [node.offers] : [];
   const gbpOffer = offers.some((o) => o && typeof o === "object" && (o as Json).priceCurrency === "GBP");
-  if (gbpOffer && (!country || countryCode === "GB")) return "Europe/London";
+  if (gbpOffer) return "Europe/London";
 
   return undefined;
 }

@@ -1,6 +1,6 @@
 import type { EventData, EventType, Fact } from "../types";
 import { isValidTimeZone, localCalendarDate } from "./dates";
-import { decodeHtmlEntities, findJsonLdEvents } from "./jsonLd";
+import { decodeHtmlEntities, findJsonLdEvents } from "./jsonLdStructured";
 
 const RESERVED_SEGMENTS = new Set([
   "about",

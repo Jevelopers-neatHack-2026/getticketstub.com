@@ -1,6 +1,6 @@
 import type { EventData, EventType, Fact } from "../types";
 import { localCalendarDate } from "./dates";
-import { decodeHtmlEntities } from "./jsonLd";
+import { decodeHtmlEntities } from "./jsonLdStructured";
 
 type Language = "de" | "en" | "fr" | "it";
 export interface TicketinoEventLink {

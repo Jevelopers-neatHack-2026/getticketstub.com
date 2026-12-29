@@ -1,7 +1,7 @@
 import { parse, type DefaultTreeAdapterMap } from "parse5";
 import type { EventData } from "../types";
-import { analyzeJsonLdEvents } from "./jsonLd";
-import { cleanStr, coerceHttpUrl, firstItem, mapSchemaOrgEvent, readAddressCountry, type Json } from "./adapters/schemaOrg";
+import { analyzeJsonLdEvents } from "./jsonLdStructured";
+import { cleanStr, coerceHttpUrl, mapSchemaOrgEvent, physicalLocation, type Json } from "./adapters/schemaOrg";
 import { resolveEventTimeZone } from "./adapters/timezones";
 
 const MINISITE_HOST = "my.weezevent.com";
@@ -65,12 +65,13 @@ export type WeezeventExtractResult =
   | { kind: "not_event"; message: string }
   | undefined;
 
-function extractPostalCity(node: Json): string | undefined {
+function extractPostalCity(node: Json) {
   const description = cleanStr(node.description) ?? "";
-  const frPostal = /\b\d{5}\s+([A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ'-]{2,30})\b/.exec(description);
-  if (!frPostal) return undefined;
-  const raw = frPostal[1].trim();
-  return raw === raw.toUpperCase() ? raw.charAt(0).toUpperCase() + raw.slice(1).toLowerCase() : raw;
+  const match = /\b(\d{5})\s+([A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ'-]{2,30})\b/.exec(description);
+  if (!match) return undefined;
+  const [, postalCode, raw] = match;
+  const postalCity = raw === raw.toUpperCase() ? raw.charAt(0).toUpperCase() + raw.slice(1).toLowerCase() : raw;
+  return { postalCode, postalCity };
 }
 
 function hasHtmlToken(value: string | undefined, token: string): boolean {
@@ -145,15 +146,17 @@ export function weezeventEvent(html: string, link: WeezeventLink, documentUrl = 
   }
   if (analysis.kind !== "event") return undefined;
 
-  const loc = firstItem(analysis.node.location) as Json | undefined;
-  const addr = loc?.address as Json | undefined;
-  const city = cleanStr(addr?.addressLocality) ?? extractPostalCity(analysis.node);
-  const country = readAddressCountry(addr?.addressCountry);
+  const { attendance, address } = physicalLocation(analysis.node);
+  const postal = attendance === "online" || (address.city && address.country) ? undefined : extractPostalCity(analysis.node);
+  const city = address.city ?? postal?.postalCity;
+  const postalConflict = !!(address.postalCode && postal && address.postalCode !== postal.postalCode);
   const timeZone = resolveEventTimeZone({
+    ...address,
     explicit: cleanStr(analysis.node.timeZone),
-    country,
-    region: cleanStr(addr?.addressRegion),
-    city,
+    // Description-derived postcodes only refine the zone through a verified pair.
+    city: !address.country && postalConflict ? undefined : address.city,
+    postalCode: postalConflict ? undefined : address.postalCode ?? postal?.postalCode,
+    postalCity: postalConflict ? undefined : postal?.postalCity ?? (address.postalCode ? address.city : undefined),
   });
 
   const event = mapSchemaOrgEvent(analysis.node, {
@@ -161,7 +164,7 @@ export function weezeventEvent(html: string, link: WeezeventLink, documentUrl = 
     canonicalUrl: link.url,
     extractDoors: true,
     includeStatusFact: true,
-    timeZone: timeZone ?? (country?.toUpperCase() === "FR" ? "Europe/Paris" : undefined),
+    timeZone,
     uncertainUtcDateAlternatives: true,
   });
   if (!event) return undefined;

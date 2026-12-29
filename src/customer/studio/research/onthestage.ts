@@ -1,5 +1,5 @@
 import { localCalendarDate } from "./dates";
-import { analyzeJsonLdEvents, findJsonLdEvents } from "./jsonLd";
+import { analyzeJsonLdEvents, findJsonLdEvents } from "./jsonLdStructured";
 import {
   coercePublicHttpUrl,
   extractTailOpenGraphEvent,

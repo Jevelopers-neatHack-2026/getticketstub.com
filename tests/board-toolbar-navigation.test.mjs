@@ -15,6 +15,7 @@ test("Board view roves through available buttons without moving the camera", asy
     scheduler: read("../node_modules/scheduler/cjs/scheduler.development.js"),
     "react-dom": read("../node_modules/react-dom/cjs/react-dom.development.js"),
     "react-dom/client": read("../node_modules/react-dom/cjs/react-dom-client.development.js"),
+    "@/customer/a11y/announce": transpile("../src/customer/a11y/announce.tsx"),
     "./useBoardCamera": transpile("../src/app/wall/useBoardCamera.ts"),
     canvas: transpile("../src/app/wall/Canvas.tsx"),
   };
@@ -30,6 +31,7 @@ test("Board view roves through available buttons without moving the camera", asy
         '@/customer/studio/feedback': { play() {}, useMuted: () => [false, () => {}] },
         '@/customer/desk/icons': { SoundIcon: () => null },
         './chrome': { chrome: { cork: 'cork' } },
+        './a11y.module.css': { __esModule: true, default: {} },
         './canvas.module.css': { __esModule: true, default: { stage:'stage', area:'area', world:'world' } },
       };
       function require(name) { if (stubs[name]) return stubs[name]; if (cache[name]) return cache[name].exports;

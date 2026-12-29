@@ -1,7 +1,7 @@
 import type { EventData, EventType, Fact } from "../types";
 import { australianTimeZone } from "./australianZones";
 import { localCalendarDate } from "./dates";
-import { analyzeJsonLdEvents, decodeHtmlEntities } from "./jsonLd";
+import { analyzeJsonLdEvents, decodeHtmlEntities } from "./jsonLdStructured";
 import { cleanEventName } from "./names";
 
 const HOSTS = new Set(["oztix.com.au", "www.oztix.com.au", "tickets.oztix.com.au"]);

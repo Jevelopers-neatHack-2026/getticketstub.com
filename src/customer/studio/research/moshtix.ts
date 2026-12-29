@@ -1,7 +1,7 @@
 import type { EventData, EventType, Fact } from "../types";
 import { australianTimeZone } from "./australianZones";
 import { localCalendarDate } from "./dates";
-import { decodeHtmlEntities, findJsonLdEvents } from "./jsonLd";
+import { decodeHtmlEntities, findJsonLdEvents } from "./jsonLdStructured";
 import { cleanEventName } from "./names";
 
 const HOST_TLD: Record<string, "com.au" | "co.nz"> = {

@@ -296,3 +296,53 @@ test("generic research ignores surrounding date whitespace in repeated events", 
     }
   }
 });
+
+test("generic event IDs resolve a relative HTML base against the final redirect URL", async () => {
+  const requested = "https://example.com/start";
+  setTransport(async (url) => {
+    if (url.href === requested) return new Response(null, { status: 302, headers: { location: "/2026/landing" } });
+    return new Response(`<base href="shows/"><link rel="canonical" href="https://example.com/2026/shows/summer">
+      <script type="application/ld+json">${JSON.stringify([
+        { "@type": "Event", "@id": "winter", name: "Winter", startDate: "2026-12-01" },
+        { "@type": "Event", "@id": "summer", name: "Summer", startDate: "2026-07-01" },
+      ])}</script>`);
+  });
+  const res = await POST(request(requested));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.title, "Summer");
+  assert.equal(event.sourceUrl, requested);
+});
+
+test("a nested requested URL wins over the redirect destination in a generic listing", async () => {
+  const requested = "https://example.com/summer";
+  setTransport(async (url) => {
+    if (url.href === requested) return new Response(null, { status: 302, headers: { location: "/winter" } });
+    return new Response(`<script type="application/ld+json">${JSON.stringify([
+      { "@type": "Event", url: [{ "@id": "/summer" }], name: "Summer", startDate: "2026-07-01" },
+      { "@type": "Event", url: "/winter", name: "Winter", startDate: "2026-12-01" },
+    ])}</script>`);
+  });
+  const res = await POST(request(requested));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.title, "Summer");
+  assert.equal(event.sourceUrl, requested);
+});
+
+test("redirect selection preserves the type supplied by a separate event description", async () => {
+  const requested = "https://example.com/summer";
+  const event = { "@id": "#show", "@type": "MusicEvent", name: "Summer", startDate: "2026-07-01", url: "/summer" };
+  const page = { "@type": "WebPage", mainEntity: { "@id": "#show", "@type": "Event" } };
+  const other = { "@type": "Event", name: "Winter", startDate: "2026-12-01", url: "/winter" };
+  for (const graph of [[page, event, other], [other, event, page]]) {
+    setTransport(async (url) => url.href === requested
+      ? new Response(null, { status: 302, headers: { location: "/winter" } })
+      : new Response(`<script type="application/ld+json">${JSON.stringify({ "@graph": graph })}</script>`));
+    const response = await POST(request(requested));
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.equal(body.title, "Summer");
+    assert.equal(body.type, "concert");
+  }
+});

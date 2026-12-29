@@ -1,6 +1,6 @@
 import type { EventData, EventType, Fact } from "../types";
 import { guessDateRangeFromText, localCalendarDate } from "./dates";
-import { analyzeJsonLdEvents, decodeHtmlEntities } from "./jsonLd";
+import { analyzeJsonLdEvents, decodeHtmlEntities } from "./jsonLdStructured";
 import { declaredIdentities, graphScope, jsonLdNodes, resolveIdentity, type JsonLdGraph, type JsonLdValue, type JsonLdNode } from "./jsonLdContext";
 import { cleanEventName } from "./names";
 

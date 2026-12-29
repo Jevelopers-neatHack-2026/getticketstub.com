@@ -1,5 +1,5 @@
 import type { EventData } from "../types";
-import { analyzeJsonLdEvents, findJsonLdById } from "./jsonLd";
+import { analyzeJsonLdEvents, findJsonLdById } from "./jsonLdStructured";
 import { extractTitleTag, mapSchemaOrgEvent } from "./adapters/schemaOrg";
 
 const TT_HOSTS = new Set(["tickettailor.com", "www.tickettailor.com"]);

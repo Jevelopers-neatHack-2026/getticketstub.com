@@ -1,5 +1,5 @@
 import type { EventData } from "../../types";
-import { findJsonLdEvents } from "../jsonLd";
+import { findJsonLdEvents } from "../jsonLdStructured";
 import { parseShowpassUrl, showpassEvent } from "../showpass";
 import { parseTicketinoUrl, ticketinoEvent } from "../ticketino";
 import { lumaEvent, parseLumaUrl } from "../luma";
@@ -849,7 +849,7 @@ const ticketSpiceAdapter: ResearchAdapter = {
           const next = parseTicketSpiceUrl(dest);
           return next && next.kind !== "event" ? next.message : undefined;
         },
-        extract: (html) => ticketSpiceEvent(html, parsed),
+        extract: (html, _url, documentUrl) => ticketSpiceEvent(html, parsed, documentUrl),
       },
     };
   },
@@ -876,7 +876,7 @@ const eventCreateAdapter: ResearchAdapter = {
           const next = parseEventCreateUrl(dest);
           return next && next.kind !== "event" ? next.message : undefined;
         },
-        extract: (html) => eventCreateEvent(html, parsed),
+        extract: (html, _url, documentUrl) => eventCreateEvent(html, parsed, documentUrl),
       },
     };
   },
@@ -903,7 +903,7 @@ const simpleTixAdapter: ResearchAdapter = {
           const next = parseSimpleTixUrl(dest);
           return next && next.kind !== "event" ? next.message : undefined;
         },
-        extract: (html) => simpleTixEvent(html, parsed),
+        extract: (html, _url, documentUrl) => simpleTixEvent(html, parsed, documentUrl),
       },
     };
   },

@@ -1,10 +1,13 @@
 import type { EventData } from "../types";
-import { analyzeJsonLdEvents } from "./jsonLd";
+import { analyzeJsonLdEvents } from "./jsonLdStructured";
 import {
   coerceHttpUrl,
+  cleanStr,
   extractSupportedTicketerHandoff,
   mapSchemaOrgEvent,
+  physicalLocation,
 } from "./adapters/schemaOrg";
+import { resolveEventTimeZone } from "./adapters/timezones";
 
 const SONGKICK_HOSTS = new Set(["songkick.com", "www.songkick.com"]);
 const CONCERT_OR_FESTIVAL_RE = /^(\d+)(?:-[a-z0-9-]+)?$/i;
@@ -101,11 +104,20 @@ export function songkickEvent(html: string, link: SongkickEventLink): SongkickEx
   }
   if (analysis.kind !== "event") return undefined;
 
+  const { address } = physicalLocation(analysis.node);
+  // Songkick needs a country before its venue locality can identify a zone.
+  const timeZone = resolveEventTimeZone({
+    ...(address.country ? address : {}),
+    explicit: cleanStr(analysis.node.timeZone),
+  });
+
   const event = mapSchemaOrgEvent(analysis.node, {
     sourceName: "Songkick",
     canonicalUrl: link.url,
     extractDoors: true,
     includeStatusFact: true,
+    timeZone,
+    uncertainUtcDateAlternatives: true,
   });
   if (!event) return undefined;
 
