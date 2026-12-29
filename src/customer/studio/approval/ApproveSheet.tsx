@@ -143,7 +143,7 @@ function Review({ stub, onClose, onApproved }: Omit<Props, "open">) {
       <section className={styles.stubs} aria-label="The stub, front and back">
         {([false, true] as const).map((back) => (
           <figure key={String(back)} className={styles.side}>
-            <StubView stub={stub} flipped={back} size="md" />
+            <StubView stub={stub} flipped={back} size="md" recordedFallbacks={typoFit?.recordedFallbacks} />
             <figcaption className="desk-label">{back ? "Back" : "Front"}</figcaption>
           </figure>
         ))}

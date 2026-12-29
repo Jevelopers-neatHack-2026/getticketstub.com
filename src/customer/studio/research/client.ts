@@ -1,8 +1,8 @@
-import { sourceEvent } from "../facts/identity";
+import { activeCorrection } from "../facts/corrections";
 // Browser-side calls to the research, art and agent routes. Errors carry user-facing copy.
 import type { ArtLayer, EventData, Stub } from "../types";
 import { currentVersion, readablePerformances, remixVibe } from "../types";
-import { normalizeEventFacts } from "../facts/identity";
+import { factKey, normalizeEventFacts, sourceEvent } from "../facts/identity";
 import { codeOf, messageFor } from "@/customer/feedback-messages/messages";
 import { track, type EventParams } from "@/customer/analytics/track";
 import { AGENT_SCHEMA, parsePlan, type AgentRequest, type AgentResponse } from "../agent/protocol";
@@ -254,10 +254,17 @@ export async function remixArtNoted(stub: Stub, vibe?: string, opts: { simulate?
   const started = performance.now();
   let res: Response;
   try {
+    // Resolve corrections before sourceEvent strips local keys. Keep research intact for undo.
+    const facts = stub.event.facts.map(fact =>
+      fact.id === "weather" && activeCorrection(stub, factKey(fact))
+        ? { ...fact, provenance: "customer" as const }
+        : fact
+    );
+    const event = sourceEvent({ ...stub.event, facts });
     res = await fetch("/api/art", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ event: sourceEvent(stub.event), vibe, seed, edition: v?.edition, first: false, ...(opts.simulate ? { simulate: opts.simulate } : {}) }),
+      body: JSON.stringify({ event, vibe, seed, edition: v?.edition, first: false, ...(opts.simulate ? { simulate: opts.simulate } : {}) }),
       ...(opts.signal ? { signal: opts.signal } : {}),
 
     });

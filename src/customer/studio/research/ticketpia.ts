@@ -71,23 +71,27 @@ function extractBundle(html: string) {
     "noembed", "noframes", "noscript", "plaintext",
   ]);
   const attr = (node: Element, name: string) => node.attrs.find((a) => a.name === name)?.value;
-  const hasProp = (node: Element, name: string) => attr(node, "itemprop")?.toLowerCase() === name;
+  const hasProp = (node: Element, name: string) =>
+    attr(node, "itemprop")?.toLowerCase().split(/\s+/).includes(name);
   const inactive = (node: Element) =>
     (node.namespaceURI === htmlNamespace && inactiveHtml.has(node.tagName))
       || node.tagName === "script" || node.tagName === "style";
   const isEvent = (node: Element) => node.tagName === "li"
     && /^https?:\/\/schema\.org\/Event$/i.test(attr(node, "itemtype") ?? "");
-  function descendants(node: Parent, stopAtEvents = false): Element[] {
+  function descendants(node: Parent, scope: "document" | "event" | "properties" = "document"): Element[] {
     const elements: Element[] = [];
     for (const child of node.childNodes) {
       if (!("tagName" in child)) continue;
-      if (!stopAtEvents && child.namespaceURI === htmlNamespace && child.tagName === "title") {
+      if (scope === "document" && child.namespaceURI === htmlNamespace && child.tagName === "title") {
         elements.push(child);
         continue;
       }
       if (inactive(child)) continue;
-      if (stopAtEvents && isEvent(child)) continue;
-      elements.push(child, ...descendants(child, stopAtEvents));
+      if (scope !== "document" && isEvent(child)) continue;
+      elements.push(child);
+      if (scope === "properties" && (attr(child, "itemscope") !== undefined
+        || hasProp(child, "location") || hasProp(child, "address"))) continue;
+      elements.push(...descendants(child, scope));
     }
     return elements;
   }
@@ -98,6 +102,33 @@ function extractBundle(html: string) {
       return "";
     }).join("").replace(/\s+/g, " ").trim();
   }
+  function propertyText(node: Element): string | undefined {
+    const value = node.tagName === "meta" ? attr(node, "content")
+      : node.tagName === "data" ? attr(node, "value") : textContent(node);
+    return value?.replace(/\s+/g, " ").trim();
+  }
+  function venueLocality(card: Element, venueNode: Element, venue: string, matchByName: boolean): string | undefined {
+    const locations = descendants(card, "properties")
+      .filter((node) => hasProp(node, "location"))
+      .map((node) => ({ node, properties: descendants(node, "properties") }));
+    let selected = locations.find(({ node, properties }) => node === venueNode || properties.includes(venueNode));
+    // A separate display label can be paired with a structured location by its name.
+    if (!selected && matchByName) {
+      const matches = locations.filter(({ properties }) =>
+        properties.some((node) => hasProp(node, "name") && propertyText(node) === venue));
+      if (matches.length === 1) selected = matches[0];
+    }
+    if (!selected) return undefined;
+
+    for (const address of selected.properties.filter((node) => hasProp(node, "address"))) {
+      for (const node of descendants(address, "properties")) {
+        if (!hasProp(node, "addresslocality")) continue;
+        const locality = propertyText(node);
+        if (locality) return locality;
+      }
+    }
+    return undefined;
+  }
   const elements = descendants(parse(html));
   const title = elements.find((node) => node.namespaceURI === htmlNamespace && node.tagName === "title");
   const pageTitle = title && textContent(title);
@@ -106,7 +137,7 @@ function extractBundle(html: string) {
     && attr(node, "content")?.trim());
   const items: PiaMicrodataPerf[] = [];
   for (const card of elements.filter(isEvent)) {
-    const nodes = descendants(card, true);
+    const nodes = descendants(card, "event");
     let dateISO: string | undefined;
     for (const node of nodes) {
       if (node.tagName !== "time" || !hasProp(node, "startdate")) continue;
@@ -118,16 +149,19 @@ function extractBundle(html: string) {
     const place = nodes.find((node) => /ticketSalesCard-2024__place/i.test(attr(node, "class") ?? ""));
     let locationName: Element | undefined;
     for (const location of nodes.filter((node) => hasProp(node, "location"))) {
-      locationName = descendants(location, true).find((node) => hasProp(node, "name") && textContent(node));
+      locationName = descendants(location, "event").find((node) => hasProp(node, "name") && textContent(node));
       if (locationName) break;
     }
     const region = nodes.find((node) => /ticketSalesCard-2024__region/i.test(attr(node, "class") ?? ""));
     const name = nameNode && attr(nameNode, "content")?.replace(/\s+/g, " ").trim();
+    const venueNode = place ?? locationName;
+    const venue = venueNode ? textContent(venueNode) || undefined : undefined;
+    const locality = venueNode && venue ? venueLocality(card, venueNode, venue, !!place) : undefined;
     items.push({
       name: name || undefined,
       dateISO,
-      venue: (place || locationName) ? textContent((place || locationName)!) || undefined : undefined,
-      city: region ? textContent(region) || undefined : undefined,
+      venue,
+      city: locality ?? (region ? textContent(region) || undefined : undefined),
     });
   }
   return { pageTitle: (ogTitle && attr(ogTitle, "content")) ?? pageTitle, perfs: items };
