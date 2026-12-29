@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { Stub } from "../types";
 import { LeavesMark } from "@/customer/pages/ui";
@@ -30,13 +30,31 @@ interface Props {
 export function Tray({ stub, onChange, onTear, compact, onOpen, onReviewFacts }: Props) {
   const router = useRouter();
   const [sizeOpen, setSizeOpen] = useState(false);
+  const [pendingKey, setPendingKey] = useState<string | null>(null);
+  const handoffTimer = useRef<number | null>(null);
+  const handoffPending = useRef(false);
   const selected = selectedSummary(stub);
   const open = openCount(stub);
   const blockers = requiredBlockers(stub);
   const blockedNote = blockerMessage(blockers);
   const blockedByFacts = blockers.length > 0;
+  const reviewedKey = `${stub.id}:${stub.currentVersionId}:${selected.hash}`;
+  const currentReviewedKey = useRef(reviewedKey);
+  const currentBlockedByFacts = useRef(blockedByFacts);
+  useLayoutEffect(() => {
+    currentReviewedKey.current = reviewedKey;
+    currentBlockedByFacts.current = blockedByFacts;
+  }, [reviewedKey, blockedByFacts]);
   const kept = stub.versions.filter((v) => !v.id.startsWith("preview-")).length;
   const sizeInfo = inspectStubSize(stub);
+  useLayoutEffect(() => {
+    return () => {
+      if (handoffTimer.current !== null) window.clearTimeout(handoffTimer.current);
+      handoffTimer.current = null;
+      handoffPending.current = false;
+      setPendingKey(null);
+    };
+  }, [reviewedKey, blockedByFacts]);
   return (
     <section className={styles.tray} aria-label="Print your stub">
       <div className={styles.sandbox}>
@@ -80,13 +98,26 @@ export function Tray({ stub, onChange, onTear, compact, onOpen, onReviewFacts }:
       ) : null}
       <Stamp
         block
-        disabled={blockedByFacts}
+        disabled={blockedByFacts || pendingKey === reviewedKey}
         price={totalLabel(stub.material, stub.finish)}
         onClick={() => {
-          if (blockedByFacts) return;
+          if (blockedByFacts || handoffPending.current) return;
+          handoffPending.current = true;
+          setPendingKey(reviewedKey);
+          const handoffKey = reviewedKey;
           flow("cta_select", { cta: "print", context: "editor" });
           // Let the stamp land before the page changes.
-          window.setTimeout(() => router.push(`/checkout/${stub.id}`), 200);
+          handoffTimer.current = window.setTimeout(() => {
+            handoffTimer.current = null;
+            if (currentBlockedByFacts.current || currentReviewedKey.current !== handoffKey) return;
+            try {
+              router.push(`/checkout/${stub.id}`);
+            } catch (error) {
+              handoffPending.current = false;
+              setPendingKey(null);
+              throw error;
+            }
+          }, 200);
         }}
       >
         {ctaVerb(stub.material)}
