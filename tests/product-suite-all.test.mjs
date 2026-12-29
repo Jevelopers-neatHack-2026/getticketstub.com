@@ -236,8 +236,14 @@ for (const [suite, files] of [
         if (file === "tests/intake-boundaries.test.mjs") {
           fixture.push("import { test } from 'node:test';");
           fixture.push("test('parseIntakeUrl fixture', () => {});");
+          fixture.push("test('a demo keyword inside a malformed or control-character link never rescues it', () => {});");
           fixture.push("test('readCapped stops at the byte cap', () => {});");
-          fixture.push("test('the pinned transport connects only to the address it validated', () => {});");
+          fixture.push("test('readCapped distinguishes an exact fit from overflow after empty chunks', () => {});");
+          fixture.push("test('every provided field is validated before a branch: a long query is refused even beside a url', () => {});");
+          fixture.push("test('IPv6 is accepted only inside IANA-allocated prefixes; reserved, unlisted and special-purpose space fails closed', () => {});");
+          for (const name of ["the pinned transport refuses a name with any private answer before a connection is made", "the pinned transport connects only to the address it validated, resolving exactly once", "a rebinding resolver cannot redirect a validated connection: the answer used is the answer checked", "HTTPS keeps hostname TLS semantics under pinning", "an upstream status outside the Response range is rejected safely, without an uncaught exception", "Content-Encoding gzip, deflate and br are decoded like native fetch, with decoded headers", "an unsupported Content-Encoding is refused rather than passed through as bytes", "a compression bomb is aborted at the decoded-byte cap and the upstream is torn down", "aborting the caller's signal stops a pending DNS lookup"]) {
+            fixture.push(`test(${JSON.stringify(name)}, () => { throw new Error('socket test selected'); });`);
+          }
         } else if (file.startsWith("tests/")) {
           fixture.push("import { test } from 'node:test'; test('fixture', () => {});");
         } else {
@@ -255,7 +261,7 @@ for (const [suite, files] of [
       const checks = receipt.steps.filter((step) => step.command);
       assert.deepEqual(checks.map((step) => step.name), files);
       assert.deepEqual(checks.map((step) => step.exitCode), [failure ? 7 : 0, 0]);
-      assert.deepEqual(checks.map((step) => step.passed), [1, 1]);
+      assert.deepEqual(checks.map((step) => step.passed), [suite === "intake" ? 6 : 1, 1]);
       assert.deepEqual(checks.map((step) => step.skipped), [0, 0]);
       if (suite === "intake") assert.ok(checks[0].command.includes("--test-reporter=tap") && checks[0].command.includes("--test-name-pattern"));
     });
