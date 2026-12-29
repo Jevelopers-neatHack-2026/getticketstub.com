@@ -118,7 +118,11 @@ export function isUniverseHost(hostname: string): boolean {
 function universeListingCode(value: unknown): string | undefined {
   const url = typeof value === "string" ? URL.parse(value) : null;
   if (!url || !/^https?:$/.test(url.protocol) || !isUniverseHost(url.hostname)) return undefined;
-  return url.pathname.match(UNIVERSE_EVENT_PATH)?.[2];
+  try {
+    return decodeURIComponent(url.pathname).match(UNIVERSE_EVENT_PATH)?.[2];
+  } catch {
+    return undefined;
+  }
 }
 
 export function isFrontGateHost(hostname: string): boolean {
@@ -196,19 +200,20 @@ export function parseTicketmasterUrlResult(input: URL | string): TicketmasterUrl
   const host = u.hostname.toLowerCase().replace(/\.$/, "");
 
   if (isUniverseHost(host)) {
-    const m = u.pathname.match(UNIVERSE_EVENT_PATH);
+    let path: string;
+    try {
+      path = decodeURIComponent(u.pathname);
+    } catch {
+      return MALFORMED_EVENT_SLUG;
+    }
+    const m = path.match(UNIVERSE_EVENT_PATH);
     if (!m) return undefined;
     // The listing is identified by the path. Use that public URL for both evidence and manual entry.
     const clean = new URL(u);
     clean.hostname = "www.universe.com";
     clean.search = "";
     clean.hash = "";
-    let rawSlug: string;
-    try {
-      rawSlug = decodeURIComponent(m[1] ?? "");
-    } catch {
-      return MALFORMED_EVENT_SLUG;
-    }
+    const rawSlug = m[1] ?? "";
     const code = m[2];
     const id = code && looksLikeId(code) ? code : undefined;
     const keyword = slugKeyword(rawSlug) ?? (rawSlug.trim().length >= 3 ? rawSlug.trim() : undefined);
@@ -621,9 +626,9 @@ export async function lookupTicketmaster(
     // Universe listing codes identify public listings, even when too short to be Discovery ids.
     const submittedCode = isUniverse ? universeListingCode(link.url) : undefined;
     const listingCompatible = (ev: DiscoveryEvent) => {
-      if (!submittedCode) return true;
+      if (!isUniverse) return true;
       const candidateCode = universeListingCode(ev?.url);
-      return !candidateCode || candidateCode === submittedCode;
+      return !!submittedCode && candidateCode === submittedCode;
     };
     const done = (ev: DiscoveryEvent, raw: RawResult, matchedBy: "id" | "keyword", confidence: number): TmLookupOk | undefined => {
       // Discovery supplies the facts, but the submitted Universe listing is the public citation.

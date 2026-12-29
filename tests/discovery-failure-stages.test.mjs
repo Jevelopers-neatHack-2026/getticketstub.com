@@ -17,6 +17,7 @@ assert.equal(link?.keyword, "lunar jazz night");
 const fixedTime = "2026-10-14T12:00:00.000Z";
 const event = {
   id: "discovery123",
+  url: publicUrl,
   name: "Lunar Jazz Night",
   dates: { start: { localDate: "2027-03-01" } },
   _embedded: { venues: [{ name: "Moon Hall", city: { name: "Austin" } }] },
@@ -103,3 +104,28 @@ for (const [name, failure, reason] of failures) {
     });
   }
 }
+
+test("Universe rejects unverified candidates at every lookup stage", async () => {
+  for (const candidateUrl of [undefined, "https://ticketmaster.example/event/other", publicUrl.replace("ABCD1234", "%4FTHER123")]) {
+    const candidate = { ...event, url: candidateUrl };
+    const { result, requests } = await run([
+      () => Response.json(candidate),
+      () => Response.json({ _embedded: { events: [candidate] } }),
+      () => Response.json({ _embedded: { events: [candidate] } }),
+    ]);
+    assert.deepEqual(requests, [direct, filtered, keyword]);
+    assert.equal(result.reason, "not-found");
+  }
+});
+
+test("encoded submitted and candidate codes identify the same listing", async () => {
+  const encoded = parseTicketmasterUrl(publicUrl.replace("ABCD1234", "%41BCD1234"));
+  assert.equal(encoded.id, "ABCD1234");
+  assert.equal(encoded.keyword, "lunar jazz night");
+  const result = await lookupTicketmaster(encoded, {
+    apiKey: "dummy-key",
+    fetchImpl: async () => Response.json({ ...event, url: publicUrl.replace("ABCD1234", "%41BCD1234") }),
+  });
+  assert.equal(result.status, "ok");
+  assert.equal(result.matchedBy, "id");
+});

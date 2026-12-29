@@ -197,7 +197,7 @@ test("Universe Discovery maps details and cites the path-only Universe link inst
     if (upstream.hostname === "geocoding-api.open-meteo.com") return Response.json({ results: [] });
     assert.equal(upstream.hostname, "app.ticketmaster.com");
     assert.equal(upstream.searchParams.get("source"), "universe");
-    return Response.json({ _embedded: { events: [conflictingUniverseEvent, { ...uniEvent, url: "https://ticketmaster.example/event/discovery-listing" }] } });
+    return Response.json({ _embedded: { events: [conflictingUniverseEvent, { ...uniEvent, url: universeCanonicalUrl.replace("MOCK9", "%4DOCK9") }] } });
   };
   const okRes = await POST(request(universeInput));
   assert.equal(okRes.status, 200);
@@ -240,6 +240,26 @@ test("Universe same-title Discovery result with a different listing code offers 
   assert.equal(body.dateISO, undefined);
   assert.equal(body.eventIntelligencePackage, undefined);
   assert.deepEqual(calls, ["https://app.ticketmaster.com/discovery/v2/events.json"]);
+});
+
+test("Universe requires verified listing codes for keyword results", async () => {
+  process.env.TICKETMASTER_API_KEY = "test-tm-key";
+  for (const [input, candidateUrl] of [
+    [universeInput, "https://ticketmaster.example/event/discovery-listing"],
+    [universeInput, universeCanonicalUrl.replace("MOCK9", "%4FTHER1")],
+    [universeInput, universeCanonicalUrl.replace("MOCK9", "%ZZ")],
+    [universeInput, undefined],
+    ["https://www.universe.com/events/dinner-cruise-with-live-music-fixture", universeCanonicalUrl],
+  ]) {
+    globalThis.fetch = async () => Response.json({ _embedded: { events: [{ ...conflictingUniverseEvent, url: candidateUrl }] } });
+    const res = await POST(request(input));
+    assert.equal(res.status, 422, String(candidateUrl));
+    const body = await res.json();
+    assert.equal(body.ticketmaster.reason, "not-found");
+    assert.equal(body.fallback.provider, "universe");
+    assert.equal(body.dateISO, undefined);
+    assert.equal(body.eventIntelligencePackage, undefined);
+  }
 });
 
 const uniDatedHtml = `<script type="application/ld+json">
