@@ -129,3 +129,87 @@ test("mounted panel keeps valid unfinished edits and stale drafts available for 
   assert.ok([...stale.container.querySelectorAll("button")].some((button) => button.textContent.trim() === "Discard stale draft"));
   assert.ok([...stale.container.querySelectorAll("button")].find((button) => button.textContent.trim() === "Apply design changes")?.disabled);
 });
+
+test("rejects unsupported draft properties in saved drafts and baselines", () => {
+  const extra = { ...draft, extra: true };
+  assert.equal(readStoredDraft(memoryStorage(stored(extra)), "key").kind, "invalid");
+  assert.equal(readStoredDraft(memoryStorage(stored(draft, { baselineJson: JSON.stringify(extra) })), "key").kind, "invalid");
+});
+
+test("reports failed writes and removals", () => {
+  const storage = { setItem() { throw new Error("full"); }, removeItem() { throw new Error("denied"); } };
+  assert.equal(writeStoredDraft(storage, "key", { versionId: "v1", draft }), false);
+  assert.equal(writeStoredDraft(storage, "key", null), false);
+  assert.equal(writeStoredDraft(null, "key", null), false);
+  assert.equal(writeStoredDraft(memoryStorage(null), "key", { versionId: "v1", draft }), true);
+});
+
+test("damaged records must be reset before controls can be edited", async (t) => {
+  const ui = mounted("{");
+  t.after(() => ui.close());
+  await ui.render();
+  const controls = [...ui.container.querySelectorAll("[data-control-id] select, [data-control-id] input")];
+  assert.ok(controls.length > 0);
+  assert.ok(controls.every((control) => control.disabled || control.closest("fieldset:disabled")));
+  assert.ok([...ui.container.querySelectorAll("button")].find((b) => b.textContent.trim() === "Apply design changes").disabled);
+  await ui.click("Reset saved draft");
+  assert.ok(ui.container.querySelector('[data-control-id] select:not([disabled]), [data-control-id] input:not([disabled])'));
+  assert.equal(ui.container.querySelector('[data-testid="design-controls-draft-recovery"]'), null);
+});
+
+test("stale review exposes all saved values even when they are not in the current schema", async (t) => {
+  const oldDraft = { selections: { removed_control: ["old choice", "other"] }, answers: { old_question: "my answer" } };
+  const raw = saved("older-design", oldDraft);
+  const ui = mounted(raw);
+  t.after(() => ui.close());
+  await ui.render();
+  const notice = ui.container.querySelector('[data-testid="design-controls-stale-notice"]');
+  assert.match(notice.textContent, /removed_control/);
+  assert.match(notice.textContent, /old choice/);
+  assert.match(notice.textContent, /old_question/);
+  assert.match(notice.textContent, /my answer/);
+  assert.equal(ui.dom.window.sessionStorage.getItem(ui.key), raw);
+  assert.ok([...ui.container.querySelectorAll("button")].find((b) => b.textContent.trim() === "Apply design changes").disabled);
+});
+
+test("failed removal keeps recovery visible until retry succeeds", async (t) => {
+  const ui = mounted("{");
+  t.after(() => ui.close());
+  const storage = ui.dom.window.sessionStorage;
+  let fail = true;
+  Object.defineProperty(ui.dom.window, "sessionStorage", { configurable: true, value: {
+    getItem: storage.getItem.bind(storage), setItem: storage.setItem.bind(storage),
+    removeItem(key) { if (fail) throw new Error("denied"); storage.removeItem(key); },
+  } });
+  await ui.render();
+  await ui.click("Reset saved draft");
+  assert.ok(ui.container.querySelector('[data-testid="design-controls-draft-recovery"]'));
+  assert.match(ui.container.textContent, /could not be removed/i);
+  assert.equal(storage.getItem(ui.key), "{");
+  fail = false;
+  await ui.click("Retry removing saved draft");
+  assert.equal(storage.getItem(ui.key), null);
+  assert.equal(ui.container.querySelector('[data-testid="design-controls-draft-recovery"]'), null);
+  assert.doesNotMatch(ui.container.textContent, /could not be removed/i);
+});
+
+test("failed edits warn until a later save succeeds", async (t) => {
+  const ui = mounted();
+  t.after(() => ui.close());
+  const storage = ui.dom.window.sessionStorage;
+  let fail = true;
+  Object.defineProperty(ui.dom.window, "sessionStorage", { configurable: true, value: {
+    getItem: storage.getItem.bind(storage), removeItem: storage.removeItem.bind(storage),
+    setItem(key, value) { if (fail) throw new Error("full"); storage.setItem(key, value); },
+  } });
+  await ui.render();
+  const toggle = ui.container.querySelector('[data-control-id] input[type="checkbox"]:not([disabled])');
+  assert.ok(toggle);
+  await React.act(async () => toggle.click());
+  assert.match(ui.container.textContent, /could not be saved/i);
+  assert.equal(storage.getItem(ui.key), null);
+  fail = false;
+  await React.act(async () => toggle.click());
+  assert.doesNotMatch(ui.container.textContent, /could not be saved/i);
+  assert.ok(storage.getItem(ui.key));
+});

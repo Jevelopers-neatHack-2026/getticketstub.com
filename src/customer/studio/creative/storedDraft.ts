@@ -29,7 +29,8 @@ function isSelectionValue(value: unknown): boolean {
 
 function isDraft(value: unknown): value is ControlDraft {
   if (!isRecord(value) || !isRecord(value.selections) || !isRecord(value.answers)) return false;
-  return Object.values(value.selections).every(isSelectionValue) &&
+  return Object.keys(value).every((key) => key === "selections" || key === "answers") &&
+    Object.values(value.selections).every(isSelectionValue) &&
     Object.values(value.answers).every((answer) => typeof answer === "string");
 }
 
@@ -66,17 +67,18 @@ export function readStoredDraft(storage: DraftStorageReader | null | undefined, 
   }
 }
 
-/** Persist or remove a draft; storage failures are intentionally contained. */
+/** Persist or remove a draft and report whether storage accepted the operation. */
 export function writeStoredDraft(
   storage: DraftStorageWriter | null | undefined,
   key: string,
   state: StoredDraftState | null,
-): void {
-  if (!storage) return;
+): boolean {
+  if (!storage) return false;
   try {
     if (state === null) storage.removeItem(key);
     else storage.setItem(key, JSON.stringify(state));
+    return true;
   } catch {
-    // sessionStorage may be unavailable, full, or denied by the browser.
+    return false;
   }
 }
