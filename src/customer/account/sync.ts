@@ -142,7 +142,7 @@ export interface SyncResult {
   localReadFailed?: true;
   localPersistenceFailed?: true;
 }
-export type SyncResultEvent = SyncResult & { accountId: string | null };
+export type SyncResultEvent = SyncResult;
 
 /** Ids the server has acknowledged this visit: a stub is "on the server" once a sync that carried it has come back. */
 const onServer = new Set<string>();
@@ -160,9 +160,10 @@ let lastSynced: boolean | null = null;
 export function syncNow(): Promise<SyncResult> {
   const account = getAccountState();
   const accountId = account.status === "in" ? account.account.id : null;
+  const accountTag = accountId === null ? {} : { accountId };
   if (isSavingOff()) {
     const read = readWall();
-    return Promise.resolve(read.status === "known" ? { ok: true, count: read.stubs.length, accountId } : { ok: false, count: 0, localReadFailed: true, accountId });
+    return Promise.resolve(read.status === "known" ? { ok: true, count: read.stubs.length, ...accountTag } : { ok: false, count: 0, localReadFailed: true, ...accountTag });
   }
   if (running) {
     again = true;
@@ -305,7 +306,7 @@ export function syncNow(): Promise<SyncResult> {
     return { ok: false, count };
   }).then(result => {
     if (!owned()) return retired();
-    const tagged: SyncResultEvent = { ...result, accountId };
+    const tagged: SyncResultEvent = { ...result, ...accountTag };
     window.dispatchEvent(new CustomEvent<SyncResultEvent>(WALL_SYNC_RESULT, { detail: tagged }));
     return owned() ? tagged : retired();
   }).finally(() => {

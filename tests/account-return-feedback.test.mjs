@@ -1441,3 +1441,24 @@ test("publication feedback waits for an account refresh already in progress", as
   assert.doesNotMatch(f.text(), /Published|private-claim-link/);
   assert.equal(f.accepted.length, 0);
 });
+
+
+test("saving-off sync preserves anonymous results and tags signed-in results", async () => {
+  let state = { status: "out" };
+  const syncExports = {};
+  const dependencies = {
+    "@/customer/studio/store": { readWall: () => ({ status: "known", stubs: [1] }) },
+    "@/customer/studio/wall-merge": {},
+    "./api": {},
+    "./saving": { isSavingOff: () => true },
+    "./useAccount": { getAccountState: () => state },
+    "@/customer/flows/events": {},
+  };
+  vm.runInNewContext(compile("sync.ts"), { exports: syncExports, require: name => dependencies[name] });
+  const anonymous = await syncExports.syncNow();
+  assert.equal(anonymous.ok, true);
+  assert.equal(anonymous.count, 1);
+  assert.equal(Object.hasOwn(anonymous, "accountId"), false);
+  state = account("a");
+  assert.equal((await syncExports.syncNow()).accountId, "a");
+});
