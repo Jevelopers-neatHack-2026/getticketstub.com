@@ -30,7 +30,7 @@ registerHooks({
   },
 });
 
-const { parseCsv, csvSummary, autoMatchBulkColumns, extractRosterParticipants } = await import("../src/customer/pages/organizer.ts");
+const { parseCsv, csvSummary, autoMatchBulkColumns, extractRosterParticipants, buildBulkOrderQuote, SANDBOX_SHARED_ADDRESS } = await import("../src/customer/pages/organizer.ts");
 
 for (const newline of ["\n", "\r\n"]) {
   test(`quoted records retain roster details with ${JSON.stringify(newline)} line endings`, () => {
@@ -47,9 +47,17 @@ for (const newline of ["\n", "\r\n"]) {
     assert.equal(parsed.rows[1].at(-1), "");
     const people = extractRosterParticipants(parsed.rows, autoMatchBulkColumns(parsed.headers));
     assert.deepEqual(people.map(({ rowId, name, seat, extra, quantity, address }) => ({ rowId, name, seat, extra, quantity, address })), [
-      { rowId: "row_1", name: "Alex Kim", seat: "A1", extra: `North, ${newline}${newline}The "Stars"`, quantity: 2, address: { recipient: "Alex Kim", line1: `10 Main St${newline}Building A`, line2: "Suite 1", city: "Austin", region: "TX", postalCode: "78701", country: "US" } },
-      { rowId: "row_2", name: "Alex Kim", seat: "B2", extra: "South, Team", quantity: 3, address: { recipient: "Alex Kim", line1: "20 Oak St", line2: undefined, city: "Boston", region: "MA", postalCode: "02108", country: "US" } },
+      { rowId: "row_1", name: "Alex Kim", seat: "A1", extra: `North, ${newline}${newline}The "Stars"`, quantity: 2, address: { recipient: undefined, line1: `10 Main St${newline}Building A`, line2: "Suite 1", city: "Austin", region: "TX", postalCode: "78701", country: "US" } },
+      { rowId: "row_2", name: "Alex Kim", seat: "B2", extra: "South, Team", quantity: 3, address: { recipient: undefined, line1: "20 Oak St", line2: undefined, city: "Boston", region: "MA", postalCode: "02108", country: "US" } },
     ]);
+    // An absent recipient follows the current guest name when the shipment is quoted.
+    people[0].included = false;
+    people[1].name = "Sam";
+    const quote = buildBulkOrderQuote({ participants: people, deliveryMode: "participant", material: "print", finish: "foil", sharedAddress: SANDBOX_SHARED_ADDRESS });
+    assert.equal(quote.valid, true);
+    assert.deepEqual(quote.shipments.map(s => s.recipientLabel), ["Sam"]);
+    assert.deepEqual(quote.shipments[0].participantRowIds, ["row_2"]);
+    assert.equal(quote.totalTickets, 3);
   });
 }
 
