@@ -137,6 +137,17 @@ export function nolworldEvent(html: string, link: NolWorldEventLink): NolWorldEx
   if (analysis.kind !== "event") return undefined;
 
   const node = analysis.node;
+  for (const reference of [node.url, node["@id"]]) {
+    if (typeof reference !== "string" || !reference.trim()) continue;
+    try {
+      const identity = parseNolWorldUrl(new URL(reference.trim(), link.url));
+      if (identity?.kind === "event" && identity.productId !== link.productId) {
+        return { kind: "not_event", message: NOLWORLD_NOT_EVENT_MESSAGE };
+      }
+    } catch {
+      // An unrecognizable reference does not identify a NOL World product.
+    }
+  }
   const rawName = str(node.name);
   const title = rawName ? normalizeFullwidthBrackets(cleanEventName(rawName)) : undefined;
   const dateISO = localCalendarDate(node.startDate, TIME_ZONE);
