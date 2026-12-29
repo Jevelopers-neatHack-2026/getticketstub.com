@@ -55,7 +55,7 @@ function parseActiveDocument(html: string, pageUrl: string) {
       const tokens = attr(tag === "link" ? "rel" : "property")?.toLowerCase().split(/[\t\n\f\r ]+/);
       if (!tokens?.includes(tag === "link" ? "canonical" : "og:url")) continue;
       const value = attr(tag === "link" ? "href" : "content");
-      if (value) identityUrls.push(value);
+      if (value?.trim()) identityUrls.push(value);
     }
   }
   return { blocks, documentBase: documentBase ?? pageUrl, identityUrls };
@@ -77,7 +77,7 @@ export function jsonLdBase(context: unknown, inherited: string | undefined, docu
 }
 
 type Term = { id: string; prefix: boolean; map?: "@index" | "@id" | "@type" | "@language"; context?: unknown };
-type Terms = Map<string, Term>;
+type Terms = { definitions: Map<string, Term>; vocabulary?: string | null };
 type Scope = { base: string | undefined; terms: Terms; previous?: Scope };
 type Description = Scope & { node: Json };
 type ScopedValue = Scope & {
@@ -97,19 +97,38 @@ function compactPrefix(raw: string): string | undefined {
 function expandCompactId(raw: string, terms: Terms): string {
   const prefix = compactPrefix(raw);
   if (!prefix) return raw;
-  const term = terms.get(prefix);
+  const term = terms.definitions.get(prefix);
   return term?.prefix ? term.id + raw.slice(prefix.length + 1) : raw;
 }
 
-function jsonLdTerms(context: unknown, inherited: Terms): Terms {
-  if (context === undefined) return inherited;
-  const terms = new Map(inherited);
+function expandProperty(key: string, terms: Terms): string {
+  if (key.startsWith("@") || key.includes(":")) return expandCompactId(key, terms);
+  if (terms.vocabulary === null) return "";
+  return (terms.vocabulary ?? "") + key;
+}
+
+function contextScope(context: unknown, inherited: Scope, documentBase: string): Pick<Scope, "base" | "terms"> {
+  let { base } = inherited;
+  if (context === undefined) return { base, terms: inherited.terms };
+  const definitions = new Map(inherited.terms.definitions);
+  const terms: Terms = { definitions, vocabulary: inherited.terms.vocabulary };
   for (const entry of Array.isArray(context) ? context : [context]) {
     if (entry === null) {
-      terms.clear();
+      base = documentBase;
+      definitions.clear();
+      terms.vocabulary = undefined;
       continue;
     }
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    base = jsonLdBase(entry, base, documentBase);
+    const vocabulary = (entry as Json)["@vocab"];
+    if (vocabulary === null) terms.vocabulary = null;
+    else if (typeof vocabulary === "string") {
+      const iri = expandCompactId(vocabulary, terms);
+      if (/^(?:[a-z][a-z0-9+.-]*:|_:)/i.test(iri)) terms.vocabulary = iri;
+      else if (terms.vocabulary != null) terms.vocabulary += iri;
+      else terms.vocabulary = URL.parse(iri, base)?.href;
+    }
     // Resolve each local dependency before its users, including forward
     // references. A disabled mapping shadows inherited terms and breaks cycles.
     const pending = new Set(Object.keys(entry).filter((key) => !key.startsWith("@")));
@@ -121,27 +140,27 @@ function jsonLdTerms(context: unknown, inherited: Terms): Terms {
         const definition = value && typeof value === "object" ? value as Json : undefined;
         let id: unknown = value;
         if (definition) id = "@id" in definition ? definition["@id"] : name;
-        terms.set(name, { id: "", prefix: false });
+        definitions.set(name, { id: "", prefix: false });
         if (typeof id !== "string") break;
         chain.push({ key: name, id, definition });
         name = pending.has(id) ? id : compactPrefix(id) ?? id;
       }
       for (const { key, id, definition } of chain.reverse()) {
-        const expanded = id === key ? expandCompactId(id, terms) : propertyName(id, terms);
+        const expanded = id === key ? expandProperty(id, terms) : propertyName(id, terms);
         const explicit = definition?.["@prefix"];
         const prefix = typeof explicit === "boolean" ? explicit : /[:/?#@[\]]$/.test(expanded);
         const container = definition?.["@container"];
         const containers = Array.isArray(container) ? container : [container];
         const map = (["@index", "@id", "@type", "@language"] as const).find((kind) => containers.includes(kind));
-        terms.set(key, { id: expanded, prefix, map, context: definition?.["@context"] });
+        definitions.set(key, { id: expanded, prefix, map, context: definition?.["@context"] });
       }
     }
   }
-  return terms;
+  return { base, terms };
 }
 
 function propertyName(key: string, terms: Terms): string {
-  return terms.get(key)?.id ?? expandCompactId(key, terms);
+  return terms.definitions.get(key)?.id ?? expandProperty(key, terms);
 }
 
 function localScope(parent: Scope, context: unknown, documentBase: string, propagate = true): Scope {
@@ -151,8 +170,7 @@ function localScope(parent: Scope, context: unknown, documentBase: string, propa
   const reset = context === null || (Array.isArray(context) && context.includes(null));
   const previous = propagate || context === undefined ? parent.previous : parent.previous ?? parent;
   return {
-    base: jsonLdBase(context, parent.base, documentBase),
-    terms: jsonLdTerms(context, parent.terms),
+    ...contextScope(context, parent, documentBase),
     previous: reset ? (propagate ? undefined : parent) : previous,
   };
 }
@@ -161,7 +179,7 @@ function typeScope(parent: Scope, types: unknown, documentBase: string): Scope {
   let scope = parent;
   const names = (Array.isArray(types) ? types : [types]).filter((type): type is string => typeof type === "string").sort();
   // Type contexts are looked up in the original context and applied in lexical order.
-  for (const name of names) scope = localScope(scope, parent.terms.get(name)?.context, documentBase, false);
+  for (const name of names) scope = localScope(scope, parent.terms.definitions.get(name)?.context, documentBase, false);
   return scope;
 }
 
@@ -174,7 +192,7 @@ function nodeScope(parent: Scope, node: Json, documentBase: string): Scope {
 // Both walks enter the property's context before the value's own context.
 // Index labels are data. ID keys provide a default subject for each node.
 function* propertyValues(parent: Description, key: string, value: unknown, documentBase: string): Iterable<ScopedValue> {
-  const term = parent.terms.get(key);
+  const term = parent.terms.definitions.get(key);
   if (!term?.map || !value || typeof value !== "object" || Array.isArray(value)) {
     // Wait for each array member before deciding whether to restore the parent scope.
     const { base, terms, previous } = parent;
@@ -191,7 +209,7 @@ function* propertyValues(parent: Description, key: string, value: unknown, docum
       continue;
     }
     const mapId = term.map === "@id" && propertyName(label, scope.terms) !== "@none" ? label : undefined;
-    const itemScope = term.map === "@type" ? localScope(scope, scope.terms.get(label)?.context, documentBase) : scope;
+    const itemScope = term.map === "@type" ? localScope(scope, scope.terms.definitions.get(label)?.context, documentBase) : scope;
     yield { ...itemScope, value: item, mapId, fromMap: true };
   }
 }
@@ -212,7 +230,7 @@ function descriptionId(parts: Description[]): { id: string | undefined } | undef
 function descriptionParts(node: Json, entry: ScopedValue, documentBase: string): Description[] {
   let inherited: Scope = entry;
   if (entry.previous && !entry.fromMap) {
-    const properties = Object.keys(node).map((key) => propertyName(key, entry.terms)).filter((key) => key !== "@context");
+    const properties = Object.keys(node).map((key) => propertyName(key, entry.terms)).filter((key) => key && key !== "@context");
     // Values, wrappers and ID-only references still use the enclosing node's terms.
     const keepsScope = properties.some((key) => ["@value", "@list", "@set"].includes(key))
       || (properties.length === 1 && properties[0] === "@id");
@@ -223,7 +241,7 @@ function descriptionParts(node: Json, entry: ScopedValue, documentBase: string):
   for (const part of parts) {
     for (const [key, nest] of Object.entries(part.node)) {
       if (propertyName(key, part.terms) !== "@nest") continue;
-      const scope = localScope(part, part.terms.get(key)?.context, documentBase);
+      const scope = localScope(part, part.terms.definitions.get(key)?.context, documentBase);
       for (const value of Array.isArray(nest) ? nest : [nest]) {
         if (!value || typeof value !== "object" || Array.isArray(value)) continue;
         const child = value as Json;
@@ -247,7 +265,9 @@ function indexDescriptions(blocks: unknown[], documentBase: string) {
   const defaultGraph: Graph = new Map();
   const namedGraphs = new Map<string, Graph>();
   const descriptions: DescriptionIndex = new Map();
-  const pending: Entry[] = blocks.map((value) => ({ value, base: documentBase, terms: new Map(), graph: defaultGraph, root: true }));
+  const pending: Entry[] = blocks.map((value) => ({
+    value, base: documentBase, terms: { definitions: new Map() }, graph: defaultGraph, root: true,
+  }));
   while (pending.length) {
     const entry = pending.pop()!;
     const { value, graph } = entry;
@@ -271,7 +291,7 @@ function indexDescriptions(blocks: unknown[], documentBase: string) {
       for (const [key, child] of Object.entries(part.node)) {
         if (!child || typeof child !== "object") continue;
         const property = propertyName(key, part.terms);
-        if (property === "@context" || property === "@value" || property === "@nest") continue;
+        if (!property || property === "@context" || property === "@value" || property === "@nest") continue;
         let childGraph = graph;
         if (property === "@graph") {
           if (id) {
@@ -397,7 +417,7 @@ function* pageReferences(node: Json, base: string): Iterable<IdentityReference> 
 
 // Preserve the originating property through arrays, URL nodes and wrappers.
 export function* jsonLdIdentityReferences(parts: Description[], documentBase: string): Iterable<IdentityReference> {
-  type Pending = ScopedValue & { kind: "url" | "id" };
+  type Pending = ScopedValue & { kind: "url" | "id"; idReference?: boolean };
   const pending: Pending[] = [];
   for (const part of parts) {
     for (const [key, value] of Object.entries(part.node)) {
@@ -407,7 +427,7 @@ export function* jsonLdIdentityReferences(parts: Description[], documentBase: st
           pending.push({ ...scoped, kind: "url" });
         }
       } else if (property === "@id") {
-        pending.push({ value, base: part.base, terms: part.terms, kind: "id" });
+        pending.push({ value, base: part.base, terms: part.terms, kind: "id", idReference: true });
       }
     }
   }
@@ -416,8 +436,8 @@ export function* jsonLdIdentityReferences(parts: Description[], documentBase: st
     if (typeof value === "string") {
       const { base, terms } = localScope(entry, entry.propertyContext, documentBase);
       const raw = literal ? value.trim() : expandCompactId(value.trim(), terms);
-      // An empty reference identifies the active base unless it was cleared.
-      if (raw || base) yield { raw, base, kind };
+      // Only an explicit empty ID resolves to the active base.
+      if (raw || (entry.idReference && base)) yield { raw, base, kind };
       continue;
     }
     if (!value || typeof value !== "object") continue;
@@ -430,7 +450,10 @@ export function* jsonLdIdentityReferences(parts: Description[], documentBase: st
         const property = propertyName(key, part.terms);
         if (["@set", "@list", "@id", "@value"].includes(property)) {
           for (const scoped of propertyValues(part, key, child, documentBase)) {
-            pending.push({ ...scoped, kind, literal: scoped.literal || property === "@value" });
+            pending.push({
+              ...scoped, kind, literal: scoped.literal || property === "@value",
+              idReference: property === "@id",
+            });
           }
         }
       }
@@ -457,10 +480,18 @@ function eventIdentities(references: Iterable<IdentityReference>, eventUrlIdenti
     else if (!eventIdentity) otherUrls.add(identity);
     if (!eventUrlIdentity) break; // Generic pages keep their first scalar reference.
   }
-  // Any shared provider event URL joins copies of this performance. A tour
-  // URL alone must not merge different subjects at different venues.
+  // Provider URLs can link copies once the performance details agree.
   if (eventUrls.size) return [...eventUrls].map((url) => JSON.stringify([url]));
   return [JSON.stringify(subject === undefined ? [...otherUrls].sort() : [subject])];
+}
+
+function providerPerformanceKey(node: Json, name: string, start: string): string {
+  const details = [name, start, node.location, node.endDate, node.doorTime, node.timeZone, node.eventAttendanceMode, node.performer];
+  return JSON.stringify(details, (_key, value) => {
+    if (typeof value === "string") return value.trim();
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]]));
+  });
 }
 
 function groupPerformances(
@@ -475,7 +506,7 @@ function groupPerformances(
   nodes.forEach((node, i) => {
     const name = typeof node.name === "string" ? node.name.trim() : "";
     const start = typeof node.startDate === "string" ? node.startDate.trim() : "";
-    const key = JSON.stringify([name, start]);
+    const key = eventUrlIdentity ? providerPerformanceKey(node, name, start) : JSON.stringify([name, start]);
     const description = descriptions?.get(node);
     // Without both details, compare the individual descriptions conservatively.
     const parts = name && start ? description?.subject : description?.parts;

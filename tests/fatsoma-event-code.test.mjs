@@ -810,3 +810,101 @@ test("declared language maps supply literal URLs for page selection and conflict
   }
   assert.equal(fatsomaEvent(show({ en: "/e/b2he728o" }), link)?.kind, "ok");
 });
+
+test("a shared Fatsoma code does not merge different performances with the same name and start", () => {
+  const show = (id, fields) => html({ "@type": "Festival", "@id": id, ...fields });
+  const east = {
+    location: { "@type": "Place", name: "East Hall" },
+    endDate: "2026-10-30",
+    performer: { name: "Early Set" },
+  };
+  const eastCopy = { ...east, location: { name: "East Hall", "@type": "Place" } };
+  for (const [eastId, westId, url] of [
+    ["#east", "#west", undefined],
+    ["urn:show:east", "urn:show:west", link.url],
+    [undefined, undefined, link.url],
+  ]) {
+    const first = show(eastId, { url, ...east });
+    for (const details of [
+      { ...east, location: { "@type": "Place", name: "West Hall" } },
+      { ...east, endDate: "2026-10-31" },
+      { ...east, performer: { name: "Late Set" } },
+    ]) {
+      const second = show(westId, { url, ...details });
+      const duplicate = show(westId, { url, ...eastCopy });
+      for (const reverse of [false, true]) {
+        const page = (other) => reverse ? other + first : first + other;
+        assert.equal(fatsomaEvent(page(second), link)?.kind, "not_event");
+        assert.equal(fatsomaEvent(page(duplicate), link)?.event?.venue, "East Hall");
+      }
+    }
+  }
+});
+
+test("disabled properties cannot contribute another description of the selected subject", () => {
+  const detail = { "@id": "urn:show", url: "/e/b2he728o" };
+  const disabled = { discarded: null };
+  const show = (fields) => html({ "@id": "urn:show", url: link.url, ...fields });
+  for (const fields of [
+    { "@context": disabled, discarded: detail },
+    { "@context": { discarded: { "@id": null } }, discarded: [detail] },
+    { "@context": [disabled, { ignored: "discarded" }], "@nest": { ignored: detail } },
+  ]) {
+    assert.equal(fatsomaEvent(show(fields), link)?.kind, "ok");
+  }
+  assert.equal(fatsomaEvent(show({ "@context": [disabled, null], discarded: detail }), link)?.kind, "not_event");
+});
+
+test("bare URL properties follow the scoped vocabulary for page matching and conflicts", () => {
+  const external = { "@vocab": "https://example.org/" };
+  const schema = { "@vocab": "https://schema.org/" };
+  const conflictingUrl = "/e/b2he728o";
+  const show = (fields) => html({ "@type": "https://schema.org/Event", "@id": link.url, ...fields });
+  for (const context of [external, [schema, external], { "@vocab": null }]) {
+    assert.equal(fatsomaEvent(show({ "@context": context, url: conflictingUrl }), link)?.kind, "ok");
+    const other = show({ "@context": context, "@id": undefined, name: "Recommendation", url: link.url });
+    assert.equal(fatsomaEvent(other + show({}), link)?.event?.title, "Example Show");
+  }
+  for (const context of [undefined, schema, [external, null], [external, schema]]) {
+    assert.equal(fatsomaEvent(show({ "@context": context, url: conflictingUrl }), link)?.kind, "not_event");
+  }
+  const parent = (child) => html({
+    "@type": "WebPage",
+    "@context": external,
+    "@graph": [{ "@type": "https://schema.org/Event", name: "Show", "@id": link.url, ...child }],
+  });
+  assert.equal(fatsomaEvent(parent({ url: conflictingUrl }), link)?.kind, "ok");
+  assert.equal(fatsomaEvent(parent({ "@context": schema, url: conflictingUrl }), link)?.kind, "not_event");
+  assert.equal(fatsomaEvent(show({ "@context": external, "https://schema.org/url": conflictingUrl }), link)?.kind, "not_event");
+  const scoped = { ...external, url: { "@context": { "@base": "/e/" } } };
+  assert.equal(fatsomaEvent(show({ "@context": scoped, url: "b2he728o" }), link)?.kind, "ok");
+  assert.equal(fatsomaEvent(show({ "@context": { ...scoped, ...schema }, url: "b2he728o" }), link)?.kind, "not_event");
+});
+
+test("blank URL literals do not match the page or contribute conflicting codes", () => {
+  const show = html({ url: link.url });
+  for (const [url, context] of [
+    [""], [" \t"], [{ "@value": "" }], [{ "@set": [{ "@list": [" \n"] }] }],
+    [{ en: ["", " "] }, { url: { "@container": "@language" } }],
+  ]) {
+    const other = html({ "@context": context, name: "Recommendation", url });
+    for (const page of [show + other, other + show]) {
+      assert.equal(fatsomaEvent(page, link)?.event?.title, "Example Show", JSON.stringify(url));
+    }
+    assert.equal(fatsomaEvent('<base href="/e/b2he728o">' + html({ "@context": context, url }), link)?.kind, "ok");
+  }
+  for (const fields of [{ "@id": "" }, { url: { "@id": "" } }]) {
+    const other = html({ name: "Recommendation", ...fields });
+    assert.equal(fatsomaEvent(show + other, link)?.kind, "not_event");
+    assert.equal(fatsomaEvent('<base href="/e/b2he728o">' + html(fields), link)?.kind, "not_event");
+  }
+});
+
+test("blank canonical and Open Graph values do not match the HTML base", () => {
+  const show = html({ url: link.url });
+  const other = html({ name: "Recommendation", url: "/e/b2he728o" });
+  for (const hint of ['<link rel="canonical" href=" ">', '<meta property="og:url" content="&#32;">']) {
+    const page = '<base href="/e/b2he728o">' + hint + show + other;
+    assert.equal(fatsomaEvent(page, link)?.event?.title, "Example Show");
+  }
+});
