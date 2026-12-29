@@ -494,9 +494,25 @@ export function getStub(id: string): Stub | undefined {
   return loadWall().find((s) => s.id === id);
 }
 
+/** Snapshot used to prevent a stale editor from replacing another incarnation or revision. */
+export function readStubRevision(id: string): string | null {
+  const read = readStoredStub(id);
+  const meta = readWallMeta();
+  if (read.status !== "present" || meta.status !== "known") return null;
+  return JSON.stringify([read.stub, meta.meta.incarnations[id] ?? 1]);
+}
+
+export function saveStubIfRevision(stub: Stub, revision: string | null): "ok" | "failed" | "conflict" {
+  return upsertStubResult(stub, revision);
+}
+
 /** Save one stub to the front of the wall. True when it is stored on this device; false means it lives in memory only. */
 export function upsertStub(stub: Stub): boolean {
-  if (!recoverWallMutation()) return false;
+  return upsertStubResult(stub) === "ok";
+}
+
+function upsertStubResult(stub: Stub, expectedRevision?: string | null): "ok" | "failed" | "conflict" {
+  if (!recoverWallMutation()) return "failed";
   let rawWall: string | null;
   let rawDeleted: string | null;
   let rawMeta: string | null;
@@ -506,14 +522,15 @@ export function upsertStub(stub: Stub): boolean {
     rawMeta = localStorage.getItem(WALL_META_KEY);
   } catch (e) {
     storageFailure("wall", "read", e);
-    return false;
+    return "failed";
   }
   const read = readWall();
   const deleted = readDeleted();
   const metaRead = readWallMeta();
-  if (read.status !== "known" || deleted.status !== "known" || metaRead.status !== "known" || !readableWall([stub])) return false;
+  if (read.status !== "known" || deleted.status !== "known" || metaRead.status !== "known" || !readableWall([stub])) return "failed";
   const stored = read.stubs;
   const prevStub = stored.find(s => s.id === stub.id);
+  if (expectedRevision !== undefined && (expectedRevision === null || !prevStub || JSON.stringify([prevStub, metaRead.meta.incarnations[stub.id] ?? 1]) !== expectedRevision)) return "conflict";
   const wall = stored.filter(s => s.id !== stub.id);
   const next = [{ ...retainArt(stub, prevStub), updatedAt: Date.now() }, ...wall];
   const nextIncarnations = { ...metaRead.meta.incarnations };
@@ -527,9 +544,9 @@ export function upsertStub(stub: Stub): boolean {
   const ok = deleted.ids.includes(stub.id)
     ? writeWallAndDeletedDetailed(next, deleted.ids.filter(id => id !== stub.id), { nextMeta, expectedRaw: { wall: rawWall, deleted: rawDeleted, meta: rawMeta } }).ok
     : writeWallWithMeta(next, nextMeta, { wall: rawWall, meta: rawMeta }).ok;
-  if (!ok) return false;
+  if (!ok) return "failed";
   changed();
-  return true;
+  return "ok";
 }
 
 /** A stub's correction history, oldest first. Entries are only ever appended (an undo is a new entry). */

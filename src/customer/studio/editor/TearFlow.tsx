@@ -18,10 +18,13 @@ const FADE_MS = 600;
  * and the wall takes over (/wall?pinned=<id> plays the landing and the pin). No sheet, no dimmed
  * editor: the torn state must be saved before the wall takes over.
  */
-export function TearStage({ stub, onCancel, onSave, saveUnavailable }: { stub: Stub; onCancel: () => void; onSave: (stub: Stub) => boolean; saveUnavailable: boolean }) {
+export function TearStage({ stub, onCancel, onSave, saveUnavailable }: { stub: Stub; onCancel: () => void; onSave: (stub: Stub) => "ok" | "failed" | "conflict"; saveUnavailable: boolean }) {
   const router = useRouter();
   const [leaving, setLeaving] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
+  const [conflict, setConflict] = useState(false);
+  const methodRef = useRef<TearMethod | null>(null);
+  const completed = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   // a dialog: focus lands on the tear handle, Tab stays here, and "Back to styling" returns it to the tear strip
@@ -51,19 +54,23 @@ export function TearStage({ stub, onCancel, onSave, saveUnavailable }: { stub: S
   }, [cancel]);
 
   const saveTear = () => {
-    const stored = onSave({ ...stub, torn: true });
-    setSaveFailed(!stored);
-    if (stored) {
+    if (completed.current || !methodRef.current) return;
+    const result = onSave({ ...stub, torn: true });
+    setSaveFailed(result === "failed");
+    setConflict(result === "conflict");
+    if (result === "ok") completed.current = true;
+    if (result === "ok") flow("tear_complete", { method: methodRef.current, storage: "ok" });
+    else flow("tear_save_failed", { method: methodRef.current, reason: result === "conflict" ? "conflict" : "storage" });
+    if (result === "ok") {
       announce("Torn off. Pinning it to your wall.");
       router.push(`/wall?pinned=${encodeURIComponent(stub.id)}`);
     }
-    return stored;
   };
 
-  // Only the gesture reports a completion, with the first save outcome.
   const torn = (method: TearMethod) => {
-    const stored = saveTear();
-    flow("tear_complete", { method, storage: stored ? "ok" : "failed" });
+    if (methodRef.current) return;
+    methodRef.current = method;
+    saveTear();
   };
 
   return (
@@ -73,6 +80,7 @@ export function TearStage({ stub, onCancel, onSave, saveUnavailable }: { stub: S
       <div className={styles.area}>
         <TearGesture stub={stub} onTorn={torn} />
       </div>
+      {conflict && <p role="alert">This stub changed or was deleted elsewhere. Your draft is still here. Go back to styling and copy your changes before reloading to review the latest version.</p>}
       {saveFailed && <PaperButton type="button" onClick={saveTear}>Try saving again</PaperButton>}
       <PaperButton type="button" onClick={cancel}>
         Back to styling

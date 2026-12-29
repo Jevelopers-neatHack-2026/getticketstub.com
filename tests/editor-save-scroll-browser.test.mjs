@@ -18,16 +18,18 @@ test("phone editor and tear warning text stays clear of the fixed cart and rail"
       * { box-sizing:border-box }
       :root { --nav-w:56px; --corner-reserve:calc(96px + env(safe-area-inset-right, 0px)) }
       body { margin:0; font:16px/1.4 sans-serif }
-      .phone { height:2400px }
+      .phone { height:3000px }
       ${css("nav/NavFrame")}
       ${css("cart/CartButton")}
       ${css("studio/editor/EditSaveNotice")}
       ${css("studio/editor/TearFlow")}
+      ${css("studio/editor/Editor").match(/\.phoneSticky\s*\{[^}]*\}/)[0]}
+      ${css("studio/editor/Editor").match(/\.topBar\s*\{[^}]*\}/)[0]}
     </style>
     <div class="frame" data-nav="on" data-full="false">
       <nav class="side"></nav><button class="btn">Cart</button>
       <div class="content"><div class="root">
-        <p class="sticky" role="status"></p><main class="phone"><button id="edit" style="margin-top:1800px">Edit</button></main>
+        <main class="phone"><div class="phoneSticky"><p class="notice" role="status"></p><header class="topBar"><a id="breadcrumb" href="#wall">Wall</a></header></div><button id="edit" style="margin-top:1800px">Edit</button></main>
       </div></div>
     </div>
     <script>
@@ -54,11 +56,12 @@ test("phone editor and tear warning text stays clear of the fixed cart and rail"
       }
       window.scrollTo(0, 1600);
       edit.click();
-      const first = measure(notice);
+      function breadcrumb() { const el = document.querySelector("#breadcrumb"), r = el.getBoundingClientRect(); return { top:r.top, bottom:r.bottom, hit:document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2) === el }; }
+      const first = { ...measure(notice), breadcrumb: breadcrumb() };
       window.scrollTo(0, 2000);
-      const second = measure(notice);
+      const second = { ...measure(notice), breadcrumb: breadcrumb() };
       document.body.insertAdjacentHTML('beforeend', '<div class="stage" role="dialog"><p class="notice"></p><div class="track"></div><div class="area"></div></div>');
-      const tear = document.querySelector('.notice');
+      const tear = document.querySelector('.stage .notice');
       tear.textContent = notice.textContent;
       const viewport = { top: 0, left: 0, right: innerWidth, bottom: innerHeight };
       parent.document.querySelector('#result').textContent = JSON.stringify({
@@ -84,6 +87,10 @@ test("phone editor and tear warning text stays clear of the fixed cart and rail"
     assert.ok(result.second.scroll > result.first.scroll, "page scrolls again after the edit");
     assert.equal(result.first.top, 0);
     assert.equal(result.second.top, 0);
+    for (const measured of [result.first, result.second]) {
+      assert.ok(measured.breadcrumb.top >= 0 && measured.breadcrumb.bottom <= 700, "breadcrumb remains visible");
+      assert.ok(measured.breadcrumb.hit, "breadcrumb remains clickable");
+    }
     for (const [stage, measured] of Object.entries({
       "after the failed edit": result.first,
       "after another scroll": result.second,

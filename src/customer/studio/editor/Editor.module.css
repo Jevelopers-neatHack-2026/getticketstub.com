@@ -169,10 +169,12 @@
   /* a stub pinched bigger can reach past the edge; it never makes the page scroll sideways */
   overflow-x: clip;
 }
-.topBar {
+.phoneSticky {
   position: sticky;
   top: 0;
-  z-index: 10;
+  z-index: 20;
+}
+.topBar {
   display: flex;
   align-items: center;
   gap: 4px;

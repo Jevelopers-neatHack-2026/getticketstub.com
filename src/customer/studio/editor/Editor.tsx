@@ -3,7 +3,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { Edition, Material, Stub } from "../types";
 import { EDITIONS, currentVersion } from "../types";
-import { WALL_CHANGED, WALL_STORAGE_KEY, encodeStub, getStub, loadDeleted, stubPresence, upsertStub, wallPresenceFromValue } from "../store";
+import { WALL_CHANGED, WALL_STORAGE_KEY, encodeStub, getStub, loadDeleted, readStubRevision, saveStubIfRevision, stubPresence, upsertStub, wallPresenceFromValue } from "../store";
 import { StubView } from "@/customer/studio/stub/StubView";
 import { EDITION_META } from "@/customer/studio/stub/editions";
 import { announce } from "@/customer/a11y/announce";
@@ -154,7 +154,7 @@ function EditorLoaded({ id }: { id: string }) {
   const [panels, setPanels] = useState<Panels>(readPanels);
   const desktop = useMediaQuery("(min-width: 960px)");
 
-  const phoneHeader = useRef<HTMLElement>(null);
+  const phoneHeader = useRef<HTMLDivElement>(null);
   const areaRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<HTMLDivElement>(null);
   const matRef = useRef<HTMLDivElement>(null);
@@ -184,6 +184,12 @@ function EditorLoaded({ id }: { id: string }) {
   }, []);
 
   const stubRef = useRef(stub);
+  const [initialRevision] = useState(() => {
+    const revision = readStubRevision(id);
+    return revision && JSON.stringify(JSON.parse(revision)[0]) === JSON.stringify(stub) ? revision : null;
+  });
+  const storedRevision = useRef(initialRevision);
+  const saveConflict = useRef(false);
   /** Counts committed edits: the "source revision" an art operation records when it is dispatched. */
   const revisionRef = useRef(0);
   /** Unique per editor mount so revision-scoped idempotency keys never collide across revisits. */
@@ -194,7 +200,8 @@ function EditorLoaded({ id }: { id: string }) {
     revisionRef.current++;
     setStub(s);
     // persist: false is the generation controller refusing to write into a wall it cannot read
-    const stored = opts?.persist === false ? false : upsertStub(s);
+    const stored = opts?.persist === false || saveConflict.current ? false : upsertStub(s);
+    if (stored) storedRevision.current = readStubRevision(s.id);
     if (opts?.persist !== false) setSaveUnavailable(!stored);
     // One event per committed change, named by what changed (never the values); a deal says how it was dealt.
     if (prev) {
@@ -762,9 +769,10 @@ function EditorLoaded({ id }: { id: string }) {
           stub={stub}
           saveUnavailable={saveUnavailable}
           onSave={(tornStub) => {
-            const stored = upsertStub(tornStub);
-            setSaveUnavailable(!stored);
-            return stored;
+            const result = saveStubIfRevision(tornStub, storedRevision.current);
+            if (result === "conflict") saveConflict.current = true;
+            setSaveUnavailable(result !== "ok");
+            return result;
           }}
           onCancel={() => {
             flow("tear_cancel");
@@ -965,12 +973,14 @@ function EditorLoaded({ id }: { id: string }) {
   /* ---------------- Phone ---------------- */
   return (
     <div className={`${styles.root} desk-surface`}>
-      <EditSaveNotice show={saveUnavailable} sticky />
       <main className={styles.phone}>
-        <header ref={phoneHeader} className={styles.topBar}>
+        <div ref={phoneHeader} className={styles.phoneSticky}>
+          <EditSaveNotice show={saveUnavailable} />
+          <header className={styles.topBar}>
           <Breadcrumbs className={styles.crumbs} />
           <h1 className={styles.title}>{ev.title}</h1>
-        </header>
+          </header>
+        </div>
         <PathTrack current="style" stubId={stub.id} className={styles.track} />
 
         <section

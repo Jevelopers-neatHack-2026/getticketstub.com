@@ -125,6 +125,7 @@ export const EVENTS = {
   }),
   tear_start: ev("tear", {}),
   tear_cancel: ev("tear", {}),
+  tear_save_failed: ev("tear", { method: oneOf("drag", "keyboard", "auto"), reason: oneOf("storage", "conflict") }),
   tear_complete: ev("tear", { method: oneOf("drag", "keyboard", "auto"), storage: STORAGE }),
 
   // Wall, sharing, memory page, public wall

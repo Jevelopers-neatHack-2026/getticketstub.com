@@ -54,14 +54,14 @@ for (const layout of ["phone", "desktop"]) test(`${layout} refused sheet edits a
   const fixture = load(`export function Fixture() {
     const [saveUnavailable, setSaveUnavailable] = useState(false);
     const [stub, setStub] = useState({id: 'one'});
-    const stubRef = useRef(stub), revisionRef = useRef(0), dealMethod = useRef(null), visitId = 'visit';
+    const stubRef = useRef(stub), revisionRef = useRef(0), storedRevision = useRef(null), saveConflict = useRef(false), dealMethod = useRef(null), visitId = 'visit';
     ${callback}
     return <><EditSaveNotice show={saveUnavailable} sticky={layout === 'phone'} />
       <SheetNoticeContext.Provider value={<EditSaveNotice show={saveUnavailable} sticky />}>
         <PaperSheet title="Facts" open={true} onClose={() => {}}><button onClick={() => update({id:'one'})}>Edit fact</button></PaperSheet>
       </SheetNoticeContext.Provider></>;
   }`, common, { ...React, EditSaveNotice, SheetNoticeContext, PaperSheet, layout, upsertStub: () => stored,
-    editChanges: () => [], getAccountState: () => ({ status: "out" }) });
+    readStubRevision: () => "revision", editChanges: () => [], getAccountState: () => ({ status: "out" }) });
   await React.act(() => root.render(React.createElement(fixture.Fixture)));
   const dialog = window.document.querySelector('[role="dialog"]');
   assert.equal(dialog.getAttribute("aria-modal"), "true");
@@ -81,7 +81,7 @@ for (const layout of ["phone", "desktop"]) test(`${layout} refused sheet edits a
 });
 
 test("phone and sheet notices use sticky positioning within the editor and dialog", () => {
-  assert.match(editor, /<EditSaveNotice show=\{saveUnavailable\} sticky \/>\s*<main className=\{styles\.phone\}>/);
+  assert.match(editor, /<div ref=\{phoneHeader\} className=\{styles\.phoneSticky\}>\s*<EditSaveNotice show=\{saveUnavailable\} \/>\s*<header/);
   assert.match(editor, /<SheetNoticeContext\.Provider value=\{<EditSaveNotice show=\{saveUnavailable\} sticky \/>\}>/);
   assert.match(css, /\.sticky\s*\{[^}]*position:\s*sticky;[^}]*top:\s*0;[^}]*z-index:\s*20/s);
   const desk = read("src/customer/desk/Desk.tsx");
@@ -89,7 +89,6 @@ test("phone and sheet notices use sticky positioning within the editor and dialo
 });
 
 for (const initiallyUnavailable of [true, false]) test(`tear dialog handles a refused save with prior warning ${initiallyUnavailable}`, async t => {
-  assert.match(editor, /<TearStage\s+stub=\{stub\}\s+saveUnavailable=\{saveUnavailable\}\s+onSave=\{\(tornStub\) => \{\s+const stored = upsertStub\(tornStub\);\s+setSaveUnavailable\(!stored\);\s+return stored;/);
   const dom = new JSDOM('<!doctype html><div id="content"></div>', { url: 'https://example.test' });
   const previous = { window: globalThis.window, document: globalThis.document, navigator: globalThis.navigator, IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT };
   for (const [key, value] of Object.entries({ window: dom.window, document: dom.window.document, navigator: dom.window.navigator, IS_REACT_ACT_ENVIRONMENT: true })) Object.defineProperty(globalThis, key, { value, writable: true, configurable: true });
@@ -109,7 +108,7 @@ for (const initiallyUnavailable of [true, false]) test(`tear dialog handles a re
   }, { window: dom.window, setTimeout, clearTimeout });
   function Fixture() {
     const [warning, setWarning] = React.useState(initiallyUnavailable);
-    return React.createElement(TearStage, { stub: { id: 'one', title: 'unsaved' }, saveUnavailable: warning, onCancel() {}, onSave: stub => { saves.push(stub); setWarning(!allow); return allow; } });
+    return React.createElement(TearStage, { stub: { id: 'one', title: 'unsaved' }, saveUnavailable: warning, onCancel() {}, onSave: stub => { saves.push(stub); setWarning(!allow); return allow ? "ok" : "failed"; } });
   }
   await React.act(() => root.render(React.createElement(Fixture)));
   const dialog = dom.window.document.querySelector('[role=dialog]');
@@ -117,7 +116,8 @@ for (const initiallyUnavailable of [true, false]) test(`tear dialog handles a re
   await React.act(() => [...dialog.querySelectorAll('button')].find(b => b.textContent === 'Tear').click());
   assert.deepEqual(paths, []);
   assert.deepEqual(announcements, []);
-  const completion = [{ name: 'tear_complete', method: 'keyboard', storage: 'failed' }];
+  const failure = { name: 'tear_save_failed', method: 'keyboard', reason: 'storage' };
+  const completion = [failure];
   assert.deepEqual(events, completion);
   assert.equal(saves[0].torn, true);
   assert.match(dialog.querySelector('[role=status]').textContent, /couldn't be saved/);
@@ -129,8 +129,31 @@ for (const initiallyUnavailable of [true, false]) test(`tear dialog handles a re
   allow = true;
   await React.act(() => retry.click());
   assert.equal(saves.length, 3);
-  assert.deepEqual(events, completion);
+  assert.deepEqual(events, [failure, failure, { name: 'tear_complete', method: 'keyboard', storage: 'ok' }]);
   assert.equal(dialog.querySelector('[role=status]').textContent, '');
   assert.deepEqual(paths, ['/wall?pinned=one']);
   assert.deepEqual(announcements, ['Torn off. Pinning it to your wall.']);
+});
+
+test("after a tear conflict further styling stays in the draft", async t => {
+  const dom = new JSDOM('<!doctype html><div id="content"></div>', { url: "https://example.test" });
+  const keys = ["window", "document", "navigator", "IS_REACT_ACT_ENVIRONMENT"];
+  const previous = Object.fromEntries(keys.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  for (const [key, value] of Object.entries({ window: dom.window, document: dom.window.document, navigator: dom.window.navigator, IS_REACT_ACT_ENVIRONMENT: true })) Object.defineProperty(globalThis, key, { value, writable: true, configurable: true });
+  const root = createRoot(dom.window.document.getElementById("content"));
+  t.after(async () => { await React.act(() => root.unmount()); for (const [key, descriptor] of Object.entries(previous)) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key]; } dom.window.close(); });
+  const start = editor.indexOf("const update = useCallback(");
+  const end = editor.indexOf("\n\n  const toggleFact", start);
+  let writes = 0;
+  const fixture = load(`export function Fixture() {
+    const [saveUnavailable, setSaveUnavailable] = useState(false);
+    const [stub, setStub] = useState({id: 'one', title: 'before'});
+    const stubRef = useRef(stub), revisionRef = useRef(0), storedRevision = useRef('old'), saveConflict = useRef(true), dealMethod = useRef(null), visitId = 'visit';
+    ${editor.slice(start, end)}
+    return <button onClick={() => update({id:'one', title:'draft'})}>{stub.title}:{String(saveUnavailable)}</button>;
+  }`, { react: React, "react/jsx-runtime": runtime }, { ...React, upsertStub: () => { writes++; return true; }, readStubRevision: () => "new", editChanges: () => [], getAccountState: () => ({ status: "out" }) });
+  await React.act(() => root.render(React.createElement(fixture.Fixture)));
+  await React.act(() => dom.window.document.querySelector("button").click());
+  assert.equal(writes, 0);
+  assert.equal(dom.window.document.querySelector("button").textContent, "draft:true");
 });

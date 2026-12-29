@@ -18,7 +18,7 @@ test("ordinary refused writes keep one accessible warning until a successful sav
 
 test("refused writes, continued unavailable edits, recovery, new stubs and generation refusal are distinct", () => {
   assert.match(editor, /persist: false is the generation controller refusing to write/);
-  assert.match(editor, /const stored = opts\?\.persist === false \? false : upsertStub\(s\)/);
+  assert.match(editor, /const stored = opts\?\.persist === false \|\| saveConflict\.current \? false : upsertStub\(s\)/);
   assert.match(editor, /if \(opts\?\.persist !== false\) setSaveUnavailable\(!stored\)/);
   assert.match(editor, /<EditorLoaded key=\{id\} id=\{id\} \/>/);
 });
