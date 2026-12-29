@@ -251,21 +251,47 @@ export function validateCustomSize(input: {
 
 /** Validates an untrusted StubSizeSpec (e.g. from storage or sync). */
 export function isValidStubSizeSpec(v: unknown): v is StubSizeSpec {
-  if (!v || typeof v !== "object" || Array.isArray(v)) return false;
+  return normalizeStubSizeSpec(v) !== null;
+}
+
+/** Validates untrusted size data and returns only its canonical, policy-backed fields. */
+export function normalizeStubSizeSpec(v: unknown): StubSizeSpec | null {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
   const s = v as Record<string, unknown>;
-  if (s.kind !== "preset" && s.kind !== "custom") return false;
-  if (typeof s.widthIn !== "number" || typeof s.heightIn !== "number") return false;
-  if (s.orientation !== "landscape" && s.orientation !== "portrait") return false;
-  if (typeof s.templateId !== "string" || !s.templateId || typeof s.templateRevision !== "string" || !s.templateRevision) return false;
-  if (s.perforation !== undefined && s.perforation !== "none" && s.perforation !== "stub-right" && s.perforation !== "stub-bottom") return false;
-  const check = validateCustomSize({
-    width: s.widthIn,
-    height: s.heightIn,
-    unit: "in",
-    orientation: s.orientation,
-    perforation: s.perforation,
-  });
-  return check.ok;
+  if (s.kind !== "preset" && s.kind !== "custom") return null;
+  if (typeof s.widthIn !== "number" || typeof s.heightIn !== "number") return null;
+  if (s.orientation !== "landscape" && s.orientation !== "portrait") return null;
+  if (s.perforation !== undefined && s.perforation !== "none" && s.perforation !== "stub-right" && s.perforation !== "stub-bottom") return null;
+
+  const perforation = (s.perforation ?? "none") as StubPerforation;
+  if (s.kind === "preset") {
+    if (typeof s.presetId !== "string") return null;
+    const preset = STUB_SIZE_PRESETS.find((candidate) => candidate.id === s.presetId);
+    if (!preset) return null;
+    const rotated = s.orientation !== preset.orientation;
+    const expectedWidth = rotated ? preset.heightIn : preset.widthIn;
+    const expectedHeight = rotated ? preset.widthIn : preset.heightIn;
+    if (
+      s.widthIn !== expectedWidth ||
+      s.heightIn !== expectedHeight ||
+      s.templateId !== preset.templateId ||
+      s.templateRevision !== preset.templateRevision
+    ) return null;
+    return {
+      kind: "preset",
+      presetId: preset.id,
+      widthIn: expectedWidth,
+      heightIn: expectedHeight,
+      orientation: s.orientation,
+      templateId: preset.templateId,
+      templateRevision: preset.templateRevision,
+      perforation,
+    };
+  }
+
+  if (s.presetId !== undefined || s.templateId !== CUSTOM_SIZE_POLICY.templateId || s.templateRevision !== CUSTOM_SIZE_POLICY.templateRevision) return null;
+  const check = validateCustomSize({ width: s.widthIn, height: s.heightIn, unit: "in", orientation: s.orientation, perforation });
+  return check.ok ? check.spec : null;
 }
 
 export function stubSizeLabel(spec: StubSizeSpec): string {
