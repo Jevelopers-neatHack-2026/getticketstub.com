@@ -93,6 +93,7 @@ export interface TicketmasterUrl {
 }
 
 const HOST_RE = /(^|\.)(ticketmaster|livenation)\.[a-z]{2,}(\.[a-z]{2})?$/i;
+const UNIVERSE_EVENT_PATH = /^\/events\/([^/]+?)(?:-tickets-([A-Za-z0-9]{4,12}))?\/?$/i;
 const FGT_SERVICE_SUBDOMAINS = new Set(["www", "support", "manage", "admin", "api", "assets", "static", "cart", "checkout", "queue"]);
 const TRACKING_PARAMS = new Set(["fbclid", "gclid", "mc_cid", "mc_eid"]);
 
@@ -112,6 +113,16 @@ export function isTicketmasterHost(hostname: string): boolean {
 export function isUniverseHost(hostname: string): boolean {
   const h = hostname.toLowerCase().replace(/\.$/, "");
   return h === "universe.com" || h === "www.universe.com";
+}
+
+function universeListingCode(value: unknown): string | undefined {
+  const url = typeof value === "string" ? URL.parse(value) : null;
+  if (!url || !/^https?:$/.test(url.protocol) || !isUniverseHost(url.hostname)) return undefined;
+  try {
+    return decodeURIComponent(url.pathname).match(UNIVERSE_EVENT_PATH)?.[2];
+  } catch {
+    return undefined;
+  }
 }
 
 export function isFrontGateHost(hostname: string): boolean {
@@ -189,16 +200,21 @@ export function parseTicketmasterUrlResult(input: URL | string): TicketmasterUrl
   const host = u.hostname.toLowerCase().replace(/\.$/, "");
 
   if (isUniverseHost(host)) {
-    const m = u.pathname.match(/^\/events\/([^/]+?)(?:-tickets-([A-Za-z0-9]{4,12}))?\/?$/i);
-    if (!m) return undefined;
-    const clean = stripTrackingParams(u);
-    if (clean.hostname.toLowerCase() === "universe.com") clean.hostname = "www.universe.com";
-    let rawSlug: string;
+    let path: string;
     try {
-      rawSlug = decodeURIComponent(m[1] ?? "");
+      path = decodeURIComponent(u.pathname);
     } catch {
       return MALFORMED_EVENT_SLUG;
     }
+    const m = path.match(UNIVERSE_EVENT_PATH);
+    // Do not let a recognized raw event path fall through after decoding changes its shape.
+    if (!m) return UNIVERSE_EVENT_PATH.test(u.pathname) ? MALFORMED_EVENT_SLUG : undefined;
+    // The listing is identified by the path. Use that public URL for both evidence and manual entry.
+    const clean = new URL(u);
+    clean.hostname = "www.universe.com";
+    clean.search = "";
+    clean.hash = "";
+    const rawSlug = m[1] ?? "";
     const code = m[2];
     const id = code && looksLikeId(code) ? code : undefined;
     const keyword = slugKeyword(rawSlug) ?? (rawSlug.trim().length >= 3 ? rawSlug.trim() : undefined);
@@ -485,10 +501,10 @@ const PENDING_VALUE = "Not known yet";
 const PROBLEM_STATUS = new Set(["cancelled", "canceled", "postponed", "rescheduled"]);
 
 /** Map one Discovery event to our EventData. `confidence` is lower when the event was found by keyword search. */
-export function mapDiscoveryEvent(ev: DiscoveryEvent, ctx: { sourceUrl: string; confidence?: number; factSource?: string }): { event: EventData; fields: TmFields } | undefined {
+export function mapDiscoveryEvent(ev: DiscoveryEvent, ctx: { sourceUrl: string; preferSourceUrl?: boolean; confidence?: number; factSource?: string }): { event: EventData; fields: TmFields } | undefined {
   const f = extractFields(ev);
   if (!f) return undefined;
-  const rawUrl = f.url ?? ctx.sourceUrl;
+  const rawUrl = ctx.preferSourceUrl ? ctx.sourceUrl : f.url ?? ctx.sourceUrl;
   let url = rawUrl;
   try {
     url = stripTrackingParams(new URL(rawUrl)).toString();
@@ -547,6 +563,8 @@ export interface TmLookupOk {
   retrievedAt: string;
   /** Raw Discovery response body, for the source content hash in the package. */
   rawText: string;
+  /** JSON pointer to the selected event within the raw response. */
+  eventPointer?: string;
   matchedBy: "id" | "keyword";
   /** Confidence passed to the studio mapper for this match. */
   confidence: number;
@@ -573,16 +591,14 @@ export interface TmLookupMiss {
 export type TmLookup = TmLookupOk | TmLookupMultiple | TmLookupMiss;
 
 const MESSAGES: Record<TmFailure, string> = {
-  "no-api-key": "Ticketmaster lookup skipped: no TICKETMASTER_API_KEY is configured. Read the page instead.",
-  "rate-limited": "Ticketmaster lookup skipped: rate limit reached (429). Read the page instead.",
-  "bad-api-key": "Ticketmaster lookup skipped: the API key was rejected. Read the page instead.",
-  "not-found": "Ticketmaster lookup found no matching event. Read the page instead.",
-  timeout: "Ticketmaster lookup timed out. Read the page instead.",
-  "api-error": "Ticketmaster lookup failed. Read the page instead.",
-  "bad-response": "Ticketmaster sent a response we could not read. Read the page instead.",
+  "no-api-key": "Ticketmaster lookup skipped: no TICKETMASTER_API_KEY is configured.",
+  "rate-limited": "Ticketmaster lookup skipped: rate limit reached (429).",
+  "bad-api-key": "Ticketmaster lookup skipped: the API key was rejected.",
+  "not-found": "Ticketmaster lookup found no matching event.",
+  timeout: "Ticketmaster lookup timed out.",
+  "api-error": "Ticketmaster lookup failed.",
+  "bad-response": "Ticketmaster sent a response we could not read.",
 };
-
-const miss = (reason: TmFailure): TmLookupMiss => ({ status: reason === "no-api-key" ? "skipped" : "error", reason, message: MESSAGES[reason] });
 
 function eventsOf(json: unknown): DiscoveryEvent[] {
   const list = (json as { _embedded?: { events?: unknown } } | null)?._embedded?.events;
@@ -599,13 +615,27 @@ export async function lookupTicketmaster(
   link: TicketmasterUrl,
   opts: { apiKey?: string; fetchImpl?: FetchImpl; now?: () => Date } = {},
 ): Promise<TmLookup> {
+  const isUniverse = link.platform === "universe";
+  const miss = (reason: TmFailure): TmLookupMiss => ({
+    status: reason === "no-api-key" ? "skipped" : "error",
+    reason,
+    message: `${MESSAGES[reason]} ${isUniverse ? "Enter the event details manually." : "Read the page instead."}`,
+  });
   const apiKey = opts.apiKey?.trim();
   if (!apiKey) return miss("no-api-key");
   const fetchImpl = opts.fetchImpl ?? fetch;
   const now = opts.now ?? (() => new Date());
   try {
-    const done = (ev: DiscoveryEvent, raw: RawResult, matchedBy: "id" | "keyword", confidence: number): TmLookupOk | undefined => {
-      const m = mapDiscoveryEvent(ev, { sourceUrl: link.url, confidence, factSource: link.factSource });
+    // Universe listing codes identify public listings, even when too short to be Discovery ids.
+    const submittedCode = isUniverse ? universeListingCode(link.url) : undefined;
+    const listingCompatible = (ev: DiscoveryEvent) => {
+      if (!isUniverse) return true;
+      const candidateCode = universeListingCode(ev?.url);
+      return !!submittedCode && candidateCode === submittedCode;
+    };
+    const done = (ev: DiscoveryEvent, raw: RawResult, matchedBy: "id" | "keyword", confidence: number, eventPointer = ""): TmLookupOk | undefined => {
+      // Discovery supplies the facts, but the submitted Universe listing is the public citation.
+      const m = mapDiscoveryEvent(ev, { sourceUrl: link.url, preferSourceUrl: isUniverse, confidence, factSource: link.factSource });
       if (!m) return undefined;
       return {
         status: "ok",
@@ -616,6 +646,7 @@ export async function lookupTicketmaster(
         image: m.fields.image,
         retrievedAt: now().toISOString(),
         rawText: raw.text ?? "",
+        eventPointer,
         matchedBy,
         confidence,
         sourceUrl: m.event.sourceUrl ?? link.url,
@@ -627,7 +658,8 @@ export async function lookupTicketmaster(
     if (link.id) {
       const direct = await discoveryGet(`events/${encodeURIComponent(link.id)}.json`, {}, apiKey, fetchImpl);
       if (direct.ok) {
-        const hit = done(direct.json as DiscoveryEvent, direct, "id", 0.95);
+        const ev = direct.json as DiscoveryEvent;
+        const hit = ev && listingCompatible(ev) && done(ev, direct, "id", 0.95);
         if (hit) return hit;
       } else if (direct.failure && direct.failure !== "not-found") {
         return miss(direct.failure);
@@ -635,8 +667,10 @@ export async function lookupTicketmaster(
       // URL ids are often legacy source ids, not Discovery ids: try the search id filter.
       const byId = await discoveryGet("events.json", { id: link.id, size: "1", ...sourceParam }, apiKey, fetchImpl);
       if (byId.ok) {
-        const ev = eventsOf(byId.json)[0];
-        const hit = ev && done(ev, byId, "id", 0.95);
+        const events = eventsOf(byId.json);
+        const index = events.findIndex(listingCompatible);
+        const ev = events[index];
+        const hit = ev && done(ev, byId, "id", 0.95, `/_embedded/events/${index}`);
         if (hit) return hit;
       } else if (byId.failure && byId.failure !== "not-found") {
         return miss(byId.failure);
@@ -651,7 +685,9 @@ export async function lookupTicketmaster(
         const want = tokens(link.keyword);
         const storefrontSubdomain = link.platform === "frontgate" && link.host !== "frontgatetickets.com" && link.host !== "www.frontgatetickets.com";
         const ranked = eventsOf(found.json)
-          .map((ev) => {
+          .map((ev, index) => ({ ev, index }))
+          .filter(({ ev }) => listingCompatible(ev))
+          .map(({ ev, index }) => {
             let evHostMatch = false;
             if (storefrontSubdomain && ev.url) {
               try { evHostMatch = new URL(ev.url).hostname.toLowerCase() === link.host; } catch { /* ignore */ }
@@ -664,7 +700,7 @@ export async function lookupTicketmaster(
               : want.length
                 ? want.filter((t) => hay.has(t) || (t.length >= 4 && hayCompact.includes(t))).length / want.length
                 : 0;
-            return { ev, overlap };
+            return { ev, index, overlap };
           })
           .filter((x) => x.overlap >= 0.5)
           .sort((a, b) => b.overlap - a.overlap);
@@ -688,7 +724,7 @@ export async function lookupTicketmaster(
         }
         const top = ranked[0];
         // A keyword match is a guess: lower confidence so the studio shows the facts as "unsure".
-        const hit = top && done(top.ev, found, "keyword", link.date ? 0.7 : 0.55);
+        const hit = top && done(top.ev, found, "keyword", link.date ? 0.7 : 0.55, `/_embedded/events/${top.index}`);
         if (hit) return hit;
       } else if (found.failure && found.failure !== "not-found") {
         return miss(found.failure);
