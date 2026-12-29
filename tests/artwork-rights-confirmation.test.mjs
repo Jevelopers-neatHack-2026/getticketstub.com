@@ -61,11 +61,11 @@ test('selection requires explicit confirmation, then saves and resets', async()=
 });
 
 test('failed file retries only for its selected replacement; target changes and cancellation clear consent',async()=>{
-  const m=mount([asset('a'),asset('b')]);
+  const m=mount([asset('asset-a'),asset('asset-b')]);
   const replacements=()=>m.render().filter(n=>n.type==='button' && text(n)==='Replace');
   await replacements()[0].props.onClick(); await m.select(file('replacement.png'));
   assert.match(m.render().map(text).join(' '),/a\.png/); m.check().props.onChange({target:{checked:true}});
-  await m.click('Save asset'); assert.equal(m.calls.length,1); assert.equal(JSON.parse(m.calls[0][1].body).replaceAssetId,'a'); assert.equal(m.changes.length,0);
+  await m.click('Save asset'); assert.equal(m.calls.length,1); assert.equal(JSON.parse(m.calls[0][1].body).replaceAssetId,'asset-a'); assert.equal(m.changes.length,0);
   m.check().props.onChange({target:{checked:false}}); await m.click('Retry upload'); assert.equal(m.calls.length,1);
   m.check().props.onChange({target:{checked:true}}); await m.click('Retry upload'); assert.equal(m.calls.length,2);
   await replacements()[1].props.onClick(); await m.select(file('other.png'));
@@ -75,12 +75,12 @@ test('failed file retries only for its selected replacement; target changes and 
 
 
 test('replacement success records the selected file and a new choice is required after cancellation',async()=>{
-  const m=mount([asset('a')]);
+  const m=mount([asset('asset-a')]);
   await m.render().find(n=>n.type==='button' && text(n)==='Replace').props.onClick();
   await m.select(file('new.png')); assert.equal(m.calls.length,0); assert.equal(m.changes.length,0);
   m.check().props.onChange({target:{checked:true}});
-  m.setResponse(()=>({ok:true,status:200,json:async()=>({asset:{...asset('a'),name:'new.png',version:2,assetHash:hash,src:`/api/files/${hash}.png`,hasTransparency:true,bytes:png.byteLength,mime:'image/png',origin:'user_provided',usagePermission:{granted:true,ownerDeclaredRights:true,scope:'personal_stub',recordedAt:'2026-01-01',generativeRefAllowed:false},lowPrintRes:true,createdAt:'2026-01-01'}})})); await m.click('Save asset');
-  assert.equal(m.calls.length,1); assert.equal(JSON.parse(m.calls[0][1].body).replaceAssetId,'a');
+  m.setResponse(()=>({ok:true,status:200,json:async()=>({asset:{...asset('asset-a'),name:'new.png',version:2,assetHash:hash,src:`/api/files/${hash}.png`,hasTransparency:true,bytes:png.byteLength,mime:'image/png',origin:'user_provided',usagePermission:{granted:true,ownerDeclaredRights:true,scope:'personal_stub',recordedAt:'2026-01-01',generativeRefAllowed:false},lowPrintRes:true,createdAt:'2026-01-01'}})})); await m.click('Save asset');
+  assert.equal(m.calls.length,1); assert.equal(JSON.parse(m.calls[0][1].body).replaceAssetId,'asset-a');
   assert.equal(m.changes[0].ownAssets[0].version,2);
   assert.equal(m.changes[0].ownAssets[0].usagePermission.generativeRefAllowed,false);
   assert.equal(m.check().props.checked,false);

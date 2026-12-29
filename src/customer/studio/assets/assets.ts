@@ -17,6 +17,10 @@ export const OWN_ASSET_AUDIENCE = {
   note: "Both organizers (batch-reused logos, artwork, backgrounds) and individual studio users share this validated asset pipeline.",
 } as const;
 
+export function isOwnerAssetId(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9_-]{4,64}$/.test(value);
+}
+
 export const ASSET_POLICY = {
   allowedMimes: ["image/png", "image/jpeg", "image/webp"] as readonly OwnAssetMime[],
   maxBytes: 6 * 1024 * 1024,

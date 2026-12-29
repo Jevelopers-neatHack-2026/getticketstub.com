@@ -2,9 +2,14 @@ import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { registerHooks } from "node:module";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { loadServerModule } from "./lib/load-server.mjs";
+
+const { readStub } = await loadServerModule("src/server/validate.ts");
 
 const harness = `export let slots=[], index=0; export function reset(){slots=[]} export function begin(){index=0}
 export function useState(initial){const i=index++; if(!(i in slots)) slots[i]=initial; return [slots[i], v=>{slots[i]=typeof v==='function'?v(slots[i]):v}];}
@@ -123,7 +128,7 @@ test('a newer replacement must match the selected image and its storage path', a
   const otherHash = 'b'.repeat(64);
   for (const patch of [
     {assetHash:otherHash}, {src:`/api/files/${otherHash}.png`}, {src:`/api/files/${hash}.jpg`},
-    {bytes:128}, {mime:'image/jpeg'}, {width:1}, {width:65}, {height:65},
+    {draftOnly:true}, {bytes:128}, {mime:'image/jpeg'}, {width:1}, {width:65}, {height:65},
     {hasTransparency:false}, {lowPrintRes:false},
   ]) {
     const m=mount([asset('existing',4)]);
@@ -143,20 +148,51 @@ test('creation rejects an existing ID and retry preserves the original asset', a
   m.setResponse(()=>({ok:true,status:201,json:async()=>({asset:asset('existing',1)})}));
   await m.click('Save asset');
   assert.equal(m.changes.length,0);
-  m.setResponse(()=>({ok:true,status:201,json:async()=>({asset:asset('new',1)})}));
+  m.setResponse(()=>({ok:true,status:201,json:async()=>({asset:asset('new-id',1)})}));
   await m.click('Retry upload');
-  assert.deepEqual(m.changes[0].ownAssets,[original,asset('new',1)]);
+  assert.deepEqual(m.changes[0].ownAssets,[original,asset('new-id',1)]);
 });
 
-test('replacing offline artwork creates an owner record and only switches references after confirmation', async () => {
+test('invalid owner IDs leave the draft unchanged and allow retry', async () => {
+  const m = mount();
+  await m.select(file('create.png'));
+  m.confirm();
+  for (const id of ['abc', 'a/bc', 'x'.repeat(65)]) {
+    m.setResponse(() => ({ok:true, status:201, json:async () => ({asset:asset(id, 1)})}));
+    await m.click(m.calls.length ? 'Retry upload' : 'Save asset');
+    assert.equal(m.changes.length, 0);
+    assert.ok(m.get('button', 'Retry upload'));
+  }
+  const stored = asset('A_1-', 1);
+  m.setResponse(() => ({ok:true, status:201, json:async () => ({asset:stored})}));
+  await m.click('Retry upload');
+  assert.deepEqual(m.changes[0].ownAssets, [stored]);
+});
+
+test('replacing synced offline artwork creates an owner record before switching references', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'asset-sync-'));
+  const previous = process.env.TICKETSTUB_FILES;
+  process.env.TICKETSTUB_FILES = dir;
+  t.after(() => {
+    if (previous === undefined) delete process.env.TICKETSTUB_FILES;
+    else process.env.TICKETSTUB_FILES = previous;
+    rmSync(dir, {recursive:true, force:true});
+  });
   const create = mount();
   create.get('tabs').props.onChange('artwork');
   await create.select(file('offline.png'));
   create.confirm();
   create.setResponse(() => { throw new TypeError('offline'); });
   await create.click('Save asset');
-  const draft = structuredClone(create.changes[0]);
+  const stub = {...create.changes[0], id:'stub1', event:{title:'Show'}};
+  assert.equal(stub.ownAssets[0].draftOnly, true);
+  const legacy = structuredClone(stub);
+  delete legacy.ownAssets[0].draftOnly;
+  assert.equal(readStub(legacy, Date.now()).ownAssets[0].draftOnly, true);
+  const draft = JSON.parse(JSON.stringify(readStub(stub, Date.now())));
+  assert.equal(draft.ownAssets[0].src, `/api/files/${hash}.png`);
   const local = draft.ownAssets[0];
+  assert.equal(local.draftOnly, true);
   draft.personal.assetOverlay.xPct = 37;
   const before = structuredClone(draft);
   const m = mount([], draft);

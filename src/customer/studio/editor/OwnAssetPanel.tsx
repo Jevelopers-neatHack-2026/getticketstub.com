@@ -6,6 +6,7 @@ import {
   ASSET_POLICY,
   applyConfirmedReplacement,
   applyOwnAsset,
+  isOwnerAssetId,
   removeOwnAsset,
   revokeOwnAsset,
   sha256HexBytes,
@@ -72,9 +73,9 @@ export function OwnAssetPanel({ stub, onChange, scope, lockedLogo }: Props) {
   const handleFile = async () => {
     const file = selectedFile;
     const replacingId = replaceId;
-    // Offline drafts embed image data. Owner records always point to /api/files/.
+    // Older embedded drafts predate the explicit marker.
     const target = assets.find((asset) => asset.id === replacingId);
-    const ownerId = target?.src.startsWith("data:image/") ? null : replacingId;
+    const ownerId = target?.draftOnly === true || target?.src.startsWith("data:image/") ? null : replacingId;
     if (!file || uploadingRef.current) return;
     setError(null);
     if (!rightsConfirmed) {
@@ -130,7 +131,7 @@ export function OwnAssetPanel({ stub, onChange, scope, lockedLogo }: Props) {
         const { mime, width, height, hasTransparency } = checked.header;
         const extension = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" }[mime];
         const validRecord = !!candidate && typeof candidate === "object" &&
-          typeof candidate.id === "string" && candidate.id.length > 0 &&
+          isOwnerAssetId(candidate.id) && candidate.draftOnly === undefined &&
           Number.isInteger(candidate.version) && (candidate.version ?? 0) >= 1 &&
           candidate.assetHash === hash && candidate.src === `/api/files/${hash}.${extension}` &&
           typeof candidate.name === "string" && candidate.name.length > 0 &&
@@ -158,6 +159,7 @@ export function OwnAssetPanel({ stub, onChange, scope, lockedLogo }: Props) {
 
       const record: OwnAssetRecord = uploaded ?? {
         id: `ast_${Math.random().toString(36).slice(2, 10)}`,
+        draftOnly: true,
         version: 1,
         assetHash: hash,
         name: file.name.slice(0, 120) || "asset",
