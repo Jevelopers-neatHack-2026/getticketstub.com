@@ -14,6 +14,25 @@ const has = (b, id) => b.facts.verified.find((f) => f.fact_id === id);
 const unresolved = (b, id) => b.facts.unresolved.find((f) => f.fact_id === id);
 const answer = (s, factId, value, id) => applyCorrection(s, { factId, value, id });
 
+test("weather confirmation keeps its summary and restores research after successive undos", () => {
+  const event = { ...structuredClone(PALE_HOURS), sourceUrl: "https://example.org/event" };
+  const weather = event.facts.find(f => f.id === "weather");
+  weather.value = "24.5°C max, 0 mm precipitation";
+  weather.label = "25°C · dry";
+  let s = newStub(event, "weather-confirmation");
+  const original = has(brief(s), "weather");
+  assert.ok(original);
+  s = answer(s, "weather", weather.value, "weather-confirm");
+  assert.equal(s.event.facts.find(f => f.id === "weather").label, weather.label);
+  assert.equal(has(brief(s), "weather"), undefined);
+  s = answer(s, "weather", "Rain", "weather-edit");
+  s = undoCorrection(s, "weather");
+  assert.equal(s.event.facts.find(f => f.id === "weather").label, weather.label);
+  assert.equal(has(brief(s), "weather"), undefined);
+  s = undoCorrection(s, "weather");
+  assert.deepEqual(has(brief(s), "weather"), original);
+});
+
 test("corrections and successive undo never attribute replacement values to research", () => {
   let s = newStub({ ...structuredClone(PALE_HOURS), sourceUrl: "https://example.org/event" }, "corrections");
   const original = brief(s);

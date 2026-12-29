@@ -316,14 +316,15 @@ export function applyCorrection(stub: Stub, input: CorrectionInput): Stub {
     (input.factId === "title"
       ? { id: "title", label: stub.event.title, value: stub.event.title, source: "your ticket", confidence: 0, provenance: "pending" }
       : { id: input.factId, label: originalValue ? labelFor(input.factId, originalValue) : input.factId, value: originalValue, source: originalValue ? "current stub" : "not found", confidence: 0, provenance: "pending" })])[0];
-  const label = labelFor(sourceId, value);
+  const confirming = value === base.value && !isMissingValue(base);
+  const label = sourceId === "weather" && confirming ? base.label : labelFor(sourceId, value);
   const history = existing ? entries(stub, factKey(existing)) : [];
   const previous = latestActive(history);
   const entry: Correction = {
     id: input.id ?? entryId(stub, now),
     factId: base.id,
     clientEntityKey: base.clientEntityKey,
-    kind: value === base.value && !isMissingValue(base) ? "confirm" : "correct",
+    kind: confirming ? "confirm" : "correct",
     researchStart: history.length === 0,
     ...(previous ? { previousEditId: previous.id } : {}),
     ...(!existing ? { createdFact: true as const } : {}),

@@ -211,25 +211,66 @@ test("structured Canadian localities take precedence over a misleading postal ci
   }
 });
 
-test("postal description supplies a cited city when locality is absent", () => {
-  const link = parseWeezeventUrl("https://my.weezevent.com/synthetic-postal");
-  assert.equal(link?.kind, "event");
-  const html = `<script type="application/ld+json">${JSON.stringify({
-    "@type": "Event", name: "Synthetic event", startDate: "2026-07-17T23:00:00Z",
-    description: "Halle du Boulingrin, 51100 REIMS",
-    location: { "@type": "Place", name: "Synthetic Hall", address: { "@type": "PostalAddress" } },
-  })}</script>`;
-  const result = weezeventEvent(html, link);
-  assert.equal(result?.kind, "ok");
-  assert.equal(result.event.city, "Reims");
-  assert.equal(result.event.dateISO, "2026-07-18");
-  const cityFacts = result.event.facts.filter((fact) => fact.id === "city");
-  assert.equal(cityFacts.length, 1);
-  assert.equal(cityFacts[0].value, "Reims");
-  assert.equal(cityFacts[0].source, "Weezevent");
-  assert.equal(cityFacts[0].sourceUrl, link.url);
-  assert.equal(cityFacts[0].provenance, "live");
-});
+for (const [addressLocality, addressRegion] of [
+  [undefined, undefined],
+  ["Reims", undefined],
+  ["REIMS", "Grand Est"],
+]) {
+  test(`51100 REIMS supplies venue time with ${addressLocality ?? "no locality"} and ${addressRegion ?? "no region"}`, () => {
+    const link = parseWeezeventUrl("https://my.weezevent.com/synthetic-postal");
+    assert.equal(link?.kind, "event");
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@type": "Event", name: "Synthetic event", startDate: "2026-07-17T23:00:00Z",
+      description: "Halle du Boulingrin, 51100 REIMS",
+      location: { "@type": "Place", name: "Synthetic Hall", address: { "@type": "PostalAddress", addressLocality, addressRegion } },
+    })}</script>`;
+    const result = weezeventEvent(html, link);
+    assert.equal(result?.kind, "ok");
+    const city = addressLocality ?? "Reims";
+    assert.equal(result.event.city, city);
+    assert.equal(result.event.dateISO, "2026-07-18");
+    assert.equal(result.event.facts.find((fact) => fact.id === "date")?.kept, true);
+    assert.equal(result.event.facts.find((fact) => fact.id === "doors")?.value, "01:00");
+    const cityFacts = result.event.facts.filter((fact) => fact.id === "city");
+    assert.equal(cityFacts.length, 1);
+    assert.equal(cityFacts[0].value, city);
+    assert.equal(cityFacts[0].source, "Weezevent");
+    assert.equal(cityFacts[0].sourceUrl, link.url);
+    assert.equal(cityFacts[0].provenance, "live");
+  });
+}
+
+for (const [description, addressRegion, addressLocality] of [
+  ["35203 Birmingham", undefined],
+  ["35203 Birmingham", "AL"],
+  ["35203 Reims", undefined],
+  ["51100 Birmingham", undefined],
+  ["51100 Reims", "AL"],
+  ["51100 Reims", undefined, "Birmingham"],
+  ["51100 Birmingham", undefined, "Reims"],
+  ["35203 Reims", undefined, "Reims"],
+  ["51100 Reims", "Guadeloupe", "Reims"],
+  ["51100 Reims", "Île-de-France", "Reims"],
+  ["No postal address", undefined, "Reims"],
+]) {
+  test(`Weezevent requires consistent postal evidence for ${description} (${addressLocality ?? "no city"}, ${addressRegion ?? "no region"})`, () => {
+    const link = parseWeezeventUrl("https://my.weezevent.com/synthetic-region");
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@type": "Event", name: "Synthetic event", startDate: "2026-07-18T23:30:00Z",
+      description,
+      location: { "@type": "Place", address: { "@type": "PostalAddress", addressRegion, addressLocality } },
+    })}</script>`;
+    const result = weezeventEvent(html, link);
+    assert.equal(result?.kind, "ok");
+    if (addressLocality) assert.equal(result.event.city, addressLocality);
+    assert.equal(result.event.dateISO, "2026-07-18");
+    const date = result.event.facts.find((fact) => fact.id === "date");
+    assert.equal(date.confidence, 0.5);
+    assert.notEqual(date.kept, true);
+    assert.ok(date.alternatives.includes("2026-07-19"));
+    assert.equal(result.event.facts.find((fact) => fact.id === "doors"), undefined);
+  });
+}
 
 test("unknown location requires confirmation for UTC but preserves an explicit offset date", () => {
   const link = parseWeezeventUrl("https://my.weezevent.com/synthetic-unknown");
@@ -253,6 +294,78 @@ test("unknown location requires confirmation for UTC but preserves an explicit o
     assert.deepEqual(dateFact?.alternatives, alternatives);
     assert.equal(dateFact?.source, "Weezevent");
     assert.equal(dateFact?.sourceUrl, link.url);
+  }
+});
+
+test("Weezevent accepts both country representations and respects overseas regions", () => {
+  const link = parseWeezeventUrl("https://my.weezevent.com/nuit-electronique-paris");
+  const html = fixture("late-night-paris.synthetic.html");
+  for (const addressCountry of [{ "@type": "Country", name: "FR" }, "FR"]) {
+    const page = html.replace('"FR"', JSON.stringify(addressCountry));
+    assert.equal(weezeventEvent(page, link).event.dateISO, "2026-07-12");
+    const overseas = page.replace('"addressLocality":"Paris"', '"addressRegion":"French Polynesia"');
+    const event = weezeventEvent(overseas, link).event;
+    assert.equal(event.facts.find((f) => f.id === "date").confidence, 0.5);
+  }
+});
+
+test("Weezevent keeps mainland French festival dates with or without the matching region", () => {
+  const link = parseWeezeventUrl("https://my.weezevent.com/synthetic-festival");
+  const festival = (addressLocality, addressRegion) => {
+    const node = {
+      "@type": "Festival", name: "Summer Festival",
+      startDate: "2026-07-17T23:00:00Z", endDate: "2026-07-19T23:00:00Z",
+      location: { "@type": "Place", name: "Festival Hall", address: {
+        addressLocality, addressRegion, addressCountry: "FR",
+      } },
+    };
+    const result = weezeventEvent(`<script type="application/ld+json">${JSON.stringify(node)}</script>`, link);
+    assert.equal(result?.kind, "ok");
+    return result.event;
+  };
+
+  for (const [city, regions] of [
+    ["Reims", [undefined, "Grand Est", "FR-GES", "Marne", "51"]],
+    ["Lyon", ["Auvergne-Rhône-Alpes", "FR-ARA", "Rhône", "Métropole de Lyon", "69", "FR-69M"]],
+    ["Marseille", ["Provence-Alpes-Côte d’Azur", "Provence-Alpes-Côte d'Azur", "FR-PAC", "PACA", "Bouches-du-Rhône", "13"]],
+    ["Paris", ["Île-de-France", "FR-IDF"]],
+  ]) {
+    for (const region of regions) {
+      const { dateISO, facts } = festival(city, region);
+      assert.equal(dateISO, "2026-07-18", region);
+      assert.equal(facts.find((f) => f.id === "date")?.kept, true, region);
+      assert.equal(facts.find((f) => f.id === "date_range")?.value, "2026-07-18 – 2026-07-20", region);
+    }
+  }
+  for (const [city, region] of [["Reims", "Guadeloupe"], ["Reims", "Unknown"], ["Cayenne", "Grand Est"]]) {
+    const { facts } = festival(city, region);
+    assert.equal(facts.find((f) => f.id === "date")?.confidence, 0.5, region);
+    assert.equal(facts.find((f) => f.id === "date_range"), undefined, region);
+  }
+});
+
+
+test("structured Reims postal evidence resolves the venue and rejects conflicts", () => {
+  const link = parseWeezeventUrl("https://my.weezevent.com/structured-postal");
+  for (const [addressLocality, postalCode, description, resolved] of [
+    ["Reims", "51100", "A concert", true],
+    ["Reims", "51100", "51100 REIMS", true],
+    ["Reims", "35203", "51100 REIMS", false],
+    ["Reims", "51100", "35203 REIMS", false],
+    ["Reims", "51100", "51100 Birmingham", false],
+    ["Birmingham", "51100", "A concert", false],
+  ]) {
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@type": "Event", name: "Synthetic event", startDate: "2026-07-17T23:00:00Z", description,
+      location: { "@type": "Place", address: { "@type": "PostalAddress", addressLocality, postalCode } },
+    })}</script>`;
+    const result = weezeventEvent(html, link);
+    assert.equal(result?.kind, "ok");
+    assert.equal(result.event.dateISO, resolved ? "2026-07-18" : "2026-07-17");
+    assert.equal(result.event.facts.find((fact) => fact.id === "date")?.confidence, resolved ? 0.9 : 0.5);
+    const doors = result.event.facts.find((fact) => fact.id === "doors");
+    if (resolved) assert.equal(doors?.value, "01:00");
+    else assert.equal(doors, undefined);
   }
 });
 
@@ -403,4 +516,18 @@ test("Hamburg with DE and no country leaves the date unconfirmed", () => {
   const date = result.event.facts.find((fact) => fact.id === "date");
   assert.equal(date.confidence, 0.5);
   assert.deepEqual(date.alternatives, ["2026-07-17", "2026-07-18", "2026-07-19"]);
+});
+
+test("Weezevent checks page identity before using a verified postal venue", () => {
+  const link = parseWeezeventUrl("https://my.weezevent.com/synthetic-postal");
+  const html = `<script type="application/ld+json">${JSON.stringify({
+    "@type": "Festival", name: "Synthetic Festival",
+    startDate: "2026-07-17T23:00:00Z", endDate: "2026-07-19T23:00:00Z",
+    location: { "@type": "Place", address: { addressLocality: "Reims", postalCode: "51100" } },
+  })}</script>`;
+  const matching = weezeventEvent(`<link rel="canonical" href="/synthetic-postal">${html}`, link);
+  assert.equal(matching?.kind, "ok");
+  assert.equal(matching.event.facts.find((fact) => fact.id === "date_range")?.value, "2026-07-18 – 2026-07-20");
+  const conflicting = weezeventEvent(`<link rel="canonical" href="/different-festival">${html}`, link);
+  assert.equal(conflicting?.kind, "not_event");
 });

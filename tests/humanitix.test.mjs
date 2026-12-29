@@ -127,11 +127,13 @@ test("maps live in-person capture, fixes Sydney UTC midnight crossing (14 Oct no
   assert.deepEqual(pageCalls, ["https://events.humanitix.com/ernest-aines-slow-roll-chicago"]);
 
   // Sydney UTC 2026-10-13T23:00:00Z -> local 2026-10-14 (not 13)
-  setTransport(async () => new Response(fixture("counsellor-midnight.synthetic.html")));
-  const sydney = await (await POST(request("https://events.humanitix.com/accidental-counsellor-training-14-oct"))).json();
-  assert.equal(sydney.dateISO, "2026-10-14");
-  assert.equal(sydney.city, "Sydney");
-  assert.equal(sydney.facts.find((f) => f.id === "price")?.label, "A$195");
+  for (const region of ["NSW", "AU-NSW"]) {
+    setTransport(async () => new Response(fixture("counsellor-midnight.synthetic.html").replace(/NSW/g, region)));
+    const sydney = await (await POST(request("https://events.humanitix.com/accidental-counsellor-training-14-oct"))).json();
+    assert.equal(sydney.dateISO, "2026-10-14");
+    assert.equal(sydney.city, "Sydney");
+    assert.equal(sydney.facts.find((f) => f.id === "price")?.label, "A$195");
+  }
 
   // Unknown timezone UTC event emits low-confidence confirmation alternatives
   setTransport(async () => new Response(fixture("unknown-tz.synthetic.html")));
