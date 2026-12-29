@@ -290,6 +290,19 @@ export function syncNow(): Promise<SyncResult> {
       lastSynced = false;
       return { ok: false, count: sendStubs.length, ...(remoteAcknowledged ? { remoteAcknowledged: true } : {}) };
     }
+  }).catch(e => {
+    if (!owned()) return retired();
+    let count = 0;
+    try {
+      const local = readWall();
+      if (local.status === "known") count = local.stubs.length;
+    } catch {
+      // A lock failure still settles syncNow when the local count cannot be read.
+    }
+    if (!owned()) return retired();
+    flow("server_save", { kind: "sync", result: "failed", error_code: errorCode(e) });
+    lastSynced = false;
+    return { ok: false, count };
   }).then(result => {
     if (!owned()) return retired();
     const tagged: SyncResultEvent = { ...result, accountId };

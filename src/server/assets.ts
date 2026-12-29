@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
   ASSET_POLICY,
+  isOwnerAssetId,
   sha256HexBytes,
   validateOwnAssetCandidate,
 } from "@/customer/studio/assets/assets";
@@ -12,7 +13,6 @@ import { storeDataUrl } from "./files";
 import { HttpError } from "./http";
 import { getStorage } from "./index";
 
-const ASSET_ID_RE = /^[A-Za-z0-9_-]{4,64}$/;
 const FILE_FROM_SRC = /^\/api\/files\/([a-f0-9]{64}\.(?:png|jpg|webp))$/;
 
 export function ensureOwnerAssetsTable(db: DatabaseSync): void {
@@ -148,7 +148,7 @@ export async function uploadOwnerAsset(ctx: RequestContext, input: UploadOwnerAs
   ensureOwnerAssetsTable(db);
   const replaceId = input.replaceAssetId;
   const findReplacement = () => {
-    if (typeof replaceId !== "string" || !ASSET_ID_RE.test(replaceId)) {
+    if (!isOwnerAssetId(replaceId)) {
       throw new HttpError(404, "not_found", "Asset not found.");
     }
     const row = db.prepare("SELECT * FROM owner_assets WHERE owner_tenant = ? AND asset_id = ?")
@@ -219,7 +219,7 @@ export async function uploadOwnerAsset(ctx: RequestContext, input: UploadOwnerAs
 
 export function getOwnerAsset(ctx: RequestContext, assetId: string): OwnAssetRecord {
   const owner = requireAssetOwner(ctx);
-  if (!ASSET_ID_RE.test(assetId)) throw new HttpError(404, "not_found", "Asset not found.");
+  if (!isOwnerAssetId(assetId)) throw new HttpError(404, "not_found", "Asset not found.");
   const db = storageDb();
   ensureOwnerAssetsTable(db);
   const row = db
@@ -231,7 +231,7 @@ export function getOwnerAsset(ctx: RequestContext, assetId: string): OwnAssetRec
 
 export function removeOrRevokeOwnerAsset(ctx: RequestContext, assetId: string, mode: "removed" | "revoked" = "removed"): { ok: true; status: "removed" | "revoked" } {
   const owner = requireAssetOwner(ctx);
-  if (!ASSET_ID_RE.test(assetId)) throw new HttpError(404, "not_found", "Asset not found.");
+  if (!isOwnerAssetId(assetId)) throw new HttpError(404, "not_found", "Asset not found.");
   const db = storageDb();
   ensureOwnerAssetsTable(db);
   const row = db

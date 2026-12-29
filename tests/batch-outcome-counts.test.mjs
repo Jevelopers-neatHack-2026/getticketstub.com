@@ -24,6 +24,7 @@ registerHooks({
   },
 });
 const make = await import("../src/customer/start/make.ts");
+const { failureCopy } = await import("../src/customer/studio/research/client.ts");
 
 function panel(initialSummary, findExisting = () => undefined) {
   const state = [], calls = [], attempts = new Map();
@@ -43,7 +44,7 @@ function panel(initialSummary, findExisting = () => undefined) {
     "react": hooks, "react/jsx-runtime": { jsx, jsxs: jsx }, "next/navigation": { useRouter: () => ({ push() {} }) },
     "@/customer/desk/Desk": { PaperButton: "button", Stamp: "button", TearLink: "button" },
     "@/customer/flows/events": { count: (n) => n, errorCode: () => "failed", flow() {} },
-    "@/customer/studio/research/client": { researchEvent: async ({ url }) => { calls.push(url); const n = (attempts.get(url) ?? 0) + 1; attempts.set(url, n); if (url.endsWith('/fail') && n === 1) throw new Error('try again'); return { title: url }; } },
+    "@/customer/studio/research/client": { failureCopy, researchEvent: async ({ url }) => { calls.push(url); const n = (attempts.get(url) ?? 0) + 1; attempts.set(url, n); if (url.endsWith('/fail') && n === 1) throw new Error('private diagnostic'); return { title: url }; } },
     "./make": mockMake, "./StudioStart.module.css": { default: {} },
   };
   vm.runInNewContext(code, { exports, require: (name) => { if (!(name in modules)) throw Error(name); return modules[name]; }, Math });
@@ -65,6 +66,8 @@ test("mixed outcomes, retry and correction keep Add and progress in sync", async
   await p.flush();
   assert.equal(p.button("Add 2 links"), undefined);
   assert.ok(p.button("Retry line 3"));
+  assert.ok(p.nodes().some((n) => p.text(n) === "We couldn't read that link."));
+  assert.ok(!p.nodes().some((n) => p.text(n).includes("private diagnostic")));
   assert.ok(p.nodes().some((n) => p.text(n) === "Finished: 1 added, 0 reopened, 1 failed"));
   p.button("Retry line 3").props.onClick(); await p.flush();
   assert.ok(p.nodes().some((n) => p.text(n) === "Finished: 2 added, 0 reopened, 0 failed"));

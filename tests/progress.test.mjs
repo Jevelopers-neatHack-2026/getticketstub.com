@@ -382,6 +382,27 @@ test("organizer sign-in restores edits and only auto-publishes an unchanged rost
     [key] = store.keys();
   }
 
+  // The publish screen groups multiple validation errors for one included participant.
+  await open("out");
+  await click("Add your guest list");
+  await upload("name,quantity\nGuest,1");
+  await step("Check");
+  await settle(() => controls(p => p.placeholder === "Guest name")[0].onChange({ target: { value: "" } }));
+  await settle(() => controls(p => p.type === "number" && p["aria-label"]?.startsWith("Quantity for"))[0].onChange({ target: { value: "0" } }));
+  await step("Publish");
+  await settle(() => controls(p => p.label === "Delivery mode")[0].onChange("participant"));
+  const summary = () => controls(p => p["data-announce"] !== undefined && p.className === "addrCard")[0];
+  const textOf = node => Array.isArray(node) ? node.map(textOf).join("") : node?.props ? textOf(node.props.children) : String(node ?? "");
+  assert.match(textOf(summary().children), /1 row needs corrections or exclusion/);
+  assert.match(textOf(summary().children), /Participant name is required/);
+  assert.match(textOf(summary().children), /Quantity must be a whole number/);
+  const errorItems = summary().children[1].props.children;
+  assert.equal(errorItems.length, 1);
+  assert.equal(new Set(errorItems.map(item => item.key)).size, errorItems.length);
+  await settle(() => errorItems[0].props.children[1].props.children[1].props.onClick());
+  assert.equal(summary(), undefined);
+  await page.unmount();
+
   await requestLink();
   await step("Check");
   await click("Exclude", 1);
