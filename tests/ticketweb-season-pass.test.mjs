@@ -91,3 +91,19 @@ for (const qualifier of ["Season Pass Holders Only", "Season Ticket Holders Only
     assert.deepEqual(requiredBlockers(newStub(event)), []);
   });
 }
+
+for (const qualifier of [
+  "Season Pass and Season Ticket Holders Only",
+  "Season Ticket and Season Pass Holders Only",
+]) {
+  test(`TicketWeb keeps the single performance date for New Year Matinee – ${qualifier}`, async (t) => {
+    const event = await research(t, "https://www.ticketweb.com/event/new-year-matinee/123457", `
+      <script type="application/ld+json">
+        {"@type":"TheaterEvent","name":"New Year Matinee – ${qualifier}",
+         "startDate":"2026-01-01T14:00:00","endDate":"2026-01-01T16:00:00","location":"Lantern Hall"}
+      </script>`);
+    assert.equal(event.dateISO, "2026-01-01");
+    assert.equal(event.facts.find((fact) => fact.id === "date")?.kept, true);
+    assert.deepEqual(requiredBlockers(newStub(event)), []);
+  });
+}
