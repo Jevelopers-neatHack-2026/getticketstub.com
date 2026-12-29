@@ -2,6 +2,7 @@
 // Who asked for the sign-in sheet and why. Screens call openSignIn(); AccountRoot renders the one sheet.
 import { useSyncExternalStore } from "react";
 import type { LinkReason } from "./api";
+import type { UnsavedPublishSubmission } from "./organizerSignIn";
 import { flow } from "@/customer/flows/events";
 
 export interface SignInRequest {
@@ -16,6 +17,10 @@ export interface SignInRequest {
   lede?: string;
   /** Set when the sheet stands in front of a step that can go on without an account: shows "Continue as guest", which closes the sheet and runs this. */
   onGuest?: () => void;
+  /** Only the original organizer tab has this draft and can publish it after sign-in. */
+  unsavedPublish?: boolean;
+  /** Bind the open organizer tab to the requested address before sending the link. */
+  onPublishEmail?: (email: string, submission: UnsavedPublishSubmission | null) => void;
   /** Set once the link is sent: the sheet then shows where it went. */
   sent?: { email: string; devLink?: string };
 }
@@ -44,6 +49,12 @@ export function closeSignIn() {
 
 // Paying after signing in: the link lands back on the pay step (?resume=pay), or another tab of this browser notices the session.
 const RESUME_PARAM = "resume";
+export function isPaySignIn(request: SignInRequest): boolean {
+  if (request.onGuest) return true;
+  if (request.reason !== "checkout" || !request.returnTo) return false;
+  return new URL(request.returnTo, window.location.href).searchParams.get(RESUME_PARAM) === "pay";
+}
+
 let resumed = false;
 const resumeListeners = new Set<() => void>();
 

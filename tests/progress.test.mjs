@@ -244,24 +244,36 @@ test("the timers belong to the current run only", async (t) => {
   assert.equal(m.out.current.state.phase, "done", "completed state stays final after later clock advances");
 });
 
-test("editing claim inputs clears published links and ignores an earlier request after republishing", async () => {
+const organizerAccount = `
+  export const session = {status: "out", account: {id: "organizer", email: "organizer@example.test"}};
+  export const getAccountState = () => session, useAccount = getAccountState, refreshAccount = async () => true;
+  export const pendingAccountRefresh = () => null;
+`;
+
+test("editing claim inputs clears published links and ignores an earlier request after republishing", async (t) => {
+  const hooks = registerHooks({ resolve(spec, context, next) {
+    return spec === "@/customer/account/useAccount" ? stub(organizerAccount) : next(spec, context);
+  } });
+  t.after(() => hooks.deregister());
+  const { session } = await import("@/customer/account/useAccount");
+  session.status = "in";
   const { useClaimPublication } = await import("@/app/organizer/useClaimPublication");
-  const m = mount(useClaimPublication);
+  const m = mount(() => useClaimPublication(session.account.id));
   await m.render();
   const old = { claims: [{ name: "Alex", seat: "A1" }, { name: "Sam" }] };
   const edited = { claims: [{ name: "Alex", seat: "B4" }] };
-  await settle(() => m.out.current.publishGuests(async () => old));
+  await settle(() => m.out.current.publishGuests(session.account.id, async () => old));
   assert.equal(m.out.current.publication, old);
   act(() => m.out.current.invalidateClaims());
   assert.equal(m.out.current.publication, null);
 
   const pending = deferred();
   let request;
-  act(() => { request = m.out.current.publishGuests(() => pending.promise); });
+  act(() => { request = m.out.current.publishGuests(session.account.id, () => pending.promise); });
   assert.equal(m.out.current.progress.busy, true);
   act(() => m.out.current.invalidateClaims());
   assert.equal(m.out.current.progress.busy, false);
-  await settle(() => m.out.current.publishGuests(async () => edited));
+  await settle(() => m.out.current.publishGuests(session.account.id, async () => edited));
   await settle(async () => { pending.resolve(old); assert.equal(await request, undefined); });
   assert.equal(m.out.current.publication, edited);
 });
@@ -284,9 +296,12 @@ test("organizer sign-in restores edits and only auto-publishes an unchanged rost
   };
   const hooks = registerHooks({
     resolve(spec, context, next) {
-      if (spec === "@/customer/account/signin") return stub("export const prompts = []; export const openSignIn = data => prompts.push(data);");
+      if (spec === "@/customer/account/signin" || spec === "./signin") return stub(`
+        export const prompts = [];
+        export const openSignIn = data => prompts.push(data), useSignInRequest = () => null, closeSignIn = () => {};
+      `);
       if (spec === "@/customer/account/api") return stub("export const api = {};");
-      if (spec === "@/customer/account/useAccount") return stub("export const session = {status:'out'}; export const useAccount = () => session;");
+      if (spec === "@/customer/account/useAccount" || spec === "./useAccount") return stub(organizerAccount);
       if (spec === "@/customer/flows/events") return stub(`
         export const steps = [];
         export const flow = (event, data) => { if (event === "organizer_step") steps.push(data); };
@@ -299,6 +314,7 @@ test("organizer sign-in restores edits and only auto-publishes an unchanged rost
   t.after(() => hooks.deregister());
   const { default: Organizer } = await import("@/app/organizer/OrganizerClient");
   const { steps } = await import("@/customer/flows/events");
+  const { preparePublishLink } = await import("@/customer/account/organizerSignIn");
   const { prompts } = await import("@/customer/account/signin");
   const { session } = await import("@/customer/account/useAccount");
   const { api } = await import("@/customer/account/api");
@@ -310,12 +326,23 @@ test("organizer sign-in restores edits and only auto-publishes an unchanged rost
   const store = new Map();
   const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
-    setItem: (key, value) => store.set(key, value), getItem: key => store.get(key), removeItem: key => store.delete(key),
+    get length() { return store.size; },
+    key: index => [...store.keys()][index],
+    setItem: (key, value) => store.set(key, value), getItem: key => store.get(key) ?? null, removeItem: key => store.delete(key),
   } });
   t.after(() => previous ? Object.defineProperty(globalThis, "localStorage", previous) : delete globalThis.localStorage);
 
-  let page;
+  window.addEventListener = () => {};
+  window.removeEventListener = () => {};
+  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: new EventTarget() });
+  t.after(() => previousDocument ? Object.defineProperty(globalThis, "document", previousDocument) : delete globalThis.document);
+  window.history = { replaceState: (_, __, path) => { window.location = new URL(path, window.location); } };
+
+  let page, returnTo, key;
   async function open(status) {
+    window.location = new URL(returnTo ?? "/organizer", "https://example.test");
+    returnTo = undefined;
     steps.length = 0;
     session.status = status;
     page = mount(Organizer);
@@ -351,6 +378,8 @@ test("organizer sign-in restores edits and only auto-publishes an unchanged rost
     await settle(() => controls(p => p.label === "How to publish")[0].onChange("claim"));
     await click("Sign in to publish");
     assert.equal(store.size, 1);
+    await settle(() => { returnTo = preparePublishLink(prompts.at(-1), session.account.email).returnTo; });
+    [key] = store.keys();
   }
 
   // The publish screen groups multiple validation errors for one included participant.
@@ -440,7 +469,6 @@ test("organizer sign-in restores edits and only auto-publishes an unchanged rost
   // A retry must check whether another tab has replaced the draft.
   await requestLink();
   await step("Guest list");
-  const [key] = store.keys();
   const resume = blockStorage("removeItem");
   await upload("name,seat\nReplacement,C3");
   assert.equal(accessWarning().length, 1);
@@ -464,9 +492,8 @@ test("organizer sign-in restores edits and only auto-publishes an unchanged rost
   await page.unmount();
 
   await requestLink(false, true);
-  const original = JSON.parse(store.get(key));
   await click(share);
-  assert.deepEqual(JSON.parse(store.get(key)), { ...original, autoPublish: false });
+  assert.equal(store.size, 0);
   await page.unmount();
   await open("in");
   assert.equal(sent.length, 2);
@@ -490,7 +517,7 @@ test("organizer sign-in restores edits and only auto-publishes an unchanged rost
       await click(share);
     }
     assert.equal(accessWarning().length, 1);
-    assert.equal(JSON.parse(store.get(key)).autoPublish, true);
+    assert.equal(JSON.parse(store.get(key)).manualOnly, false);
     restore();
     await step("Guest list");
     await upload("name,seat\nReplacement,C3");
@@ -519,7 +546,7 @@ test("organizer sign-in restores edits and only auto-publishes an unchanged rost
   assert.equal(store.size, 0);
   await page.unmount();
 
-  // Sharing after a failed update can still save edits to the same list.
+  // Sharing after a failed update can still retire the original email request.
   await requestLink();
   await step("Check");
   const allowRead = blockStorage("getItem");
@@ -528,9 +555,7 @@ test("organizer sign-in restores edits and only auto-publishes an unchanged rost
   await step("Publish");
   await click(share);
   assert.equal(accessWarning().length, 0);
-  const updated = JSON.parse(store.get(key));
-  assert.equal(updated.autoPublish, false);
-  assert.equal(updated.participants[0].included, false);
+  assert.equal(store.size, 0);
   await page.unmount();
   await open("in");
   assert.equal(sent.length, 2);
@@ -548,22 +573,26 @@ test("organizer sign-in restores edits and only auto-publishes an unchanged rost
   await step("Publish");
   prompts.length = 0;
   await click("Sign in to publish");
-  assert.equal(prompts.length, 0);
+  assert.equal(prompts.length, 1);
+  assert.equal(prompts[0].unsavedPublish, true);
   assert.equal(warning().length, 1);
   globalThis.localStorage.setItem = write;
   await click("Sign in to publish");
-  assert.equal(prompts.length, 1);
+  assert.equal(prompts.length, 2);
   assert.equal(warning().length, 0);
-  assert.equal(JSON.parse(store.get(key)).participants[0].included, false);
+  assert.equal(JSON.parse([...store.values()][0]).participants[0].included, false);
   await page.unmount();
 
   api.publishEvent = async () => { throw { code: "signin_expired" }; };
+  store.clear();
+  await requestLink();
+  await page.unmount();
   await open("in");
   store.clear();
   prompts.length = 0;
   globalThis.localStorage.setItem = () => { throw new Error("storage full"); };
   await settle(() => controls(p => p.onSignIn)[0].onSignIn());
-  assert.equal(prompts.length, 0);
-  assert.equal(warning().length, 1);
+  assert.equal(prompts.length, 1);
+  assert.equal(prompts[0].unsavedPublish, true);
   await page.unmount();
 });

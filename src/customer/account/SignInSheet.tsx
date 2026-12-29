@@ -9,8 +9,9 @@ import { LeavesMark } from "@/customer/pages/ui";
 import { ProgressNote, useProgress } from "@/customer/feedback-messages/progress";
 import { play } from "@/customer/studio/feedback";
 import { ApiError, EMAIL_RE, api, type LinkReason } from "./api";
+import { preparePublishLink } from "./organizerSignIn";
 import { SAVING_OFF_LINE, useSavingOff } from "./saving";
-import { closeSignIn, updateSignIn, type SignInRequest } from "./signin";
+import { closeSignIn, isPaySignIn, updateSignIn, type SignInRequest } from "./signin";
 import { errorCode, flow } from "@/customer/flows/events";
 import s from "./account.module.css";
 
@@ -90,9 +91,11 @@ function Form({ request }: { request: SignInRequest }) {
     }
     setError("");
     // a link sent is not a sign-in: the session only exists once the emailed link is opened
+    const prepared = preparePublishLink(request, to);
+    if (prepared !== request && !updateSignIn(prepared, request.instance)) return;
     const res = await progress.run(async () => {
       try {
-        const r = await api.link(to, request.reason, request.returnTo);
+        const r = await api.link(to, prepared.reason, prepared.returnTo);
         if (!r || r.ok !== true || (r.sandbox !== undefined && r.sandbox !== true) ||
             (r.devLink !== undefined && !isConfirmationLink(r.devLink)) ||
             (r.sandbox === true && !r.devLink)) {
@@ -118,10 +121,14 @@ function Form({ request }: { request: SignInRequest }) {
   }
 
   if (sent) {
+    const instructions = request.unsavedPublish
+      ? "Keep this tab open. Open the link in another tab in this browser, then return here to publish."
+      : isPaySignIn(request) ? "Open it on this device to come back here and finish paying."
+      : request.returnTo?.startsWith("/organizer") ? "Open it on this device to return to your guest links." : "Open it on this device to save your wall.";
     return (
       <div className={s.body}>
         <p className={s.lede} data-announce>
-          {sent.devLink ? <>Nothing was emailed to <strong className={s.addr}>{sent.email}</strong>. Use the link below on this device.</> : <>We sent a link to <strong className={s.addr}>{sent.email}</strong>. {request.onGuest ? "Open it on this device to come back here and finish paying." : "Open it on this device to save your wall."}</>} It works once and lasts 15 minutes.
+          {sent.devLink ? <>Nothing was emailed to <strong className={s.addr}>{sent.email}</strong>. {request.unsavedPublish ? instructions : "Use the link below on this device."}</> : <>We sent a link to <strong className={s.addr}>{sent.email}</strong>. {instructions}</>} It works once and lasts 15 minutes.
         </p>
         {sent.devLink ? (
           <div className={s.sandbox}>
@@ -131,7 +138,7 @@ function Form({ request }: { request: SignInRequest }) {
             </p>
             <p className={s.small}>No mail service is connected here, so nothing was emailed. Use this button instead of the inbox.</p>
             {/* a full navigation: the link signs you in on the server, then sends you on */}
-            <a href={sent.devLink} className={`${d.paper} ${s.open}`} onClick={() => play("tap", { emphasis: "subtle" })}>
+            <a href={sent.devLink} target={request.unsavedPublish ? "_blank" : undefined} rel="noopener" className={`${d.paper} ${s.open}`} onClick={() => play("tap", { emphasis: "subtle" })}>
               Open the link
               <LeavesMark />
             </a>
@@ -143,7 +150,7 @@ function Form({ request }: { request: SignInRequest }) {
           <TearLink
             type="button"
             onClick={() => {
-              updateSignIn({ sent: undefined, email: sent.email });
+              updateSignIn({ ...preparePublishLink(request), sent: undefined, email: sent.email }, request.instance);
               setError("");
               progress.reset();
             }}

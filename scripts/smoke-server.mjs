@@ -277,10 +277,11 @@ ${passed} passed, ${failed} failed`);
   check("a guest's order shows once they sign in with that email", (await g2.api("GET", "/api/orders")).json.orders.some((o) => o.id === go.json.order.id));
 
   // Organizer and claims
-  const org = await a.api("POST", "/api/organizer/events", { title: "Smoke party", stub: stub("evt-stub", "Smoke party", t), guests: [{ name: "Ada", seat: "A1" }, { name: "Grace" }], expiresInDays: 7 });
+  const org = await a.api("POST", "/api/organizer/events", { expectedAccountId: me1.json.account.id, title: "Smoke party", stub: stub("evt-stub", "Smoke party", t), guests: [{ name: "Ada", seat: "A1" }, { name: "Grace" }], expiresInDays: 7 });
   check("organizer event returns claims", org.status === 200 && /^evt_/.test(org.json.eventId) && org.json.claims.length === 2 && org.json.claims[0].seat === "A1" && !("seat" in org.json.claims[1]));
   check("organizer event needs a session", (await anon.api("POST", "/api/organizer/events", { title: "x", stub: stub("e", "x", t), guests: [{ name: "x" }] })).status === 401);
-  check("organizer event with no guests is 400", (await a.api("POST", "/api/organizer/events", { title: "x", stub: stub("e", "x", t), guests: [] })).status === 400);
+  const empty = await a.api("POST", "/api/organizer/events", { expectedAccountId: me1.json.account.id, title: "x", stub: stub("e", "x", t), guests: [] });
+  check("organizer event with no guests fails guest validation", empty.status === 400 && empty.json?.error?.message === "Add between 1 and 500 guests.", empty.text);
   const ct = org.json.claims[0].token;
   const cv = await anon.api("GET", `/api/claim/${ct}`);
   check("claim preview carries the guest name", cv.status === 200 && cv.json.guestName === "Ada" && cv.json.seat === "A1" && cv.json.claimed === false && cv.json.expired === false && cv.json.stub.personal.guestName === "Ada");
@@ -296,7 +297,7 @@ ${passed} passed, ${failed} failed`);
   check("a different account gets 409", claimB.status === 409 && claimB.json.error.code === "already_claimed", String(claimB.status));
   check("claim preview now says claimed", (await anon.api("GET", `/api/claim/${ct}`)).json.claimed === true);
   check("an unknown claim token is 404", (await anon.api("GET", "/api/claim/doesnotexist1")).status === 404);
-  const exEvt = await a.api("POST", "/api/organizer/events", { title: "Old", stub: stub("evt-old", "Old", t), guests: [{ name: "Late" }], expiresInDays: 1 });
+  const exEvt = await a.api("POST", "/api/organizer/events", { expectedAccountId: me1.json.account.id, title: "Old", stub: stub("evt-old", "Old", t), guests: [{ name: "Late" }], expiresInDays: 1 });
   try {
     const db = new DatabaseSync(DB);
     db.prepare("UPDATE organizer_events SET expires_at = 1 WHERE id = ?").run(exEvt.json.eventId);
@@ -409,7 +410,8 @@ ${passed} passed, ${failed} failed`);
   const img = await fetch(`${BASE}/api/stub-image/${artShare.json.token}`);
   check("the stub picture renders with stored art", img.status === 200 && img.headers.get("content-type") === "image/png");
   check("revoking the share blocks anonymous access to the shared art file", (await art.api("POST", "/api/share/revoke", { stubId: "art-1" })).status === 200 && (await fetch(BASE + sharedArtUrl)).status === 404);
-  const orgArt = await art.api("POST", "/api/organizer/events", { title: "Art party", stub: withArt("art-evt", uniquePng()), guests: [{ name: "G" }] });
+  const artMe = (await art.api("GET", "/api/auth/me")).json.account;
+  const orgArt = await art.api("POST", "/api/organizer/events", { expectedAccountId: artMe.id, title: "Art party", stub: withArt("art-evt", uniquePng()), guests: [{ name: "G" }] });
   const orgClaim = await anon.api("GET", `/api/claim/${orgArt.json.claims[0].token}`);
   check("organizer events move art to a file too", /^\/api\/files\//.test(orgClaim.json.stub.versions[0].art.src));
   // A file no one else references goes with the account; one shared by hash stays
@@ -418,8 +420,7 @@ ${passed} passed, ${failed} failed`);
   const keeper = client("keeper");
   await keeper.signIn(`smoke-keeper-${run}@example.com`);
   await sync(keeper, [withArt("keep-1", artUrl)]);
-  const artMe = (await art.api("GET", "/api/auth/me")).json.account.email;
-  await art.api("DELETE", "/api/account", { confirm: artMe });
+  await art.api("DELETE", "/api/account", { confirm: artMe.email });
   check("deleting the account removes art nothing else uses", (await fetch(BASE + soloUrl)).status === 404 && (await authFetch(keeper, soloUrl)).status === 404);
   check("art still referenced by another account stays for its owner while staying hidden from strangers", (await authFetch(keeper, artUrl)).status === 200 && (await fetch(BASE + artUrl)).status === 404);
 
@@ -584,8 +585,10 @@ async function gt08(anon) {
   const shX2 = (await X.api("POST", "/api/share", { stub: stub(ids.x2, "X two", t) })).json.token;
   const shY1 = (await Y.api("POST", "/api/share", { stub: stub(ids.y1, "Y one", t, { personal }) })).json.token;
   const shY2 = (await Y.api("POST", "/api/share", { stub: stub(ids.y2, "Y two", t) })).json.token;
-  const evX = (await X.api("POST", "/api/organizer/events", { title: "X event", stub: stub(`ex-${run}`, "X event", t), guests: [{ name: "Gx" }] })).json;
-  const evY = (await Y.api("POST", "/api/organizer/events", { title: "Y event", stub: stub(`ey-${run}`, "Y event", t), guests: [{ name: "Gy" }] })).json;
+  const accountX = (await X.api("GET", "/api/auth/me")).json.account;
+  const accountY = (await Y.api("GET", "/api/auth/me")).json.account;
+  const evX = (await X.api("POST", "/api/organizer/events", { expectedAccountId: accountX.id, title: "X event", stub: stub(`ex-${run}`, "X event", t), guests: [{ name: "Gx" }] })).json;
+  const evY = (await Y.api("POST", "/api/organizer/events", { expectedAccountId: accountY.id, title: "Y event", stub: stub(`ey-${run}`, "Y event", t), guests: [{ name: "Gy" }] })).json;
   const pubX = (await X.api("PUT", "/api/wall/public", { isPublic: true })).json.token;
   const pubY = (await Y.api("PUT", "/api/wall/public", { isPublic: true })).json.token;
   check("setup: two accounts each hold two shares, an event and a public wall", [shX1, shX2, shY1, shY2, evX.eventId, evY.eventId, pubX, pubY].every((v) => typeof v === "string" && v.length > 5));
@@ -673,7 +676,7 @@ async function gt08(anon) {
   const xOrder = await X.api("POST", "/api/orders", { order: { stubIds: [ids.y1], lines: [{ title: "t", material: "card", finish: "matte", size: "classic", totalMinor: 100 }], totalMinor: 100, method: "card", email: emailY, accountId: "Y" } });
   check("acl: an order naming Y's email, account and stub still belongs to X", xOrder.status === 200 && xOrder.json.order.email === emailX);
   check("acl: Y does not see X's order, and X sees it", !(await Y.api("GET", "/api/orders")).json.orders.some((o) => o.id === xOrder.json.order.id) && (await X.api("GET", "/api/orders")).json.orders.some((o) => o.id === xOrder.json.order.id));
-  const forgedEvent = await X.api("POST", "/api/organizer/events", { title: "Not Y's", stub: stub(`ez-${run}`, "Z", t), guests: [{ name: "G" }], accountId: (await ctxOf(Y)).json.context.tenant.id, captain: "Y" });
+  const forgedEvent = await X.api("POST", "/api/organizer/events", { expectedAccountId: accountX.id, title: "Not Y's", stub: stub(`ez-${run}`, "Z", t), guests: [{ name: "G" }], accountId: (await ctxOf(Y)).json.context.tenant.id, captain: "Y" });
   check("acl: an event created by X with Y's account id in the body is X's, not Y's", forgedEvent.status === 200 && (await ctxOf(X, `event:${forgedEvent.json.eventId}`)).json.context.role === "captain" && (await ctxOf(Y, `event:${forgedEvent.json.eventId}`)).status === 404);
   check("acl: a claim link needs a signed-in account and lands on that account", (await anon.api("POST", `/api/claim/${evX.claims[0].token}`)).status === 401);
   const claimed = await Y.api("POST", `/api/claim/${evX.claims[0].token}`, { accountId: "X", owner: "X" });
@@ -830,7 +833,7 @@ async function gt08(anon) {
     ["POST", "/api/wall/sync", { stubs: [], deleted: [] }],
     ["PUT", "/api/wall/public", { isPublic: true }],
     ["POST", "/api/orders", { order: {} }],
-    ["POST", "/api/organizer/events", {}],
+    ["POST", "/api/organizer/events", { expectedAccountId: accountX.id }],
     ["POST", `/api/claim/${evY.claims[0].token}`, {}],
     ["DELETE", "/api/account", { confirm: emailX }],
     ["POST", "/api/account/email", { email: `smoke-csrf-${run}@example.com` }],
@@ -991,7 +994,7 @@ async function gt09() {
   check("events: a rejected intake is the one error envelope", rej.status === 422 && rej.json?.error?.code === "unreadable_link" && typeof rej.json.error.message === "string", rej.text);
   const art = await P.api("POST", "/api/art", { event: { title: "Event smoke" } }, asReq("art"));
   check("events: art still answers", art.status === 200 || art.status === 429, String(art.status));
-  const cev = await P.api("POST", "/api/organizer/events", { title: "Event smoke set", stub: stub(`evset-${run}`, "Event smoke set", t), guests: [{ name: "Guest One" }] });
+  const cev = await P.api("POST", "/api/organizer/events", { expectedAccountId: (await P.api("GET", "/api/auth/me")).json.account.id, title: "Event smoke set", stub: stub(`evset-${run}`, "Event smoke set", t), guests: [{ name: "Guest One" }] });
   const claimed = await Q.api("POST", `/api/claim/${cev.json.claims[0].token}`, {}, asReq("claim"));
   check("events: a guest claim went through", claimed.status === 200, claimed.text.slice(0, 120));
   const vs = await P.api("POST", "/api/events", { type: "version_selected", project: sid, fields: { version: "v-secret-1", versions: 3, note: "x@y.com" } }, asReq("version"));
