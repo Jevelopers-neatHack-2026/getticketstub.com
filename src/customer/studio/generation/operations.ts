@@ -101,6 +101,8 @@ export class GenerationController {
   private ops = new Map<string, GenerationOp>();
   private latest = new Map<string, string>();
   private entries = new Map<string, Entry>();
+  // Identify the exact live commit without retaining drafts or adding them to persisted operation status.
+  private appliedBy = new WeakMap<Stub, string>();
   private listeners = new Set<() => void>();
   private attached = false;
   private tick = 0;
@@ -179,6 +181,13 @@ export class GenerationController {
   }
   all(): GenerationOp[] {
     return [...this.ops.values()];
+  }
+
+  /** A chat batch may continue before React renders, but only on this run's still-current commit. */
+  appliedDraft(op: GenerationOp): Stub | null {
+    if (op.phase !== "applied" || this.get(op.stubId) !== op) return null;
+    const draft = this.guard(op);
+    return draft && this.appliedBy.get(draft) === op.runId ? draft : null;
   }
 
   /** Dispatch one operation against the project that is open now. One pending operation per project: no duplicate request. */
@@ -461,6 +470,7 @@ export class GenerationController {
       // changed, or that persistence failed; never send it through the provider-failure copy.
       return this.interruptUnconfirmed(runId)!;
     }
+    this.appliedBy.set(next, runId);
     if (memoryOnly) {
       return this.finish(runId, {
         phase: "applied",

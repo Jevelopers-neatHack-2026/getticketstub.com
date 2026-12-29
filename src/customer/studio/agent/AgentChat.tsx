@@ -6,7 +6,7 @@ import { factKey, resolveFact } from "../facts/identity";
 // editor's own controls use, and what actually happened goes back to the agent for a follow-up. The planner is rule-based
 // unless the server has a model; the mark legend says which one it is.
 
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Provenance, Stub } from "../types";
 import { failureCopy, planAgent } from "../research/client";
 import { MarkLegend, PaperButton, SourceMark, Tag, Tags } from "@/customer/desk/Desk";
@@ -23,8 +23,9 @@ import type { Action, ActionResult, PendingQuestion, ResultStatus } from "./prot
 import { applyToStub, proceduralArt, remixResult, resultAnnouncement, resultLabel, withArt } from "./apply";
 import { validateAgentActionAgainstControls } from "../creative/controls";
 import { DesignControlsPanel } from "../creative/DesignControlsPanel";
-import type { GenerationController } from "../generation/operations";
+import type { GenerationController, StartResult } from "../generation/operations";
 import { remixProducer } from "../generation/producers";
+import { readPendingReview, writePendingReview } from "./pending-review";
 import styles from "./AgentChat.module.css";
 
 type Msg =
@@ -74,7 +75,7 @@ function readPhoto(file: File, max = 1200): Promise<string> {
   });
 }
 
-export function AgentChat(props: {
+interface AgentChatProps {
   stub: Stub;
   onChange: (s: Stub) => void;
   /** The editor's art-generation controller: an action asks it for art and learns what became of it. */
@@ -86,9 +87,17 @@ export function AgentChat(props: {
   /** Optional declarative design controls schema / wrapper override (fail-closed validated). */
   controlSchema?: unknown;
   controlEnvelope?: unknown;
-}) {
+}
+
+export function AgentChat(props: AgentChatProps) {
+  return <ProjectChat key={JSON.stringify([props.stub.id, props.stub.createdAt])} {...props} />;
+}
+
+function ProjectChat(props: AgentChatProps) {
   const { stub } = props;
+  const localControls = props.controlSchema === undefined && props.controlEnvelope === undefined;
   const inputId = useId();
+  const reviewId = useId();
   const [messages, setMessages] = useState<Msg[]>(() => [{ id: "facts", role: "agent", kind: "facts" }]);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState<string | undefined>();
@@ -100,8 +109,28 @@ export function AgentChat(props: {
   const [controlsOpen, setControlsOpen] = useState(false);
   // what the last follow-up reported: context for the next message
   const lastResults = useRef<ActionResult[]>([]);
-  // the question the agent is waiting on: sent with the next message, cleared once it is answered or the topic changes
-  const pendingRef = useRef<PendingQuestion | undefined>(undefined);
+  const owner = useMemo(
+    () => ({ schema: props.controlSchema, envelope: props.controlEnvelope, generation: props.generation }),
+    [props.controlSchema, props.controlEnvelope, props.generation],
+  );
+  type PendingReview = {
+    owner: typeof owner;
+    versionId: string;
+    question: PendingQuestion;
+    plan?: { items: PlanItem[]; recover: boolean };
+  };
+  const [restored, setRestored] = useState<PendingReview | undefined>(() => {
+    const question = localControls ? readPendingReview(stub) : undefined;
+    return question && { owner, versionId: stub.currentVersionId, question };
+  });
+  // The pending field is context for an explicit message, never an action to dispatch.
+  const pendingRef = useRef(restored);
+  const working = useRef(false);
+  const context = useRef<typeof owner | null>(null);
+  useLayoutEffect(() => {
+    context.current = owner;
+    return () => { context.current = null; };
+  }, [owner]);
 
   // Latest stub/onChange for async handlers.
   const stubRef = useRef(stub);
@@ -119,13 +148,34 @@ export function AgentChat(props: {
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: "auto" });
   }, [messages, busy]);
 
-  const say = (text: string, by: "simulated" | "live" = "simulated", provenance?: Provenance, plan?: Action[]) =>
-    setMessages((m) => [...m, { id: rid(), role: "agent", kind: "text", text, by, provenance, ...(plan?.length ? { items: plan.map((action) => ({ key: rid(), action })) } : {}) }]);
+  const say = (text: string, by: "simulated" | "live" = "simulated", provenance?: Provenance, items?: PlanItem[]) =>
+    setMessages((m) => [...m, { id: rid(), role: "agent", kind: "text", text, by, provenance, items }]);
   const setItem = (key: string, state: ItemState) => {
     itemsRef.current = { ...itemsRef.current, [key]: state };
     setItems(itemsRef.current);
   };
   const userSays = (text: string) => setMessages((m) => [...m, { id: rid(), role: "user", text }]);
+  const setPending = (question?: PendingQuestion, plan?: PendingReview["plan"]) => {
+    const source = stubRef.current;
+    pendingRef.current = question && { owner, versionId: source.currentVersionId, question, plan };
+    setRestored(undefined);
+    if (localControls) writePendingReview(source, plan?.recover ? question?.field : undefined);
+  };
+  // Only this question's own proposal can carry it from the source version to a verified new draft.
+  const carryPending = (item: PlanItem, sourceVersionId: string) => {
+    const pending = pendingRef.current;
+    if (pending?.owner === owner && pending.versionId === sourceVersionId && pending.plan?.items.includes(item)) {
+      setPending(pending.question, pending.plan);
+    }
+  };
+  const pendingFor = (source: Stub) => {
+    const pending = pendingRef.current;
+    return pending?.owner === owner && pending.versionId === source.currentVersionId ? pending.question : undefined;
+  };
+  const endWork = () => {
+    working.current = false;
+    if (context.current) setBusy(undefined);
+  };
 
   const commit = (next: Stub) => {
     stubRef.current = next;
@@ -154,13 +204,15 @@ export function AgentChat(props: {
   };
 
   /** Carry out one action through the editor's own edit paths and report what actually happened. */
-  const runAction = async (action: Action): Promise<ActionResult> => {
+  const runAction = async (item: PlanItem) => {
+    const { action } = item;
     const t0 = clock();
-    const done = (status: ResultStatus, code?: string): ActionResult => {
+    const done = (status: ResultStatus, code?: string, remix?: StartResult) => {
       const known = code && (MESSAGE_CODES as readonly string[]).includes(code) ? (code as (typeof MESSAGE_CODES)[number]) : code === "invalid_value" ? "bad_request" : undefined;
       if (action.type !== "none" && action.type !== "ask_user") flow("agent_action", { action: action.type, result: status, error_code: status === "applied" ? undefined : known, duration_ms: since(t0) });
       play(status === "applied" ? (action.type === "remix_art" ? "remix" : "success") : "tick", { emphasis: "subtle" });
-      return { action, status, ...(code ? { code } : {}), ms: since(t0) };
+      const result: ActionResult = { action, status, ...(code ? { code } : {}), ms: since(t0) };
+      return { result, remix };
     };
     if (action.type === "remix_art") {
       if (requiredBlockers(stubRef.current).length > 0) {
@@ -168,7 +220,10 @@ export function AgentChat(props: {
       }
       setBusy(action.procedural ? "Adding procedural art…" : "Remixing the art…");
       if (action.procedural) {
-        commit(withArt(stubRef.current, proceduralArt(action.vibe)));
+        const source = stubRef.current;
+        const applied = withArt(source, proceduralArt(action.vibe));
+        commit(applied);
+        if (context.current === owner && stubRef.current === applied) carryPending(item, source.currentVersionId);
         return done("applied");
       }
       // what was typed is the vibe; only "custom" is reported. The controller commits the art (or holds it for review) against the current draft.
@@ -180,7 +235,7 @@ export function AgentChat(props: {
           run: remixProducer("agent", action.vibe, "custom", action.simulate),
         });
         const { status, code } = remixResult(result);
-        return done(status, code);
+        return done(status, code, result);
       } catch (e) {
         return done("failed", errorCode(e));
       }
@@ -191,54 +246,86 @@ export function AgentChat(props: {
       return done("applied");
     }
     if (action.type === "ask_user" || action.type === "none") return done("rejected", "invalid_value");
-    const controlCheck = validateAgentActionAgainstControls(stubRef.current, action, props.controlSchema);
+    const source = stubRef.current;
+    const controlCheck = validateAgentActionAgainstControls(source, action, props.controlSchema);
     if (!controlCheck.ok) return done("rejected", controlCheck.code);
-    const out = applyToStub(stubRef.current, action);
+    const out = applyToStub(source, action);
     if (!out.ok) return done("rejected", out.code);
     commit(out.stub);
+    if (action.type === "set_style" && context.current === owner && stubRef.current === out.stub) {
+      carryPending(item, source.currentVersionId);
+    }
     return done("applied");
   };
 
   /** One agent turn: a plan for a message, or the follow-up to results. Shows the reply and its proposed actions. */
   const turn = async (message: string | undefined, results?: ActionResult[]) => {
+    const view = context.current;
+    const source = stubRef.current;
+    const current = () => view === context.current && source === stubRef.current;
+    const pending = message !== undefined ? pendingFor(source) : undefined;
     setBusy(message === undefined ? "Checking what happened…" : "Thinking…");
     try {
       const res = await planAgent({
         schema: AGENT_SCHEMA,
-        state: summarize(stubRef.current),
+        state: summarize(source),
         ...(message !== undefined ? { message } : {}),
         ...(results?.length ? { results } : {}),
-        ...(message !== undefined && pendingRef.current ? { pending: pendingRef.current } : {}),
+        ...(pending ? { pending } : {}),
       });
-      // the first typed question this reply asks becomes the pending one; anything else clears it
+      if (!current()) return;
       const q = res.actions.find((a): a is Extract<Action, { type: "ask_user" }> => a.type === "ask_user" && !!a.field);
-      pendingRef.current = q?.field ? { field: q.field, question: q.question, ...(q.options?.length ? { options: q.options } : {}) } : undefined;
+      const items = res.actions.map((action) => ({ key: rid(), action }));
+      if (q?.field) setPending({ field: q.field, question: q.question, options: q.options }, { items, recover: res.provenance === "rules" });
+      // A result follow-up may ask a new question, but is not an answer to an existing one.
+      else if (message !== undefined) setPending();
       if (message !== undefined) flow("agent_message", { intent: res.actions.some((a) => a.type !== "ask_user") ? "action" : "question", result: res.provenance === "live" ? "live" : "rules" });
-      say(res.reply, res.provenance === "live" ? "live" : "simulated", undefined, res.actions);
+      say(res.reply, res.provenance === "live" ? "live" : "simulated", undefined, items);
     } catch (error) {
+      if (!current()) return;
       if (message !== undefined) flow("agent_message", { intent: "question", result: "error", error_code: errorCode(error) });
       say(failureCopy(error, "The agent is unavailable. Try again in a moment."));
-    } finally {
-      setBusy(undefined);
     }
   };
 
   /** Apply the chosen actions in order, then tell the agent what actually happened. */
   const apply = async (chosen: PlanItem[]) => {
-    if (busy) return;
+    const view = context.current;
+    if (!view || working.current) return;
     const todo = chosen.filter((it) => it.action.type !== "ask_user" && !itemsRef.current[it.key]);
     if (!todo.length) return;
-    const results: ActionResult[] = [];
-    for (const it of todo) {
-      setItem(it.key, { status: "applying" });
-      const r = await runAction(it.action);
-      setItem(it.key, { status: r.status, code: r.code });
-      results.push(r);
+    // Claim the whole activation before yielding; a second click or key activation can arrive before React renders.
+    working.current = true;
+    setBusy("Applying changes…");
+    try {
+      const results: ActionResult[] = [];
+      for (const it of todo) {
+        const versionId = stubRef.current.currentVersionId;
+        setItem(it.key, { status: "applying" });
+        const { result: r, remix } = await runAction(it);
+        if (!context.current) return;
+        setItem(it.key, { status: r.status, code: r.code });
+        if (context.current !== view) return;
+        if (remix && r.status === "applied") {
+          // The controller has already committed. Don't edit or summarize the pre-render prop, or commit twice.
+          const applied = view.generation.appliedDraft(remix.op);
+          if (!applied || applied.id !== stub.id || applied.createdAt !== stub.createdAt) return;
+          stubRef.current = applied;
+          carryPending(it, remix.op.sourceVersionId);
+        }
+        results.push(r);
+        if (it.action.type === "remix_art" && r.status !== "applied") {
+          if (versionId !== stubRef.current.currentVersionId || r.code === "superseded") return;
+          // A canceled or uncertain generation must not advance the rest of the batch.
+          if (r.status === "rejected" || r.code === "commit_unknown" || r.code === "interrupted") break;
+        }
+      }
+      lastResults.current = results;
+      announce(resultAnnouncement(results));
+      await turn(undefined, results);
+    } finally {
+      endWork();
     }
-    setBusy(undefined);
-    lastResults.current = results;
-    announce(resultAnnouncement(results));
-    await turn(undefined, results);
   };
   const addWeather = () => {
     const current = stubRef.current;
@@ -257,40 +344,48 @@ export function AgentChat(props: {
   };
 
   const onPhoto = async (file: File | undefined) => {
-    if (!file) return;
+    if (!file || working.current || !context.current) return;
+    working.current = true;
     setBusy("Adding your photo…");
     try {
       const data = await readPhoto(file);
+      if (!context.current) return;
       const s = stubRef.current;
       commit({ ...s, photos: [...s.photos, data] });
       flow("photo_add", { via: "agent", result: "success", photo_count: s.photos.length + 1 });
       say("Added your photo to the stub. It stays on this device.");
     } catch {
+      if (!context.current) return;
       flow("photo_add", { via: "agent", result: "error", photo_count: stubRef.current.photos.length });
       say("We couldn't read that photo. Try a JPG or PNG.");
     } finally {
-      setBusy(undefined);
+      endWork();
     }
   };
 
   const handle = async (raw: string) => {
     const text = raw.trim();
-    if (!text || busy) return;
+    if (!text || working.current || !context.current) return;
     userSays(text);
     const t = text.toLowerCase();
-    const answering = pendingRef.current?.options?.some((o) => o.toLowerCase() === t);
+    const answering = pendingFor(stubRef.current)?.options?.some((o) => o.toLowerCase() === t);
     if (!answering && /\bweather\b|\brain\b|\btemperature\b/.test(t) && !/\bmood|remix|art\b/.test(t)) {
-      pendingRef.current = undefined;
+      setPending();
       return addWeather();
     }
     if (!answering && /\bphoto\b|\bpicture\b|\bimage of mine\b/.test(t)) {
-      pendingRef.current = undefined;
+      setPending();
       flow("agent_message", { intent: "photo", result: "rules" });
       say("Choose a photo to add to your stub.");
       fileRef.current?.click();
       return;
     }
-    return turn(text.slice(0, 400), lastResults.current);
+    working.current = true;
+    try {
+      await turn(text.slice(0, 400), lastResults.current);
+    } finally {
+      endWork();
+    }
   };
   useEffect(() => {
     if (sentInitial.current || !props.initial) return;
@@ -302,6 +397,7 @@ export function AgentChat(props: {
   const state = summarize(stub);
   const facts = stub.event.facts;
   const selectedExtraCount = includedExtraFacts(stub).length;
+  const review = restored?.owner === owner && restored.versionId === stub.currentVersionId ? restored.question : undefined;
 
   const live = messages.some((m) => m.role === "agent" && m.kind === "text" && m.by === "live");
   const marks: (Provenance | "sandbox")[] = [...new Set<Provenance | "sandbox">([...facts.map((f) => f.provenance), live ? "live" : "simulated"])];
@@ -403,7 +499,7 @@ export function AgentChat(props: {
                             {resultLabel({ status: st.status, code: st.code })}
                           </span>
                         ) : (
-                          <PaperButton className={styles.apply} disabled={!!busy || !!st} onClick={() => void apply([it])}>
+                          <PaperButton type="button" className={styles.apply} disabled={!!busy || !!st} onClick={() => void apply([it])}>
                             {st ? "Applying…" : "Apply"}
                             <span className="visually-hidden"> {describeAction(it.action, state, stub.personal.note)}</span>
                           </PaperButton>
@@ -416,7 +512,7 @@ export function AgentChat(props: {
               {/* two remixes are alternatives (a fallback or a retry), not a set to apply together */}
               {waiting.length > 1 && proposals.filter((it) => it.action.type === "remix_art").length < 2 ? (
                 <div className={styles.applyAll}>
-                  <PaperButton disabled={!!busy} onClick={() => void apply(waiting)}>
+                  <PaperButton type="button" disabled={!!busy} onClick={() => void apply(waiting)}>
                     Apply all {waiting.length}
                   </PaperButton>
                 </div>
@@ -438,6 +534,11 @@ export function AgentChat(props: {
             </div>
           );
         })}
+        {review ? (
+          <div className={`${styles.msg} ${styles.agent}`}>
+            <p id={reviewId}>Pending review: {review.question}</p>
+          </div>
+        ) : null}
         {busy ? <div className={`${styles.msg} ${styles.agent} ${styles.typing}`}>{busy}</div> : null}
       </div>
 
@@ -475,6 +576,7 @@ export function AgentChat(props: {
           <div className={styles.composerRow}>
             <input
               id={inputId}
+              aria-describedby={review ? reviewId : undefined}
               className={styles.input}
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
