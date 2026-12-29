@@ -610,3 +610,40 @@ test("Osaka alone resolves UTC dates and equivalent wall times unless the countr
   const conflict = { address: { ...location.address, addressCountry: "US" } };
   assert.equal(outcome({ ...utc, location: conflict }).event.dateISO, "2026-11-13");
 });
+
+for (const label of ["Friday Show", "Evening Matinee"]) {
+  test(`fragment label "${label}" keeps the evening start alongside the matinee`, () => {
+    const show = event(undefined, "Hadestown", {
+      url: link.canonicalUrl, location: place,
+      subEvent: [
+        event("2026-11-13T14:00", "Matinee", { "@id": "#matinee" }),
+        event("2026-11-13T19:30", label, { "@id": "#evening" }),
+      ],
+    });
+    for (const date of [undefined, "2026-11-13"]) {
+      const result = outcome(show, date);
+      assert.equal(result.kind, "not_event");
+      assert.match(result.message, /multiple performances/);
+    }
+  });
+}
+
+test("completing London with Canada discards the inferred UK timezone", () => {
+  const city = { address: { addressLocality: "London" } };
+  const country = { address: { addressCountry: "CA" } };
+  const start = "2026-11-13T23:30-05:00";
+  const nested = event(undefined, "Hadestown", {
+    location: city, subEvent: event(start, "Evening", { location: country }),
+  });
+  const standalone = [
+    event(start, "Hadestown", { location: city }),
+    event("2026-11-15", "Hadestown", { location: country }),
+  ];
+  for (const data of [nested, standalone]) {
+    const result = outcome(data, "2026-11-13");
+    assert.equal(result.kind, "ok");
+    assert.equal(result.event.dateISO, "2026-11-13");
+    assert.equal(result.event.facts.find((fact) => fact.id === "date").value, "2026-11-13");
+    assert.equal(outcome(data, "2026-11-14").kind, "not_event");
+  }
+});

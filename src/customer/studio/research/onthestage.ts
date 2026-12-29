@@ -108,7 +108,6 @@ function performanceStartKey(start: string, timeZone?: string): string {
 interface Performance {
   node: Json;
   date: string;
-  timeZone?: string;
 }
 
 function normalized(value: unknown) {
@@ -148,7 +147,9 @@ function completeLocation(node: Json, fallback?: Json) {
 
 function showTitle(node: Json) {
   const name = normalized(node.name);
-  return /^(?:(?:(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday) )?(?:morning|afternoon|evening|matinée|matinee|opening|closing)(?: (?:night|show|performance))?|performance)$/.test(name)
+  const label = name.replace(/^(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+/, "");
+  if (label === "performance" || (label !== name && label === "show")) return "";
+  return /^(?:morning|afternoon|evening|matin[ée]e|opening|closing)(?:\s+(?:night|show|performance|matin[ée]e))?$/.test(label)
     ? "" : name;
 }
 
@@ -167,7 +168,6 @@ function showId(node: Json, base: string) {
 
 interface Start {
   node: Json;
-  timeZone?: string;
   id?: string;
 }
 
@@ -272,10 +272,9 @@ function showSchedule(html: string, link: OnTheStageShowLink) {
   });
 
   const starts: Start[] = [];
-  function expand(node: Json, id?: string, inheritedZone?: string, anchored = anchors.has(node)) {
-    const timeZone = resolveTailNodeTimeZone(node, inheritedZone, true);
+  function expand(node: Json, id?: string, anchored = anchors.has(node)) {
     const children = scheduledChildren(node);
-    if (!children.length) starts.push({ node, timeZone, id });
+    if (!children.length) starts.push({ node, id });
     for (const child of children) {
       const childId = showId(child, link.canonicalUrl);
       if (hasPageMatch && childId && childId !== link.canonicalId) continue;
@@ -292,7 +291,7 @@ function showSchedule(html: string, link: OnTheStageShowLink) {
         description: child.description ?? parent?.description,
         "@type": child["@type"] ?? node["@type"],
         eventAttendanceMode: child.eventAttendanceMode ?? parent?.eventAttendanceMode,
-      }, childId ?? id, parent ? timeZone : undefined, anchored);
+      }, childId ?? id, anchored);
     }
   }
   shows.forEach((show) => expand(show, showId(show, link.canonicalUrl)));
@@ -306,9 +305,10 @@ function showSchedule(html: string, link: OnTheStageShowLink) {
 
   const distinct = new Map<string, (Performance & { priority: number; id?: string })[]>();
   for (const entry of starts) {
-    const { node: start, timeZone: ownZone, id } = entry;
+    const { node: start, id } = entry;
     const node = performanceDetails(entry, donors.values());
-    const timeZone = resolveTailNodeTimeZone(node, ownZone, true);
+    // A newly supplied country or region can invalidate a city-only guess.
+    const timeZone = resolveTailNodeTimeZone(node, undefined, true);
     const date = localCalendarDate(start.startDate, timeZone, { convertOffsets: true });
     if (!date || typeof start.startDate !== "string") continue;
     const timestamp = start.startDate.trim();
@@ -320,11 +320,11 @@ function showSchedule(html: string, link: OnTheStageShowLink) {
     // One instant can have two written dates. Prefer venue time, then a local offset over UTC.
     const priority = timeZone ? 2 : /[+-](?!00:?00$)\d{2}:?\d{2}$/.test(timestamp) ? 1 : 0;
     if (!prior) {
-      group.push({ node, date, timeZone, priority, id });
+      group.push({ node, date, priority, id });
       distinct.set(key, group);
     } else {
       if (priority > prior.priority) {
-        Object.assign(prior, { node: mergePerformance(node, prior.node), date, timeZone, priority });
+        Object.assign(prior, { node: mergePerformance(node, prior.node), date, priority });
       } else {
         prior.node = mergePerformance(prior.node, node);
       }
@@ -363,8 +363,7 @@ export function onTheStageEvent(html: string, link: OnTheStageShowLink): TailExt
     } as const;
     const matching = link.selectedDate ? perfs.filter((perf) => perf.date === link.selectedDate) : perfs;
     if (matching.length === 1) {
-      const { node, timeZone } = matching[0];
-      const event = mapTailSchemaEvent(node, { ...options, defaultTimeZone: timeZone });
+      const event = mapTailSchemaEvent(matching[0].node, options);
       if (event) return { kind: "ok", event };
     }
     if (perfs.length > 1) return { kind: "not_event", message: performanceChoiceMessage(perfs) };

@@ -217,7 +217,7 @@ function locationTimeZone(
     return TAIL_TIMEZONES[locality];
   }
   if (region) region = normalizeEventRegion(region, country);
-  return resolveEventTimeZone({ country, region, city }) ?? fallback;
+  return resolveEventTimeZone({ country, region, city });
 }
 
 export function mapTailSchemaEvent(
