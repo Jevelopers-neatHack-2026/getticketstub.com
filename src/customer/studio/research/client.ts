@@ -6,11 +6,12 @@ import { factKey, normalizeEventFacts, sourceEvent } from "../facts/identity";
 import { codeOf, messageFor } from "@/customer/feedback-messages/messages";
 import { track, type EventParams } from "@/customer/analytics/track";
 import { AGENT_SCHEMA, parsePlan, type AgentRequest, type AgentResponse } from "../agent/protocol";
-import { readManualFallback, restrictedMessageFor } from "./access";
+import { readManualFallback, restrictedMessageFor, restrictedNonEventRefusal } from "./access";
 import type { ManualDetails } from "./manual";
 
 const READ_ERROR = "We couldn't read that link.";
 const localResponseFailure = Symbol("localResponseFailure");
+const localRecoveryGuidance = Symbol("localRecoveryGuidance");
 
 function invalidResponse(message: string): Error {
   return Object.assign(new Error(message), { code: "unavailable", [localResponseFailure]: true });
@@ -87,6 +88,7 @@ const serverCode = (data: unknown): string | undefined => {
 export function failureCopy(e: unknown, fallback: string): string {
   if (!(e instanceof Error)) return fallback;
   if (localResponseFailure in e) return fallback;
+  if (localRecoveryGuidance in e) return e.message;
   const code = codeOf(e);
   if (code === "access_restricted") {
     const manual = readManualFallback((e as { fallback?: unknown }).fallback);
@@ -216,7 +218,25 @@ export function pickEvent(data: EventData): EventData {
 /** Research one event from a link (or a demo keyword). Throws Error(message) on failure. */
 export async function researchEvent(input: { url?: string; query?: string }): Promise<EventData> {
   if (input.url && input.url.trim()) {
-    return pickEvent(await postJson<EventData>("research", "/api/research", { url: input.url.trim() }, READ_ERROR, isEvent));
+    const url = input.url.trim();
+    try {
+      return pickEvent(await postJson<EventData>("research", "/api/research", { url }, READ_ERROR, isEvent));
+    } catch (error) {
+      if (codeOf(error) === "unsupported_url") {
+        try {
+          const submitted = new URL(url);
+          if (submitted.protocol === "http:" || submitted.protocol === "https:") {
+            const guidance = restrictedNonEventRefusal(submitted);
+            if (guidance) {
+              throw Object.assign(new Error(guidance), { code: "unsupported_url", [localRecoveryGuidance]: true });
+            }
+          }
+        } catch (recoveryError) {
+          if (recoveryError instanceof Error && localRecoveryGuidance in recoveryError) throw recoveryError;
+        }
+      }
+      throw error;
+    }
   }
   if (input.query && input.query.trim()) {
     const results = await searchEvents(input.query);
