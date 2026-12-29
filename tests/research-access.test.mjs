@@ -394,19 +394,25 @@ test('AXS, Shotgun, Etix, and Tixr event links short-circuit before fetch and pr
   assert.equal(calls, 0);
 });
 
-test('Zeffy and TicketSource short-circuit before fetch, canonicalize TicketSource .us/.eu, and refuse non-events', async () => {
-  const zeffySlug = await POST(request({ url: 'https://www.zeffy.com/en-US/ticketing/charity-gala?utm=1' }));
-  assert.equal(zeffySlug.status, 422);
-  const zeffyBody = await zeffySlug.json();
-  assert.equal(zeffyBody.error.code, 'access_restricted');
-  assert.equal(zeffyBody.fallback.provider, 'zeffy');
-  assert.equal(zeffyBody.fallback.title, 'charity gala');
-  assert.ok(!zeffyBody.fallback.url.includes('utm'));
+test('Zeffy ticketing links in en-US, en-CA and fr-CA offer manual entry without fetching', async () => {
+  for (const [path, title] of [
+    ['/en-US/ticketing/charity-gala', 'charity gala'],
+    ['/en-CA/ticketing/winter-benefit', 'winter benefit'],
+    ['/fr-CA/ticketing/gala-solidaire', 'gala solidaire'],
+    ['/fr-CA/ticketing/123e4567-e89b-12d3-a456-426614174000', ''],
+  ]) {
+    const url = `https://www.zeffy.com${path}`;
+    const res = await POST(request({ url: `${url}?utm_source=test#details` }));
+    assert.equal(res.status, 422, path);
+    const body = await res.json();
+    assert.equal(body.error.code, 'access_restricted', path);
+    assert.equal(body.error.message, "Zeffy doesn't let us read this page automatically. Enter the event details to make your stub.", path);
+    assert.deepEqual(body.fallback, { kind: 'manual_event', provider: 'zeffy', url, title }, path);
+    assert.equal(calls, 0, path);
+  }
+});
 
-  const zeffyUuid = await POST(request({ url: 'https://www.zeffy.com/fr-CA/ticketing/123e4567-e89b-12d3-a456-426614174000' }));
-  assert.equal(zeffyUuid.status, 422);
-  assert.equal((await zeffyUuid.json()).fallback.title, '');
-
+test('TicketSource short-circuits before fetch and canonicalizes .us/.eu; both Zeffy and TicketSource refuse non-events', async () => {
   const tsUs = await POST(request({ url: 'https://www.ticketsource.us/the-org/indie-night/t-xyz123?ref=x' }));
   assert.equal(tsUs.status, 422);
   const tsUsBody = await tsUs.json();
