@@ -545,6 +545,7 @@ const fatsomaAdapter: ResearchAdapter = {
         id: "fatsoma",
         url: parsed.url,
         sourceName: "Fatsoma",
+        failOnOversize: true,
         destinationAllowed: (destination) => {
           const next = parseFatsomaUrl(destination);
           return next?.kind === "event" && next.code === parsed.code;
@@ -553,7 +554,7 @@ const fatsomaAdapter: ResearchAdapter = {
           const next = parseFatsomaUrl(destination);
           return next && next.kind !== "event" ? next.message : undefined;
         },
-        extract: (html) => fatsomaEvent(html, parsed),
+        extract: (html, _url, documentUrl) => fatsomaEvent(html, parsed, documentUrl),
       },
     };
   },
