@@ -79,7 +79,7 @@ test("overview and handoff detect same-version content drift without exposing or
           ["invalid version edition", [{ ...stub.versions[0], edition: 42 }]],
           ["invalid version artwork", [{ ...stub.versions[0], art: { kind: "image", src: 42 } }]],
           ["non-array versions", {}],
-        ].map(([description, versions]) => [description, { ...stub, versions }, {}, true]),
+        ].map(([description, versions]) => [description, { ...stub, versions }, {}, description !== "invalid version artwork"]),
         ["invalid ID on a non-selected version", { ...stub, versions: [{ id: 42 }, ...stub.versions] }, {}, false],
         ["null version after current", { ...stub, versions: [...stub.versions, null] }, {}, false],
         ["invalid first ID when the selected version is missing", {
@@ -93,12 +93,13 @@ test("overview and handoff detect same-version content drift without exposing or
         }, { revisionId: "missing" }, false],
         ["fallback validates first artwork", {
           ...stub, currentVersionId: "missing", versions: [{ ...stub.versions[0], art: 42 }],
-        }, { revisionId: "missing" }, true],
+        }, { revisionId: "missing" }, false],
         ["cleared artwork URL", {
           ...stub, versions: [{ ...stub.versions[0], art: { ...stub.versions[0].art, kind: "image", src: null } }],
         }, {}, false],
         ["null guest name", { ...stub, personal: { ...stub.personal, guestName: null } }, {}, false],
-        ["invalid title color", { ...stub, personal: { ...stub.personal, titleColor: 42 } }, row(token, fallbackColor), true],
+        ["invalid title color", { ...stub, personal: { ...stub.personal, titleColor: 42 } }, row(token, fallbackColor), false],
+        ["invalid title color differs from issued color", { ...stub, personal: { ...stub.personal, titleColor: 42 } }, {}, true],
         ["fallback title color", { ...stub, personal: { ...stub.personal, titleColor: null } }, row(token, fallbackColor), false],
         ["null edition", { ...stub, versions: [{ ...stub.versions[0], edition: null }] }, {}, false],
         ["null facts", { ...stub, event: { ...stub.event, facts: null } }, {}, false],
@@ -136,7 +137,7 @@ test("overview and handoff detect same-version content drift without exposing or
           ["private image", { ...poster, src: "/api/files/poster.png" }, [], false],
           ["HTTP image", { ...poster, src: "http://example.com/poster.png" }, [], false],
           ["visible HTTPS image", poster, [], true],
-        ].flatMap(([description, art, hiddenFields, needsLookup]) => [42, [null]].map((assets) => [
+        ].flatMap(([description, art, hiddenFields]) => [42, [null]].map((assets) => [
           `${description} with assets ${JSON.stringify(assets)}`,
           {
             ...stub,
@@ -144,7 +145,7 @@ test("overview and handoff detect same-version content drift without exposing or
             personal: { ...stub.personal, hiddenFields },
             event: { ...stub.event, assets },
           },
-          {}, needsLookup,
+          {}, false,
         ])),
         ["venue changed", { ...stub, event: { ...stub.event, venue: "New Hall" } }, {}, true],
         ["different version", stub, { revisionId: "v0" }, true],
@@ -190,8 +191,12 @@ test("overview and handoff detect same-version content drift without exposing or
     assert.equal((await wallet.getWalletOverview(ctx, stub.id, differentOrigin)).passes[0].needsReissue, true);
     assert.equal((await wallet.resolvePhoneHandoff("handoffToken123", differentOrigin)).passes[0].needsReissue, true);
     const publicRequest = new Request("https://example.com/api/wallet");
-    await assert.rejects(() => wallet.getWalletOverview(ctx, stub.id, publicRequest), (e) => e.code === "origin_unavailable");
-    await assert.rejects(() => wallet.resolvePhoneHandoff("handoffToken123", publicRequest), (e) => e.code === "origin_unavailable");
+    assert.equal((await wallet.getWalletOverview(ctx, stub.id, publicRequest)).passes[0].needsReissue, false);
+    assert.equal((await wallet.resolvePhoneHandoff("handoffToken123", publicRequest)).passes[0].needsReissue, false);
+    process.env.APP_URL = "https://user:password@example.com";
+    passes = [row("opaqueToken123"), { ...row(), id: "second", revisionId: "v0" }];
+    assert.deepEqual((await wallet.getWalletOverview(ctx, stub.id, publicRequest)).passes.map((p) => p.needsReissue), [false, true]);
+    assert.deepEqual((await wallet.resolvePhoneHandoff("handoffToken123", publicRequest)).passes.map((p) => p.needsReissue), [false, true]);
     const denied = await wallet.getWalletOverview({ ...ctx, role: "none" }, stub.id, req);
     assert.deepEqual(denied.passes, []);
     assert.equal(writes, 0);
@@ -218,4 +223,49 @@ test("bindings use the effective Apple color while preserving Google hashes", ()
   const fallback = buildKeepsakePassModel({ ...stub, personal: { ...stub.personal, titleColor: "invalid" } });
   const explicit = buildKeepsakePassModel({ ...stub, personal: { ...stub.personal, titleColor: "#17140F" } });
   assert.equal(passBindingHash(fallback, "apple"), passBindingHash(explicit, "apple"));
+});
+
+
+test("provider bindings track only emitted content and preserve older bindings", async () => {
+  const base = { ...stub, versions: [{ ...stub.versions[0], art: poster }],
+    event: { ...stub.event, assets: [{ id: "poster", label: "Poster", sourceUrl: poster.src, status: "allowed" }] } };
+  const model = buildKeepsakePassModel(base);
+  const changed = buildKeepsakePassModel({ ...base, finish: "glossy", versions: [{ ...base.versions[0], edition: "gold" }] });
+  assert.equal(passBindingHash(model, "google"), passBindingHash(changed, "google"));
+  assert.notEqual(passBindingHash(model, "apple"), passBindingHash(changed, "apple"));
+  const noPoster = buildKeepsakePassModel({ ...base, event: { ...base.event, assets: [] } });
+  assert.equal(passBindingHash(model, "apple"), passBindingHash(noPoster, "apple"));
+  assert.notEqual(passBindingHash(model, "google"), passBindingHash(noPoster, "google"));
+  const longTitle = "A".repeat(84);
+  const title1 = buildKeepsakePassModel({ ...base, event: { ...base.event, title: longTitle + " first" } });
+  const title2 = buildKeepsakePassModel({ ...base, event: { ...base.event, title: longTitle + " second" } });
+  assert.equal(passBindingHash(title1, "google"), passBindingHash(title2, "google"));
+  assert.notEqual(passBindingHash(title1, "apple"), passBindingHash(title2, "apple"));
+  const { legacyPassBindingHash } = await loadServerModule("src/server/wallet-pass.ts");
+  const saved = globalThis.__ticketstubStorageV9;
+  let current = base;
+  let passes = [];
+  globalThis.__ticketstubStorageV9 = { status: { state: "available" }, storage: {
+    getAccount: async () => null, getWallStub: async () => current, listApprovals: async () => [],
+    listWalletPasses: async () => passes, getShare: async () => base,
+    getWalletHandoff: async () => ({ status: "active", tenant: "owner", stub: current, provider: "any", expiresAt: Date.now() + 10000, passes }),
+  } };
+  try {
+    for (const provider of ["apple", "google"]) {
+      passes = [{ ...row(null, base), provider, bindingHash: legacyPassBindingHash(model, provider) }];
+      assert.equal((await wallet.getWalletOverview(ctx, stub.id, req)).passes[0].needsReissue, false);
+      assert.equal((await wallet.resolvePhoneHandoff("handoffToken123", req)).passes[0].needsReissue, false);
+      current = { ...base, event: { ...base.event, venue: "New Hall" } };
+      assert.equal((await wallet.getWalletOverview(ctx, stub.id, req)).passes[0].needsReissue, true);
+      current = base;
+    }
+    passes = [{ ...row(null, base), provider: "apple", bindingHash: passBindingHash(model, "apple") },
+      { ...row(null, base), id: "google", provider: "google", bindingHash: passBindingHash(model, "google") }];
+    current = { ...base, finish: "glossy", event: { ...base.event, assets: [] } };
+    assert.deepEqual((await wallet.getWalletOverview(ctx, stub.id, req)).passes.map((p) => p.needsReissue), [true, true]);
+    current = { ...base, event: { ...base.event, assets: [] } };
+    assert.deepEqual((await wallet.resolvePhoneHandoff("handoffToken123", req)).passes.map((p) => p.needsReissue), [false, true]);
+    current = { ...base, finish: "glossy" };
+    assert.deepEqual((await wallet.getWalletOverview(ctx, stub.id, req)).passes.map((p) => p.needsReissue), [true, false]);
+  } finally { globalThis.__ticketstubStorageV9 = saved; }
 });

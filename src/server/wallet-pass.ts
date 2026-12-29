@@ -105,9 +105,9 @@ export function buildKeepsakePassModel(
 }
 
 /** Return null when stored data needed for the pass is unreadable. */
-export function buildComparableKeepsakePassModel(stub: KeepsakePassStub, provider: "apple" | "google"): KeepsakePassModel | null {
+export function buildComparableKeepsakePassModel(stub: KeepsakePassStub, provider: "apple" | "google", legacy = false): KeepsakePassModel | null {
   try {
-    return mapKeepsakePassModel(stub, undefined, provider);
+    return mapKeepsakePassModel(stub, undefined, provider, legacy);
   } catch (err) {
     if (err instanceof UnreadablePassContent) return null;
     throw err;
@@ -118,6 +118,7 @@ function mapKeepsakePassModel(
   stub: KeepsakePassStub,
   shareUrl?: string,
   comparisonProvider?: "apple" | "google",
+  legacy = false,
 ): KeepsakePassModel {
   // Check legacy values at the point where selection or rendering reads them.
   const check = (readable: boolean) => {
@@ -167,7 +168,7 @@ function mapKeepsakePassModel(
   const seat = hiddenFact("seat", stub.event.seat) ? undefined : text(stub.event.seat)?.trim();
   const guestName = text(stub.personal.guestName)?.trim();
 
-  const art = hidden.has("art") ? undefined : v?.art;
+  const art = hidden.has("art") || (comparisonProvider === "apple" && !legacy) ? undefined : v?.art;
   check(art == null || typeof art === "object");
   const src = art?.kind === "image" ? text(art.src) : undefined;
   // Never look up or publish /api/files/... or data: URLs.
@@ -183,7 +184,6 @@ function mapKeepsakePassModel(
 
   const memoryUrl = shareUrl && /^https?:\/\//i.test(shareUrl) ? shareUrl : undefined;
   const titleColor = stub.personal.titleColor;
-  if (comparisonProvider === "apple") text(titleColor);
   const accent = typeof titleColor === "string" && HEX_COLOR.test(titleColor) ? titleColor : "#17140F";
 
   return {
@@ -196,7 +196,7 @@ function mapKeepsakePassModel(
     venueDisplay,
     ...(seat ? { seatDisplay: truncate(seat, 60) } : {}),
     ...(guestName ? { guestName: truncate(guestName, 80) } : {}),
-    edition: text(v?.edition) ?? "classic",
+    edition: comparisonProvider === "google" && !legacy ? "classic" : text(v?.edition) ?? "classic",
     finish: stub.finish || "matte",
     backgroundColor: "#FAF6EE",
     foregroundColor: "#17140F",
@@ -207,27 +207,44 @@ function mapKeepsakePassModel(
   };
 }
 
-/** Stable deterministic hash of the pass's issued content + revision, for reissue detection. */
+/** Versioned hash of the fields actually emitted by each provider, plus revision. */
 export function passBindingHash(model: KeepsakePassModel, provider: "apple" | "google"): string {
-  return createHash("sha256")
-    .update(
-      JSON.stringify({
-        stubId: model.stubId,
-        revisionId: model.revisionId,
-        title: model.title,
-        subtitle: model.subtitle ?? null,
-        dateDisplay: model.dateDisplay,
-        venueDisplay: model.venueDisplay,
-        seatDisplay: model.seatDisplay ?? null,
-        guestName: model.guestName ?? null,
-        edition: model.edition,
-        finish: model.finish,
-        publicArtworkUrl: model.publicArtworkUrl ?? null,
-        memoryUrl: model.memoryUrl ?? null,
-        ...(provider === "apple" ? { labelColor: model.labelColor } : {}),
-      }),
-    )
-    .digest("hex");
+  const common = {
+    stubId: model.stubId,
+    revisionId: model.revisionId,
+    displayTitle: model.displayTitle,
+    dateDisplay: model.dateDisplay,
+    venueDisplay: model.venueDisplay,
+    seatDisplay: model.seatDisplay ?? null,
+    guestName: model.guestName ?? null,
+    backgroundColor: model.backgroundColor,
+    memoryUrl: model.memoryUrl ?? null,
+    disclaimer: model.disclaimer,
+  };
+  const content = provider === "apple"
+    ? { ...common, title: model.title, subtitle: model.subtitle ?? null, style: `${model.edition} · ${model.finish}`,
+      foregroundColor: model.foregroundColor, labelColor: model.labelColor }
+    : { ...common, subtitle: model.subtitle ?? "Commemorative keepsake", publicArtworkUrl: model.publicArtworkUrl ?? null };
+  return `v2:${createHash("sha256").update(JSON.stringify(content)).digest("hex")}`;
+}
+
+/** Earlier bindings cannot identify which individual field changed; compare their original format. */
+export function legacyPassBindingHash(model: KeepsakePassModel, provider: "apple" | "google"): string {
+  return createHash("sha256").update(JSON.stringify({
+    stubId: model.stubId,
+    revisionId: model.revisionId,
+    title: model.title,
+    subtitle: model.subtitle ?? null,
+    dateDisplay: model.dateDisplay,
+    venueDisplay: model.venueDisplay,
+    seatDisplay: model.seatDisplay ?? null,
+    guestName: model.guestName ?? null,
+    edition: model.edition,
+    finish: model.finish,
+    publicArtworkUrl: model.publicArtworkUrl ?? null,
+    memoryUrl: model.memoryUrl ?? null,
+    ...(provider === "apple" ? { labelColor: model.labelColor } : {}),
+  })).digest("hex");
 }
 
 // ---------------------------------------------------------------------------------------------

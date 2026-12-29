@@ -23,6 +23,7 @@ import {
   buildGoogleWalletSaveUrl,
   buildKeepsakePassModel,
   passBindingHash,
+  legacyPassBindingHash,
 } from "./wallet-pass";
 
 export const HANDOFF_TTL_MS = 15 * 60_000;
@@ -65,15 +66,26 @@ async function summarizeStoredPasses(storage: Storage, rows: WalletPassRow[], st
 function summarizePass(row: WalletPassRow, stub: Stub, req?: Request, missingShare = false): WalletPassSummary {
   let needsReissue = false;
   if (row.status === "active") {
+    const legacy = !row.bindingHash.startsWith("v2:");
     const model = missingShare || row.revisionId !== stub.currentVersionId
       ? null
-      : buildComparableKeepsakePassModel(stub, row.provider);
+      : buildComparableKeepsakePassModel(stub, row.provider, legacy);
     if (model && row.shareToken !== null) {
-      if (!req) throw new HttpError(503, "origin_unavailable", "The public URL isn't configured on this server.");
-      model.memoryUrl = `${appOrigin(req)}/s/${row.shareToken}`;
+      try {
+        if (!req) throw new HttpError(503, "origin_unavailable", "The public URL isn't configured on this server.");
+        model.memoryUrl = `${appOrigin(req)}/s/${row.shareToken}`;
+      } catch (err) {
+        if (!(err instanceof HttpError) || err.code !== "origin_unavailable") throw err;
+        // The revision and share still match, but content cannot be compared without a trusted URL.
+        return passSummary(row, false);
+      }
     }
-    needsReissue = !model || row.bindingHash !== passBindingHash(model, row.provider);
+    needsReissue = !model || row.bindingHash !== (legacy ? legacyPassBindingHash(model, row.provider) : passBindingHash(model, row.provider));
   }
+  return passSummary(row, needsReissue);
+}
+
+function passSummary(row: WalletPassRow, needsReissue: boolean): WalletPassSummary {
   return {
     id: row.id,
     provider: row.provider,
