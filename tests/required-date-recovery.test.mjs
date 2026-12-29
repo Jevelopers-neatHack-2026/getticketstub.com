@@ -121,6 +121,36 @@ test("duplicate source rows retain distinct question identities without duplicat
   assert.deepEqual(blockers(corrected).map(questionKey), keys);
 });
 
+test("a calendar answer on either duplicate row clears the shared missing date blocker until undo", () => {
+  for (const answeredRow of [0, 1]) {
+    const s = makeStub();
+    delete s.event.dateISO;
+    s.event.facts = uniqueFacts([
+      { id: "date", value: "pending", label: "Date", source: "one", confidence: 0.2, provenance: "pending" },
+      { id: "date", value: "Late spring", label: "Date", source: "two", confidence: 0.3, provenance: "live" },
+    ]);
+    const keys = s.event.facts.map(factKey);
+    assert.deepEqual(blockers(s).map(questionKey), keys);
+    const answered = applyCorrection(s, { factId: keys[answeredRow], value: "2026-05-20" });
+    assert.equal(answered.event.dateISO, "2026-05-20");
+    assert.deepEqual(blockers(answered), []);
+    assert.deepEqual(dates(answered).map(questionKey), [keys[1 - answeredRow]]);
+    const restored = undoCorrection(JSON.parse(JSON.stringify(answered)), keys[answeredRow]);
+    assert.equal(restored.event.dateISO, undefined);
+    assert.deepEqual(blockers(restored).map(questionKey), keys);
+  }
+});
+
+test("a valid projection alone does not dismiss an independently pending date review", () => {
+  const s = makeStub();
+  s.event.dateISO = "2026-05-20";
+  s.event.facts = uniqueFacts([
+    { id: "date", value: "pending", label: "Date", source: "one", confidence: 0.2, provenance: "pending" },
+    { id: "date", value: "Late spring", label: "Date", source: "two", confidence: 0.3, provenance: "live" },
+  ]);
+  assert.ok(blockers(s).length > 0);
+});
+
 test("a valid PALE_HOURS projection keeps its optional alternatives question nonblocking", () => {
   const s = makeStub();
   assert.equal(dates(s).length, 1);

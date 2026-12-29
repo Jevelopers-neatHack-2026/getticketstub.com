@@ -598,6 +598,9 @@ function isUnresolvedBlocker(stub: Stub, q: Question): boolean {
   if (q.factId === "title") return !stub.event.title.trim();
   if (q.factId === "date") {
     if (!stub.event.dateISO || !isIsoDate(stub.event.dateISO)) return true;
+    // Date rows share the printed date. An applied answer on any row settles
+    // the missing date, while each row's separate review question remains.
+    if (stub.event.facts.some(f => f.id === "date" && activeCorrection(stub, factKey(f))?.corrected.value === stub.event.dateISO)) return false;
     return stub.event.facts.some((f) => f.id === "date" && !activeCorrection(stub, factKey(f)) && isMissingValue(f));
   }
   if (q.factId === "venue") {
