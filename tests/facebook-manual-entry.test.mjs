@@ -98,6 +98,11 @@ test('demo mode retains demo-only behavior without transport', async () => {
   process.env.TICKETSTUB_RUNTIME_MODE = 'demo';
   const res = await POST(request({url:'https://m.facebook.com/events/12345'}));
   assert.equal((await res.json()).error.code, 'demo_only');
+  const fixtureRes = await POST(request({url:'https://www.facebook.com/events/12345?ref=neathack'}));
+  assert.equal(fixtureRes.status, 200);
+  const fixture = await fixtureRes.json();
+  assert.equal(fixture.title, 'neatHack 2026');
+  assert.ok(fixture.facts.filter(f => f.provenance !== 'pending').every(f => f.provenance === 'simulated'));
   assert.equal(calls, 0);
 });
 
@@ -106,8 +111,9 @@ test('support matrix states Facebook mode limits and does not claim fb.me refusa
   const status = matrix.match(/^Facebook status:.*$/m)?.[0] ?? '';
   const facebookRow = matrix.match(/^\| `facebook\.com\/events\/\{numeric-id\}`.*$/m)?.[0] ?? '';
   assert.match(status, /in live mode/);
-  assert.match(status, /demo mode.*`demo_only`/);
-  assert.match(facebookRow, /demo mode returns `demo_only`/);
+  assert.match(status, /demo mode.*`demo_only` unless the full URL matches a demo fixture keyword/);
+  assert.match(facebookRow, /demo mode returns `demo_only` unless the full URL matches a demo fixture keyword/);
+  assert.match(facebookRow, /fixture-keyword query returning its simulated fixture/);
   assert.match(facebookRow, /unlisted and lookalike hosts are not classified/);
   assert.match(facebookRow, /does not prove `fb\.me` is refused or fetched without transport/);
   assert.doesNotMatch(facebookRow, /`fb\.me` refusal/);
