@@ -81,6 +81,10 @@ test("recovers an unavailable category and retains applicable selections", async
     await act(() => all().find(node => node.type === "form").props.onSubmit({ preventDefault() {} }));
     assert.equal(paths[1], "/new?q=New%20game");
 
+    await search("mixed after single", [event("Concert after single", "concert"), event("Show after single", "show")]);
+    assert.equal(tags().find(node => node.props.children === "All").props.pressed, true, "the single-category recovery stays selected when controls return");
+    assert.deepEqual(titles(), ["Concert after single", "Show after single"]);
+
     await search("before empty", [event("Concert before empty", "concert"), event("Game before empty", "game")]);
     await choose("Concerts");
     await search("empty", []);
