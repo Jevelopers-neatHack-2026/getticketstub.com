@@ -570,7 +570,7 @@ export class SqliteStorage implements Storage {
     }
     for (const r of this.fileCandidates("SELECT rowid AS candidate_id, data FROM shares WHERE data LIKE ? AND (? IS NULL OR rowid > ?) ORDER BY rowid LIMIT 20", like)) {
       try {
-        if (JSON.stringify(publicStub(JSON.parse(r.data as string) as Stub)).includes(ref)) return true;
+        if (JSON.stringify(await publicStub(JSON.parse(r.data as string) as Stub)).includes(ref)) return true;
       } catch { /* ignore malformed row */ }
     }
     for (const r of this.fileCandidates(
@@ -579,7 +579,7 @@ export class SqliteStorage implements Storage {
     )) {
       try {
         const s = JSON.parse(r.data as string) as Stub;
-        if (s.torn === true && JSON.stringify(publicWallStub(s)).includes(ref)) return true;
+        if (s.torn === true && JSON.stringify(await publicWallStub(s)).includes(ref)) return true;
       } catch { /* ignore malformed row */ }
     }
     for (const r of this.fileCandidates(
@@ -587,7 +587,7 @@ export class SqliteStorage implements Storage {
       like,
     )) {
       try {
-        if (JSON.stringify(publicStub(JSON.parse(r.stub as string) as Stub)).includes(ref)) return true;
+        if (JSON.stringify(await publicStub(JSON.parse(r.stub as string) as Stub)).includes(ref)) return true;
       } catch { /* ignore malformed row */ }
     }
     return false;

@@ -25,6 +25,7 @@ registerHooks({
 const { publicStub } = await import("../src/server/project.ts");
 const { currentVersion } = await import("../src/customer/studio/types.ts");
 const { EDITION_META } = await import("../src/customer/studio/stub/editions.ts");
+const { releaseArt } = await import("../src/customer/studio/versions/retention.ts");
 
 function makeStub(selected = 0) {
   const versions = Array.from({ length: 75 }, (_, i) => ({
@@ -40,83 +41,83 @@ function makeStub(selected = 0) {
   };
 }
 
-test("missing stored selection cannot evict an intact image", () => {
+test("missing stored selection cannot evict an intact image", async () => {
   const stub = makeStub(50);
   stub.versions.length = 51;
   stub.versions[50].art = { kind: "image", src: `/api/files/${"ef".repeat(32)}.png`, seed: 50, provenance: "live" };
   const before = structuredClone(stub);
-  const projected = publicStub(stub);
+  const projected = (await publicStub(stub));
   assert.deepEqual(projected.versions.map(v => v.id), stub.versions.slice(0, 50).map(v => v.id));
   assert.equal(currentVersion(projected).art.src, stub.versions[0].art.src);
-  assert.deepEqual(publicStub(projected), projected);
+  assert.deepEqual((await publicStub(projected)), projected);
   assert.deepEqual(stub, before);
 });
 
 for (const selected of [0, 49, 50, 74]) {
-  test(`retains selection ${selected} in a capped public history`, () => {
+  test(`retains selection ${selected} in a capped public history`, async () => {
     const stub = makeStub(selected);
     const before = structuredClone(stub);
-    const projected = publicStub(stub);
+    const projected = (await publicStub(stub));
     const expected = selected < 50 ? stub.versions.slice(0, 50) : [...stub.versions.slice(0, 49), stub.versions[selected]];
     assert.deepEqual(projected.versions.map((v) => v.id), expected.map((v) => v.id));
     assert.equal(currentVersion(projected).art.src, stub.versions[selected].art.src);
     assert.equal(projected.currentVersionId, currentVersion(projected).id);
-    assert.deepEqual(publicStub(projected), projected);
+    assert.deepEqual((await publicStub(projected)), projected);
     assert.deepEqual(stub, before);
     assert.doesNotMatch(JSON.stringify(projected), /secret/);
   });
 }
 
-test("filters malformed versions before the cap and selection", () => {
+test("filters malformed versions before the cap and selection", async () => {
   const stub = makeStub(74);
   stub.versions.splice(2, 0, null, {}, { id: "bad", art: null }, "bad");
-  const projected = publicStub(stub);
+  const projected = (await publicStub(stub));
   assert.equal(projected.versions.length, 50);
   assert.deepEqual(projected.versions.map((v) => v.id), [...Array.from({ length: 49 }, (_, i) => `version-${i}`), "version-74"]);
   assert.equal(currentVersion(projected).art.seed, 74);
 });
 
-test("keeps a selected artwork and its parent when IDs collide after truncation", () => {
+test("keeps a selected artwork and its parent when IDs collide after truncation", async () => {
   const stub = makeStub(74);
   const prefix = "x".repeat(128);
   stub.versions[0].id = `${prefix}-other`;
   stub.versions[74].id = `${prefix}-selected`;
   stub.versions[74].parentId = stub.versions[0].id;
   stub.currentVersionId = stub.versions[74].id;
-  const projected = publicStub(stub);
+  const projected = (await publicStub(stub));
   assert.equal(projected.currentVersionId, prefix);
   assert.equal(currentVersion(projected).art.seed, 74);
   assert.equal(currentVersion(projected).parentId, projected.versions[0].id);
   assert.notEqual(projected.versions[0].id, prefix);
   assert.equal(projected.versions.length, 50);
-  assert.deepEqual(publicStub(projected), projected);
+  assert.deepEqual((await publicStub(projected)), projected);
 });
 
-test("keeps legacy empty history and points a stale selection to the first usable design", () => {
+test("keeps legacy empty history and points a stale selection to the first usable design", async () => {
   const empty = makeStub();
   empty.versions = [];
   empty.currentVersionId = "legacy";
-  assert.deepEqual(publicStub(empty).versions, []);
-  assert.equal(publicStub(empty).currentVersionId, "legacy");
+  assert.deepEqual((await publicStub(empty)).versions, []);
+  assert.equal((await publicStub(empty)).currentVersionId, "legacy");
   const missing = makeStub();
   missing.currentVersionId = "missing";
-  const projected = publicStub(missing);
+  const projected = (await publicStub(missing));
   assert.equal(projected.currentVersionId, projected.versions[0].id);
   assert.equal(currentVersion(projected).art.seed, 0);
 });
 
-test("skips malformed version IDs even beyond the history cap", () => {
+test("skips malformed version IDs even beyond the history cap", async () => {
   const stub = makeStub();
   stub.versions.splice(1, 0, { id: { toString: null }, art: {} }, { art: {} }, { id: 42, art: {} }, { id: "", art: {} });
   stub.versions.push({ id: { toString: null }, art: {} });
-  const projected = publicStub(stub);
+  const projected = (await publicStub(stub));
   assert.equal(projected.versions.length, 50);
   assert.equal(currentVersion(projected).art.seed, 0);
   assert.deepEqual(projected.versions.map((v) => v.id), Array.from({ length: 50 }, (_, i) => `version-${i}`));
-  assert.deepEqual(publicStub(projected), projected);
+  assert.deepEqual((await publicStub(projected)), projected);
 });
 
-test("missing selection still falls back when a retained ID truncates to it", () => {
+test("missing selection still falls back when a retained ID truncates to it", async () => {
   const stub = makeStub();
   const missing = "x".repeat(128);
   stub.currentVersionId = missing;
@@ -124,104 +125,104 @@ test("missing selection still falls back when a retained ID truncates to it", ()
   stub.versions[50].id = `${missing}-suffix`;
   // A duplicate of the fallback ID must remain stable on repeated projection too.
   stub.versions[2].id = stub.versions[0].id;
-  const projected = publicStub(stub);
+  const projected = (await publicStub(stub));
   assert.equal(currentVersion(projected).art.seed, 0);
   assert.equal(projected.currentVersionId, projected.versions[0].id);
-  assert.deepEqual(publicStub(projected), projected);
+  assert.deepEqual((await publicStub(projected)), projected);
 });
 
-test("an empty ID beyond the cap cannot override the first artwork when selection is absent", () => {
+test("an empty ID beyond the cap cannot override the first artwork when selection is absent", async () => {
   const stub = makeStub();
   delete stub.currentVersionId;
   stub.versions[50].id = "";
-  const projected = publicStub(stub);
+  const projected = (await publicStub(stub));
   assert.equal(currentVersion(projected).art.seed, 0);
   assert.deepEqual(projected.versions.map((v) => v.id), stub.versions.slice(0, 50).map((v) => v.id));
-  assert.deepEqual(publicStub(projected), projected);
+  assert.deepEqual((await publicStub(projected)), projected);
 });
 
-test("a malformed date on the selected 51st version leaves its artwork usable", () => {
+test("a malformed date on the selected 51st version leaves its artwork usable", async () => {
   const stub = makeStub(50);
   stub.versions[50].createdAt = { toString: null };
-  const projected = publicStub(stub);
+  const projected = (await publicStub(stub));
   assert.equal(currentVersion(projected).art.seed, 50);
   assert.equal(currentVersion(projected).createdAt, "");
-  assert.deepEqual(publicStub(projected), projected);
+  assert.deepEqual((await publicStub(projected)), projected);
 });
 
-test("the selected 51st version keeps its artwork with a supported edition", () => {
+test("the selected 51st version keeps its artwork with a supported edition", async () => {
   const stub = makeStub(50);
   stub.versions[50].edition = "retired";
-  const projected = publicStub(stub);
+  const projected = (await publicStub(stub));
   const selected = currentVersion(projected);
   assert.equal(selected.art.src, stub.versions[50].art.src);
   assert.equal(selected.edition, "researched");
   assert.ok(EDITION_META[selected.edition].orientation);
   assert.equal(projected.versions[0].edition, "classic");
-  assert.deepEqual(publicStub(projected), projected);
+  assert.deepEqual((await publicStub(projected)), projected);
 });
 
-test("unselected retired editions leave room for supported share artwork", () => {
+test("unselected retired editions leave room for supported share artwork", async () => {
   const stub = makeStub();
   stub.versions.length = 51;
   for (const version of stub.versions.slice(1, 50)) version.edition = "retired";
 
-  const projected = publicStub(stub);
+  const projected = (await publicStub(stub));
   assert.deepEqual(projected.versions.map(({ id }) => id), ["version-0", "version-50"]);
   assert.equal(projected.versions[1].art.src, stub.versions[50].art.src);
   assert.equal(projected.currentVersionId, "version-0");
-  assert.deepEqual(publicStub(projected), projected);
+  assert.deepEqual((await publicStub(projected)), projected);
 });
 
-test("share edition filtering keeps first-match behavior for legacy duplicate IDs", () => {
+test("share edition filtering keeps first-match behavior for legacy duplicate IDs", async () => {
   const stub = makeStub();
   stub.versions.length = 3;
   stub.versions[1].edition = "retired";
   stub.versions[1].id = stub.versions[2].id;
 
-  const projected = publicStub(stub);
+  const projected = (await publicStub(stub));
   assert.deepEqual(projected.versions.map(({ id }) => id), ["version-0"]);
 });
 
-test("private or unsupported art metadata on the selected 51st version stays out of shares", () => {
+test("private or unsupported art metadata on the selected 51st version stays out of shares", async () => {
   for (const invalid of [{ note: "secret" }, ["secret"], "secret"]) {
     const stub = makeStub(50);
     Object.assign(stub.versions[50].art, { kind: invalid, provenance: invalid });
-    const projected = publicStub(stub);
+    const projected = (await publicStub(stub));
     assert.doesNotMatch(JSON.stringify(projected), /secret/);
     const { art } = currentVersion(projected);
     assert.equal(art.seed, 50);
     assert.equal(art.kind, "procedural");
     assert.equal(art.src, undefined);
     assert.equal(art.provenance, "simulated");
-    assert.deepEqual(publicStub(projected), projected);
+    assert.deepEqual((await publicStub(projected)), projected);
   }
 });
 
-test("public history preserves supported image provenance", () => {
+test("public history preserves supported image provenance", async () => {
   const stub = makeStub();
   const values = ["live", "sandbox", "simulated", "estimated", "pending", "customer"];
   values.forEach((value, i) => { stub.versions[i].art.provenance = value; });
-  const projected = publicStub(stub);
+  const projected = (await publicStub(stub));
   assert.deepEqual(projected.versions.slice(0, values.length).map((v) => v.art.provenance), values);
   assert.equal(currentVersion(projected).art.kind, "image");
 });
 
-test("array art before the cap leaves space for the 50th usable version", () => {
+test("array art before the cap leaves space for the 50th usable version", async () => {
   const stub = makeStub();
   stub.versions[1].art = [];
-  const projected = publicStub(stub);
+  const projected = (await publicStub(stub));
   assert.equal(projected.versions.length, 50);
   assert.equal(projected.versions.at(-1).art.seed, 50);
 });
 
-test("selected array art beyond the cap falls back to the first usable artwork", () => {
+test("selected array art beyond the cap falls back to the first usable artwork", async () => {
   const stub = makeStub(50);
   stub.versions[50].art = [];
-  const projected = publicStub(stub);
+  const projected = (await publicStub(stub));
   assert.equal(currentVersion(projected).art.src, stub.versions[0].art.src);
   assert.deepEqual(projected.versions.map((v) => v.id), stub.versions.slice(0, 50).map((v) => v.id));
-  assert.deepEqual(publicStub(projected), projected);
+  assert.deepEqual((await publicStub(projected)), projected);
 });
 
 test("a sole numeric legacy ID keeps its image through share write, read and render", async () => {
@@ -231,8 +232,8 @@ test("a sole numeric legacy ID keeps its image through share write, read and ren
   const stub = makeStub();
   stub.versions = [{ ...stub.versions[0], id: 42 }];
   stub.currentVersionId = "42";
-  const written = publicStub(stub);
-  const read = publicStub(written);
+  const written = (await publicStub(stub));
+  const read = (await publicStub(written));
   const html = renderToStaticMarkup(createElement(StubView, { stub: read, still: true }));
   assert.ok(html.includes(`src="${stub.versions[0].art.src}"`));
   assert.equal(read.versions.length, 1);
@@ -244,7 +245,7 @@ test("a sole numeric legacy ID keeps its image through share write, read and ren
   assert.doesNotMatch(JSON.stringify(read), /secret/);
 });
 
-test("legacy fallback picks the first public image without coercing invalid IDs", () => {
+test("legacy fallback picks the first public image without coercing invalid IDs", async () => {
   const stub = makeStub();
   stub.versions = [
     null, { art: [] }, { art: {} },
@@ -252,44 +253,44 @@ test("legacy fallback picks the first public image without coercing invalid IDs"
     { ...stub.versions[1], id: { toString: null, note: "secret" } },
     { ...stub.versions[2], id: "" },
   ];
-  const projected = publicStub(stub);
+  const projected = (await publicStub(stub));
   assert.equal(projected.versions.length, 1);
   assert.equal(currentVersion(projected).art.src, stub.versions[4].art.src);
   assert.doesNotMatch(JSON.stringify(projected), /secret/);
-  assert.deepEqual(publicStub(projected), projected);
+  assert.deepEqual((await publicStub(projected)), projected);
 });
 
-test("legacy procedural artwork with a missing ID keeps its seed", () => {
+test("legacy procedural artwork with a missing ID keeps its seed", async () => {
   const stub = makeStub();
   stub.versions = [{ art: { kind: "procedural", seed: 17 } }];
-  const projected = publicStub(stub);
+  const projected = (await publicStub(stub));
   assert.equal(currentVersion(projected).art.seed, 17);
-  assert.deepEqual(publicStub(projected), projected);
+  assert.deepEqual((await publicStub(projected)), projected);
 });
 
-test("empty artwork cannot consume a history slot or displace a selected image", () => {
+test("empty artwork cannot consume a history slot or displace a selected image", async () => {
   const early = makeStub();
   early.versions.splice(1, 0, { id: "bad", art: {} });
-  const first = publicStub(early);
+  const first = (await publicStub(early));
   assert.deepEqual(first.versions.map((v) => v.id), early.versions.filter((v) => v.id !== "bad").slice(0, 50).map((v) => v.id));
-  assert.deepEqual(publicStub(first), first);
+  assert.deepEqual((await publicStub(first)), first);
 
   const late = makeStub();
   late.versions[50] = { id: "bad", art: {} };
   late.currentVersionId = "bad";
-  const projected = publicStub(late);
+  const projected = (await publicStub(late));
   assert.deepEqual(projected.versions.map((v) => v.id), late.versions.slice(0, 50).map((v) => v.id));
   assert.equal(currentVersion(projected).art.src, late.versions[0].art.src);
-  assert.deepEqual(publicStub(projected), projected);
+  assert.deepEqual((await publicStub(projected)), projected);
 });
 
-test("numeric and mixed legacy histories retain the selected numeric image", () => {
+test("numeric and mixed legacy histories retain the selected numeric image", async () => {
   for (const firstId of [41, "41"]) {
     const stub = makeStub();
     stub.versions = [{ ...stub.versions[0], id: firstId }, { ...stub.versions[1], id: 42 }];
     stub.currentVersionId = "42";
-    const written = publicStub(stub);
-    const read = publicStub(written);
+    const written = (await publicStub(stub));
+    const read = (await publicStub(written));
     assert.deepEqual(read.versions.map((v) => v.id), ["41", "42"]);
     assert.equal(currentVersion(read).art.src, stub.versions[1].art.src);
     assert.deepEqual(read, written);
@@ -303,28 +304,28 @@ test("source-less legacy image with a seed remains renderable", async () => {
   const stub = makeStub();
   stub.versions = [{ id: 42, edition: "classic", art: { kind: "image", seed: 17 } }];
   stub.currentVersionId = "42";
-  const written = publicStub(stub);
-  const read = publicStub(written);
+  const written = (await publicStub(stub));
+  const read = (await publicStub(written));
   assert.equal(currentVersion(read).art.kind, "procedural");
   assert.equal(currentVersion(read).art.seed, 17);
   assert.ok(renderToStaticMarkup(createElement(StubView, { stub: read, still: true })).length > 0);
   assert.deepEqual(read, written);
   stub.versions[0].id = { toString: null };
-  const fallback = publicStub(stub);
+  const fallback = (await publicStub(stub));
   assert.equal(currentVersion(fallback).art.seed, 17);
   assert.ok(renderToStaticMarkup(createElement(StubView, { stub: fallback, still: true })).length > 0);
-  assert.deepEqual(publicStub(fallback), fallback);
+  assert.deepEqual((await publicStub(fallback)), fallback);
 });
 
 for (const [first, second, requested] of [
   [41, 42, 42], [41, "42", 42], [42, "42", "42"], ["42", 42, 42], [1, 0, 0],
 ]) {
-  test(`selects ${JSON.stringify(requested)} from ${JSON.stringify([first, second])} before normalizing IDs`, () => {
+  test(`selects ${JSON.stringify(requested)} from ${JSON.stringify([first, second])} before normalizing IDs`, async () => {
     const stub = makeStub();
     stub.versions = [{ ...stub.versions[0], id: first }, { ...stub.versions[1], id: second }];
     stub.currentVersionId = requested;
-    const written = publicStub(stub);
-    const read = publicStub(written);
+    const written = (await publicStub(stub));
+    const read = (await publicStub(written));
     assert.equal(currentVersion(read).art.src, stub.versions[1].art.src);
     assert.equal(read.currentVersionId, String(requested));
     assert.deepEqual(read, written);
@@ -342,11 +343,11 @@ for (const src of [
   "https://example.com/Show Poster.png", "https://example.com/art.png?show=My Show#front cover", "/brand/wordmark.svg?v=My Show#front cover",
   "/brand/wordmark.svg?show=My\u00a0Show", "/brand/wordmark.svg#front\u00a0cover",
 ]) {
-  test(`preserves selected live art with spaces in ${src} through both projections`, () => {
+  test(`preserves selected live art with spaces in ${src} through both projections`, async () => {
     const stub = makeStub(50);
     Object.assign(stub.versions[50].art, { src, provenance: "live" });
-    const written = publicStub(stub);
-    const read = publicStub(written);
+    const written = (await publicStub(stub));
+    const read = (await publicStub(written));
     for (const projected of [written, read]) {
       assert.equal(currentVersion(projected).art.src, src);
       assert.equal(currentVersion(projected).id, stub.currentVersionId);
@@ -359,7 +360,7 @@ test("missing and released art use the same padded centered status outside the m
   for (const missing of [true, false]) {
     const stub = makeStub();
     stub.versions = missing ? [] : [releaseArt(stub.versions[0])];
-    const html = await renderShare(publicStub(publicStub(stub)));
+    const html = await renderShare((await publicStub((await publicStub(stub)))));
     assert.match(html, /<div class="artBox"><div class="artInner"><\/div><div class="artStatus">Art unavailable<\/div>/);
     assert.equal((html.match(/Art unavailable/g) ?? []).length, 1);
   }
@@ -378,50 +379,49 @@ test("missing and released art use the same padded centered status outside the m
 test("empty legacy art renders with seed zero after share write and read", async () => {
   const stub = makeStub();
   stub.versions = [{ ...stub.versions[0], art: {} }];
-  const written = publicStub(stub);
-  const read = publicStub(written);
+  const written = (await publicStub(stub));
+  const read = (await publicStub(written));
   assert.ok((await renderShare(read)).length > 0);
   assert.equal(currentVersion(read).art.kind, "procedural");
   assert.equal(currentVersion(read).art.seed, 0);
   assert.deepEqual(read, written);
 });
 
-const { releaseArt } = await import("../src/customer/studio/versions/retention.ts");
 
 for (const [requested, other] of [["42", 42], [42, "42"]]) {
   for (const [exactIndex, otherIndex] of [[1, 51], [51, 1]]) {
-    test(`released ${JSON.stringify(requested)} at index ${exactIndex} falls back despite a different ID type`, () => {
+    test(`released ${JSON.stringify(requested)} at index ${exactIndex} falls back despite a different ID type`, async () => {
       const stub = makeStub();
       stub.currentVersionId = requested;
       stub.versions[exactIndex] = releaseArt({ ...stub.versions[exactIndex], id: requested });
       stub.versions[otherIndex].id = other;
       const expected = stub.versions.filter((_, i) => i !== exactIndex).slice(0, 50);
-      const written = publicStub(stub);
+      const written = (await publicStub(stub));
       assert.equal(written.currentVersionId, expected[0].id);
       assert.equal(currentVersion(written).art.src, expected[0].art.src);
       assert.deepEqual(written.versions.map((v) => v.art.src), expected.map((v) => v.art.src));
-      assert.deepEqual(publicStub(written), written);
+      assert.deepEqual((await publicStub(written)), written);
     });
   }
 }
 
-test("an exact ID with missing art blocks selection of its numeric counterpart", () => {
+test("an exact ID with missing art blocks selection of its numeric counterpart", async () => {
   const stub = makeStub();
   stub.currentVersionId = "42";
   stub.versions[1].id = 42;
   stub.versions.push({ id: "42", art: null });
-  const written = publicStub(stub);
+  const written = (await publicStub(stub));
   assert.equal(written.currentVersionId, stub.versions[0].id);
-  assert.deepEqual(publicStub(written), written);
+  assert.deepEqual((await publicStub(written)), written);
 });
 
 for (const index of [1, 50]) {
-  test(`released version at index ${index} cannot displace an intact image`, () => {
+  test(`released version at index ${index} cannot displace an intact image`, async () => {
     const stub = makeStub(index);
     stub.versions.length = 51;
     stub.versions[index] = releaseArt(stub.versions[index]);
-    const written = publicStub(stub);
-    const read = publicStub(written);
+    const written = (await publicStub(stub));
+    const read = (await publicStub(written));
     assert.deepEqual(read.versions.map((v) => v.id), stub.versions.filter((_, i) => i !== index).map((v) => v.id));
     assert.equal(currentVersion(read).art.src, stub.versions[0].art.src);
     assert.deepEqual(read, written);
@@ -447,20 +447,20 @@ for (const suffix of ["?v=2", "#preview", "?v=2#preview"]) {
     // Existing shares may still contain the original URL.
     await storage.upsertShare("owner", stub, "share-token", 1);
     assert.equal(await storage.canReadFile(name, null), true);
-    const written = publicStub(stub);
+    const written = (await publicStub(stub));
     assert.equal(currentVersion(written).art.src, path);
-    const read = publicStub(written);
+    const read = (await publicStub(written));
     assert.deepEqual(read, written);
     assert.ok((await renderShare(read)).includes(`src="${path}"`));
   });
 }
 
 for (const credentials of ["test-user:test-pass", "test-user", ":test-pass"]) {
-  test(`a selected HTTPS image with ${credentials} in its authority stays private`, () => {
+  test(`a selected HTTPS image with ${credentials} in its authority stays private`, async () => {
     const stub = makeStub(50);
     stub.versions[50].art.src = `https://${credentials}@example.com/art.png`;
-    const written = publicStub(stub);
-    const read = publicStub(written);
+    const written = (await publicStub(stub));
+    const read = (await publicStub(written));
     for (const projection of [written, read]) {
       assert.doesNotMatch(JSON.stringify(projection), /test-user|test-pass/);
       assert.equal(currentVersion(projection).art.src, undefined);
@@ -476,8 +476,8 @@ for (const src of ["/api/files/old.png", "https://", "/brand/", "/brand/wordmark
       stub.versions.length = 51;
       stub.versions[index].art = { kind: "image", src };
       const expected = stub.versions.filter((_, i) => i !== index).map((v) => v.art.src);
-      const written = publicStub(stub);
-      const read = publicStub(written);
+      const written = (await publicStub(stub));
+      const read = (await publicStub(written));
       assert.deepEqual(written.versions.map((v) => v.art.src), expected);
       assert.equal(currentVersion(written).art.src, expected[0]);
       assert.deepEqual(read, written);
@@ -486,7 +486,7 @@ for (const src of ["/api/files/old.png", "https://", "/brand/", "/brand/wordmark
   }
 }
 
-test("public art keeps valid image sources and drops invalid sources even with a usable seed", () => {
+test("public art keeps valid image sources and drops invalid sources even with a usable seed", async () => {
   const stub = makeStub();
   const hash = "ab".repeat(32);
   const valid = [
@@ -503,27 +503,27 @@ test("public art keeps valid image sources and drops invalid sources even with a
   stub.versions = [...valid, ...invalid].map((src, i) => ({
     ...stub.versions[i], art: { kind: "image", src, seed: i },
   }));
-  const written = publicStub(stub);
+  const written = (await publicStub(stub));
   assert.deepEqual(written.versions.slice(0, valid.length).map((v) => v.art.src), valid);
   assert.deepEqual(written.versions.slice(valid.length).map((v) => v.art), invalid.map((_, i) => ({
     kind: "procedural", seed: i + valid.length, provenance: "simulated",
   })));
-  assert.deepEqual(publicStub(written), written);
+  assert.deepEqual((await publicStub(written)), written);
 });
 
-test("a released image yields to legacy art even without usable IDs", () => {
+test("a released image yields to legacy art even without usable IDs", async () => {
   const stub = makeStub();
   stub.versions = [releaseArt(stub.versions[0]), { art: stub.versions[1].art }];
-  const written = publicStub(stub);
+  const written = (await publicStub(stub));
   assert.equal(currentVersion(written).art.src, stub.versions[1].art.src);
-  assert.deepEqual(publicStub(written), written);
+  assert.deepEqual((await publicStub(written)), written);
 });
 
 test("a released-only share shows unavailable artwork", async () => {
   const stub = makeStub();
   stub.versions = [releaseArt(stub.versions[0])];
-  const written = publicStub(stub);
-  const read = publicStub(written);
+  const written = (await publicStub(stub));
+  const read = (await publicStub(written));
   assert.match(await renderShare(read), /Art unavailable/);
   assert.deepEqual(read, written);
 });
@@ -539,8 +539,8 @@ for (const art of [
     stub.versions.length = 51;
     stub.versions[50].art = art;
     const before = structuredClone(stub);
-    const written = publicStub(stub);
-    const read = publicStub(written);
+    const written = (await publicStub(stub));
+    const read = (await publicStub(written));
     assert.deepEqual(read.versions.map((v) => v.id), stub.versions.slice(0, 50).map((v) => v.id));
     assert.deepEqual(written.versions.map((v) => v.art.src), stub.versions.slice(0, 50).map((v) => v.art.src));
     assert.match(await renderShare(read), /src="https:\/\/example.com\/0.png"/);
@@ -548,8 +548,8 @@ for (const art of [
     assert.deepEqual(stub, before);
 
     stub.versions = [stub.versions[50]];
-    const only = publicStub(stub);
-    const reread = publicStub(only);
+    const only = (await publicStub(stub));
+    const reread = (await publicStub(only));
     assert.equal(currentVersion(reread).art.unavailable, true);
     assert.match(await renderShare(reread), /Art unavailable/);
     assert.deepEqual(reread, only);
@@ -560,8 +560,8 @@ test("a malformed-only or genuinely empty history renders after two projections"
   for (const versions of [[{ id: "v", edition: "classic", art: [] }], []]) {
     const stub = makeStub();
     stub.versions = versions;
-    const written = publicStub(stub);
-    const read = publicStub(written);
+    const written = (await publicStub(stub));
+    const read = (await publicStub(written));
     assert.deepEqual(read.versions, []);
     assert.deepEqual(read, written);
     assert.match(await renderShare(read), /Art unavailable/);
@@ -592,9 +592,9 @@ for (const [label, art, usableSeed] of [
     const selected = stub.versions[50];
     Object.assign(selected.art, art, { src });
 
-    const written = publicStub(stub);
+    const written = (await publicStub(stub));
     const token = await storage.upsertShare("owner", written, "share-token", 1);
-    const read = publicStub(await storage.getShare(token));
+    const read = (await publicStub(await storage.getShare(token)));
     assert.equal(await storage.canReadFile(name, null), false);
     for (const projected of [written, read]) {
       assert.equal(currentVersion(projected).id, usableSeed ? selected.id : stub.versions[0].id);
@@ -608,10 +608,10 @@ for (const [label, art, usableSeed] of [
       const releasedStub = { ...stub, versions: [selected] };
       await storage.upsertShare("owner", releasedStub, token, 3);
       assert.equal(await storage.canReadFile(name, null), false);
-      const only = publicStub(releasedStub);
+      const only = (await publicStub(releasedStub));
       assert.equal(currentVersion(only).art.unavailable, true);
       assert.equal(currentVersion(only).art.src, undefined);
-      assert.deepEqual(publicStub(only), only);
+      assert.deepEqual((await publicStub(only)), only);
       assert.match(await renderShare(only), /Art unavailable/);
     }
   });
@@ -636,9 +636,9 @@ for (const status of ["removed", "active"]) {
     }));
     const crop = { mode: "contain", x: 32, y: 73, zoom: 125 };
     const stub = applyOwnAsset(base, portrait, "artwork", { crop });
-    const written = publicStub(readStub(stub, 1));
+    const written = (await publicStub(readStub(stub, 1)));
     const token = await storage.upsertShare("owner", written, "share-token", 1);
-    const read = publicStub(await storage.getShare(token));
+    const read = (await publicStub(await storage.getShare(token)));
     assert.deepEqual(read, written);
     for (const projected of [written, read]) {
       assert.equal(projected.versions.length, 50);
@@ -654,7 +654,7 @@ for (const status of ["removed", "active"]) {
   });
 }
 
-test("a placement beyond the cap cannot publish an inactive or mismatched upload", () => {
+test("a placement beyond the cap cannot publish an inactive or mismatched upload", async () => {
   const stub = makeStub();
   const asset = uploadedArtwork();
   const earlier = Array.from({ length: 20 }, (_, index) => ({
@@ -669,10 +669,10 @@ test("a placement beyond the cap cannot publish an inactive or mismatched upload
     { status: "removed" }, { status: "revoked" }, { version: 2 }, { assetHash: "other" }, { src: "/brand/wordmark.svg" },
   ]) {
     stub.ownAssets = [...earlier, { ...asset, ...patch }];
-    const written = publicStub(stub);
+    const written = (await publicStub(stub));
     assert.equal(written.personal.assetOverlay, undefined);
     assert.equal(written.ownAssets, undefined);
-    assert.deepEqual(publicStub(written), written);
+    assert.deepEqual((await publicStub(written)), written);
   }
 });
 
@@ -685,8 +685,8 @@ for (const role of ["background", "overlay"]) {
       ...asset, id: `old-${index}`, status: "removed",
     }));
     const stub = applyOwnAsset(base, asset, role);
-    const written = publicStub(stub);
-    const read = publicStub(written);
+    const written = (await publicStub(stub));
+    const read = (await publicStub(written));
     assert.deepEqual(read, written);
     assert.deepEqual(read.ownAssets?.map(({ id }) => id), [asset.id]);
     assert.deepEqual(read.personal.assetOverlay, stub.personal.assetOverlay);
@@ -703,8 +703,8 @@ for (const action of ["removeOwnAsset", "revokeOwnAsset"]) {
     base.versions.length = 1;
     const inactive = assets[action](assets.applyOwnAsset(base, first, "artwork"), first.id);
     const stub = assets.applyOwnAsset(inactive, second, "artwork");
-    const written = publicStub(stub);
-    const read = publicStub(written);
+    const written = (await publicStub(stub));
+    const read = (await publicStub(written));
     assert.deepEqual(read, written);
     assert.deepEqual(read.versions.map(v => v.id), [base.currentVersionId, stub.currentVersionId]);
     assert.equal(currentVersion(read).art.assetId, second.id);
@@ -712,16 +712,16 @@ for (const action of ["removeOwnAsset", "revokeOwnAsset"]) {
 
     const art = currentVersion(stub).art;
     art.src += "?preview#art";
-    assert.equal(currentVersion(publicStub(stub)).art.assetId, second.id);
+    assert.equal(currentVersion((await publicStub(stub))).art.assetId, second.id);
     for (const patch of [{ assetId: undefined }, { assetId: "unknown" }, { assetVersion: 2 }, { assetVersion: undefined }]) {
       const invalid = structuredClone(stub);
       Object.assign(currentVersion(invalid).art, patch);
-      assert.equal(publicStub(invalid).versions.length, 1);
+      assert.equal((await publicStub(invalid)).versions.length, 1);
     }
     stub.ownAssets[1].src = `/api/files/${"ab".repeat(32)}.png`;
-    assert.equal(publicStub(stub).versions.length, 1);
+    assert.equal((await publicStub(stub)).versions.length, 1);
     stub.ownAssets.push(first);
-    assert.equal(publicStub(stub).versions.length, 1);
+    assert.equal((await publicStub(stub)).versions.length, 1);
   });
 
   test(`${action} excludes linked artwork from public projections and anonymous file access`, async (t) => {
@@ -737,8 +737,8 @@ for (const action of ["removeOwnAsset", "revokeOwnAsset"]) {
     const applied = applyOwnAsset(base, asset, "artwork");
     const stub = (action === "removeOwnAsset" ? removeOwnAsset : revokeOwnAsset)(applied, asset.id);
     const before = structuredClone(stub);
-    const written = publicStub(stub);
-    const read = publicStub(written);
+    const written = (await publicStub(stub));
+    const read = (await publicStub(written));
     assert.deepEqual(read, written);
     assert.equal(currentVersion(read).id, "version-0");
     assert.equal(read.versions.length, 50);
@@ -751,23 +751,57 @@ for (const action of ["removeOwnAsset", "revokeOwnAsset"]) {
     assert.equal(await storage.canReadFile(name, null), false);
     // No legacy fallback may restore an inactive asset, including an older asset version.
     stub.versions = [{ ...stub.versions[50], id: "", art: { ...stub.versions[50].art, assetVersion: 0 } }];
-    assert.deepEqual(publicStub(stub).versions, []);
+    assert.deepEqual((await publicStub(stub)).versions, []);
     // A legacy version without an asset ID still links to the inactive file.
     delete stub.versions[0].art.assetId;
     stub.versions[0].art.src += "#preview";
-    assert.deepEqual(publicStub(stub).versions, []);
+    assert.deepEqual((await publicStub(stub)).versions, []);
   });
 }
 
 for (const suffix of ["#folder\\preview", "?folder\\preview#image"]) {
-  test(`HTTPS artwork with backslash in ${suffix} stays selected`, () => {
+  test(`HTTPS artwork with backslash in ${suffix} stays selected`, async () => {
     const stub = makeStub(50);
     stub.versions[50].art.src = `https://example.com/poster.png${suffix}`;
     stub.versions[50].art.provenance = "live";
-    const written = publicStub(stub);
-    const read = publicStub(written);
+    const written = (await publicStub(stub));
+    const read = (await publicStub(written));
     assert.equal(currentVersion(written).art.src, stub.versions[50].art.src);
     assert.equal(currentVersion(read).art.src, stub.versions[50].art.src);
     assert.deepEqual(read, written);
   });
 }
+
+test("multi-image public projections and anonymous file requests never read image bytes", async (t) => {
+  const fs = await import("node:fs");
+  const { syncBuiltinESMExports } = await import("node:module");
+  const { openDatabase, SqliteStorage } = await import("../src/server/sqlite.ts");
+  const db = openDatabase(":memory:");
+  t.after(() => db.close());
+  const storage = new SqliteStorage(db);
+  const stub = makeStub(49);
+  stub.versions.length = 50;
+  const names = stub.versions.map((v, i) => {
+    const name = `${i.toString(16).padStart(64, "0")}.png`;
+    writeFileSync(join(filesDir, name), "image bytes");
+    v.art.src = `/api/files/${name}`;
+    v.art.provenance = "live";
+    return name;
+  });
+  await storage.upsertShare("owner", stub, "many-images", 1);
+  const spy = t.mock.method(fs.default, "readFileSync");
+  syncBuiltinESMExports();
+  try {
+    const projected = await publicStub(stub);
+    assert.equal(projected.versions.length, 50);
+    assert.equal(currentVersion(projected).art.src, stub.versions[49].art.src);
+    for (const name of names) assert.equal(await storage.canReadFile(name, null), true);
+    assert.equal(spy.mock.calls.filter(({ arguments: args }) => typeof args[0] === "string" && args[0].startsWith(filesDir + sep)).length, 0);
+    rmSync(join(filesDir, names[49]));
+    assert.equal(currentVersion(await publicStub(stub)).id, "version-0");
+    assert.equal(await storage.canReadFile(names[49], null), false);
+  } finally {
+    spy.mock.restore();
+    syncBuiltinESMExports();
+  }
+});

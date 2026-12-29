@@ -22,7 +22,7 @@ export const GET = route(async (req: Request, ctx: Ctx) => {
   const view = await getStorage().getClaim(hashToken(parseToken((await ctx.params).token)));
   if (!view) throw notFound();
   return json({
-    stub: publicStub(guestStub(view)),
+    stub: await publicStub(guestStub(view)),
     guestName: view.guestName,
     ...(view.seat ? { seat: view.seat } : {}),
     claimed: view.claimedBy !== null,

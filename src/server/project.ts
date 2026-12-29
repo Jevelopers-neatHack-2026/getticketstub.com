@@ -7,7 +7,7 @@ import { publicVersionHistory } from "@/customer/studio/versions/public-history"
 import { artUnavailable, SERVER_FILE_REF_RE } from "@/customer/studio/versions/retention";
 import { EDITIONS, type ArtLayer, type DesignVersion, type EventData, type Fact, type OwnAssetPlacement, type OwnAssetRecord, type Provenance, type Stub } from "@/customer/studio/types";
 import { BRAND_IMAGES } from "./brand-images";
-import { readStoredFile } from "./files";
+import { storedFileAvailable } from "./files";
 
 // Public projections. A share link or a public wall is readable by anyone holding the URL, so what they
 // see is rebuilt from a whitelist of fields on the way in and again on the way out (old rows were stored
@@ -195,16 +195,16 @@ function publicSize(size: unknown) {
 }
 
 /** The part of a stub a link holder may see. No friends, note, photos or claim set. */
-export function publicStub(s: Stub): Stub {
+export async function publicStub(s: Stub): Promise<Stub> {
   return projectStub(s, false);
 }
 
 /** Keep the selected edition visible to the wall's validation. */
-export function publicWallStub(s: Stub): Stub {
+export async function publicWallStub(s: Stub): Promise<Stub> {
   return projectStub(s, true);
 }
 
-function projectStub(s: Stub, forWall: boolean): Stub {
+async function projectStub(s: Stub, forWall: boolean): Promise<Stub> {
   const p = s.personal;
   const requestedId = versionId(s.currentVersionId);
   const source = Array.isArray(s.versions) ? s.versions : [];
@@ -213,23 +213,34 @@ function projectStub(s: Stub, forWall: boolean): Stub {
   const inactiveAssets = assets.filter((a) => a && (a.status === "removed" || a.status === "revoked"));
   const versionRecords = source.filter((v) => !!v && typeof v === "object" && !Array.isArray(v)
     && !!v.art && typeof v.art === "object" && !Array.isArray(v.art));
-  const records = versionRecords
-    .filter(({ art }) => {
-      const { assetId, assetVersion } = art;
-      if (typeof assetId === "string" && inactiveAssets.some((a) => a.id === assetId)) return false;
-      const path = assetPath(art.src);
-      if (path === undefined || !inactiveAssets.some((a) => assetPath(a.src) === path)) return true;
-      // Reuploading identical bytes reuses the file path but creates a new asset ID.
-      return typeof assetId === "string" && assetId.length > 0 && num(assetVersion) !== undefined
-        && assets.some((a) => a?.status === "active" && a.id === assetId
-          && a.version === assetVersion && assetPath(a.src) === path);
-    })
+  const activeRecords = versionRecords.filter(({ art }) => {
+    const { assetId, assetVersion } = art;
+    if (typeof assetId === "string" && inactiveAssets.some((a) => a.id === assetId)) return false;
+    const path = assetPath(art.src);
+    if (path === undefined || !inactiveAssets.some((a) => assetPath(a.src) === path)) return true;
+    // Reuploading identical bytes reuses the file path but creates a new asset ID.
+    return typeof assetId === "string" && assetId.length > 0 && num(assetVersion) !== undefined
+      && assets.some((a) => a?.status === "active" && a.id === assetId
+        && a.version === assetVersion && assetPath(a.src) === path);
+  });
+  const paths = [...new Set(activeRecords.flatMap(({ art }) => {
+    const path = assetPath(art.src);
+    return art.kind === "image" && path && SERVER_FILE_REF_RE.test(path) ? [path] : [];
+  }))];
+  // Bound queued work even for malformed legacy histories with arbitrarily many entries.
+  let nextPath = 0;
+  await Promise.all(Array.from({ length: Math.min(8, paths.length) }, async () => {
+    while (nextPath < paths.length) {
+      const path = paths[nextPath++];
+      fileAvailability.set(path, await storedFileAvailable(path.slice("/api/files/".length)));
+    }
+  }));
+  const records = activeRecords
     // Keep the original ID and seed presence until selection, before defaults and truncation.
     .map((v) => {
       const projected = version(v);
       const path = assetPath(v.art.src);
       if (v.art.kind === "image" && path && SERVER_FILE_REF_RE.test(path)) {
-        if (!fileAvailability.has(path)) fileAvailability.set(path, readStoredFile(path.slice("/api/files/".length)) !== null);
         if (!fileAvailability.get(path)) {
           projected.art = { kind: "procedural", seed: 0, provenance: "simulated", unavailable: true };
         }

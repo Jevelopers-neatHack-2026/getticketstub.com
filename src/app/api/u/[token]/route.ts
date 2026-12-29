@@ -11,5 +11,5 @@ export const GET = route(async (req: Request, ctx: { params: Promise<{ token: st
   const stubs = await getStorage().getPublicWall(parseToken(token));
   if (!stubs) throw notFound();
   // The public wall shows what is pinned to it; drafts that were never torn stay private.
-  return json({ stubs: stubs.filter((s) => s.torn === true).map(publicWallStub) });
+  return json({ stubs: await Promise.all(stubs.filter((s) => s.torn === true).map(publicWallStub)) });
 });
