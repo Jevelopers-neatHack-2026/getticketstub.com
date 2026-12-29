@@ -243,7 +243,17 @@ export function repairStoredUndos(history: Correction[] | undefined, facts: Fact
   });
   const ordered = orderStoredUndos(normalized, facts);
   const replay = new CorrectionHistory(facts);
-  // Preserve invalid stored references for server validation.
-  const result = ordered.map((c) => replay.recover(c));
+  const result = ordered.map((c) => {
+    const recovered = replay.recover(c);
+    if (recovered !== c || c.kind !== "undo" || !c.undoes || c.unresolvedIdentity || c.deferredUndo) return recovered;
+    // Old merges deduplicated corrections by ID, potentially discarding this
+    // undo's target while keeping an unrelated fact's correction with that ID.
+    // Do not attach the undo to that correction, or hide same-fact bad links.
+    const targets = ordered.filter(target => target.id === c.undoes && (target.kind === "correct" || target.kind === "confirm"));
+    if (targets.length && targets.every(target => target.factId !== c.factId)) {
+      return { ...c, unresolvedIdentity: true };
+    }
+    return c;
+  });
   return result.every((c, i) => c === history[i]) ? history : result;
 }

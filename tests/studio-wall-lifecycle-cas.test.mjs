@@ -986,3 +986,43 @@ test("wall upgrade leaves unrelated invalid undo references for server validatio
     assert.deepEqual(store.readWall().stubs[0].corrections, corrections);
   }
 });
+
+test("first sync recovers a saved orphan undo from an old cross-fact ID collision", async () => {
+  const { activeCorrection } = await import("../src/customer/studio/facts/corrections.ts");
+  const { cookie } = await makeAccountSession();
+  const target = { ...makeCorrection("c1", "New date", "2026-10-12T00:00:01Z"), factId: "date", clientEntityKey: "ce_date" };
+  const undo = { ...makeCorrection("u1", "Old venue", "2026-10-12T00:00:02Z"), kind: "undo", undoes: "c1", clientEntityKey: "ce_venue" };
+  // Bytes produced by the old ID-deduplicating merge: the venue correction was dropped.
+  const legacy = makeStub("collision-history", 200, { corrections: [target, undo] });
+  legacy.event.facts = [
+    { id: "date", clientEntityKey: "ce_date", label: "Date", value: "New date", source: "ticket", provenance: "live" },
+    { id: "venue", clientEntityKey: "ce_venue", label: "Venue", value: "Old venue", source: "ticket", provenance: "live" },
+  ];
+  const seed = await POST_WALL_SYNC(syncReq({ stubs: [makeStub("removed")], deleted: [] }, cookie));
+  const before = await seed.json();
+  const direct = await POST_WALL_SYNC(syncReq({ stubs: [legacy], deleted: ["removed"], expectedRevision: before.revision }, cookie));
+  assert.equal(direct.status, 400);
+  const unchanged = await (await POST_WALL_SYNC(syncReq({ stubs: [], deleted: [] }, cookie))).json();
+  assert.equal(unchanged.revision, before.revision);
+  assert.deepEqual(unchanged.stubs, before.stubs);
+  assert.deepEqual(unchanged.deleted, before.deleted);
+
+  tabBytes.set(WALL, JSON.stringify([legacy, makeStub("edited", 200, { wallAngle: 3 })]));
+  tabBytes.set(DELETED, JSON.stringify(["removed"]));
+  const outcomes = [];
+  globalThis.fetch = async (_url, init) => {
+    const response = await POST_WALL_SYNC(syncReq(JSON.parse(init.body), cookie));
+    outcomes.push(response.status);
+    return response;
+  };
+  assert.equal((await sync.syncNow()).ok, true);
+  assert.deepEqual(outcomes, [200]);
+  const saved = await (await POST_WALL_SYNC(syncReq({ stubs: [], deleted: [] }, cookie))).json();
+  const upgraded = saved.stubs.find(s => s.id === legacy.id);
+  assert.deepEqual(upgraded.corrections, [target, { ...undo, unresolvedIdentity: true }]);
+  assert.deepEqual(activeCorrection(upgraded, "ce_date"), target);
+  assert.equal(activeCorrection(upgraded, "ce_venue"), undefined);
+  assert.equal(saved.stubs.find(s => s.id === "edited").wallAngle, 3);
+  assert.ok(saved.deleted.includes("removed"));
+  assert.equal(saved.revision, before.revision + 1);
+});
