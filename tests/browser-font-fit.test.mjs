@@ -8,7 +8,7 @@ import "./analytics-hooks.mjs";
 // Keep the actual StubView markup, proof, and PNG path. Model browser geometry
 // from the rendered title stack so measuring before a font swap fails the test.
 registerHooks({ resolve(specifier, context, next) {
-  const source = specifier.endsWith(".module.css") ? "export default {}"
+  const source = specifier.endsWith(".module.css") ? "export default new Proxy({}, { get: (_, key) => String(key) })"
     : specifier === "react-dom/client" ? "export const createRoot = host => host"
     : specifier === "modern-screenshot" ? "export const domToBlob = node => node.capture()"
     : null;
@@ -153,7 +153,7 @@ test("only confirmed facts use the field font alongside independently styled chi
   assert.deepEqual(requests.map(([, text]) => text).filter((text) => text !== "Proof"), ["Final", "Final"]);
 });
 
-test("editing typography on the back applies the approved fallback when flipped forward", async () => {
+test("the active face stays accessible and editing on the back prepares the front font fallback", async () => {
   const { JSDOM } = await import("jsdom");
   const { act, createElement } = await import("react");
   const { StubView } = await import("../src/customer/studio/stub/StubView.tsx");
@@ -170,15 +170,24 @@ test("editing typography on the back applies the approved fallback when flipped 
     visibility: element.closest('[aria-hidden="true"]') ? "hidden" : "visible",
   });
   const root = createRoot(document.querySelector("main"));
-  const render = (value, flipped) => act(async () => {
-    root.render(createElement(StubView, { stub: value, flipped }));
+  const render = (value, flipped, still) => act(async () => {
+    root.render(createElement(StubView, { stub: value, flipped, still }));
   });
+  function assertActiveFace(active) {
+    assert.equal(document.querySelector(".front").getAttribute("aria-hidden"), active === "back" ? "true" : null);
+    assert.equal(document.querySelector(".back").getAttribute("aria-hidden"), active === "front" ? "true" : null);
+  }
   try {
     const original = { ...stub, personal: { ...stub.personal, typography: undefined } };
-    await render(original, false);
+    await render(original, false, "back");
+    assertActiveFace("back");
+    await render(original, true, "front");
+    assertActiveFace("front");
     await render(original, true);
+    assertActiveFace("back");
     await render(stub, true);
     await render(stub, false);
+    assertActiveFace("front");
     assert.match(document.querySelector("figure").style.getPropertyValue("--title-font"), /^var\(--font-serif-editorial\)/);
   } finally {
     await act(async () => root.unmount());
