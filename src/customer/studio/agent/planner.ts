@@ -142,7 +142,13 @@ function factCommand(t: string, state: StateSummary) {
     if (state.ambiguousFactIds?.some(id => tokens.has(id.toLowerCase()) || (weather && id.toLowerCase() === "weather"))) {
       return { field: keepWord, matches: [], ambiguous: true } as const;
     }
-    if (/\b(date|venue|title|subtitle)\b/.test(t)) return;
+    if (/\b(date|venue|title|subtitle)\b/.test(t)) {
+      if (!instruction.competing && !ids.length && !weather && !state.ambiguousFactLabel) {
+        const matches = state.facts.filter(f => matchesFactLabel(f.label, target));
+        if (matches.length) return { field: keepWord, matches } as const;
+      }
+      return;
+    }
     if (instruction.competing) {
       return { field: keepWord, matches: [] } as const;
     }
@@ -167,8 +173,11 @@ function fromMessage(message: string, state: StateSummary): AgentPlan {
     return { reply: "I will try to remix the art, and this run is set to fail so you can see how recovery works. Nothing changes until you apply it.", actions: [{ type: "remix_art", simulate: "failure" }] };
   }
 
+  const command = factCommand(t, state);
+  const namedFactWithCoreWord = !!command?.matches.length && /\b(date|venue|title|subtitle)\b/.test(t);
+
   // date
-  if (/\bdate\b/.test(t) && /\b(fix|change|correct|set|update|wrong|should|was|is|to)\b/.test(t)) {
+  if (!namedFactWithCoreWord && /\bdate\b/.test(t) && /\b(fix|change|correct|set|update|wrong|should|was|is|to)\b/.test(t)) {
     const found = findDate(valueAfter(raw, /\bdate\b/) ?? raw, year, stubMonth(state));
     if (found?.real) actions.push({ type: "set_fact", field: "date", value: found.iso });
     else
@@ -178,18 +187,17 @@ function fromMessage(message: string, state: StateSummary): AgentPlan {
       };
   }
   // venue
-  if (/\bvenue\b/.test(t)) {
+  if (!namedFactWithCoreWord && /\bvenue\b/.test(t)) {
     const v = valueAfter(raw, /\bvenue\b/);
     if (v && v.length <= LIMITS.value && !/[<>]/.test(v)) actions.push({ type: "set_fact", field: "venue", value: v });
     else if (!actions.length) return { reply: "I need the venue's name to change it.", actions: [ask("Where was it?", undefined, "venue")] };
   }
   // title and subtitle
   for (const field of ["title", "subtitle"] as const) {
-    if (!new RegExp(`\\b${field}\\b`).test(t)) continue;
+    if (namedFactWithCoreWord || !new RegExp(`\\b${field}\\b`).test(t)) continue;
     const v = valueAfter(raw, new RegExp(`\\b${field}\\b`));
     if (v && v.length <= (field === "title" ? LIMITS.title : LIMITS.subtitle) && !/[<>]/.test(v)) actions.push({ type: "set_text", field, value: v });
   }
-  const command = factCommand(t, state);
   if (command) {
     const { field, matches } = command;
     const eligible = (f: StateSummary["facts"][number]) => f.eligible ?? (f.provenance !== "pending" && !!f.value.trim());

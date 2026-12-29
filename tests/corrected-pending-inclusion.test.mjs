@@ -389,3 +389,32 @@ test("approval binds display order only when a pending answer prints", async () 
   assert.equal(await expectPrintHashes(original), await expectPrintHashes(swap(original)));
   assert.equal(matchesPrintedSummary(swap(original), printedSummary(original)), true);
 });
+
+test("research weather statuses cannot become printable customer answers", async () => {
+  const { publicStub } = await import("../src/server/project.ts");
+  const { boundApprovalFacts } = await import("../src/customer/studio/facts/inclusion.ts");
+  for (const value of ["Weather lookup unavailable", "Needs a city and a date", "Needs a city"]) {
+    const original = makeStub([{ ...pending(value), id: "weather" }]);
+    const stub = applyCorrection(original, { factId: "weather", value });
+    assert.equal(stub.corrections[0].kind, "correct");
+    expectSelected(stub, []);
+    assert.equal(publicStub(stub).event.facts[0].provenance, "pending");
+    assert.equal(boundApprovalFacts(stub)[0].printedAnswer, undefined);
+    await expectPrintHashes(stub);
+  }
+});
+
+test("approval comparison ignores core row moves but binds optional row order", async () => {
+  const { printedSummary, matchesPrintedSummary } = await import("../src/customer/studio/approval/printed.ts");
+  const core = { ...pending("2026-10-10"), id: "date", provenance: "live" };
+  const original = makeStub([core, { ...pending(), id: "teams" }, { ...pending(), id: "winners" }]);
+  const approved = applyCorrection(applyCorrection(original, { factId: "teams", value: "Blue" }), { factId: "winners", value: "Red" });
+  const [date, teams, winners] = approved.event.facts;
+  const moved = { ...approved, event: { ...approved.event, facts: [teams, winners, date] } };
+  const reordered = { ...approved, event: { ...approved.event, facts: [winners, teams, date] } };
+  const summary = printedSummary(approved);
+  assert.equal(await expectPrintHashes(approved), await expectPrintHashes(moved));
+  assert.equal(matchesPrintedSummary(moved, summary), true);
+  assert.notEqual(await expectPrintHashes(approved), await expectPrintHashes(reordered));
+  assert.equal(matchesPrintedSummary(reordered, summary), false);
+});

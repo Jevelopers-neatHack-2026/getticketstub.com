@@ -347,3 +347,12 @@ test("an unavailable row with a malformed label cannot block a valid label comma
   stub.event.facts.push({ ...stub.event.facts[1], id: "ce_local", label: 42 });
   assert.deepEqual(plan(stub, "Remove Red vs Blue").actions, [{ type: "set_fact", field: "unkeep", value: "teams" }]);
 });
+
+test("displayed fact labels containing core field words remain removal commands", () => {
+  for (const label of ["Date Night", "Venue Memories", "Title Card", "Subtitle Story"]) {
+    const stub = applyCorrection(makeStub(), { factId: "teams", value: label });
+    for (const pending of [undefined, { field: "venue", question: "Where was it?" }]) {
+      assert.deepEqual(plan(stub, `remove ${label}`, pending).actions, [{ type: "set_fact", field: "unkeep", value: "teams" }]);
+    }
+  }
+});

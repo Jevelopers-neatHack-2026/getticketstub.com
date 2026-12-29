@@ -75,7 +75,14 @@ export function matchesPrintedSummary(stub: FactSelection, summary: ApprovalSumm
   const bound = boundApprovalFacts(stub);
   const stored = JSON.stringify(summary.printed);
   if (summary.boundFacts) {
-    return stored === JSON.stringify(printedLines(stub)) &&
+    // Core rows do not have a print index in the binding. Ignore their position
+    // among optional rows, including in summaries saved before this comparison.
+    const normalize = (lines: PrintedLine[]) => {
+      const core = lines.filter(line => line.key === "fact:title" || line.key === "fact:date" || line.key === "fact:venue");
+      const rest = lines.filter(line => !core.includes(line));
+      return { rest, core: core.map(line => JSON.stringify(line)).sort() };
+    };
+    return JSON.stringify(normalize(summary.printed)) === JSON.stringify(normalize(printedLines(stub))) &&
       JSON.stringify(summary.boundFacts) === JSON.stringify(bound);
   }
   return !bound.some(f => f.printedAnswer) && stored === JSON.stringify(formatLines(stub, bound, true));

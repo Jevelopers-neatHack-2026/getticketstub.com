@@ -2,7 +2,7 @@
 
 > **FIXTURE ONLY. NEVER PRODUCTION.** `fixture-key.json` holds the HMAC key these approvals are signed with. It is public on purpose. Records made with it say `"mode": "fixture"`. Every fixture token names kid `fixture`. The server refuses any `APPROVAL_SIGNING_KEYS` entry whose key contains `FIXTURE-ONLY` or whose kid starts with `fixture`, so a production verifier rejects every one of them as `forged`. Fixture success shows a consumer reads the format. It does not show integration with the live issuer, and it is not a consumer-conformance receipt.
 
-Synthetic stub, synthetic art bytes, synthetic ids. Regenerate with `node fixtures/approval/generate.mjs` (deterministic). Check with `node fixtures/approval/verify.mjs`, which has no dependencies: copy `verifyApproval`, `contentHashes` and their helpers into a consumer.
+Synthetic stub, synthetic art bytes, synthetic ids. Regenerate with `node fixtures/approval/generate.mjs` (deterministic). Check with `node fixtures/approval/verify.mjs`, using Node 24: copy `verifyApproval`, `contentHashes` and their helpers, including the shared pending-placeholder helper, into a consumer.
 
 An approval says: this signed-in owner approved this exact design version, art, printed facts and composition, for one purpose, until `expiresAt`. **It is not a purchase authorization, a payment, an order or an asset-rights grant.** The signed record carries `notAuthorizes: ["purchase","payment","order","asset_rights"]`, and there is no purchase purpose: asking for one is `wrong_purpose`. The separate [order-authorization record](../order-authorization/README.md) covers the application-local fulfillment authorization boundary (GT-07 / issue #16); it also grants no payment or asset rights.
 

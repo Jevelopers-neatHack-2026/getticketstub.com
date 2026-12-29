@@ -1,4 +1,4 @@
-// Reference verifier for a ticketstub.approval/1 token. No dependencies: copy these functions into a consumer.
+// Reference verifier for a ticketstub.approval/1 token. Copy these functions and the pending-placeholder helper into a consumer.
 //   node fixtures/approval/verify.mjs        checks every fixture in this folder against its expected outcome
 // verifyApproval(token, keys, expect, { now, state }) -> { ok: true, approval } | { ok: false, reason }
 // keys maps kid -> HMAC key ({ [kid]: key }, or a function (kid, keyTimeMs) => key | null). The token header names its kid; a kid you hold no
@@ -13,6 +13,7 @@
 // `now` must be a finite number > 0 (ms since epoch) or the answer is invalid_clock. Without `state` it proves signature, version, scope, purpose, content
 // and expiry only. revoked, stale and unknown need the issuer's current answer (README.md: POST /api/approvals/verify).
 // An approval is NOT a purchase authorization: no purpose here authorizes buying anything.
+import { isPendingPlaceholder } from "../../src/customer/studio/facts/placeholders.ts";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -53,7 +54,7 @@ function includedExtra(stub, fact) {
   if (typeof fact.value !== "string") return false;
   const value = fact.value.trim();
   if (fact.provenance !== "pending") return !!value;
-  if (["", "pending", "not known yet"].includes(value.toLowerCase())) return false;
+  if (isPendingPlaceholder(value)) return false;
   const facts = stub.event.facts;
   const uniqueSource = facts.filter(row => row.id === fact.id).length === 1;
   const local = facts.filter(row => row.clientEntityKey === key);

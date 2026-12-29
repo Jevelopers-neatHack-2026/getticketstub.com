@@ -1,3 +1,4 @@
+import { isPendingPlaceholder } from "./placeholders.ts";
 import { factKey } from "./identity.ts";
 import { activeCorrection } from "./corrections.ts";
 import type { Fact, Stub } from "../types";
@@ -12,7 +13,7 @@ export function isFactEligible(stub: Pick<Stub, "event" | "corrections">, f: Fac
   const value = f.value.trim();
   if (!value) return false;
   if (f.provenance !== "pending") return true;
-  if (["pending", "not known yet"].includes(value.toLowerCase())) return false;
+  if (isPendingPlaceholder(value)) return false;
   const entry = activeCorrection(stub, factKey(f));
   if (entry?.kind !== "correct") return false;
   const answer = entry.corrected?.value;
