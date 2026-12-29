@@ -233,6 +233,7 @@ export async function issueWalletPass(
         serialNumber,
         revisionId: stub.currentVersionId,
         bindingHash,
+        legacyBindingHash: legacyPassBindingHash(model, "google"),
         approvalId: approval.approval.id,
         shareToken,
       },

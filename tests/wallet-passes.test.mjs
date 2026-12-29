@@ -425,6 +425,38 @@ describe("wallet persistence, approval binding, reissue, revocation & phone hand
           assert.equal(second.objectId, first.objectId);
           assert.equal(second.pass.serialNumber, first.pass.serialNumber);
 
+          // A persisted Google pass issued before versioned bindings stays current on retry.
+          const legacyHash = walletPass.legacyPassBindingHash(walletPass.buildKeepsakePassModel(stub), "google");
+          db.prepare("UPDATE wallet_passes SET binding_hash = ? WHERE id = ?").run(legacyHash, first.pass.id);
+          assert.equal((await walletSvc.getWalletOverview(ownerCtx, stub.id, req)).passes[0].needsReissue, false);
+          const legacyRetry = await walletSvc.issueWalletPass(ownerCtx, req, { stubId: stub.id, provider: "google" });
+          assert.equal(legacyRetry.action, "reused");
+          assert.equal(legacyRetry.pass.reissueCount, 0);
+          assert.equal(legacyRetry.pass.needsReissue, false);
+          assert.ok((await storage.listWalletPasses(owner.id, stub.id))[0].bindingHash.startsWith("v2:"));
+          assert.equal((await walletSvc.issueWalletPass(ownerCtx, req, { stubId: stub.id, provider: "google" })).action, "reused");
+
+          // The storage transaction must reject a legacy match if any binding gate changed.
+          const stored = (await storage.listWalletPasses(owner.id, stub.id))[0];
+          for (const [name, change] of Object.entries({
+            content: { legacyBindingHash: "different" },
+            approval: { approvalId: "new-approval" },
+            providerConfig: { passTypeId: "new-class" },
+            revision: { revisionId: "v2" },
+            qrChoice: { shareToken: "new-share" },
+            revoked: {},
+            apple: { provider: "apple" },
+          })) {
+            const original = { ...stored, id: `legacy-${name}`, stubId: `legacy-${name}`, bindingHash: legacyHash,
+              provider: name === "apple" ? "apple" : "google" };
+            await storage.upsertWalletPass(original, 2000);
+            if (name === "revoked") await storage.revokeWalletPass(owner.id, original.stubId, "google", 2001);
+            const result = await storage.upsertWalletPass({ ...original, bindingHash: stored.bindingHash,
+              legacyBindingHash: legacyHash, ...change }, 2002);
+            assert.equal(result.action, "reissued", name);
+            assert.equal(result.row.reissueCount, 1, name);
+          }
+
           // Edit stub to v2 -> old approval no longer matches currentVersionId -> fails closed until re-approved
           const artworkUrl = "https://cdn.example.com/art.png";
           const stubV2 = sampleStub({
@@ -521,6 +553,14 @@ describe("wallet persistence, approval binding, reissue, revocation & phone hand
               assert.ok(!json.includes(issued.shareToken) && !json.includes(replacement));
             }
           }
+          await checkQrReads(false);
+          const legacyQrModel = walletPass.buildKeepsakePassModel(stubV2, { memoryUrl: `https://getticketstub.com/s/${issued.shareToken}` });
+          db.prepare("UPDATE wallet_passes SET binding_hash = ? WHERE id = ?")
+            .run(walletPass.legacyPassBindingHash(legacyQrModel, "google"), issued.id);
+          await checkQrReads(false);
+          const legacyQrRetry = await walletSvc.issueWalletPass(ownerCtx, req, qrInput);
+          assert.equal(legacyQrRetry.action, "reused");
+          assert.equal(legacyQrRetry.pass.reissueCount, issued.reissueCount);
           await checkQrReads(false);
           assert.equal(await storage.revokeShare(owner.id, stub.id), true);
           await checkQrReads(true);
