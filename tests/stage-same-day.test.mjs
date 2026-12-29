@@ -445,7 +445,7 @@ test("a page fragment cannot anchor a recommendation with another show URL", () 
 
 test("filtering every scheduled child never turns the summary into a performance", () => {
   const other = event("2026-11-14", "Hamlet", { url: "/show/other/hamlet" });
-  for (const subEvent of [other, [other, { ...other, startDate: "2026-11-15" }]]) {
+  for (const subEvent of [other, [other, { ...other, startDate: "2026-11-15" }], { subEvent: other }]) {
     const show = event("2026-11-12", "Hadestown", { url: link.canonicalUrl, subEvent });
     for (const date of ["2026-11-14", "2026-11-12", undefined]) {
       assert.equal(outcome(show, date).kind, "not_event");
@@ -453,18 +453,63 @@ test("filtering every scheduled child never turns the summary into a performance
   }
 });
 
-test("Newark uses the local date for full and abbreviated US states", () => {
-  for (const addressRegion of ["New Jersey", "NJ"]) {
-    const location = { name: "Theatre", address: { addressCountry: "US", addressLocality: "Newark", addressRegion } };
-    const utc = event("2026-11-14T01:30Z", "Hadestown", { location });
-    const wall = { ...utc, startDate: "2026-11-13T20:30" };
-    for (const data of [utc, [utc, wall]]) {
-      const result = outcome(data, "2026-11-13");
-      assert.equal(result.kind, "ok");
-      assert.equal(result.event.dateISO, "2026-11-13");
-      assert.equal(result.event.facts.find(({ id }) => id === "date").value, "2026-11-13");
-      assert.equal(outcome(data, "2026-11-14").kind, "not_event");
+for (const [addressLocality, state, code, time] of [
+  ["Newark", "New Jersey", "NJ", "20:30"],
+  ["Portland", "Maine", "ME", "20:30"],
+  ["Des Moines", "Iowa", "IA", "19:30"],
+  ["Helena", "Montana", "MT", "18:30"],
+]) {
+  test(`${addressLocality} uses the local date for ${state} and ${code}`, () => {
+    for (const addressRegion of [state, code]) {
+      const location = { name: "Theatre", address: { addressCountry: "US", addressLocality, addressRegion } };
+      const utc = event("2026-11-14T01:30Z", "Hadestown", { location });
+      const wall = { ...utc, startDate: "2026-11-13T" + time };
+      for (const data of [utc, [utc, wall]]) {
+        const result = outcome(data, "2026-11-13");
+        assert.equal(result.kind, "ok");
+        assert.equal(result.event.dateISO, "2026-11-13");
+        assert.equal(result.event.facts.find(({ id }) => id === "date").value, "2026-11-13");
+        assert.equal(outcome(data, "2026-11-14").kind, "not_event");
+      }
+      assert.equal(outcome([utc, wall]).kind, "ok");
+      const matinee = { ...wall, startDate: "2026-11-13T14:00" };
+      const choice = outcome([matinee, utc], "2026-11-13");
+      assert.equal(choice.kind, "not_event");
+      assert.deepEqual(choice.message.match(/2026-11-\d\d/g), ["2026-11-13"]);
     }
-    assert.equal(outcome([utc, wall]).kind, "ok");
+  });
+}
+
+test("undated subEvent containers expose same-day starts without adding the show summary", () => {
+  const show = event("2026-11-12", "Hadestown", {
+    url: link.canonicalUrl, location: place,
+    subEvent: { subEvent: [{ startDate: "2026-11-13T14:00" }, { startDate: "2026-11-14T01:30Z" }] },
+  });
+  for (const date of [undefined, "2026-11-13", "2026-11-12"]) {
+    const result = outcome(show, date);
+    assert.equal(result.kind, "not_event");
+    assert.match(result.message, /multiple performances/);
+    assert.deepEqual(result.message.match(/2026-11-\d\d/g), ["2026-11-13"]);
   }
+});
+
+test("a typed performance inherits show and venue details through undated containers", () => {
+  const leaf = event("2026-11-14T01:30Z", "Evening", {
+    url: link.canonicalUrl, subEvent: { subEvent: { startDate: "TBA" } },
+  });
+  const show = event("2026-11-12", "Hadestown", {
+    location: place, image: "https://example.com/show.jpg",
+    subEvent: [{ organizer: "Civic Company", subEvent: { subEvent: leaf } }],
+  });
+  for (const date of [undefined, "2026-11-13"]) {
+    const result = outcome(show, date);
+    assert.equal(result.kind, "ok");
+    assert.equal(result.event.title, show.name);
+    assert.equal(result.event.venue, place.name);
+    assert.equal(result.event.city, "Chicago");
+    assert.equal(result.event.dateISO, "2026-11-13");
+    assert.equal(result.event.assets[0].sourceUrl, show.image);
+    assert.equal(result.event.facts.find(({ id }) => id === "organizer").value, "Civic Company");
+  }
+  assert.equal(outcome(show, "2026-11-12").kind, "not_event");
 });

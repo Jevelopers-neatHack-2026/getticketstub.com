@@ -261,7 +261,7 @@ export function resolveEventTimeZone(opts: {
     if (isSplitUSState(region)) {
       return city ? lookup(QUALIFIED_US_CITIES, `${city}|${region}`) : undefined;
     }
-    const zone = lookup(US_REGION_TZ, region);
+    const zone = lookup(country === "US" ? UNAMBIGUOUS_US_STATES : US_REGION_TZ, region);
     if (zone) return zone;
   }
   if (country === "NZ" && (region === "CHATHAM ISLANDS" || city === "CHATHAM ISLANDS")) {
@@ -280,8 +280,7 @@ export function resolveEventTimeZone(opts: {
   return lookup(COUNTRY_TZ, country);
 }
 
-// Ticketbud addresses do not reliably identify a zone. Only use state-wide
-// zones and explicitly qualified cities; a bare city can have namesakes.
+// Both spellings are safe when the address identifies the country as the US.
 const UNAMBIGUOUS_US_STATES: Record<string, string> = {};
 for (const [zone, states] of Object.entries({
   "America/Los_Angeles": ["CA|CALIFORNIA", "WA|WASHINGTON"],

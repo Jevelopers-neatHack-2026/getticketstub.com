@@ -77,11 +77,9 @@ export function parseOnTheStageUrl(input: string | URL): OnTheStageUrlMatch | un
   return { kind: "not_event", message: ONTHESTAGE_NOT_EVENT_MESSAGE };
 }
 
-function scheduledChildren(node: Json): Json[] {
+function subEvents(node: Json): Json[] {
   const children = Array.isArray(node.subEvent) ? node.subEvent : [node.subEvent];
-  return children.filter((child): child is Json =>
-    !!child && typeof child === "object" && !!localCalendarDate((child as Json).startDate),
-  );
+  return children.filter((child): child is Json => !!child && typeof child === "object" && !Array.isArray(child));
 }
 
 function performanceStartKey(start: string, timeZone?: string): string {
@@ -199,6 +197,18 @@ function performanceDetails({ node, id }: Start, donors: Iterable<Start>) {
 }
 
 function showSchedule(html: string, link: OnTheStageShowLink) {
+  // Keep undated containers on paths to real starts, but ignore empty branches
+  // so an undated placeholder cannot hide a dated performance.
+  const scheduled = new Map<Json, boolean>();
+  function hasSchedule(node: Json): boolean {
+    const cached = scheduled.get(node);
+    if (cached !== undefined) return cached;
+    const result = !!localCalendarDate(node.startDate) || subEvents(node).some(hasSchedule);
+    scheduled.set(node, result);
+    return result;
+  }
+  const scheduledChildren = (node: Json) => subEvents(node).filter(hasSchedule);
+
   // Typed children also appear in the flat scan. Keep their actual container,
   // including when the child is the only record with the page URL.
   const nodes = new Set(findJsonLdEvents(html));
