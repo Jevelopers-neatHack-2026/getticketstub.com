@@ -14,7 +14,7 @@ export function decodeHtmlEntities(value: string): string {
 type Json = Record<string, unknown>;
 
 // Retain local definitions without rewriting the nodes used for fact mapping.
-type Term = { iri: string; isId: boolean; prefix: boolean; scopedContext?: unknown };
+type Term = { iri: string; isId: boolean; prefix: boolean; container?: unknown; scopedContext?: unknown };
 type LocalContext = {
   documentBase: string;
   base: string | null;
@@ -43,6 +43,11 @@ function expandCompactIri(key: string, context: LocalContext): string {
   if (colon < 1 || key.startsWith("//", colon + 1)) return key;
   const prefix = lookupTerm(context, key.slice(0, colon));
   return prefix?.prefix ? prefix.iri + key.slice(colon + 1) : key;
+}
+
+function expandVocabIri(key: string, context: LocalContext | undefined): string {
+  if (!context) return key;
+  return key.includes(":") ? expandCompactIri(key, context) : (context.vocab ?? "") + key;
 }
 
 function localContext(value: unknown, inherited: LocalContext, propagate = true): LocalContext {
@@ -84,7 +89,7 @@ function applyContext(context: Json, result: LocalContext): void {
     }
     const iri = typeof id === "string" ? id : key;
     terms.set(key, {
-      iri, isId: options?.["@type"] === "@id", scopedContext: options?.["@context"],
+      iri, isId: options?.["@type"] === "@id", container: options?.["@container"], scopedContext: options?.["@context"],
       prefix: options?.["@prefix"] === true || (options?.["@prefix"] !== false && /[/#:]$/.test(iri)),
     });
   }
@@ -117,7 +122,17 @@ function applyContext(context: Json, result: LocalContext): void {
   }
 }
 
-function schemaProperties(node: Json, property: "url" | "mainEntity" | "itemListElement" | "item"): [unknown, boolean][] {
+// Index keys are labels. Their values have the context and coercion of the property.
+function unwrapIndexMap(value: unknown, term: Term | null | undefined): unknown {
+  const container = term?.container;
+  if ((container === "@index" || (Array.isArray(container) && container.includes("@index"))) &&
+      value && typeof value === "object" && !Array.isArray(value)) {
+    return Object.values(value);
+  }
+  return value;
+}
+
+function schemaProperties(node: Json, property: "url" | "mainEntity" | "itemListElement" | "item" | "subEvent"): [unknown, boolean][] {
   const context = nodeContexts.get(node);
   const values: [unknown, boolean][] = [];
   // Keep the established selection order when equivalent keys coexist.
@@ -125,15 +140,15 @@ function schemaProperties(node: Json, property: "url" | "mainEntity" | "itemList
   function collect(key: string) {
     const term = lookupTerm(context, key);
     if (term === null) return;
-    const iri = term?.iri ?? (context ? expandCompactIri(key, context) : key);
-    if ((key === property && iri === property) || iri === keys[1] || iri === keys[2]) {
-      values.push([node[key], term?.isId ?? false]);
+    const iri = term?.iri ?? expandVocabIri(key, context);
+    if ((key === property && iri === property && context?.vocab === undefined) || iri === keys[1] || iri === keys[2]) {
+      values.push([unwrapIndexMap(node[key], term), term?.isId ?? false]);
     }
   }
   for (const key of keys) {
     if (Object.hasOwn(node, key)) collect(key);
   }
-  if (context && (context.parent || context.terms.size)) {
+  if (context && (context.parent || context.terms.size || context.vocab !== undefined)) {
     for (const key of Object.keys(node)) {
       if (!keys.includes(key)) collect(key);
     }
@@ -265,9 +280,7 @@ function groupHasSchemaType(node: Json, pattern: RegExp): boolean {
   return typeNames(node, context).some((type) => {
     const term = lookupTerm(context, type);
     if (term === null) return false;
-    const iri = term?.iri ?? (type.includes(":")
-      ? context ? expandCompactIri(type, context) : type
-      : (context?.vocab ?? "") + type);
+    const iri = term?.iri ?? expandVocabIri(type, context);
     return pattern.test(iri.replace(/^https?:\/\/schema\.org\//, ""));
   });
 }
@@ -294,7 +307,9 @@ function collectNodes(value: unknown, out: Json[], itemListOut?: Json[]): void {
       }
       if (listing) {
         for (const [elements] of schemaProperties(group, "itemListElement")) collectItemListEvents(elements, itemListOut);
-      } else if (group.subEvent) children.push(group.subEvent);
+      } else {
+        for (const [event] of schemaProperties(group, "subEvent")) children.push(event);
+      }
     }
   });
 }
@@ -570,7 +585,7 @@ export function analyzeJsonLdEvents(html: string, pageUrl: string, requestedUrl 
       if (key === "@context" || !child || typeof child !== "object") continue;
       const term = lookupTerm(effective, key);
       const isGroup = key === "@nest" || term?.iri === "@nest";
-      pending.push({ value: child, context: effective, property: term, nested: isGroup });
+      pending.push({ value: unwrapIndexMap(child, term), context: effective, property: term, nested: isGroup });
     }
   }
   // Resolve only after the contexts of all nested properties are available.

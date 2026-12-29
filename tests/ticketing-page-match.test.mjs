@@ -1012,3 +1012,79 @@ test("events sharing a type reuse its scoped definitions", (t) => {
   assert.equal(result.event.title, "Summer");
   assert.equal(writes, Object.keys(scope).length);
 });
+
+for (const provider of providers) {
+  test(`${provider.name}: checks indexed URLs before mapping or preview`, () => {
+    const link = provider.parse(provider.requested);
+    for (const container of ["@index", ["@index", "@set"]]) {
+      const context = { tickets: { "@id": "https://schema.org/url", "@container": container }, ref: "@id" };
+      for (const name of ["Structured Event", ""]) {
+        const properties = { "@context": context, name, "https://schema.org/url": provider.requested };
+        const extract = (tickets) => provider.extract(page({ ...properties, tickets }), link);
+        const matching = { public: [provider.matching, { ref: provider.alias }] };
+        assert.equal(extract(matching).event.title, name || "Summer Festival");
+        assert.equal(extract({ ...matching, reserved: provider.otherTenant }).kind, "not_event");
+        assert.equal(extract({ public: { ref: provider.otherEvent } }).kind, "not_event");
+        const ordinary = { ...properties, "@context": { tickets: "https://schema.org/url" } };
+        assert.equal(provider.extract(page({ ...ordinary, tickets: { public: provider.otherTenant } }), link).kind, "ok");
+      }
+    }
+  });
+
+  test(`${provider.name}: vocabulary distinguishes short URL keys from Schema.org URLs`, () => {
+    const link = provider.parse(provider.requested);
+    for (const name of ["Structured Event", ""]) {
+      const event = { "@type": "https://schema.org/Event", name, "https://schema.org/url": provider.matching };
+      for (const vocab of ["https://example.org/", "http://schema.org/", "https://schema.org/", null]) {
+        const foreign = vocab === "https://example.org/";
+        const extract = (context, url) => provider.extract(page({ ...event, "@context": context, url }), link);
+        const result = extract({ "@vocab": vocab }, provider.otherTenant);
+        assert.equal(result.kind, foreign ? "ok" : "not_event");
+        if (foreign) assert.equal(result.event.title, name || "Summer Festival");
+        assert.equal(extract({ "@vocab": vocab, url: "https://schema.org/url" }, provider.otherTenant).kind, "not_event");
+        assert.equal(extract({ "@vocab": vocab }, provider.requested).kind, "ok");
+      }
+    }
+  });
+
+  test(`${provider.name}: discovers short, expanded and aliased subevents`, () => {
+    const link = provider.parse(provider.requested);
+    const context = { child: "s:subEvent", s: "http://schema.org/" };
+    for (const key of ["subEvent", "https://schema.org/subEvent", "s:subEvent", "child"]) {
+      const series = (event) => page({ "@context": context, "@type": "EventSeries", [key]: { "@type": "Event", ...event } });
+      assert.equal(provider.extract(series({ url: provider.otherEvent }), link).kind, "not_event", key);
+      assert.equal(provider.extract(series({ url: provider.requested }), link).event.title, "Summer Festival", key);
+      const summer = { name: "Summer", url: provider.requested, startDate: "2026-10-03" };
+      assert.equal(provider.extract(series(summer), link).event.title, "Summer", key);
+      const other = series({ name: "Another Summer", url: provider.matching, startDate: "2026-10-04" });
+      assert.equal(provider.extract(page(summer) + other, link).kind, "not_event", key);
+    }
+    const foreignChild = page({
+      "@context": { "@vocab": "https://example.org/" }, "@type": "https://schema.org/EventSeries",
+      subEvent: { "@type": "https://schema.org/Event", "https://schema.org/url": provider.otherEvent },
+    });
+    assert.equal(provider.extract(foreignChild, link).event.title, "Summer Festival");
+  });
+}
+
+test("indexed URL values participate in selection and deduplication", async () => {
+  const { analyzeJsonLdEvents } = await import("../src/customer/studio/research/jsonLd.ts");
+  const link = parseTicketSpiceUrl("https://alpha.ticketspice.com/summer");
+  const context = {
+    tickets: { "@id": "https://schema.org/url", "@type": "@id", "@container": "@index",
+      "@context": { ref: "@id" } },
+    "@base": link.url,
+  };
+  const destination = "https://alpha.ticketspice.com/winter";
+  const indexed = { "@context": context, tickets: { public: { ref: "" } }, name: "Summer" };
+  const equivalent = { url: link.url, name: "Summer" };
+  const winter = { url: "/winter", name: "Winter" };
+  for (const events of [[indexed, winter], [indexed, equivalent, winter]]) {
+    const result = ticketSpiceEvent(listing(events), link, destination);
+    assert.equal(result.kind, "ok");
+    assert.equal(result.event.title, "Summer");
+  }
+  const analysis = analyzeJsonLdEvents(listing([indexed, equivalent, winter]), destination, link.url);
+  assert.equal(analysis.kind, "event");
+  assert.equal(analysis.declarations.length, 2);
+});
