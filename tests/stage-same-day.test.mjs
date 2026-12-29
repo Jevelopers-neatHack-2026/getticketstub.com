@@ -135,6 +135,28 @@ test("production-qualified fragment labels preserve same-day performances", () =
   }
 });
 
+test("parenthesized performance qualifiers preserve matching schedules", () => {
+  for (const qualifier of ["Evening Performance", "Matinee", "Friday Show", "Evening Performance 7:30 PM", "7:30 PM Performance"]) {
+    const matinee = event("2026-11-13T14:00", "Matinee", { "@id": "#matinee" });
+    const evening = event("2026-11-13T19:30", `Hadestown (${qualifier})`, { "@id": "#evening" });
+    const nested = event(undefined, "Hadestown", { url: link.canonicalUrl, location: place, subEvent: [matinee, evening] });
+    const standalone = [event(matinee.startDate, "Hadestown", { url: link.canonicalUrl, location: place }), evening];
+    for (const schedule of [nested, standalone, [...standalone].reverse()]) {
+      for (const date of [undefined, "2026-11-13"]) {
+        assert.match(outcome(schedule, date).message, /multiple performances/, qualifier);
+      }
+    }
+  }
+  for (const name of ["Hamlet (Evening Performance)", "Hadestown (Teen Edition)"]) {
+    const own = event("2026-11-13T14:00", "Hadestown", { url: link.canonicalUrl, location: place });
+    const other = event("2026-11-13T19:30", name, { "@id": "#other" });
+    const nested = event(undefined, "Hadestown", { url: link.canonicalUrl, location: place, subEvent: [event(own.startDate, "Matinee"), other] });
+    for (const schedule of [nested, [own, other], [other, own]]) {
+      assert.equal(outcome(schedule, "2026-11-13").event?.title, "Hadestown", name);
+    }
+  }
+});
+
 test("standalone titles distinguish production separators from clock colons", () => {
   for (const title of ["Hadestown", "Hadestown: Teen Edition"]) {
     const matinee = event("2026-11-13T14:00", title, { url: link.canonicalUrl, location: place });

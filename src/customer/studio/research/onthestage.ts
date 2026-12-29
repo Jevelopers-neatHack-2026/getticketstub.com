@@ -153,6 +153,11 @@ function isPerformanceLabel(name: string, hasClock: boolean) {
 
 function productionTitle(node: Json) {
   const name = typeof node.name === "string" ? node.name.trim() : "";
+  // Strip a parenthesized suffix only when it is itself a performance label.
+  const parenthesized = name.match(/^(.+?)\s+\(([^()]*)\)$/);
+  if (parenthesized && /[a-z]/i.test(parenthesized[2])
+    && !/^(?:\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?))$/i.test(parenthesized[2].trim())
+    && !productionTitle({ name: parenthesized[2] })) return parenthesized[1].trim();
   if (/^(?:\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)|\(\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)\))$/i.test(name)) return "";
   // A clock's colon belongs to the performance label, not the production title.
   const withoutClock = name
