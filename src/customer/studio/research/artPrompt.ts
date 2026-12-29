@@ -7,6 +7,7 @@ const ORANGE = "Ticket Orange #E4572E";
 
 const NEGATION = /\b(?:no|not|without|never|neither)\b/;
 const CLAUSE_BREAK = new RegExp(`,|(?=${NEGATION.source})`);
+const PHRASE_BREAK = /[;:·!]|(?<!\d)\.|\.(?!\d)|\b(?:but|yet|however|although|though)\b/;
 const RAIN = /(?:rain(?:s|y|ed|fall|ing|storms?)?|drizzl(?:e[ds]?|ing|y)|shower[sy]?)/.source;
 const RAIN_OBSERVATION = new RegExp(String.raw`\b${RAIN}\b`);
 const SNOW_OBSERVATION = /\bsnow(?:s|y|ed|fall|ing|storms?)?\b/;
@@ -33,15 +34,23 @@ const PROBABILITY_SUFFIX = String.raw`(?:\s+${PROBABILITY_KIND}\b)?`;
 const PROBABILITY_LABEL = String.raw`(?:${PROBABILITY_KIND}\s+of\s+)?${WEATHER_SUBJECT}${PROBABILITY_SUFFIX}`;
 const AFTER_PERCENT = String.raw`\s*(?:${PROBABILITY_KIND}\s+)?(?:of\s+)?`;
 
-const NEGATIVE_START = /(?:(?:is|are|was|were|has|have|had|will|would|can|could|do|does|did)\s+)?(?:not|never)\b/;
+const AUXILIARY = /(?:is|are|was|were|has|have|had|will|would|shall|should|can|could|may|might|do|does|did)/.source;
+const ADVERBS = /(?:(?:[a-z]+ly|just|still|even|ever)\s+)*/.source;
+const NEGATIVE_START = String.raw`${ADVERBS}(?:${AUXILIARY}\s+${ADVERBS})?(?:not|never)\b`;
 const ANSWER_SEPARATOR = /\s*:\s*/.source;
 const MEASUREMENT = String.raw`(?:${AMOUNT}|${PROBABILITY_AMOUNT})`;
-const TEXT_ANSWER = String.raw`(?:no|none|yes)\b|${NEGATIVE_START.source}`;
+const TEXT_ANSWER = String.raw`(?:no|none|yes)\b|${NEGATIVE_START}`;
 const ANSWER = new RegExp(String.raw`^(?:${TEXT_ANSWER}|${OPEN_PAREN}${MEASUREMENT})`);
-const ANSWERED_FIELD = String.raw`\b${PROBABILITY_LABEL}(?:${ANSWER_SEPARATOR}(?:${TEXT_ANSWER})|${AFTER_SUBJECT}${MEASUREMENT})`;
+const FORECAST_WORD = /(?:expected|observed|forecast(?:ed)?|predicted|reported|recorded|detected|seen|present|likely|anticipated|possible)\b/.source;
+const WEATHER_FIELD = String.raw`\b${PROBABILITY_LABEL}${ANSWER_SEPARATOR}`;
+const MEASURED_FIELD = String.raw`\b${PROBABILITY_LABEL}${AFTER_SUBJECT}${MEASUREMENT}`;
+const ANSWERED_FIELD = String.raw`(?:${WEATHER_FIELD}(?:${TEXT_ANSWER}|${FORECAST_WORD})|${MEASURED_FIELD})`;
+// Plural auxiliaries such as "are" can govern the whole coordinated subject.
+const INDEPENDENT_VERB = /(?:is|was|has|had|will|would|can|could|does|did|falls|fell|occurs|occurred)\b/.source;
+const TEXT_FORECAST = String.raw`(?:${WEATHER_FIELD}|\b${WEATHER_SUBJECT}\s+${INDEPENDENT_VERB})`;
 const WEATHER_LIST = subjectList(PROBABILITY_LABEL);
 // "No snow" is its own observation. In "Rain: no Snow: yes", snow has a separate answer.
-const DENIED_SUBJECT = String.raw`\s+(?!${ANSWERED_FIELD})(${PROBABILITY_LABEL})`;
+const DENIED_SUBJECT = String.raw`\s+(?!${TEXT_FORECAST}|${MEASURED_FIELD})(${PROBABILITY_LABEL})`;
 const SHORT_DENIAL = String.raw`(?:none|no(?!${DENIED_SUBJECT}))\b`;
 const NEGATIVE_ANSWER = new RegExp(
   WEATHER_LIST + ANSWER_SEPARATOR + String.raw`(?:${SHORT_DENIAL}|(?:not|never)(?:\s+at\s+all)?(?=\s*(?:[;,.!]|$)))`,
@@ -49,20 +58,31 @@ const NEGATIVE_ANSWER = new RegExp(
 );
 const REPEATED_DENIAL = new RegExp(String.raw`\b(${PROBABILITY_LABEL})${ANSWER_SEPARATOR}no${DENIED_SUBJECT}`, "g");
 const AFFIRMATIVE_ANSWER = new RegExp(String.raw`\b(${PROBABILITY_LABEL})${ANSWER_SEPARATOR}yes\b`, "g");
+const NEGATIVE_SUBJECT = WEATHER_LIST + /(?:\s*:\s*|\s+)/.source + NEGATIVE_START;
+const OCCURRENCE = /(?:occurring|occur(?:red)?|fall(?:ing|en)?|fell)\b/.source;
 const NEGATIVE_PREDICATE = new RegExp(
-  WEATHER_LIST +
-  /(?:\s*:\s*|\s+)/.source + NEGATIVE_START.source +
-  /\s+(?:(?:be|been)\s+)?(?:in\s+(?:the\s+)?forecast|expected|observed|forecast(?:ed)?|predicted|reported|recorded|detected|seen|present|likely|anticipated|possible|occurring|occur(?:red)?|fall(?:ing|en)?|fell)\b/.source,
+  NEGATIVE_SUBJECT +
+  String.raw`\s+${ADVERBS}(?:(?:be|been|going\s+to|about\s+to)\s+)*` +
+  String.raw`(?:${FORECAST_WORD}(?:\s+to\s+(?:(?:be|have)\s+)?${OCCURRENCE}|(?!\s+to\b))|${OCCURRENCE}|in\s+(?:the\s+)?forecast\b)`,
   "g",
 );
+const UNCLASSIFIED_NEGATIVE_PREDICATE = new RegExp(
+  NEGATIVE_SUBJECT + String.raw`(?:(?!${PHRASE_BREAK.source})[^,])*`, "g",
+);
 const WEATHER_LIST_ITEM = new RegExp(/^\s*(?:(?:and|or|nor)\s+)?/.source + WEATHER_SUBJECT);
-// Plural auxiliaries such as "are" can govern the whole coordinated subject.
-const INDEPENDENT_VERB = /(?:is|was|has|had|will|would|can|could|does|did|falls|fell|occurs|occurred)\b/.source;
 const AFFIRMATIVE_PREDICATE = new RegExp(
-  String.raw`^\s+(?:${INDEPENDENT_VERB}|(?:expected|observed|forecast(?:ed)?|predicted|reported|recorded|detected|seen|present|likely|anticipated|possible)\b)`,
+  String.raw`^\s+(?:${INDEPENDENT_VERB}|${FORECAST_WORD})`,
 );
 
 const INDEPENDENT_ASSERTION = new RegExp(String.raw`\band\s+(?=it\b|${WEATHER_SUBJECT}\s+${INDEPENDENT_VERB})`, "g");
+const WEATHER_SENTENCE = String.raw`(?:${WEATHER_SUBJECT}[ \t]+(?!(?:and|or|nor)\b)[a-z]|(?:it|there)[ \t]+)`;
+const TIME_INTRODUCTION = /(?:(?:at|by|after|before|during|around|overnight|later|this)(?:[ \t]+[a-z0-9]+)*,?[ \t]+)?/.source;
+const TEXT_OBSERVATION_LINE = new RegExp(
+  String.raw`(?:\r\n?|\n)[ \t]*(?=${WEATHER_FIELD}|${TIME_INTRODUCTION}${WEATHER_SENTENCE})`,
+  "g",
+);
+const CONTINUED_LINE = /\b(?:and|or|nor|no|without|neither|not|never|of|to|like|than|with)[ \t]*$/;
+const STANDALONE_NEGATIVE_ANSWER = /:[ \t]*(?:no|not|never)[ \t]*$/;
 
 // A leading zero measures the next subject only if that subject has no answer of its own.
 const ZERO_PROBABILITY_BEFORE = new RegExp(
@@ -75,10 +95,16 @@ const ZERO_BEFORE = new RegExp(
   String.raw`(?:\b(${MEASURED_SUBJECT})${AFTER_SUBJECT})?${ZERO_AMOUNT}${BEFORE_SUBJECT}(?!${ANSWERED_FIELD})(${MEASURED_SUBJECT})`, "g",
 );
 const ZERO_AFTER = new RegExp(subjectList(MEASURED_SUBJECT) + AFTER_SUBJECT + ZERO_AMOUNT, "g");
+// A reading with its own label ends before a separate text forecast.
+const LABELED_ZERO_BEFORE_FORECAST = new RegExp(
+  String.raw`(?:${ZERO_PROBABILITY_AFTER.source}|${ZERO_AFTER.source})\)?` +
+  String.raw`(?:\s+(?=${TEXT_FORECAST})|[ \t]*[\r\n]\s*(?=\b${WEATHER_SUBJECT}))`,
+  "g",
+);
 const PRECIPITATION_READING = String.raw`${MEASURED_SUBJECT}${AFTER_SUBJECT}${AMOUNT}|${AMOUNT}${BEFORE_SUBJECT}${MEASURED_SUBJECT}`;
 const PROBABILITY_READING = String.raw`${PROBABILITY_LABEL}${AFTER_SUBJECT}${PROBABILITY_AMOUNT}|${PROBABILITY_AMOUNT}${AFTER_PERCENT}${WEATHER_SUBJECT}`;
-const INDEPENDENT_MEASUREMENT = new RegExp(
-  String.raw`(?:[,\r\n]|\band\b)\s*(?=${PRECIPITATION_READING}|${PROBABILITY_READING})`, "g",
+const INDEPENDENT_READING = new RegExp(
+  String.raw`(?:[,\r\n]|\band\b)\s*(?=${PRECIPITATION_READING}|${PROBABILITY_READING}|${WEATHER_FIELD})`, "g",
 );
 
 function sameCondition(label: string, subject: string): boolean {
@@ -117,26 +143,35 @@ function weatherClause(event: EventData): { weather: string; negatives: string[]
     if (!fact || fact.id !== "weather" || fact.provenance === "pending") continue;
     const value = typeof fact.value === "string" ? fact.value.trim() : "";
     if (!value || /^(?:not known yet|unknown|pending|n\/a)$/i.test(value)) continue;
-    const label = normalizeWeather(typeof fact.label === "string" ? fact.label : "").replace(/[\s:;.!?…]+$/, "");
     const answer = normalizeWeather(value);
-    const text = (ANSWER.test(answer) ? `${label}: ${answer}` : `${label}; ${answer}`)
+    const label = normalizeWeather(typeof fact.label === "string" ? fact.label : "");
+    const question = label.replace(/[\s:;.!?…]+$/, "");
+    const report = !question || label === answer ? answer : `${question}${ANSWER.test(answer) ? ":" : ";"} ${answer}`;
+    const text = report
       // Treat showers as part of their condition before moving denials ahead of it.
       .replace(/\b(snow|rain)\s+showers?\b/g, "$1")
+      .replace(TEXT_OBSERVATION_LINE, (lineBreak, index: number, text: string) => {
+        const before = text.slice(0, index);
+        return CONTINUED_LINE.test(before) && !STANDALONE_NEGATIVE_ANSWER.test(before) ? lineBreak : "; ";
+      })
+      .replace(LABELED_ZERO_BEFORE_FORECAST, "$&; ")
       .replace(ZERO_PROBABILITY_BEFORE, denyMeasuredSubject)
       .replace(ZERO_PROBABILITY_AFTER, "; no $1;")
       .replace(ZERO_BEFORE, denyMeasuredSubject)
       .replace(ZERO_AFTER, "; no $1;")
-      // Keep a positive reading independent before splitting at the colon.
-      .replace(INDEPENDENT_MEASUREMENT, "; ")
       .replace(AFFIRMATIVE_ANSWER, "; $1;")
       .replace(REPEATED_DENIAL, denyRepeatedSubject)
       .replace(NEGATIVE_PREDICATE, "no $1;")
       .replace(NEGATIVE_ANSWER, "no $1;")
       .replace(INDEPENDENT_ASSERTION, "; ")
+      // Separate new readings and fields before splitting at their colons.
+      .replace(INDEPENDENT_READING, "; ")
+      // The subject of an unclear negative predicate supplies no evidence.
+      .replace(UNCLASSIFIED_NEGATIVE_PREDICATE, ";")
       // A suffix denies only its own word, not the rest of the phrase.
       .replace(/\b([a-z]+)-free\b/g, "; no $1;");
     // Contrast starts a new assertion. A denial also leaves earlier observations intact.
-    const phrases = text.split(/[;:·!]|(?<!\d)\.|\.(?!\d)|\b(?:but|yet|however|although|though)\b/);
+    const phrases = text.split(PHRASE_BREAK);
     for (const phrase of phrases) {
       // Carry negation through weather lists, stopping at independent data such as a temperature.
       let negatedList = false;

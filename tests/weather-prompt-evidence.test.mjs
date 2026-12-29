@@ -667,3 +667,114 @@ test('shared plural predicates keep coordinated subjects under negation', () => 
     for (const rows of [[row, clear], [clear, row]]) assert.equal(prompt(rows), prompt([]), text);
   }
 });
+
+test('multiword negative predicates bind to their weather subjects', () => {
+  for (const [text, conditions] of [
+    ['Rain is not going to fall.', ['rain']],
+    ["Snow isn't going to be observed.", ['snow']],
+    ['Rain and heavy snow are not going to occur.', ['rain', 'snow']],
+    ['Rain will not be falling.', ['rain']],
+    ['Rain is not expected to fall.', ['rain']],
+    ['Rain simply is not going to fall.', ['rain']],
+  ]) {
+    const dry = fact('dry');
+    for (const row of [fact(text), fact(text, { label: 'Weather' })]) {
+      assert.equal(prompt([row]), prompt([]), text);
+      for (const rows of [[row, dry], [dry, row]]) {
+        assert.equal(prompt(rows), prompt([dry]), text);
+      }
+      for (const condition of conditions) {
+        const observed = fact(condition);
+        for (const rows of [[row, observed], [observed, row]]) {
+          assert.equal(prompt(rows), prompt([]), text);
+        }
+      }
+    }
+  }
+  assertZeroReading(fact('Not going to fall.', { label: 'Rain?' }), 'rain');
+  assert.equal(prompt([fact('Rain is not easy to predict. It snowed.')]), prompt([fact('snow')]));
+});
+
+test('unclassified negative predicates leave only their own assertion unresolved', () => {
+  for (const row of [
+    fact('Rain is not easy to predict'),
+    fact('Rain is definitely not easy to predict'),
+    fact('Rain is just not easy to predict'),
+    fact('Rain does not look like snow'),
+    fact('Rain does not look like\nheavy snow overnight'),
+    fact('Rain is not expected to stop'),
+    fact('Not suitable for travel', { label: 'Rain?' }),
+  ]) {
+    assert.equal(prompt([row]), prompt([]), row.value);
+    for (const condition of ['dry', 'snow', 'rain']) {
+      const observed = fact(condition);
+      for (const rows of [[row, observed], [observed, row]]) {
+        assert.equal(prompt(rows), prompt([observed]), row.value);
+      }
+    }
+  }
+});
+
+test('a labeled zero leaves a following text forecast with its own subject', () => {
+  for (const [reading, forecast, condition, denied] of [
+    ['Rain: 0%', 'Snow: likely', 'snow', 'rain'],
+    ['Rain: 0 mm', 'Snow: expected', 'snow', 'rain'],
+    ['Rain: 0%', 'Heavy snow is likely', 'snow', 'rain'],
+    ['Snow (0 cm)', 'Rain chance: slight', 'rain', 'snow'],
+    ['Snow: 0.0%', 'Clear skies: all day', 'clear', 'snow'],
+  ]) {
+    for (const separator of [' ', '\n', '\r\n']) {
+      const text = `${reading}${separator}${forecast}`;
+      for (const row of [fact(text), fact(text, { label: 'Weather' })]) {
+        assert.equal(prompt([row]), prompt([fact(condition)]), text);
+        const contradictory = fact(denied);
+        for (const rows of [[row, contradictory], [contradictory, row]]) {
+          assert.equal(prompt(rows), prompt([]), text);
+        }
+      }
+    }
+  }
+  assert.equal(prompt([fact('Rain: 0% chance\nSnow')]), prompt([fact('snow')]));
+  const split = fact('0 mm\nSnow: expected', { label: 'Rain' });
+  assert.equal(prompt([split]), prompt([fact('snow')]));
+});
+
+test('a new line ends negation before independent text and preserves wrapped lists', () => {
+  const clear = fact('clear');
+  for (const text of [
+    'No rain\nIt snowed',
+    'Without rain\r\nHeavy snow was observed',
+    'No rain\nSnow fell',
+    'No rain\nSnow: likely',
+    'No rain,\nIt snowed',
+    'No rain\nOvernight it snowed',
+    'No rain\nSnow developed overnight',
+    'No rain\nAt dusk, it snowed',
+    'Rain: no\nSnow is likely',
+  ]) {
+    const row = fact(text, { label: 'Weather' });
+    assert.equal(prompt([row]), prompt([fact('snow')]), text);
+    for (const rows of [[row, clear], [clear, row]]) assert.equal(prompt(rows), prompt([]), text);
+  }
+  for (const text of [
+    'No rain,\nheavy snow, or hail',
+    'No rain\nor snow',
+    'No rain and\nsnow',
+    'No rain,\nsleet,\nand snow are expected',
+  ]) {
+    const row = fact(text, { label: 'Weather' });
+    assertZeroReading(row, 'snow');
+    assertZeroReading(row, 'rain');
+  }
+});
+
+test('a separate text field stays independent after a comma or short answer', () => {
+  for (const text of [
+    'No rain, Snow: likely',
+    'No rain and Snow: likely',
+    'Rain: no Snow: likely',
+    'Rain: no Snow is likely',
+  ]) {
+    assert.equal(prompt([fact(text)]), prompt([fact('snow')]), text);
+  }
+});
