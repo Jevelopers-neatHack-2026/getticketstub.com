@@ -75,6 +75,11 @@ type Picker = null | "font" | "colour";
 export function FloatingToolbar({ stub, selected, onChange, onDone, onRemix, onZoom }: Props) {
   const meta = EDITION_META[currentVersion(stub).edition];
   const [picker, setPicker] = useState<Picker>(null);
+  const [pickerSelection, setPickerSelection] = useState(selected);
+  if (pickerSelection !== selected) {
+    setPickerSelection(selected);
+    setPicker(null);
+  }
   const textual = selected === "title" || selected === "subtitle";
   const name = selected === "facts" ? "Fact line" : selected === "art" ? "Art" : selected === "title" ? "Title" : "Subtitle";
   const fonts = (meta?.fontPairs ?? []).map((stack, i) => ({ i: i as 0 | 1 | 2 | 3, stack, name: fontName(stack, `Font ${i + 1}`) }));
@@ -145,9 +150,11 @@ export function FloatingToolbar({ stub, selected, onChange, onDone, onRemix, onZ
       <Tools label={`${name} tools`}>
         {textual && (
           <>
-            <Tool icon={<FontIcon />} active={picker === "font"} onClick={() => toggle("font")}>
-              {activeLocked ? "Locked" : "Font"}
-            </Tool>
+            {selected === "title" && (
+              <Tool icon={<FontIcon />} active={picker === "font"} onClick={() => toggle("font")}>
+                {activeLocked ? "Locked" : "Font"}
+              </Tool>
+            )}
             <Tool
               icon={<span aria-hidden="true">{activeSizePt}</span>}
               disabled={activeLocked || activeSizePt <= activeBounds.minPt}
@@ -164,12 +171,16 @@ export function FloatingToolbar({ stub, selected, onChange, onDone, onRemix, onZ
             >
               + pt
             </Tool>
-            <Tool icon={<ColourIcon colour={stub.personal.titleColor} />} active={picker === "colour"} onClick={() => toggle("colour")} title={`Colour: ${swatchLabel(stub.personal.titleColor)}`}>
-              Colour
-            </Tool>
-            <Tool icon={<FoilIcon />} active={stub.personal.foilTitle} onClick={() => edit(toggleFoil(stub))}>
-              Foil
-            </Tool>
+            {selected === "title" && (
+              <>
+                <Tool icon={<ColourIcon colour={stub.personal.titleColor} />} active={picker === "colour"} onClick={() => toggle("colour")} title={`Colour: ${swatchLabel(stub.personal.titleColor)}`}>
+                  Colour
+                </Tool>
+                <Tool icon={<FoilIcon />} active={stub.personal.foilTitle} onClick={() => edit(toggleFoil(stub))}>
+                  Foil
+                </Tool>
+              </>
+            )}
           </>
         )}
         {selected === "art" && (
