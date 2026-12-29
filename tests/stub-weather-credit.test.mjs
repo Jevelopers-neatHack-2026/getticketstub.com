@@ -327,7 +327,8 @@ test("both faces credit a legacy weather confirmation restored by undoing a repl
   assert.deepEqual(credits(undoCorrection(partial, "weather")), [1, 1]);
 
   const mismatched = structuredClone(restored);
-  mismatched.corrections.at(-1).corrected.label = weather().label;
+  mismatched.corrections.at(-1).corrected.label = "Different restored label";
+  assert.notEqual(mismatched.corrections.at(-1).corrected.label, replaced.corrections.at(-1).original.label);
   assert.deepEqual(credits(mismatched), [0, 0]);
 });
 
@@ -425,7 +426,7 @@ test("a losing peer's confirmed replacement does not remove credit from the winn
 test("reconfirmed weather keeps its credit when peer clocks reorder the confirmations", async () => {
   const { applyCorrection, undoCorrection } = await import("../src/customer/studio/facts/corrections.ts");
   const { mergePeerStub } = await import("../src/customer/studio/wall-merge.ts");
-  const observation = weather({ confidence: 0.75 });
+  const observation = weather({ confidence: 0.75, label: weather().value });
   const initial = newStub(event([observation], { type: "generic", setlist: undefined }), "reordered-reconfirmation");
   const confirm = (stub, id, date) => applyCorrection(stub, { factId: "weather", value: observation.value, id, now: new Date(date) });
   const credits = stub => renderToStaticMarkup(createElement(StubView, { stub })).split('class="face back"').map(count);
@@ -447,6 +448,8 @@ test("reconfirmed weather keeps its credit when peer clocks reorder the confirma
   const sunny = applyCorrection(initial, { factId: "weather", value: "Sunny", now: new Date("2026-01-05") });
   const retyped = applyCorrection(sunny, { factId: "weather", value: observation.value, now: new Date("2026-01-06") });
   const retypeUndone = undoCorrection(undoCorrection(retyped, "weather", new Date("2026-01-07")), "weather", new Date("2026-01-08"));
+  assert.equal(retyped.event.facts[0].label, reordered.event.facts[0].label);
+  assert.equal(retyped.event.facts[0].value, reordered.event.facts[0].value);
   const ambiguous = mergePeerStub({ ...reordered, updatedAt: 4 }, { ...retypeUndone, updatedAt: 3 });
   assert.deepEqual(credits(ambiguous), [0, 0]);
   const staleAmbiguous = mergePeerStub({ ...staleAgain, updatedAt: 5 }, { ...retypeUndone, updatedAt: 4 });
