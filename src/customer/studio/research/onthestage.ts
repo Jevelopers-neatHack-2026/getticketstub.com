@@ -145,18 +145,20 @@ function completeLocation(node: Json, fallback?: Json) {
   };
 }
 
-function isPerformanceLabel(name: string) {
-  const label = name.replace(/\s+\(?\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)\)?$/, "")
-    .replace(/^(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+/, "");
-  return label === "performance" || (label !== name && label === "show")
+function isPerformanceLabel(name: string, hasClock: boolean) {
+  const label = name.replace(/^(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+/, "");
+  return label === "performance" || ((hasClock || label !== name) && label === "show")
     || /^(?:morning|afternoon|evening|matin[ée]e|opening|closing)(?:\s+(?:night|show|performance|matin[ée]e))?$/.test(label);
 }
 
 function productionTitle(node: Json) {
   const name = typeof node.name === "string" ? node.name.trim() : "";
-  if (isPerformanceLabel(name.toLowerCase())) return "";
-  const parts = name.match(/^(.+)[-–—:]\s*(.+)$/);
-  return parts && isPerformanceLabel(parts[2].toLowerCase()) ? parts[1].trim() : name;
+  // A clock's colon belongs to the performance label, not the production title.
+  const withoutClock = name.replace(/\s+\(?\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)\)?$/i, "");
+  const parts = withoutClock.match(/^(.+)[-–—:]\s*(.+)$/);
+  const label = (parts?.[2] ?? withoutClock).toLowerCase();
+  if (!isPerformanceLabel(label, withoutClock !== name)) return name;
+  return parts?.[1].trim() ?? "";
 }
 
 function showTitle(node: Json) {
@@ -197,6 +199,10 @@ function compatibleTitle(a: Json, b: Json) {
   return !left || !right || left === right;
 }
 
+function compatibleProduction(a: Json, b: Json) {
+  return compatibleTitle(a, b) && compatibleVenue(a, b);
+}
+
 // Compare donors with the original record, then require them to agree with
 // each other. A sparse performance cannot connect two unrelated productions.
 function performanceDetails({ node, id }: Start, donors: Iterable<Start>) {
@@ -206,7 +212,7 @@ function performanceDetails({ node, id }: Start, donors: Iterable<Start>) {
   let conflictingVenues = false;
   for (const { node: candidate, id: other } of donors) {
     if (id && other && id !== other) continue;
-    if (!compatibleTitle(node, candidate) || !compatibleVenue(node, candidate)) continue;
+    if (!compatibleProduction(node, candidate)) continue;
     if ((sourceId && other && sourceId !== other) || !compatibleTitle(source, candidate)) return { ...node };
     sourceId ??= other;
     const sourceTitle = showTitle(source);
@@ -267,6 +273,7 @@ function showSchedule(html: string, link: OnTheStageShowLink) {
   const matches = pageEventMatcher(html, link.canonicalUrl);
   const identities = new Map([...nodes].map((node) => [node, showIdentity(node, link, matches)]));
   const anchors = new Map<Json, Json[]>();
+  const anchorContainers = new Set<Json>();
   let hasPageMatch = false;
   for (const [node, { page, anchor, id }] of identities) {
     hasPageMatch ||= page;
@@ -281,19 +288,29 @@ function showSchedule(html: string, link: OnTheStageShowLink) {
         anchors.set(root, evidence);
         break;
       }
+      anchorContainers.add(parent);
       root = parent;
       rootId = identities.get(root)?.id;
     }
   }
 
+  // When both a container and its performances link to the show, an unnamed
+  // container cannot vouch for a sibling that conflicts with those performances.
+  for (const [root, evidence] of anchors) {
+    if (evidence.length > 1) anchors.set(root, evidence.filter((match) => !anchorContainers.has(match)));
+  }
+  const anchoredShows = [...anchors];
+  function matchesProduction(node: Json, evidence?: Json[]) {
+    if (evidence) return evidence.some((match) => compatibleProduction(node, match));
+    return anchoredShows.some(([anchor, matches]) =>
+      compatibleProduction(node, anchor) && matches.some((match) => compatibleProduction(node, match)),
+    );
+  }
+
   const shows = roots.filter((node) => {
     const id = identities.get(node)?.id;
     if (hasPageMatch && id && id !== link.canonicalId) return false;
-    if (!anchors.size || anchors.has(node)) return true;
-    return [...anchors].some(([anchor, evidence]) =>
-      compatibleVenue(node, anchor) && compatibleTitle(node, anchor)
-      && evidence.some((match) => compatibleVenue(node, match) && compatibleTitle(node, match)),
-    );
+    return !anchors.size || anchors.has(node) || matchesProduction(node);
   });
 
   const starts: Start[] = [];
@@ -301,11 +318,12 @@ function showSchedule(html: string, link: OnTheStageShowLink) {
     const children = scheduledChildren(node);
     if (!children.length) starts.push({ node, id });
     for (const child of children) {
-      const { id: childId, page } = identities.get(child)!;
+      const { id: childId, anchor } = identities.get(child)!;
       if (hasPageMatch && childId && childId !== link.canonicalId) continue;
-      if (evidence && !childId && page
-        && (!compatibleTitle(node, child) || !compatibleVenue(node, child)
-          || !evidence.some((match) => compatibleTitle(match, child) && compatibleVenue(match, child)))) continue;
+      // Keep the path to an explicit match. All other branches, including
+      // unlinked siblings, must agree with the parent and the matched show.
+      if (anchors.size && !anchor && !anchorContainers.has(child)
+        && (!compatibleProduction(node, child) || !matchesProduction(child, evidence))) continue;
       const sameShow = !childId || !id || childId === id;
       const parent = sameShow && compatibleVenue(node, child) ? node : undefined;
       const childIsExplicitProduction = childId === link.canonicalId && !id

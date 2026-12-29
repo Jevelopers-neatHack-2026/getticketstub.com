@@ -87,10 +87,14 @@ test("a canonical child keeps its production title under an unlinked named conta
   const child = event("2026-11-13T19:30", "Hadestown", { url: link.canonicalUrl, location: place });
   const container = { "@type": "TheaterEvent", name: "Civic Theatre 2026 Season", subEvent: [child] };
   assert.equal(outcome(container).event?.title, "Hadestown");
+  assert.equal(outcome({ "@type": "TheaterEvent", subEvent: container }).event?.title, "Hadestown");
 });
 
 test("production-qualified fragment labels preserve same-day performances", () => {
-  for (const label of ["Hadestown - Evening Performance", "Hadestown: Friday Show", "Hadestown — Matinee"]) {
+  for (const label of [
+    "Hadestown - Evening Performance", "Hadestown: Friday Show", "Hadestown — Matinee",
+    "Hadestown - Evening Performance (7:30 PM)",
+  ]) {
     const show = event(undefined, "Hadestown", {
       url: link.canonicalUrl, location: place,
       subEvent: [
@@ -102,6 +106,18 @@ test("production-qualified fragment labels preserve same-day performances", () =
       const result = outcome(show, date);
       assert.equal(result.kind, "not_event");
       assert.match(result.message, /multiple performances/);
+    }
+  }
+});
+
+test("standalone titles distinguish production separators from clock colons", () => {
+  for (const title of ["Hadestown", "Hadestown: Teen Edition"]) {
+    const matinee = event("2026-11-13T14:00", title, { url: link.canonicalUrl, location: place });
+    const evening = event("2026-11-13T19:30", title + " - Evening Performance (7:30 PM)", { "@id": "#evening" });
+    for (const date of [undefined, "2026-11-13"]) {
+      for (const shows of [[matinee, evening], [evening, matinee]]) {
+        assert.match(outcome(shows, date).message, /multiple performances/);
+      }
     }
   }
 });
@@ -156,20 +172,39 @@ test("resolved page fragments require compatible production and venue evidence",
   }
 });
 
-test("an unnamed container uses its canonical child's title and venue to filter fragments", () => {
+test("an unnamed container uses its canonical child's title and venue to filter siblings", () => {
   const own = event("2026-11-13T19:00", "Hadestown", { url: link.canonicalUrl, location: place });
   for (const other of [
     event("2026-11-14T19:00", "Hamlet", { "@id": "#recommendation", location: place }),
     event("2026-11-14T19:00", "Hadestown", { "@id": "#other-venue", location: "Other Theatre" }),
     { name: "Hamlet", "@id": "#recommendation", subEvent: { startDate: "2026-11-14T19:00" } },
+    event("2026-11-14T19:00", "Hamlet", { location: place }),
+    event("2026-11-14T19:00", "Hadestown", { location: "Other Theatre" }),
+    { subEvent: event("2026-11-14T19:00", "Hamlet") },
   ]) {
     for (const subEvent of [[own, other], [other, own]]) {
-      const show = { "@type": "TheaterEvent", subEvent };
-      assert.equal(outcome(show).event?.title, "Hadestown");
-      assert.equal(outcome(show, "2026-11-13").event?.title, "Hadestown");
-      assert.equal(outcome(show, "2026-11-14").kind, "not_event");
+      for (const url of [undefined, link.canonicalUrl]) {
+        const show = { "@type": "TheaterEvent", url, subEvent };
+        assert.equal(outcome(show).event?.title, "Hadestown");
+        assert.equal(outcome(show, "2026-11-13").event?.title, "Hadestown");
+        assert.equal(outcome(show, "2026-11-14").kind, "not_event");
+      }
     }
   }
+  const evening = event("2026-11-14T19:00", "Evening Performance");
+  const show = { "@type": "TheaterEvent", subEvent: [own, evening] };
+  assert.match(outcome(show).message, /multiple performances/);
+  assert.equal(outcome(show, "2026-11-14").event?.title, "Hadestown");
+});
+
+test("an unlinked schedule beside a canonical performance must match that production", () => {
+  const own = event("2026-11-13T19:00", "Hadestown", { url: link.canonicalUrl, location: place });
+  const schedule = { "@type": "TheaterEvent", subEvent: [
+    event("2026-11-14T19:00", "Hamlet"),
+    event("2026-11-15T19:00", "Evening Performance"),
+  ] };
+  assert.equal(outcome([own, schedule], "2026-11-14").kind, "not_event");
+  assert.equal(outcome([own, schedule], "2026-11-15").event?.title, "Hadestown");
 });
 
 test("same-day matinee and evening remain ambiguous in either standalone order", () => {
