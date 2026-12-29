@@ -3,7 +3,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState } from "react";
 import { PaperButton, Stamp, TearLink } from "@/customer/desk/Desk";
 import { count, errorCode, flow } from "@/customer/flows/events";
-import { researchEvent } from "@/customer/studio/research/client";
+import { failureCopy, researchEvent } from "@/customer/studio/research/client";
 import {
   BATCH_LINK_LIMIT,
   existingStubForUrl,
@@ -307,7 +307,7 @@ export function BatchIntake(props: {
         patchRow(row.id, {
           status: "failed",
           errorCode: code,
-          errorMessage: err instanceof Error && err.message ? err.message : "We couldn't read that link.",
+          errorMessage: failureCopy(err, "We couldn't read that link."),
         });
       }
     }
