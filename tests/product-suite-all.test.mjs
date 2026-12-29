@@ -195,24 +195,72 @@ test("the real launcher passes fixture arguments to a new process and retains it
   assert.ok(report.results[0].receipt.sha256);
 });
 
-test("the actual CLI dispatches all required leaves and retains missing-fixture failures", (t) => {
+function cliWorkspace(t) {
   const config = workspace(t);
   const repo = fileURLToPath(new URL("..", import.meta.url));
   for (const path of ["scripts/verify-product.mjs", "scripts/lib/product-suite-all.mjs", "scripts/lib/check-result.mjs", "scripts/lib/fixture-network-guard.mjs"]) {
     mkdirSync(dirname(join(config.root, path)), { recursive: true });
     copyFileSync(join(repo, path), join(config.root, path));
   }
-  const run = spawnSync(process.execPath, [join(config.root, "scripts/verify-product.mjs"), "--suite", "all", "--mode", "fixture", "--evidence-dir", config.evidenceDir], {
-    cwd: config.root, encoding: "utf8", timeout: 20000,
+  return config;
+}
+
+function dispatch(config, suite) {
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT; // The fixture is a standalone CLI, not a child of this test runner.
+  const run = spawnSync(process.execPath, [join(config.root, "scripts/verify-product.mjs"), "--suite", suite, "--mode", "fixture", "--evidence-dir", config.evidenceDir], {
+    cwd: config.root, env, encoding: "utf8", timeout: 20000,
   });
   assert.ifError(run.error);
+  return run;
+}
+
+for (const [suite, files] of [
+  ["intake", ["tests/intake-boundaries.test.mjs", "tests/batch-intake.test.mjs"]],
+  ["design-session", ["scripts/check-design-session.mjs", "tests/design-controls-schema.test.mjs"]],
+]) {
+  for (const failure of [false, true]) {
+    test(`${suite} runs only its guarded checks and ${failure ? "retains an earlier failure" : "records success"}`, (t) => {
+      const config = cliWorkspace(t);
+      mkdirSync(join(config.root, "tests"));
+      for (const [i, file] of files.entries()) {
+        const fixture = ["if (!process.env.VERIFY_NET_LOG) process.exit(9);"];
+        if (file === "tests/intake-boundaries.test.mjs") {
+          fixture.push("import { test } from 'node:test';");
+          fixture.push("test('parseIntakeUrl fixture', () => {});");
+          fixture.push("test('socket transport fixture', () => { throw Error('not a mocked boundary'); });");
+        } else if (file.startsWith("tests/")) {
+          fixture.push("import { test } from 'node:test'; test('fixture', () => {});");
+        } else {
+          fixture.push("console.log('ok fixture');");
+        }
+        if (failure && i === 0) fixture.push("process.exitCode = 7;");
+        writeFileSync(join(config.root, file), fixture.join("\n"));
+      }
+      const run = dispatch(config, suite);
+      assert.equal(run.status, failure ? 1 : 0, run.stdout + run.stderr);
+      const [name] = readdirSync(config.evidenceDir);
+      const receipt = JSON.parse(readFileSync(join(config.evidenceDir, name)));
+      assert.equal(receipt.suite, suite);
+      assert.equal(receipt.exitCode, run.status);
+      const checks = receipt.steps.filter((step) => step.command);
+      assert.deepEqual(checks.map((step) => step.name), files);
+      assert.deepEqual(checks.map((step) => step.exitCode), [failure ? 7 : 0, 0]);
+      assert.deepEqual(checks.map((step) => step.passed), [1, 1]);
+    });
+  }
+}
+
+test("the actual CLI dispatches all required leaves and retains missing-fixture failures", (t) => {
+  const config = cliWorkspace(t);
+  const run = dispatch(config, "all");
   assert.equal(run.status, 1, run.stdout + run.stderr);
   assert.doesNotMatch(run.stderr, /unknown suite "all"/);
   const directories = readdirSync(config.evidenceDir);
   assert.equal(directories.length, 1);
   const report = JSON.parse(readFileSync(join(config.evidenceDir, directories[0], "all.json")));
-  for (const required of ["foundation", "access", "approval", "order-auth", "finance-context", "research", "creative", "review", "capabilities", "messages", "a11y", "pay-signin", "agent", "download", "production", "degraded", "mail-off", "backup-drill"]) {
-    assert.ok(report.requiredSuites.includes(required), required);
+  for (const required of ["foundation", "access", "approval", "order-auth", "finance-context", "research", "creative", "review", "capabilities", "messages", "a11y", "pay-signin", "intake", "design-session", "agent", "download", "production", "degraded", "mail-off", "backup-drill"]) {
+    assert.equal(report.requiredSuites.filter((name) => name === required).length, 1, required);
     const result = report.results.find((item) => item.suite === required);
     assert.equal(result.exitCode, 1, JSON.stringify(result));
     assert.ok(result.counts.failed > 0);
