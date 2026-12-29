@@ -26,6 +26,7 @@ import {
   type ValidatedControlSchema,
 } from "./controls";
 import type { Control, ControlValue } from "./contracts";
+import { readStoredDraft, writeStoredDraft, type StoredDraftState } from "./storedDraft";
 import styles from "./DesignControlsPanel.module.css";
 
 interface Props {
@@ -41,42 +42,20 @@ interface Props {
   onDone?: () => void;
 }
 
-interface StoredDraftState {
-  versionId: string;
-  draft: ControlDraft;
-  baselineJson?: string;
-}
-
 const storageKeyFor = (stubId: string) => `ticketstub.design-controls.draft.v1.${stubId}`;
 
-function readStoredDraft(stubId: string): StoredDraftState | null {
+function sessionStorageOrNull(): Storage | null {
   try {
-    const raw = window.sessionStorage.getItem(storageKeyFor(stubId));
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as unknown;
-    if (
-      parsed &&
-      typeof parsed === "object" &&
-      typeof (parsed as StoredDraftState).versionId === "string" &&
-      (parsed as StoredDraftState).draft &&
-      typeof (parsed as StoredDraftState).draft.selections === "object" &&
-      typeof (parsed as StoredDraftState).draft.answers === "object"
-    ) {
-      return parsed as StoredDraftState;
-    }
-    return null;
+    return window.sessionStorage;
   } catch {
     return null;
   }
 }
 
-function writeStoredDraft(stubId: string, state: StoredDraftState | null): void {
-  try {
-    if (!state) window.sessionStorage.removeItem(storageKeyFor(stubId));
-    else window.sessionStorage.setItem(storageKeyFor(stubId), JSON.stringify(state));
-  } catch {
-    /* sessionStorage unavailable */
-  }
+function draftReadMessage(kind: "invalid" | "unavailable"): string {
+  return kind === "invalid"
+    ? "The saved design draft was damaged or had an unsupported format. Reset it to continue with the current stub settings."
+    : "Saved design drafts are unavailable in this browser session. Changes may not be saved.";
 }
 
 export type DesignControlsApplyOutcome =
@@ -229,10 +208,19 @@ export function DesignControlsPanel({
   );
   const defaultDraftJson = useMemo(() => canonicalJson(defaultDraft), [defaultDraft]);
 
-  const [draftState, setDraftState] = useState<StoredDraftState | null>(() => {
-    if (typeof window === "undefined") return null;
-    return readStoredDraft(stub.id);
-  });
+  const [initialDraftRead] = useState(() =>
+    typeof window === "undefined"
+      ? { kind: "empty" as const }
+      : readStoredDraft(sessionStorageOrNull(), storageKeyFor(stub.id)),
+  );
+  const [draftState, setDraftState] = useState<StoredDraftState | null>(
+    initialDraftRead.kind === "valid" ? initialDraftRead.state ?? null : null,
+  );
+  const [draftReadIssue, setDraftReadIssue] = useState(
+    initialDraftRead.kind === "invalid" || initialDraftRead.kind === "unavailable"
+      ? draftReadMessage(initialDraftRead.kind)
+      : null,
+  );
 
   const hasUncommittedOnOtherVersion =
     !!draftState &&
@@ -306,7 +294,7 @@ export function DesignControlsPanel({
       baselineJson: defaultDraftJson,
     };
     setDraftState(nextState);
-    writeStoredDraft(stub.id, nextState);
+    writeStoredDraft(sessionStorageOrNull(), storageKeyFor(stub.id), nextState);
   };
 
   const updateAnswer = (questionId: string, value: string) => {
@@ -322,14 +310,15 @@ export function DesignControlsPanel({
       baselineJson: defaultDraftJson,
     };
     setDraftState(nextState);
-    writeStoredDraft(stub.id, nextState);
+    writeStoredDraft(sessionStorageOrNull(), storageKeyFor(stub.id), nextState);
   };
 
   const resetDraft = () => {
     setDraftState(null);
     setApplyError(null);
+    setDraftReadIssue(null);
     setStatusMessage("Draft reset to current stub settings.");
-    writeStoredDraft(stub.id, null);
+    writeStoredDraft(sessionStorageOrNull(), storageKeyFor(stub.id), null);
   };
 
   const preserveArtworkDraft = (committedStub: Stub) => {
@@ -355,7 +344,7 @@ export function DesignControlsPanel({
       baselineJson: canonicalJson(nextDefault),
     };
     setDraftState(preservedState);
-    writeStoredDraft(stub.id, preservedState);
+    writeStoredDraft(sessionStorageOrNull(), storageKeyFor(stub.id), preservedState);
   };
 
   const handleApply = async () => {
@@ -386,7 +375,7 @@ export function DesignControlsPanel({
         return;
       }
       play("success", { emphasis: "subtle" });
-      writeStoredDraft(stub.id, null);
+      writeStoredDraft(sessionStorageOrNull(), storageKeyFor(stub.id), null);
       setDraftState(null);
       setStatusMessage(outcome.summary);
       announce(outcome.summary);
@@ -398,7 +387,7 @@ export function DesignControlsPanel({
   };
 
   const handleRegenerate = async () => {
-    if (!generation || busy || blockers.length > 0) return;
+    if (!generation || busy || blockers.length > 0 || staleNotice) return;
     setApplyError(null);
     const vibeSel = activeDraft.selections.art_vibe;
     const vibe = typeof vibeSel === "string" && vibeSel ? vibeSel : remixVibe(curVersion.art.vibe);
@@ -424,7 +413,7 @@ export function DesignControlsPanel({
     const cid = `${baseId}-${c.id}`;
     const value = activeDraft.selections[c.id] ?? c.default_value;
     const err = fieldErrors[c.id];
-    const disabled = c.locked || busy;
+    const disabled = c.locked || busy || !!staleNotice;
 
     return (
       <div key={c.id} className={styles.control} data-control-id={c.id} data-locked={c.locked ? "true" : "false"}>
@@ -570,6 +559,19 @@ export function DesignControlsPanel({
         </span>
       </div>
 
+      {draftReadIssue ? (
+        <div className={`${styles.banner} ${styles.bannerError}`} role="alert" data-testid="design-controls-draft-recovery">
+          <span>{draftReadIssue}</span>
+          {initialDraftRead.kind === "invalid" ? (
+            <div>
+              <PaperButton type="button" onClick={resetDraft}>
+                Reset saved draft
+              </PaperButton>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
       {staleNotice ? (
         <div className={`${styles.banner} ${styles.bannerError}`} role="alert" data-testid="design-controls-stale-notice">
           <span>{staleNotice}</span>
@@ -598,7 +600,7 @@ export function DesignControlsPanel({
             <select
               id={qid}
               className={styles.select}
-              disabled={q.locked || busy}
+              disabled={q.locked || busy || !!staleNotice}
               value={ans}
               onChange={(e) => updateAnswer(q.id, e.target.value)}
             >
@@ -672,7 +674,7 @@ export function DesignControlsPanel({
         {generation ? (
           <PaperButton
             type="button"
-            disabled={busy || blockers.length > 0}
+            disabled={busy || blockers.length > 0 || !!staleNotice}
             onClick={() => void handleRegenerate()}
           >
             {genBusy ? "Regenerating…" : "Regenerate art"}
