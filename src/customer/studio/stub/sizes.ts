@@ -171,10 +171,11 @@ export function validateCustomSize(input: {
   width: number;
   height: number;
   unit: SizeUnit;
+  displayUnit?: SizeUnit;
   orientation: StubOrientation;
   perforation?: StubPerforation;
 }): CustomSizeValidation {
-  const { width, height, unit, orientation, perforation = "none" } = input;
+  const { width, height, unit, displayUnit = unit, orientation, perforation = "none" } = input;
   if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
     return {
       ok: false,
@@ -209,7 +210,7 @@ export function validateCustomSize(input: {
     return {
       ok: false,
       message:
-        unit === "in"
+        displayUnit === "in"
           ? `Supported custom sizes are ${minW}–${maxW} in wide by ${minH}–${maxH} in tall.`
           : `Supported custom sizes are ${inchesToMm(minW)}–${inchesToMm(maxW)} mm wide by ${inchesToMm(minH)}–${inchesToMm(maxH)} mm tall.`,
       suggestedPresetId,

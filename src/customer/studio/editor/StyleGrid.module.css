@@ -113,3 +113,18 @@
     transition: none;
   }
 }
+
+@media (forced-colors: active) {
+  .cell {
+    border: 1px solid ButtonText;
+    box-shadow: none;
+  }
+  .cell[aria-pressed="true"] {
+    border: 3px solid Highlight;
+    box-shadow: none;
+  }
+  .cell:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}

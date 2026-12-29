@@ -27,8 +27,9 @@ interface Props {
   fitKey?: string;
   /** Read-only boards let a drag that starts on a stub pan the board. */
   panOverStubs?: boolean;
-  /** A second finger landed: a stub drag must let go. */
-  onCancelGesture?: () => void;
+  stubDragRef?: RefObject<{ pid: number } | null>;
+  /** A stub drag must give way to a pinch or interrupted input. Return the moved pointer ID, if any. */
+  onCancelGesture?: (interrupted?: boolean) => number | undefined;
   onFullscreen?: (on: boolean) => void;
   apiRef?: RefObject<CanvasApi | null>;
   /** Rendered inside the stage, over the board (the lamp). */
@@ -59,7 +60,7 @@ const Expand = ({ out }: { out: boolean }) => (
   </svg>
 );
 
-export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCancelGesture, onFullscreen, apiRef, overlay, children }: Props) {
+export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, stubDragRef, onCancelGesture, onFullscreen, apiRef, overlay, children }: Props) {
   const stageRef = useRef<HTMLDivElement>(null);
   const areaRef = useRef<HTMLDivElement>(null);
   const [fs, setFs] = useState<Fs>("off");
@@ -117,7 +118,7 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, onCance
     cancelRef.current = onCancelGesture;
     notifyRef.current = onFullscreen;
   });
-  const cam = useBoardCamera({ areaRef, grabStubs: panOverStubs, onCancelGesture: () => cancelRef.current?.() });
+  const cam = useBoardCamera({ areaRef, grabStubs: panOverStubs, stubDragRef, onCancelGesture: (interrupted) => cancelRef.current?.(interrupted) });
 
   useEffect(() => {
     if (!apiRef) return;

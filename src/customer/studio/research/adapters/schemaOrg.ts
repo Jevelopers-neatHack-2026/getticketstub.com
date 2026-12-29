@@ -106,6 +106,10 @@ export const CURRENCY_SYMBOL: Record<string, string> = {
 export const cleanStr = (v: unknown): string | undefined =>
   typeof v === "string" && v.trim() ? decodeHtmlEntities(v) : undefined;
 
+export function readAddressCountry(value: unknown): string | undefined {
+  return cleanStr(value && typeof value === "object" ? (value as Json).name : value);
+}
+
 export const firstItem = (v: unknown): unknown => (Array.isArray(v) ? v[0] : v);
 
 export function shortDate(iso: string): string {
@@ -392,9 +396,7 @@ export function mapSchemaOrgEvent(node: Json, opts: SchemaOrgMapOptions): EventD
         : undefined;
     if (rawCity && rawCity.toLowerCase() !== "online") city = rawCity;
     region = addrObj ? cleanStr(addrObj.addressRegion) : undefined;
-    country = addrObj
-      ? cleanStr(typeof addrObj.addressCountry === "object" && addrObj.addressCountry ? (addrObj.addressCountry as Json).name : addrObj.addressCountry)
-      : undefined;
+    country = readAddressCountry(addrObj?.addressCountry);
   }
 
   const schemaTypes = schemaTypesOf(node);
