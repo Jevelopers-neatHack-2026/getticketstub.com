@@ -172,6 +172,141 @@ test("sanitized live -P0030001 capture maps Tokyo local dates and Chiba city", a
   assert.deepEqual(event.facts.find((f) => f.id === "date")?.alternatives, ["2027-01-10", "2027-01-11"]);
 });
 
+test("captured children remain choices with a parent reference or an incomplete parent", async () => {
+  const capture = fixture("arknights-4635300001.html");
+  const childWithParent = capture.replace(
+    '"url": "https://eplus.jp/sf/detail/4635300001-P0030001P021001"',
+    '"@id": "https://eplus.jp/sf/detail/4635300001-P0030001#first", "url": "https://eplus.jp/sf/detail/4635300001-P0030001P021001"',
+  );
+  assert.notEqual(childWithParent, capture);
+  const withParent = (fields) => {
+    const parent = { "@type": "Event", url: "https://eplus.jp/sf/detail/4635300001-P0030001", ...fields };
+    return `${capture}<script type="application/ld+json">${JSON.stringify(parent)}</script>`;
+  };
+  for (const page of [childWithParent, withParent({ name: "Festival" }), withParent({ startDate: "2027-01-10" })]) {
+    setTransport(async () => new Response(page));
+    const res = await POST(request("https://eplus.jp/sf/detail/4635300001-P0030001"));
+    assert.equal(res.status, 200);
+    const event = await res.json();
+    assert.equal(event.title, "『アークナイツ:エンドフィールド』 1st Anniversary Festival");
+    const date = event.facts.find((f) => f.id === "date");
+    assert.deepEqual(date?.alternatives, ["2027-01-10", "2027-01-11"]);
+    assert.equal(date.kept, undefined);
+  }
+});
+
+test("fragment recommendation with a conflicting event ID does not replace captured performances", async () => {
+  const recommendation = { "@type": "Event", "@id": "/sf/detail/4635300001-P0030002", url: "#related", name: "Related", startDate: "2027-02-01" };
+  setTransport(async () => new Response(`${fixture("arknights-4635300001.html")}<script type="application/ld+json">${JSON.stringify(recommendation)}</script>`));
+  const res = await POST(request("https://eplus.jp/sf/detail/4635300001-P0030001"));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.deepEqual(event.facts.find((f) => f.id === "date")?.alternatives, ["2027-01-10", "2027-01-11"]);
+});
+
+test("slash-ended performance input fetches the canonical Arknights page", async () => {
+  setTransport(async (u) => {
+    pageCalls.push(u.href);
+    return new Response(fixture("arknights-4635300001.html"));
+  });
+  const res = await POST(request("https://eplus.jp/sf/detail/4635300001-P0030001/"));
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).dateISO, "2027-01-10");
+  assert.deepEqual(pageCalls, ["https://eplus.jp/sf/detail/4635300001-P0030001"]);
+});
+
+test("show redirects resolve parent-relative event URLs against the final page", async () => {
+  const base = "https://eplus.jp/sf/detail/1234567890";
+  const page = (url) => `<script type="application/ld+json">${JSON.stringify({
+    "@type": "Event", name: "Redirected show", startDate: "2028-03-01", url,
+  })}</script>`;
+  for (const [target, advertised, expected] of [
+    [base + "/", "../1234567890-P0030001", 200],
+    [base + "/", "1234567890-P0030001", 422],
+  ]) {
+    pageCalls = [];
+    setTransport(async (u) => {
+      pageCalls.push(u.href);
+      return pageCalls.length === 1
+        ? new Response(null, { status: 302, headers: { location: target } })
+        : new Response(page(advertised));
+    });
+    const res = await POST(request(base));
+    assert.equal(res.status, expected, advertised);
+    if (expected === 200) assert.equal((await res.json()).dateISO, "2028-03-01");
+    assert.equal(pageCalls.length, 2);
+  }
+});
+
+test("a parent-relative event ID on a redirected show cannot identify another show", async () => {
+  const base = "https://eplus.jp/sf/detail/1234567890";
+  const event = {
+    "@type": "Event", name: "Other show", startDate: "2028-03-01",
+    url: "/sf/detail/1234567890-P0030001", "@id": "../9999999999-P0030001",
+  };
+  setTransport(async (u) => u.href === base
+    ? new Response(null, { status: 302, headers: { location: base + "/" } })
+    : new Response(`<script type="application/ld+json">${JSON.stringify(event)}</script>`));
+  const res = await POST(request(base));
+  assert.equal(res.status, 422);
+});
+
+test("performance redirects reject a different show or a changed or missing performance", async () => {
+  const requested = "https://eplus.jp/sf/detail/1234567890-P0030001";
+  const page = `<script type="application/ld+json">${JSON.stringify({
+    "@type": "Event", name: "Redirected performance", startDate: "2028-03-01",
+    url: "?ref=detail", location: { "@type": "Place", name: "Wrong venue" },
+  })}</script>`;
+  for (const target of ["/sf/detail/1234567890-P0030002", "/sf/detail/1234567890", "/sf/detail/9999999999-P0030001"]) {
+    pageCalls = [];
+    setTransport(async (u) => {
+      pageCalls.push(u.href);
+      return u.pathname.endsWith("-P0030001")
+        ? new Response(null, { status: 302, headers: { location: target } })
+        : new Response(page);
+    });
+    const res = await POST(request(requested));
+    assert.equal(res.status, 422, target);
+    assert.equal(pageCalls.length, 1, target);
+  }
+
+  pageCalls = [];
+  setTransport(async (u) => {
+    pageCalls.push(u.href);
+    return pageCalls.length === 1
+      ? new Response(null, { status: 302, headers: { location: "https://www.eplus.jp/sf/detail/1234567890-P0030001?ref=redirect" } })
+      : new Response(page);
+  });
+  const res = await POST(request(requested));
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).venue, "Wrong venue");
+  assert.equal(pageCalls.length, 2);
+});
+
+test("a slash-only performance redirect keeps both captured dates and uses the final URL as the base", async () => {
+  const requested = "https://eplus.jp/sf/detail/4635300001-P0030001";
+  const target = requested + "/";
+  const capture = fixture("arknights-4635300001.html");
+  const relative = capture.replaceAll(`${requested}P021`, "../4635300001-P0030001P021");
+  assert.notEqual(relative, capture);
+  for (const page of [capture, relative]) {
+    pageCalls = [];
+    setTransport(async (u) => {
+      pageCalls.push(u.href);
+      return u.href === requested
+        ? new Response(null, { status: 302, headers: { location: target } })
+        : new Response(page);
+    });
+    const res = await POST(request(requested));
+    assert.equal(res.status, 200);
+    const event = await res.json();
+    const date = event.facts.find((f) => f.id === "date");
+    assert.deepEqual(date?.alternatives, ["2027-01-10", "2027-01-11"]);
+    assert.equal(date.kept, undefined);
+    assert.deepEqual(pageCalls, [requested, target]);
+  }
+});
+
 test("sanitized live Denjiro capture maps Tokyo local dates and two performance choices", async () => {
   setTransport(async () => new Response(fixture("denjiro-0228060001.html")));
   const res = await POST(request("https://eplus.jp/sf/detail/0228060001"));
@@ -214,4 +349,16 @@ test("eplus catalogue /sf/event is refused without fetching, saved catalogue HTM
   assert.equal(body.error.code, "access_restricted");
   assert.equal(body.fallback.provider, "eplus");
   assert.equal(pageCalls.length, 1);
+});
+
+test("eplus refuses a partial page when the exact performance lies beyond the byte limit", async () => {
+  const script = (name, url) => `<script type="application/ld+json">${JSON.stringify({
+    "@type": "Event", name, url, startDate: "2028-02-01",
+  })}</script>`;
+  const page = script("Child", "1234567890-P0030001P021001") + " ".repeat(2_000_000)
+    + script("Exact", "1234567890-P0030001");
+  setTransport(async () => new Response(page));
+  const res = await POST(request("https://eplus.jp/sf/detail/1234567890-P0030001"));
+  assert.equal(res.status, 422);
+  assert.equal((await res.json()).error.code, "too_large");
 });
