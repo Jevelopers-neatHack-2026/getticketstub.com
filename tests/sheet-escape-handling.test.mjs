@@ -189,8 +189,10 @@ function loadFocus(document, window) {
   } };
 }
 
-for (const portal of [false, true]) for (const mode of ["together", "together with autofocus", "in sequence"]) {
-  const together = mode !== "in sequence";
+for (const portal of [false, true]) for (const mode of [
+  "together", "together with autofocus", "together with refusing controls", "in sequence", "in sequence with a refusing opener",
+]) {
+  const together = mode.startsWith("together");
   test(`Escape closes only the ${portal ? "portaled" : "nested"} sheet when sheets open ${mode}`, async (t) => {
     const { document, window, root } = mountSheetRoot(t);
     const portalTarget = document.createElement("div");
@@ -202,6 +204,9 @@ for (const portal of [false, true]) for (const mode of ["together", "together wi
     const PaperSheet = loadPaperSheet(React, jsxRuntime, document, window, focus.useDialogFocus);
     const parentButton = React.createRef();
     const childButton = React.createRef();
+    const refused = mode === "together with refusing controls"
+      ? React.createElement("button", { ref: el => { if (el) el.focus = () => {}; } })
+      : null;
     const closed = [];
     function NestedSheets({ showChild }) {
       const [parentOpen, setParentOpen] = React.useState(true);
@@ -213,7 +218,7 @@ for (const portal of [false, true]) for (const mode of ["together", "together wi
           closed.push("child");
           setChildOpen(false);
         },
-      }, React.createElement("button", { ref: childButton, autoFocus: mode === "together with autofocus" }));
+      }, refused, React.createElement("button", { ref: childButton, autoFocus: mode === "together with autofocus" }));
       return React.createElement(PaperSheet, {
         open: parentOpen,
         title: "Parent",
@@ -221,7 +226,7 @@ for (const portal of [false, true]) for (const mode of ["together", "together wi
           closed.push("parent");
           setParentOpen(false);
         },
-      }, React.createElement("button", { ref: parentButton }), portal ? createPortal(child, portalTarget) : child);
+      }, refused, React.createElement("button", { ref: parentButton }), portal ? createPortal(child, portalTarget) : child);
     }
 
     const render = (showChild) => React.act(() => root.render(React.createElement(NestedSheets, { showChild })));
@@ -245,12 +250,14 @@ for (const portal of [false, true]) for (const mode of ["together", "together wi
     assert.ok(tab.defaultPrevented);
     assert.ok(document.activeElement.hasAttribute("data-close"));
     assert.ok(childButton.current.parentNode.contains(document.activeElement));
+    const refusesReturn = mode === "in sequence with a refusing opener";
+    if (refusesReturn) parentOpener.focus = () => {};
     await escape();
     assert.deepEqual(closed, ["child"]);
     assert.equal(childButton.current, null);
     assert.ok(parentButton.current);
     focus.frame();
-    assert.ok(document.activeElement === (parentOpener ?? parentButton.current), "focus returns to the remaining sheet");
+    assert.ok(document.activeElement === (together || refusesReturn ? parentButton.current : parentOpener), "focus returns to the remaining sheet");
     await escape();
     assert.deepEqual(closed, ["child", "parent"]);
     assert.equal(parentButton.current, null);
@@ -316,7 +323,8 @@ test("the phone drawer suspends sheet focus, Tab and Escape until content is act
 
 test("opening an earlier sibling last puts its sheet and scrim above the other", async (t) => {
   const { document, window, root } = mountSheetRoot(t);
-  const PaperSheet = loadPaperSheet(React, jsxRuntime, document, window, () => {});
+  const focus = loadFocus(document, window);
+  const PaperSheet = loadPaperSheet(React, jsxRuntime, document, window, focus.useDialogFocus);
   const closed = [];
   const first = React.createRef(), second = React.createRef();
   function Siblings({ showFirst }) {
@@ -326,6 +334,8 @@ test("opening an earlier sibling last puts its sheet and scrim above the other",
   }
   await React.act(() => root.render(React.createElement(Siblings, { showFirst: false })));
   await React.act(() => root.render(React.createElement(Siblings, { showFirst: true })));
+  focus.frame();
+  assert.ok(document.activeElement === first.current, "focus follows the top sheet even when both frames were pending");
   const firstSheet = first.current.parentNode, secondSheet = second.current.parentNode;
   const firstScrim = document.body.children[document.body.children.indexOf(firstSheet) - 1];
   const secondScrim = document.body.children[document.body.children.indexOf(secondSheet) - 1];
