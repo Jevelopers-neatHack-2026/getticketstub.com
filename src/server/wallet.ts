@@ -150,7 +150,7 @@ export async function issueWalletPass(
   let memoryUrl: string | undefined;
   if (input.includeMemoryQr) {
     requireCapability(ctx, "share.create");
-    shareToken = await storage.upsertShare(ctx.tenant.id, publicStub(stub), newToken(9), now);
+    shareToken = await storage.upsertShare(ctx.tenant.id, await publicStub(stub), newToken(9), now);
     memoryUrl = `${appOrigin(req)}/s/${shareToken}`;
   }
 
@@ -283,7 +283,7 @@ export async function resolvePhoneHandoff(rawToken: string): Promise<{
   if (targetPassRevoked(res.passes, res.provider)) throw notFound();
   const acct = await storage.getAccount(res.tenant);
   return {
-    stub: publicStub(res.stub),
+    stub: await publicStub(res.stub),
     provider: res.provider,
     expiresAt: new Date(res.expiresAt).toISOString(),
     capabilities: {
