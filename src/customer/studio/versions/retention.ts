@@ -282,6 +282,7 @@ export async function fetchAuthorizedArtifactFile(
     return { stubId, versionId, status: "error", serverRef: parsed.url, reason: "We couldn't reach the server for this artwork." };
   }
   if (signal?.aborted) {
+    await res.body?.cancel().catch(() => undefined);
     return { stubId, versionId, status: "error", serverRef: parsed.url, reason: "Artwork request was cancelled." };
   }
   if (res.status === 401 || res.status === 403) {
@@ -297,16 +298,53 @@ export async function fetchAuthorizedArtifactFile(
   const rawCt = res.headers?.get?.("content-type") ?? "";
   const ct = rawCt.split(";")[0].trim().toLowerCase();
   if (ct && ct !== parsed.mime && !(parsed.ext === "jpg" && ct === "image/jpg")) {
+    await res.body?.cancel().catch(() => undefined);
     return { stubId, versionId, status: "invalid", serverRef: parsed.url, reason: "Server returned an unexpected content type for this artwork." };
+  }
+
+  const rawLength = res.headers?.get?.("content-length");
+  const declaredLength = rawLength && /^\d+$/.test(rawLength.trim()) ? Number(rawLength.trim()) : NaN;
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_ARTIFACT_BYTES) {
+    await res.body?.cancel().catch(() => undefined);
+    return { stubId, versionId, status: "invalid", serverRef: parsed.url, reason: "Saved artwork size is outside safe bounds." };
   }
 
   let bytes: Uint8Array;
   try {
-    bytes = new Uint8Array(await res.arrayBuffer());
+    if (!res.body) {
+      bytes = new Uint8Array(await res.arrayBuffer());
+    } else {
+      const reader = res.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      const cancelOnAbort = () => { void reader.cancel().catch(() => undefined); };
+      signal?.addEventListener("abort", cancelOnAbort, { once: true });
+      try {
+        while (true) {
+          if (signal?.aborted) throw new Error("cancelled");
+          const { done, value } = await reader.read();
+          if (done) break;
+          total += value.byteLength;
+          if (total > MAX_ARTIFACT_BYTES) {
+            await reader.cancel().catch(() => undefined);
+            return { stubId, versionId, status: "invalid", serverRef: parsed.url, reason: "Saved artwork size is outside safe bounds." };
+          }
+          chunks.push(value);
+        }
+      } finally {
+        signal?.removeEventListener("abort", cancelOnAbort);
+        reader.releaseLock();
+      }
+      bytes = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+    }
   } catch {
-    return { stubId, versionId, status: "error", serverRef: parsed.url, reason: "Couldn't read saved artwork bytes." };
+    void res.body?.cancel().catch(() => undefined);
+    return { stubId, versionId, status: "error", serverRef: parsed.url, reason: signal?.aborted ? "Artwork request was cancelled." : "Couldn't read saved artwork bytes." };
   }
   if (signal?.aborted) {
+    await res.body?.cancel().catch(() => undefined);
     return { stubId, versionId, status: "error", serverRef: parsed.url, reason: "Artwork request was cancelled." };
   }
   if (bytes.byteLength === 0 || bytes.byteLength > MAX_ARTIFACT_BYTES) {
