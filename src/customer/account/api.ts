@@ -11,6 +11,7 @@ import { readApprovalHistory, readApprovalResult } from "./approval-reply";
 export interface Account {
   id: string;
   email: string;
+  sessionMarker?: string;
 }
 export type LinkReason = "save" | "checkout" | "claim";
 
@@ -255,8 +256,8 @@ export const api = {
     call<{ order: Order }>("PATCH", "/api/orders", { orderId, recoverShipmentId: shipmentId }),
   share: (stub: Stub) => call<{ token: string }>("POST", "/api/share", { stub }),
   sharedStub: (token: string) => call<{ stub: Stub }>("GET", `/api/share/${encodeURIComponent(token)}`),
-  publishEvent: (title: string, stub: Stub, guests: { name: string; seat?: string }[], expiresInDays?: number) =>
-    call<OrganizerEventReply>("POST", "/api/organizer/events", { title, stub, guests, expiresInDays }),
+  publishEvent: (title: string, stub: Stub, guests: { name: string; seat?: string }[], expectedAccountId: string, expiresInDays?: number) =>
+    call<OrganizerEventReply>("POST", "/api/organizer/events", { title, stub, guests, expectedAccountId, expiresInDays }),
   claimInfo: (token: string) => call<ClaimInfo>("GET", `/api/claim/${encodeURIComponent(token)}`),
   orders: async () => (await call<{ orders: Order[] }>("GET", "/api/orders")).orders,
   projectEvents: (projectSelector: string) =>

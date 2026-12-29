@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { FinishSwatches, Field, PaperButton, PunchTabs, Rule, MarkLegend, SandboxStrip, SourceMark, Stamp, Stamped, Tag, Tags, TearLink, type MarkKind } from "@/customer/desk/Desk";
 import d from "@/customer/desk/Desk.module.css";
 import { StubView } from "@/customer/studio/stub/StubView";
@@ -13,10 +13,11 @@ import { EDITIONS, MATERIALS, formatMoney, withGuestName, type Edition, type Fin
 import { api, type OrganizerEventReply } from "@/customer/account/api";
 import { goToCheckout, placeOrder, resendOrder, type Placed } from "@/customer/account/orders";
 import { FeedbackNote, ProgressNote, useProgress } from "@/customer/feedback-messages/progress";
-import { openSignIn } from "@/customer/account/signin";
+import { disarmPublishDraft, discardPublishDraft, finishPublishDraft, matchesPublishEmail, recoverableDraft, takeDraft, takeRecoverableDraft, updatePublishDraft, useOrganizerSignIn, useUnsavedPublishReturn, type DisarmedPublishDraft, type Draft, type UnsavedPublishSubmission } from "@/customer/account/organizerSignIn";
+import { useSignInRequest } from "@/customer/account/signin";
 import { useAccount } from "@/customer/account/useAccount";
 import { absoluteUrl, copyLink } from "@/customer/pages/share";
-import { errorCode, flow, storageFailure } from "@/customer/flows/events";
+import { errorCode, flow } from "@/customer/flows/events";
 import { PageShell, CopyField, OnDesk, PaperLink, TearAnchor, ui } from "@/customer/pages/ui";
 import { FINISHES, SANDBOX_LABEL, defaultSize, finishMarks, finishPrices, gateFor, quote, sizesFor, type PrintSize } from "@/customer/pages/commerce";
 import { CAPABILITY_VERSION, HOLO_WORDS, SIZE_COPY, statusMark } from "@/customer/pages/capabilities";
@@ -61,6 +62,8 @@ import { LockSwitch, Padlock } from "./LockSwitch";
 import { PrintRun } from "./PrintRun";
 import s from "./organizer.module.css";
 
+const DRAFT_ACCESS_WARNING = "We couldn't update your saved draft. An earlier version may still publish if you follow the sign-in link.";
+const DRAFT_UNSAVED_WARNING = "We couldn't save your draft. Keep this tab open, free up browser storage and try signing in to publish again.";
 const STEPS = ["Design", "Guest list", "Check", "Publish"] as const;
 const MATERIAL_OPTIONS = MATERIALS.map((m) => ({ value: m.id, label: m.label, sub: formatMoney(m.priceMinor) }));
 const STICKER_FORMAT_OPTIONS: { value: StickerFormat; label: string; sub: string }[] = [
@@ -82,35 +85,6 @@ const EDITION_LABEL: Record<Edition, string> = {
 };
 
 type Guest = { name: string; seat?: string; extra?: string };
-
-/** Signing in leaves the page, so the work in progress waits in the browser for the trip. It is used once. */
-const DRAFT_KEY = "ticketstub.organizer.draft.v1";
-const DRAFT_MAX_AGE = 30 * 60_000;
-const DRAFT_ACCESS_WARNING = "We couldn't update your saved draft. An earlier version may still publish if you follow the sign-in link.";
-interface Draft {
-  autoPublish?: boolean;
-  at: number;
-  design: OrganizerDesign;
-  list: GuestList | null;
-  fileName: string;
-  map: ColumnMap;
-  material: Material;
-  finish: Finish;
-  sizePick: PrintSize | null;
-  publish: "print" | "claim";
-  participants?: RosterParticipant[];
-  bulkMap?: BulkColumnMap | null;
-}
-function takeDraft(): Draft | null {
-  try {
-    const raw = localStorage.getItem(DRAFT_KEY);
-    localStorage.removeItem(DRAFT_KEY);
-    const d = raw ? (JSON.parse(raw) as Draft) : null;
-    return d && Date.now() - d.at < DRAFT_MAX_AGE && d.design ? d : null;
-  } catch {
-    return null;
-  }
-}
 
 /** Pick which CSV column fills a part of the stub: the columns are paper tags, the chosen one is dark. */
 /** One claim link per guest, each with its own copy button, and one button for the whole list. */
@@ -196,11 +170,15 @@ export default function OrganizerClient() {
   const [finish, setFinish] = useState<Finish>("foil");
   const [sizePick, setSizePick] = useState<PrintSize | null>(null);
   const { status: acct, account, savingOff } = useAccount();
-  const { publication, progress: publishProgress, invalidateClaims: resetClaims, publishGuests, publishLocal } = useClaimPublication();
+  const { publication, progress: publishProgress, invalidateClaims: resetClaims, publishGuests, publishLocal, verificationNeeded, retryVerification, watchAccount } = useClaimPublication(account?.id);
   const orderProgress = useProgress();
   const [heldOrder, setHeldOrder] = useState<Placed | null>(null);
+  const [draftRef, setDraftRef] = useState<{ key: string; at: number } | null>(null);
   const [draftWarning, setDraftWarning] = useState("");
-  const [autoPublish, setAutoPublish] = useState(false);
+  // Cancelling automatic publication does not change the guest list's destination.
+  const [expectedEmail, setExpectedEmail] = useState<string>();
+  const [unsavedSubmission, setUnsavedSubmission] = useState<UnsavedPublishSubmission | null>(null);
+  const [publishRequest, setPublishRequest] = useState<"auto" | "manual" | null>(null);
   const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>("shared");
   const [sharedAddress, setSharedAddress] = useState<ShippingAddress>(() => ({ ...SANDBOX_SHARED_ADDRESS }));
   const [participants, setParticipants] = useState<RosterParticipant[]>([]);
@@ -214,66 +192,37 @@ export default function OrganizerClient() {
     () => ({ design, list, fileName, map, material, finish, sizePick, publish, participants, bulkMap }),
     [design, list, fileName, map, material, finish, sizePick, publish, participants, bulkMap],
   );
-  const pending = useRef<{ raw: string; at: number; list: GuestList | null } | null>(null);
+  const request = useSignInRequest();
+  const returnConfirmed = useUnsavedPublishReturn(unsavedSubmission, watchAccount, account, request);
+  const accountMatches = returnConfirmed && (!expectedEmail || matchesPublishEmail(account, expectedEmail));
+  const openPublishSignIn = useOrganizerSignIn(
+    { ...draftFields, expectedEmail },
+    publishRequest !== null,
+    (email, submission) => {
+      resetClaims();
+      setExpectedEmail(email);
+      setPublishRequest("manual");
+      if (submission !== undefined) setUnsavedSubmission(submission);
+    },
+  );
 
-  function replaceDraft(draft: Draft | null) {
-    let cleared = false;
-    try {
-      // A failed replacement (e.g. storage full) must not leave the old roster authorized.
-      localStorage.removeItem(DRAFT_KEY);
-      pending.current = null;
-      cleared = true;
-      if (draft) {
-        const raw = JSON.stringify(draft);
-        localStorage.setItem(DRAFT_KEY, raw);
-        pending.current = { raw, at: draft.at, list: draft.list };
-      }
-      setDraftWarning("");
-      return true;
-    } catch (e) {
-      storageFailure("prefs", "write", e);
-      setDraftWarning(cleared
-        ? "We couldn't save your draft. Keep this tab open, free up browser storage and try signing in to publish again."
-        : DRAFT_ACCESS_WARNING);
-      return false;
-    }
-  }
-
-  // Only revise this tab's outstanding request. A return in another tab may already
-  // have consumed or replaced it. Edits never extend the original expiry.
-  const disarmPendingDraft = useCallback(() => {
-    const previous = pending.current;
-    if (!previous) return;
-    try {
-      if (localStorage.getItem(DRAFT_KEY) !== previous.raw) {
-        pending.current = null;
-        setDraftWarning("");
-        return;
-      }
-      // Each import creates a new list. Even after a failed removal, never save
-      // a replacement under the previous list's sign-in request.
-      if (previous.list !== draftFields.list || Date.now() - previous.at >= DRAFT_MAX_AGE) {
-        replaceDraft(null);
-      } else {
-        replaceDraft({ ...draftFields, at: previous.at, autoPublish: false });
-      }
-    } catch (e) {
-      storageFailure("prefs", "read", e);
-      setDraftWarning(DRAFT_ACCESS_WARNING);
-    }
+  // Edits to an outstanding draft require review without extending its expiry.
+  const previousDraft = useRef(draftFields);
+  const cancelledDraft = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const previous = previousDraft.current;
+    previousDraft.current = draftFields;
+    if (previous === draftFields) return;
+    const cancelledSet = cancelledDraft.current;
+    const result = cancelledSet
+      ? discardPublishDraft(cancelledSet) ? "updated" : "inaccessible"
+      : updatePublishDraft(draftFields);
+    if (result === "updated") cancelledDraft.current = null;
+    setDraftWarning(result === "inaccessible" ? DRAFT_ACCESS_WARNING : result === "not_saved" ? DRAFT_UNSAVED_WARNING : "");
   }, [draftFields]);
 
-  // Keep the warning in sync with storage failures and successful retries before paint.
-  // eslint-disable-next-line react-hooks/set-state-in-effect
-  useLayoutEffect(disarmPendingDraft, [disarmPendingDraft]);
-
-  // Back from the emailed link: put the design, the guest list and the choices back as they were.
   const opened = useRef(false);
-  useEffect(() => {
-    const d = takeDraft();
-    // the step the wizard settles on, reported once (Strict Mode's second run finds no draft and is ignored)
-    if (!d) return reportOpeningStep(opened, 0);
-    /* eslint-disable react-hooks/set-state-in-effect */
+  function restoreDraft(d: Draft, fromLink: boolean) {
     setDesign(d.design);
     setList(d.list);
     setFileName(d.fileName);
@@ -290,7 +239,20 @@ export default function OrganizerClient() {
     setSizePick(d.sizePick);
     setPublish(d.publish);
     setStep(destination);
-    setAutoPublish(destination === 3 && d.autoPublish === true);
+    setExpectedEmail(d.expectedEmail);
+    setPublishRequest(fromLink && destination === 3 && d.expectedEmail && !d.manualOnly ? "auto" : "manual");
+  }
+
+  // Only a request-specific link can resume automatic publication.
+  useEffect(() => {
+    if (opened.current) return;
+    const d = takeDraft();
+    /* eslint-disable react-hooks/set-state-in-effect */
+    if (d) restoreDraft(d, true);
+    else {
+      reportOpeningStep(opened, 0);
+      setDraftRef(recoverableDraft());
+    }
     /* eslint-enable react-hooks/set-state-in-effect */
   }, []);
 
@@ -324,7 +286,7 @@ export default function OrganizerClient() {
 
   function invalidateClaims() {
     // The account may still be loading when the restored roster is edited.
-    setAutoPublish(false);
+    setPublishRequest(current => current === "auto" ? "manual" : current);
     resetClaims();
   }
 
@@ -374,7 +336,8 @@ export default function OrganizerClient() {
     const { map: auto, bulkMap: autoBulk, participants: imported } = initialRosterMapping(parsed.headers, parsed.rows);
     flow("organizer_mapping", { result: "auto", has_seat: auto.seat >= 0, has_extra: auto.extra >= 0 });
     setFileError("");
-    if (!pending.current) setDraftWarning("");
+    cancelPendingPublish();
+    setExpectedEmail(undefined);
     setList(parsed);
     setFileName(name);
     setMap(auto);
@@ -386,7 +349,6 @@ export default function OrganizerClient() {
     setShown(PAGE);
     invalidateOrder();
     setHeldOrder(null);
-    invalidateClaims();
     play("drop");
     haptic(10);
   }
@@ -561,58 +523,74 @@ export default function OrganizerClient() {
     }
   }
 
+  function cancelPendingPublish() {
+    resetClaims();
+    setUnsavedSubmission(null);
+    setPublishRequest(null);
+    const retired = discardPublishDraft(design.setId);
+    cancelledDraft.current = retired ? null : design.setId;
+    setDraftWarning(retired ? "" : DRAFT_ACCESS_WARNING);
+  }
+
   function shareLocalLink() {
     if (!requireReadyBatch()) return;
-    // One shared link made on this device. Cancel any pending named publication.
+    cancelPendingPublish();
     flow("organizer_publish", { mode: "links", result: "local", guest_count: n });
-    setAutoPublish(false);
-    disarmPendingDraft();
     publishLocal();
   }
 
   function signInToPublish() {
     if (!requireReadyBatch() || claimError) return;
-    setAutoPublish(false);
-    if (!replaceDraft({ ...draftFields, at: Date.now(), autoPublish: true })) return;
-    openSignIn({
-      reason: "claim",
-      returnTo: "/organizer",
-      title: "Sign in to publish",
-      lede: "Guest links live in your account, so you can find them again. We'll email you a link.",
-    });
+    if (!openPublishSignIn().unsavedPublish) {
+      cancelledDraft.current = null;
+      setDraftWarning("");
+    }
   }
 
+  /** Publishing keeps the guest links on the server, so it needs an account. */
   async function publishClaims() {
-    if (!requireReadyBatch() || claimError) return;
-    if (acct !== "in") return signInToPublish();
+    if (verificationNeeded) return;
+    if (!requireReadyBatch() || claimError || savingOff) return;
+    if (acct !== "in" || !account || !accountMatches) return signInToPublish();
+    let capturedDraft: DisarmedPublishDraft | null;
+    try {
+      capturedDraft = disarmPublishDraft(design.setId);
+      setDraftWarning("");
+    } catch {
+      setDraftWarning(DRAFT_ACCESS_WARNING);
+      return;
+    }
     const base = { ...designStub(design, { id: `${design.setId}-base` }), material, finish };
-    const res = await publishGuests(() =>
+    await publishGuests(account.id, () =>
       api
         .publishEvent(
           design.title,
           base,
           guests.map((g) => ({ name: g.name, seat: g.seat })),
+          account.id,
         )
         .catch((e: unknown) => {
           flow("organizer_publish", { mode: "links", result: "error", guest_count: n, error_code: errorCode(e) });
           throw e;
-        }),
+        }), (res) => {
+      finishPublishDraft(design.setId, capturedDraft);
+      // guest links kept on the server: prepared, not delivered (the organizer hands them out)
+      flow("organizer_publish", { mode: "links", result: "server", guest_count: res.claims.length });
+      setPublishRequest(null);
+      play("success");
+      haptic([18, 40, 28]);
+    },
     );
-    if (!res) return;
-    // guest links kept on the server: prepared, not delivered (the organizer hands them out)
-    flow("organizer_publish", { mode: "links", result: "server", guest_count: res.claims.length });
-    play("success");
-    haptic([18, 40, 28]);
   }
 
   // Only an unchanged, explicitly authorized draft can publish on return.
   useEffect(() => {
-    if (!autoPublish || acct !== "in" || publish !== "claim" || n === 0) return;
+    if (publishRequest !== "auto" || !accountMatches || acct !== "in" || publish !== "claim" || !canPublishGuests || savingOff) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setAutoPublish(false);
+    setPublishRequest("manual");
     void publishClaims();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoPublish, acct, publish, n]);
+  }, [publishRequest, accountMatches, acct, publish, canPublishGuests, savingOff]);
 
   const stepNav = (
     <nav aria-label="Steps" className={s.steps}>
@@ -653,6 +631,18 @@ export default function OrganizerClient() {
 
           {step === 0 ? (
             <div className={s.body}>
+              {draftRef !== null && !list ? (
+                <div className={s.group}>
+                  <p className={ui.muted}>A guest list was saved in this browser. Restore it to review the design and guests before publishing.</p>
+                  <PaperButton type="button" onClick={() => {
+                    const draft = takeRecoverableDraft(draftRef);
+                    setDraftRef(null);
+                    if (draft) restoreDraft(draft, false);
+                  }}>
+                    Restore guest list
+                  </PaperButton>
+                </div>
+              ) : null}
               <Field id="org-name" label="Organizer name" value={design.organizer} maxLength={40} onChange={(e) => patch({ organizer: e.target.value })} placeholder="Your organization" />
               <Field id="org-title" label="Event title" value={design.title} maxLength={48} onChange={(e) => patch({ title: e.target.value })} />
 
@@ -1030,7 +1020,7 @@ export default function OrganizerClient() {
                 ]}
                 value={publish}
                 onChange={(mode) => {
-                  setAutoPublish(false);
+                  if (mode === "print") cancelPendingPublish();
                   setPublish(mode);
                 }}
               />
@@ -1340,8 +1330,9 @@ export default function OrganizerClient() {
                   ) : (
                     <>
                       {claimError ? <p className={ui.err}>{claimError}</p> : null}
-                      <Stamp block disabled={publishProgress.busy || !canPublishGuests || savingOff} onClick={() => void publishClaims()}>
-                        {publishProgress.busy ? "Publishing" : savingOff ? "Saving is off on this preview" : acct === "in" ? `Publish ${n} guest ${n === 1 ? "link" : "links"}` : "Sign in to publish"}
+                      {verificationNeeded ? <div role="alert"><p>Your guest links were created, but we couldn&apos;t verify your account. Keep this tab open and retry the account check to see them.</p><TearLink type="button" onClick={() => void retryVerification()}>Retry account check</TearLink></div> : null}
+                      <Stamp block disabled={verificationNeeded || publishProgress.busy || !canPublishGuests || savingOff} onClick={() => void publishClaims()}>
+                        {publishProgress.busy ? "Publishing" : savingOff ? "Saving is off on this preview" : acct === "in" && accountMatches ? `Publish ${n} guest ${n === 1 ? "link" : "links"}` : "Sign in to publish"}
                       </Stamp>
                       <ProgressNote
                         state={publishProgress.state}

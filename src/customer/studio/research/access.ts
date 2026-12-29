@@ -17,6 +17,7 @@ export interface RestrictedProviderSpec {
   restrictedMessage?: string;
 }
 
+const VIAGOGO_HOSTS = ["viagogo.com", "www.viagogo.com", "viagogo.co.uk", "www.viagogo.co.uk"];
 const STUBHUB_INTL_DOMAINS = [
   "stubhub.ie",
   "stubhub.co.uk",
@@ -41,6 +42,10 @@ const STUBHUB_INTL_DOMAINS = [
 const STUBHUB_INTL_HOSTS = STUBHUB_INTL_DOMAINS.flatMap((d) => [d, `www.${d}`]);
 
 const FGT_SERVICE_SUBDOMAINS = new Set(["www", "support", "manage", "admin", "api", "assets", "static", "cart", "checkout", "queue"]);
+
+export function isFrontGateStorefrontEventPath(path: string): boolean {
+  return !/^\/events\/?$/i.test(path) && !/^\/(?:cart|checkout|login|account|support)(?:\/|$)/i.test(path);
+}
 
 const BILLETTO_DOMAINS = [
   "billetto.com",
@@ -94,7 +99,7 @@ export const PROVIDERS: readonly RestrictedProviderSpec[] = [
   {
     id: "stubhub_na",
     label: "StubHub",
-    hosts: ["stubhub.com", "www.stubhub.com", "stubhub.ca", "www.stubhub.ca", "viagogo.com", "www.viagogo.com", "viagogo.co.uk", "www.viagogo.co.uk"],
+    hosts: ["stubhub.com", "www.stubhub.com", "stubhub.ca", "www.stubhub.ca", ...VIAGOGO_HOSTS],
     subdomains: false,
     eventMatch: (url) => /^\/(?:[^/]+\/)?event\/\d+\/?$/.test(url.pathname) || /^\/(?:[^/]+\/)*E-\d+\/?$/.test(url.pathname),
     nonEventMessage: "Use a StubHub or viagogo event link, not a performer, venue, or search page.",
@@ -317,7 +322,7 @@ export const PROVIDERS: readonly RestrictedProviderSpec[] = [
       if (host === "frontgatetickets.com" || host === "www.frontgatetickets.com") {
         return /^\/events\/[^/]+\/?$/i.test(url.pathname);
       }
-      return !/^\/(?:cart|checkout|login|account|support)(?:\/|$)/i.test(url.pathname);
+      return isFrontGateStorefrontEventPath(url.pathname);
     },
     nonEventMessage: "Use a FrontGate Tickets event or festival storefront link, not a listing or service page.",
     restrictedMessage: "We couldn't find this FrontGate Tickets event automatically. Enter the event details to make your stub.",
@@ -371,8 +376,12 @@ export interface ManualFallback {
   title: string;
 }
 
+function normalizedHost(url: URL): string {
+  return url.hostname.toLowerCase().replace(/\.$/, "");
+}
+
 export function providerForUrl(url: URL) {
-  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  const host = normalizedHost(url);
   return PROVIDERS.find((p) =>
     p.hostMatch
       ? p.hostMatch(host)
@@ -384,9 +393,12 @@ export function providerLabel(id: ProviderId): string {
   return PROVIDERS.find((p) => p.id === id)?.label ?? "This site";
 }
 
-export function restrictedMessageFor(id: ProviderId): string {
+export function restrictedMessageFor(source: ProviderId | ManualFallback): string {
+  const id = typeof source === "string" ? source : source.provider;
   const spec = PROVIDERS.find((p) => p.id === id);
-  return spec?.restrictedMessage ?? `${spec?.label ?? "This site"} doesn't let us read this page automatically. Enter the event details to make your stub.`;
+  const isViagogo = id === "stubhub_na" && typeof source !== "string" && VIAGOGO_HOSTS.includes(normalizedHost(new URL(source.url)));
+  const label = isViagogo ? "viagogo" : spec?.label ?? "This site";
+  return spec?.restrictedMessage ?? `${label} doesn't let us read this page automatically. Enter the event details to make your stub.`;
 }
 
 /** Whether to offer manual entry before fetching, not proof that the URL is an event. */

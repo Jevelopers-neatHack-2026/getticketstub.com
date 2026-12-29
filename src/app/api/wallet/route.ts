@@ -20,7 +20,7 @@ export const GET = route(async (req: Request) => {
   const rawId = new URL(req.url).searchParams.get("stubId")?.trim();
   const stubId = rawId && STUB_ID.test(rawId) ? rawId : undefined;
   const ctx = await getRequestContext(req, stubId ? { kind: "stub", id: stubId } : undefined);
-  return json(await getWalletOverview(ctx, stubId));
+  return json(await getWalletOverview(ctx, stubId, req));
 });
 
 /** POST /api/wallet { stubId, provider, includeMemoryQr? }: issue or reissue a signed Apple .pkpass or Google Wallet save URL. */

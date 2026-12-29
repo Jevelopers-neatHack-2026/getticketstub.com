@@ -13,6 +13,7 @@ const signingKeys = await loadServerModule("src/server/signing-keys.ts");
 const sqliteMod = await loadServerModule("src/server/sqlite.ts");
 const approvalMod = await loadServerModule("src/server/approval.ts");
 const walletSvc = await loadServerModule("src/server/wallet.ts");
+const { readStub } = await loadServerModule("src/server/validate.ts");
 const cryptoMod = await loadServerModule("src/server/crypto.ts");
 const { sanitizePath } = await loadServerModule("src/customer/analytics/routes.ts");
 
@@ -319,7 +320,7 @@ describe("wallet credential gates (#128)", () => {
 });
 
 describe("wallet persistence, approval binding, reissue, revocation & phone handoff (#128)", () => {
-  test("enforces ownership & approval, reuses serial/objectId on repeats, reissues after approved edits, and resolves opaque handoffs", async () => {
+  test("enforces ownership & approval, reuses serial/objectId on repeats, reissues after approved edits, and resolves opaque handoffs", async (t) => {
     const dir = mkdtempSync(join(tmpdir(), "wallet-db-"));
     const dbFile = join(dir, "test.sqlite");
     const { privateKey } = generateKeyPairSync("rsa", {
@@ -424,13 +425,47 @@ describe("wallet persistence, approval binding, reissue, revocation & phone hand
           assert.equal(second.objectId, first.objectId);
           assert.equal(second.pass.serialNumber, first.pass.serialNumber);
 
+          // A persisted Google pass issued before versioned bindings stays current on retry.
+          const legacyHash = walletPass.legacyPassBindingHash(walletPass.buildKeepsakePassModel(stub), "google");
+          db.prepare("UPDATE wallet_passes SET binding_hash = ? WHERE id = ?").run(legacyHash, first.pass.id);
+          assert.equal((await walletSvc.getWalletOverview(ownerCtx, stub.id, req)).passes[0].needsReissue, false);
+          const legacyRetry = await walletSvc.issueWalletPass(ownerCtx, req, { stubId: stub.id, provider: "google" });
+          assert.equal(legacyRetry.action, "reused");
+          assert.equal(legacyRetry.pass.reissueCount, 0);
+          assert.equal(legacyRetry.pass.needsReissue, false);
+          assert.ok((await storage.listWalletPasses(owner.id, stub.id))[0].bindingHash.startsWith("v2:"));
+          assert.equal((await walletSvc.issueWalletPass(ownerCtx, req, { stubId: stub.id, provider: "google" })).action, "reused");
+
+          // The storage transaction must reject a legacy match if any binding gate changed.
+          const stored = (await storage.listWalletPasses(owner.id, stub.id))[0];
+          for (const [name, change] of Object.entries({
+            content: { legacyBindingHash: "different" },
+            approval: { approvalId: "new-approval" },
+            providerConfig: { passTypeId: "new-class" },
+            revision: { revisionId: "v2" },
+            qrChoice: { shareToken: "new-share" },
+            revoked: {},
+            apple: { provider: "apple" },
+          })) {
+            const original = { ...stored, id: `legacy-${name}`, stubId: `legacy-${name}`, bindingHash: legacyHash,
+              provider: name === "apple" ? "apple" : "google" };
+            await storage.upsertWalletPass(original, 2000);
+            if (name === "revoked") await storage.revokeWalletPass(owner.id, original.stubId, "google", 2001);
+            const result = await storage.upsertWalletPass({ ...original, bindingHash: stored.bindingHash,
+              legacyBindingHash: legacyHash, ...change }, 2002);
+            assert.equal(result.action, "reissued", name);
+            assert.equal(result.row.reissueCount, 1, name);
+          }
+
           // Edit stub to v2 -> old approval no longer matches currentVersionId -> fails closed until re-approved
+          const artworkUrl = "https://cdn.example.com/art.png";
           const stubV2 = sampleStub({
+            event: { ...stub.event, assets: [{ id: "a1", label: "Poster", sourceUrl: artworkUrl, status: "allowed" }] },
             updatedAt: stub.updatedAt + 1000,
             currentVersionId: "v2",
             versions: [
               ...stub.versions,
-              { id: "v2", edition: "risograph", createdAt: "2026-10-11T10:00:00.000Z", art: { kind: "procedural", seed: 99, provenance: "simulated" } },
+              { id: "v2", edition: "risograph", createdAt: "2026-10-11T10:00:00.000Z", art: { kind: "image", src: artworkUrl, seed: 99, provenance: "live" } },
             ],
           });
           await storage.syncWall(owner.id, [stubV2], [], stub.updatedAt + 1000);
@@ -498,6 +533,153 @@ describe("wallet persistence, approval binding, reissue, revocation & phone hand
           assert.equal(fourth.pass.status, "active");
           const reissuedHandoff = await walletSvc.createPhoneHandoff(ownerCtx, stub.id, "google");
           assert.equal((await walletSvc.resolvePhoneHandoff(reissuedHandoff.token)).provider, "google");
+
+          // Stopping and restarting sharing leaves the issued QR pointing at the deleted share.
+          const qrInput = { stubId: stub.id, provider: "google", includeMemoryQr: true };
+          await walletSvc.issueWalletPass(ownerCtx, req, qrInput);
+          const [issued] = await storage.listWalletPasses(owner.id, stub.id);
+          assert.ok(issued.shareToken);
+          const replacement = "replacementToken";
+          const changes = () => db.prepare("SELECT total_changes() AS n").get().n;
+          async function checkQrReads(expected) {
+            const before = changes();
+            const overview = await walletSvc.getWalletOverview(ownerCtx, stub.id, req);
+            const handoff = await walletSvc.resolvePhoneHandoff(reissuedHandoff.token, req);
+            assert.equal(changes(), before);
+            for (const result of [overview, handoff]) {
+              assert.equal(result.passes[0].hasMemoryQr, true);
+              assert.equal(result.passes[0].needsReissue, expected);
+              const json = JSON.stringify(result);
+              assert.ok(!json.includes(issued.shareToken) && !json.includes(replacement));
+            }
+          }
+          await checkQrReads(false);
+          const legacyQrModel = walletPass.buildKeepsakePassModel(stubV2, { memoryUrl: `https://getticketstub.com/s/${issued.shareToken}` });
+          db.prepare("UPDATE wallet_passes SET binding_hash = ? WHERE id = ?")
+            .run(walletPass.legacyPassBindingHash(legacyQrModel, "google"), issued.id);
+          await checkQrReads(false);
+          const legacyQrRetry = await walletSvc.issueWalletPass(ownerCtx, req, qrInput);
+          assert.equal(legacyQrRetry.action, "reused");
+          assert.equal(legacyQrRetry.pass.reissueCount, issued.reissueCount);
+          await checkQrReads(false);
+          assert.equal(await storage.revokeShare(owner.id, stub.id), true);
+          await checkQrReads(true);
+          assert.equal(await storage.upsertShare(owner.id, stubV2, replacement, Date.now()), replacement);
+          await checkQrReads(true);
+          assert.equal((await walletSvc.issueWalletPass(ownerCtx, req, qrInput)).action, "reissued");
+          await checkQrReads(false);
+
+          // Changing printed content changes the binding once, even on the same version.
+          async function checkContentEdit(edited) {
+            await storage.syncWall(owner.id, [edited], [], edited.updatedAt);
+            await checkQrReads(true);
+            await approvalMod.issueApproval(ownerCtx, stub.id, "print.compose", "v2", "file");
+            const reissue = await walletSvc.issueWalletPass(ownerCtx, req, qrInput);
+            assert.equal(reissue.action, "reissued");
+            assert.equal(reissue.pass.needsReissue, false);
+            await checkQrReads(false);
+            const retry = await walletSvc.issueWalletPass(ownerCtx, req, qrInput);
+            assert.equal(retry.action, "reused");
+            assert.equal(retry.pass.needsReissue, false);
+            await checkQrReads(false);
+          }
+          const unnamed = {
+            ...stubV2,
+            updatedAt: stubV2.updatedAt + 1000,
+            personal: { ...stubV2.personal, guestName: null },
+          };
+          await checkContentEdit(unnamed);
+          let edited = unnamed;
+          for (const field of ["subtitle", "seat", "city", "venue", "dateISO"]) {
+            edited = {
+              ...edited,
+              updatedAt: edited.updatedAt + 1000,
+              event: { ...edited.event, [field]: null },
+            };
+            await checkContentEdit(edited);
+          }
+
+          edited = {
+            ...edited,
+            updatedAt: edited.updatedAt + 1000,
+            versions: edited.versions.map((version) => version.id === edited.currentVersionId
+              ? { ...version, art: { ...version.art, src: null } }
+              : version),
+          };
+          await checkContentEdit(edited);
+
+          // Force a real reissue even when the cleared field does not affect Google.
+          let updatedAt = edited.updatedAt;
+          for (const [field, patch] of Object.entries({
+            titleColor: { personal: { ...edited.personal, titleColor: null } },
+            edition: { versions: edited.versions.map((version) => version.id === edited.currentVersionId
+              ? { ...version, edition: null } : version) },
+            facts: { event: { ...edited.event, facts: null } },
+            clientEntityKey: { event: { ...edited.event, facts: [
+              { id: "venue", label: "Venue", value: "Old Hall", clientEntityKey: null },
+            ] } },
+          })) {
+            updatedAt += 1000;
+            await checkContentEdit({
+              ...edited,
+              ...patch,
+              updatedAt,
+              event: { ...(patch.event ?? edited.event), title: `Cleared ${field}` },
+            });
+          }
+
+          for (const [label, value] of [["omitted", {}], ["null", { value: null }]]) {
+            updatedAt += 1000;
+            await checkContentEdit({
+              ...edited,
+              updatedAt,
+              event: {
+                ...edited.event,
+                title: `Cleared fact value ${label}`,
+                venue: "Valid venue",
+                facts: [{ id: "venue", label: "Venue", kept: false, ...value }],
+              },
+            });
+          }
+
+          // Only the selected design contributes artwork to the issued pass.
+          await checkContentEdit({
+            ...stubV2,
+            updatedAt: updatedAt + 1000,
+            event: { ...stubV2.event, title: "Updated poster" },
+            versions: stubV2.versions.map((version) => version.id === "v1"
+              ? { ...version, art: { ...version.art, src: 42 } }
+              : version),
+          });
+
+          // Replacing the poster with procedural art removes the URL and skips asset lookup.
+          await checkContentEdit({
+            ...stubV2,
+            updatedAt: updatedAt + 2000,
+            event: { ...stubV2.event, title: "Updated poster", assets: [null] },
+            versions: stubV2.versions.map((version) => version.id === "v2"
+              ? { ...version, art: stub.versions[0].art }
+              : version),
+          });
+
+          updatedAt += 2000;
+          for (const [title, patch, eventPatch] of [
+            ["Malformed asset after the allowed poster", {}, { assets: [...stubV2.event.assets, null] }],
+            ["Numeric attendance fact", {}, { facts: [{ id: "attendance", label: "Attendance", value: 120, kept: false }] }],
+            ["Hidden numeric seat", { personal: { ...stubV2.personal, hiddenFields: ["seat"] } }, { seat: 42 }],
+            ["Unused design with numeric ID", { versions: [{ ...stubV2.versions[0], id: 42 }, stubV2.versions[1]] }, {}],
+          ]) {
+            updatedAt += 1000;
+            await t.test(title, async () => {
+              const edited = readStub({
+                ...stubV2,
+                ...patch,
+                updatedAt,
+                event: { ...stubV2.event, ...eventPatch, title },
+              }, Date.now());
+              await checkContentEdit(edited);
+            });
+          }
 
           // Expired & malformed handoff tokens fail cleanly
           db.prepare("UPDATE wallet_handoffs SET expires_at = ?").run(Date.now() - 1000);

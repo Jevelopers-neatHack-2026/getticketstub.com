@@ -26,6 +26,8 @@ registerHooks({
       const tsUrl = new URL(spec.slice(2) + ".ts", rootURL);
       return { url: existsSync(fileURLToPath(tsUrl)) ? tsUrl.href : new URL(spec.slice(2) + ".tsx", rootURL).href, shortCircuit: true };
     }
+    if (spec === "./organizerSignIn") return stub("export const preparePublishLink = request => request;");
+    if (spec === "./useAccount") return stub("export const pendingAccountRefresh = () => null, refreshAccount = async () => true, getAccountState = () => ({ status: 'out' });");
     if (spec === "./signin") return { url: new URL("../src/customer/account/signin.ts", import.meta.url).href, shortCircuit: true };
     return next(spec, context);
   },
@@ -83,6 +85,16 @@ test("the harness resolves the real account API and correction metadata", async 
   const metadata = await import("@/customer/studio/facts/correction-metadata");
   assert.equal(typeof api.ApiError, "function");
   assert.deepEqual(metadata.readCorrectionIds(["correction-1"]), ["correction-1"]);
+});
+
+test("the harness retains the organizer and account stubs alongside real TypeScript imports", async () => {
+  const organizer = await import("./organizerSignIn");
+  const account = await import("./useAccount");
+  const request = { reason: "save" };
+  assert.equal(organizer.preparePublishLink(request), request);
+  assert.equal(account.pendingAccountRefresh(), null);
+  assert.equal(await account.refreshAccount(), true);
+  assert.equal(account.getAccountState().status, "out");
 });
 
 test("the harness loads the real approval reply and its summary parser", () => {

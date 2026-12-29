@@ -293,6 +293,72 @@ test("FrontGate storefront supports single-day Discovery, multi-day festival pic
   assert.match(restrictedMessageFor("universe"), /Universe event/i);
 });
 
+test("FrontGate storefront listings are refused before Discovery or page lookup", async () => {
+  process.env.TICKETMASTER_API_KEY = "test-tm-key";
+  const calls = [];
+  globalThis.fetch = async () => { calls.push("Discovery"); throw new Error("Unexpected lookup"); };
+  setTransport(async () => { calls.push("page"); throw new Error("Unexpected page"); });
+  const storefront = "https://summer-fest.frontgatetickets.com";
+  for (const path of ["/events", "/events/?utm_source=example", "/EVENTS?tm_id=vvG1ZZ0FestDay2"]) {
+    const url = storefront + path;
+    const res = await POST(request(url));
+    assert.equal(res.status, 422, path);
+    const body = await res.json();
+    assert.equal(body.error.code, "unsupported_url", path);
+    assert.equal(body.fallback, undefined);
+    assert.equal(parseTicketmasterUrl(url), undefined);
+  }
+  assert.deepEqual(calls, []);
+  assert.equal(parseTicketmasterUrl(`${storefront}/events/opening-night`)?.keyword, "opening night");
+});
+
+test("FrontGate Discovery miss uses the storefront title, not a dated event from the page", async () => {
+  process.env.TICKETMASTER_API_KEY = "test-tm-key";
+  const storefront = "https://summer-fest.frontgatetickets.com/";
+  const calls = [];
+  globalThis.fetch = async (url) => {
+    const target = new URL(url);
+    calls.push([target.pathname, target.searchParams.get("source")]);
+    return Response.json({ _embedded: { events: [] } });
+  };
+  setTransport(async (url) => {
+    calls.push(url.href);
+    return new Response(`<title>Summer Festival Weekend</title>
+      <script type="application/ld+json">
+        {"@context":"https://schema.org","@type":"Event","name":"Unrelated Show","startDate":"2027-06-12"}
+      </script>`);
+  });
+  const res = await POST(request(`${storefront}?utm_campaign=example`));
+  assert.equal(res.status, 422);
+  const body = await res.json();
+  assert.equal(body.error.code, "access_restricted");
+  assert.equal(body.ticketmaster.reason, "not-found");
+  assert.deepEqual(body.fallback, { kind: "manual_event", provider: "frontgate", url: storefront, title: "Summer Festival Weekend" });
+  assert.deepEqual(calls, [["/discovery/v2/events.json", "frontgate"], storefront]);
+});
+
+test("FrontGate direct event Discovery miss keeps its dated JSON-LD fallback", async () => {
+  process.env.TICKETMASTER_API_KEY = "test-tm-key";
+  const calls = [];
+  globalThis.fetch = async (url) => {
+    calls.push(new URL(url).pathname);
+    return Response.json({ _embedded: { events: [] } });
+  };
+  setTransport(async (url) => {
+    calls.push(url.pathname);
+    return new Response(`<script type="application/ld+json">
+      {"@context":"https://schema.org","@type":"Event","name":"Opening Night","startDate":"2027-06-12",
+       "location":{"@type":"Place","name":"Festival Grounds","address":{"addressLocality":"Austin","addressRegion":"TX"}}}
+    </script>`);
+  });
+  const res = await POST(request("https://festival.frontgatetickets.com/events/opening-night"));
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.title, "Opening Night");
+  assert.equal(body.dateISO, "2027-06-12");
+  assert.deepEqual(calls, ["/discovery/v2/events.json", "/events/opening-night"]);
+});
+
 test("TicketWeb keeps generic JSON-LD parsing with boilerplate cleanup and telemetry schemas allow new Ticketmaster-family sources", async () => {
   setTransport(async () => new Response(ticketWebHtml, { status: 200 }));
   const res = await POST(request("https://www.ticketweb.com/event/midnight-echo-tickets/123456?utm_source=tw"));
