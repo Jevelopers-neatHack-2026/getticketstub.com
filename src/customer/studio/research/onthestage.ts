@@ -13,6 +13,7 @@ import {
   type Json,
   type TailExtractOutcome,
 } from "./adapters/tail";
+import { normalizeEventCountry, normalizeEventRegion } from "./adapters/timezones";
 
 const OTS_HOSTS = new Set([
   "onthestage.com",
@@ -100,16 +101,19 @@ function venueFields(location: unknown): Record<string, string> {
     address: typeof place.address === "string" ? place.address : undefined };
   return Object.fromEntries(Object.entries(values)
     .filter((entry): entry is [string, string] => typeof entry[1] === "string" && !!entry[1].trim())
-    .map(([key, value]) => [key, value.trim().toLowerCase()]));
+    .map(([key, value]) => [key, key === "country"
+      ? normalizeEventCountry(value) ?? value.trim().toUpperCase() : value.trim().toLowerCase()]));
 }
 
 const identifyingFields = ["name", "city", "street", "postal", "address"];
 
 function venuesAgree(venues: Record<string, string>[]): boolean {
+  const country = venues.find(fields => fields.country)?.country;
   const values = new Map<string, string>();
   const masks = new Set<number>();
   for (const fields of venues) {
-    for (const [key, value] of Object.entries(fields)) {
+    for (const [key, raw] of Object.entries(fields)) {
+      const value = key === "region" ? normalizeEventRegion(raw, country) : raw;
       if (values.has(key) && values.get(key) !== value) return false;
       values.set(key, value);
     }
@@ -155,16 +159,21 @@ interface ScheduleContext {
   borrowedZone?: (attendance: unknown) => string | undefined;
 }
 
-function resolvePerformances(candidates: Json[], context?: ScheduleContext) {
+function resolvePerformances(candidates: Json[], context?: ScheduleContext, scheduleRoots: Json[] = []) {
+  if (!candidates.length) return [];
   const parent = context?.node;
   const unresolvedZone = context?.conflictZone;
   const parentFields = parent?.location ? venueFields(parent.location) : undefined;
-  const entries = candidates.map(node => {
+  function entryFor(node: Json) {
     const fields = venueFields(node.location);
     const compatible = !!parentFields && venuesAgree([parentFields, fields]);
     const title = typeof node.name === "string" ? node.name.trim() : "";
     return { node, fields, compatible, title };
-  });
+  }
+  const entries = candidates.map(entryFor);
+  // A schedule root can supply evidence for a separate record of the same show.
+  // Its own eligibility as a performance is decided by the schedule walk.
+  const evidence = [...entries, ...scheduleRoots.map(entryFor).filter(entry => entry.title)];
 
   function locationsAgree(group: typeof entries) {
     return venuesAgree(group.filter(entry => entry.node.location).map(entry => entry.fields));
@@ -189,12 +198,12 @@ function resolvePerformances(candidates: Json[], context?: ScheduleContext) {
 
   // A parent establishes show identity even when its children have different titles.
   // Leave unnamed standalone records isolated unless title and venue evidence agree.
-  const titles = new Set(entries.map(entry => entry.title));
+  const titles = new Set(evidence.map(entry => entry.title));
   const hasUnnamed = titles.delete("");
-  const sharedTitle = !parent && hasUnnamed && titles.size === 1 && locationsAgree(entries)
+  const sharedTitle = !parent && hasUnnamed && titles.size === 1 && locationsAgree(evidence)
     ? [...titles][0] : undefined;
   const showKey = (entry: typeof entries[number]) => parent ?? (entry.title || sharedTitle || entry.node);
-  const groups = Map.groupBy(entries, showKey);
+  const groups = Map.groupBy(evidence, showKey);
   const siblings = new Map([...groups].map(([key, group]) => [key, siblingEvidence(group)]));
   // A performance can supply a host address even when the show is virtual.
   const showAttendance = parent?.eventAttendanceMode ??
@@ -205,7 +214,7 @@ function resolvePerformances(candidates: Json[], context?: ScheduleContext) {
     const { node, compatible, title } = entry;
     const group = siblings.get(showKey(entry))!;
     const eventAttendanceMode = node.eventAttendanceMode ?? showAttendance;
-    const location = compatible ? mergeVenue(parent?.location, node.location, node.eventAttendanceMode)
+    const location = compatible ? mergeVenue(parent?.location, node.location, eventAttendanceMode)
       : node.location ?? parent?.location ?? group.location;
     const venueZone = resolveTailNodeTimeZone({ location, eventAttendanceMode });
     const showZone = !parent?.location || !node.location || compatible ? explicitParentZone : undefined;
@@ -281,7 +290,7 @@ export function onTheStageEvent(html: string, link: OnTheStageShowLink): TailExt
       return descendants.length ? descendants : date ? [performance] : [];
     };
     const performances = scheduleRoots.flatMap(root => walk(resolvePerformances([root])[0]));
-    performances.push(...resolvePerformances(separate));
+    performances.push(...resolvePerformances(separate, undefined, scheduleRoots));
     const singleShow = scheduleRoots.length === 1 && separate.length === 0;
     const dates = [...new Set(performances.map(p => p.date).filter((d): d is string => !!d))];
     const opts = { sourceName: "On The Stage", canonicalUrl: link.canonicalUrl, defaultType: "show" } as const;

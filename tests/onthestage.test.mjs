@@ -53,10 +53,11 @@ const { POST } = await import("../src/app/api/research/route.ts");
 const { INTAKE_LIMITS, setTransport } = await import("../src/server/intake-url.ts");
 
 const fixture = (name) => readFileSync(new URL(`../fixtures/research/onthestage/${name}`, import.meta.url), "utf8");
+let testClient = 0;
 const request = (url) =>
   new Request("http://localhost/api/research", {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "x-real-ip": `192.0.2.${testClient}` },
     body: JSON.stringify({ url }),
   });
 
@@ -64,6 +65,8 @@ const oldFetch = globalThis.fetch;
 let pageCalls;
 
 beforeEach(() => {
+  // Independent route tests each represent a separate client.
+  testClient++;
   pageCalls = [];
   process.env.TICKETSTUB_RUNTIME_MODE = "live";
   setTransport(async (url) => {
@@ -624,6 +627,99 @@ function serveShow(schedule) {
   setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(schedule)}</script>`));
 }
 
+test("a separately listed performance uses venue evidence from its schedule root", async () => {
+  const show = { "@type": "TheaterEvent", name: "Summer Show" };
+  const root = { ...show, startDate: "2026-07-02", location: civic,
+    subEvent: { "@type": "TheaterEvent", startDate: "2026-07-01" } };
+  const separate = { ...show, startDate: "2026-07-04T05:00:00Z" };
+  serveShow([root, separate]);
+  const prompt = await POST(request(civicUrl));
+  assert.equal(prompt.status, 422);
+  assert.deepEqual((await prompt.json()).error.message.match(/\d{4}-\d{2}-\d{2}/g), ["2026-07-01", "2026-07-03"]);
+  const selected = await POST(request(civicUrl + "?date=2026-07-03"));
+  assert.equal(selected.status, 200);
+  const event = await selected.json();
+  assert.equal(event.dateISO, "2026-07-03");
+  assert.equal(event.venue, civic.name);
+  assert.equal(event.city, "Oakland");
+  assert.equal(event.facts.find(f => f.id === "date").confidence, 0.9);
+  for (const date of ["2026-07-02", "2026-07-04"]) {
+    assert.equal((await POST(request(`${civicUrl}?date=${date}`))).status, 422);
+  }
+});
+
+test("schedule-root evidence respects separate performances' title, venue and zone agreement", async () => {
+  const show = { "@type": "TheaterEvent", name: "Summer Show" };
+  const root = { ...show, location: civic, subEvent: { "@type": "TheaterEvent", startDate: "2026-06-29" } };
+  const donor = { ...show, startDate: "2026-06-30", location: civic, timeZone: "America/New_York" };
+  const separate = { ...show, startDate: "2026-07-04T05:00:00Z" };
+  const equivalentVenue = { ...civic, address: { ...civic.address, addressRegion: "California", addressCountry: "United States" } };
+  for (const [scheduleRoot, sibling, date, venue, confidence] of [
+    [root, donor, "2026-07-04", civic.name, 0.5],
+    [root, { ...donor, location: { ...civic, name: "West Theatre" }, timeZone: undefined }, "2026-07-03", undefined, 0.9],
+    [root, { ...donor, location: equivalentVenue, timeZone: undefined }, "2026-07-03", civic.name, 0.9],
+    [{ ...root, name: "Other Show" }, undefined, "2026-07-04", undefined, 0.5],
+    [{ ...root, location: undefined, timeZone: "America/Los_Angeles" }, undefined, "2026-07-03", undefined, 0.9],
+  ]) {
+    serveShow([scheduleRoot, ...(sibling ? [sibling] : []), separate]);
+    const response = await POST(request(`${civicUrl}?date=${date}`));
+    assert.equal(response.status, 200);
+    const event = await response.json();
+    assert.equal(event.title, show.name);
+    assert.equal(event.dateISO, date);
+    assert.equal(event.venue, venue);
+    assert.equal(event.facts.find(f => f.id === "date").confidence, confidence);
+  }
+});
+
+test("equivalent country and region spellings preserve the explicit show zone", async () => {
+  for (const [parentAddress, childAddress] of [
+    [{ addressRegion: "CA", addressCountry: "US" }, { addressRegion: "CA", addressCountry: "US" }],
+    [{ addressRegion: "CA", addressCountry: "US" }, { addressRegion: "California", addressCountry: "US" }],
+    [{ addressRegion: "CA", addressCountry: "US" }, { addressRegion: "CA", addressCountry: { name: "United States" } }],
+    [{ addressRegion: "WA", addressCountry: "US" }, { addressRegion: "Washington" }],
+    [{ addressRegion: "WA", addressCountry: "AU" }, { addressRegion: "Western Australia" }],
+    [{ addressRegion: "BC", addressCountry: "CA" }, { addressRegion: "British Columbia", addressCountry: "Canada" }],
+    [{ addressRegion: "CA" }, { addressRegion: "California" }],
+  ]) {
+    serveShow({ ...midnightShow, timeZone: "America/New_York", location: { name: civic.name, address: parentAddress },
+      subEvent: [
+        { "@type": "Event", startDate: "2026-06-30" },
+        { "@type": "Event", startDate: midnightShow.startDate, location: { name: civic.name, address: childAddress } },
+      ],
+    });
+    const prompt = await POST(request(civicUrl));
+    assert.equal(prompt.status, 422);
+    assert.deepEqual((await prompt.json()).error.message.match(/\d{4}-\d{2}-\d{2}/g), ["2026-06-30", "2026-07-02"]);
+    const response = await POST(request(civicUrl + "?date=2026-07-02"));
+    assert.equal(response.status, 200);
+    const event = await response.json();
+    assert.equal(event.dateISO, "2026-07-02");
+    assert.equal(event.venue, civic.name);
+    assert.equal(event.facts.find(f => f.id === "date").confidence, 0.9);
+  }
+});
+
+test("conflicting, ambiguous and unknown venue regions constrain show-zone inheritance", async () => {
+  for (const [parentRegion, childRegion, addressCountry, date, confidence] of [
+    ["California", "Washington", "US", "2026-07-01", 0.9],
+    ["Washington", "Western Australia", undefined, "2026-07-02", 0.5],
+    ["Washington", "WA", undefined, "2026-07-02", 0.5],
+    ["Unknown District", "Other District", "US", "2026-07-02", 0.5],
+    ["Unknown District", "unknown district", "US", "2026-07-02", 0.9],
+  ]) {
+    const location = addressRegion => ({ name: civic.name, address: { addressRegion, addressCountry } });
+    serveShow({ ...midnightShow, timeZone: "America/New_York", location: location(parentRegion), subEvent: {
+      "@type": "Event", startDate: midnightShow.startDate, location: location(childRegion),
+    } });
+    const response = await POST(request(`${civicUrl}?date=${date}`));
+    assert.equal(response.status, 200);
+    const event = await response.json();
+    assert.equal(event.dateISO, date);
+    assert.equal(event.facts.find(f => f.id === "date").confidence, confidence);
+  }
+});
+
 for (const source of ["show", "sibling"]) {
   for (const online of [true, false]) {
     test(`uses the performance's ${online ? "online" : "offline"} mode with a venue from the ${source}`, async () => {
@@ -959,20 +1055,24 @@ test("an unlocated show zone remains provisional through name-only groups", asyn
   assert.equal(explicit.facts.find(f => f.id === "date").confidence, 0.9);
 });
 
-test("an offline physical child replaces a matching virtual venue marker", async () => {
-  const startDate = new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10) + "T05:00:00Z";
-  const expectedDate = new Date(Date.parse(startDate) - 86400000).toISOString().slice(0, 10);
-  serveShow({ "@type": "Event", name: "Show", location: { "@type": "VirtualLocation", name: civic.name }, subEvent: {
-    "@type": "Event", startDate, eventAttendanceMode: "https://schema.org/OfflineEventAttendanceMode", location: civic,
-  } });
-  let calls = 0;
-  globalThis.fetch = async () => { calls++; return Response.json({ results: [] }); };
-  const response = await POST(request(civicUrl));
-  assert.equal(response.status, 200);
-  const event = await response.json();
-  assert.equal(event.dateISO, expectedDate);
-  assert.equal(event.venue, "Civic");
-  assert.equal(event.city, "Oakland");
-  assert.ok(event.facts.some(f => f.id === "weather"));
-  assert.equal(calls, 1);
-});
+for (const nested of [false, true]) {
+  test(`an offline physical child replaces a matching virtual venue marker (${nested ? "inherited" : "direct"} mode)`, async () => {
+    const startDate = new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10) + "T05:00:00Z";
+    const expectedDate = new Date(Date.parse(startDate) - 86400000).toISOString().slice(0, 10);
+    const eventAttendanceMode = "https://schema.org/OfflineEventAttendanceMode";
+    const performance = { "@type": "Event", startDate, location: civic };
+    const subEvent = nested ? { "@type": "Event", eventAttendanceMode, subEvent: performance }
+      : { ...performance, eventAttendanceMode };
+    serveShow({ "@type": "Event", name: "Show", location: { "@type": "VirtualLocation", name: civic.name }, subEvent });
+    let calls = 0;
+    globalThis.fetch = async () => { calls++; return Response.json({ results: [] }); };
+    const response = await POST(request(civicUrl));
+    assert.equal(response.status, 200);
+    const event = await response.json();
+    assert.equal(event.dateISO, expectedDate);
+    assert.equal(event.venue, "Civic");
+    assert.equal(event.city, "Oakland");
+    assert.ok(event.facts.some(f => f.id === "weather"));
+    assert.equal(calls, 1);
+  });
+}
