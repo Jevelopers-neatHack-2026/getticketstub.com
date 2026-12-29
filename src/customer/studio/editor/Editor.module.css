@@ -284,6 +284,11 @@
   height: min(68dvh, 560px);
   min-height: 320px;
 }
+@media (min-width: 960px) {
+  .agentSheet {
+    height: min(74dvh, 680px);
+  }
+}
 
 .reviewSheet {
   max-height: min(68dvh, 560px);
@@ -295,6 +300,7 @@
 /* ---------- Desktop ---------- */
 .desk {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto 1fr;
   height: calc(100dvh - var(--demo-reserve, 0px));
   overflow: hidden;
@@ -468,7 +474,7 @@
 .inspBody {
   flex: 1;
   min-height: 0;
-  min-width: 308px;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 12px;

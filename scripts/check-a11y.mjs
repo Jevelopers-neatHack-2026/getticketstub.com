@@ -13,6 +13,8 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { launchBrowser, chromePath } from "./lib/cdp.mjs";
 import { contrastRows } from "./lib/contrast.mjs";
+import { reachBoardFullscreen } from "./lib/a11y-board-toolbar.mjs";
+import { sameEditorSurface, factsSheetOpen, inspectOpenFacts, cutOffJs, factsDismissed, factsFocusReturned, continueAfterFacts } from "./lib/orientation-facts.mjs";
 
 const base = (process.argv[2] ?? "http://127.0.0.1:3000").replace(/\/$/, "");
 const evidenceDir = process.argv[3] ? resolve(process.argv[3]) : null;
@@ -37,7 +39,7 @@ const accepted = [];
 const EXCEPTIONS = [
   { rule: "label-content-name-mismatch", match: /data-stub-id|_stubBtn/, reason: "A wall stub is a picture of a ticket; its printed words are artwork. Its name starts with the event title, which is the one word a voice user would say." },
 ];
-const evidence = { accepted, axeVersion, chrome: chromePath(), base, pages: PAGES, accountPages: ACCOUNT_PAGES, axe: [], overflow: [], keyboard: [], negativeJourney: [], motion: [], contrast: [] };
+const evidence = { accepted, axeVersion, chrome: chromePath(), base, pages: PAGES, accountPages: ACCOUNT_PAGES, axe: [], overflow: [], keyboard: [], negativeJourney: [], orientation: [], motion: [], contrast: [] };
 
 const browser = await launchBrowser();
 const pageErrors = [];
@@ -88,7 +90,6 @@ try {
 
   // ---- 2. overflow ----
   // Controls cut off by the screen edge: clipping hides an action even when nothing scrolls sideways.
-  const cutOffJs = `(() => { const w = innerWidth; const out = []; for (const el of document.querySelectorAll("button, a[href], input, select, textarea, [role=button], [role=radio], [role=switch], [role=slider]")) { if (el.closest("[data-cam-world], [inert], [hidden], [aria-hidden=true]")) continue; const cs = getComputedStyle(el); if (cs.visibility === "hidden" || cs.display === "none" || cs.pointerEvents === "none") continue; const r = el.getBoundingClientRect(); if (r.width === 0 || r.height === 0) continue; if (el.closest("[data-skip-cutoff]")) continue; if (r.right > w + 1 || r.left < -1) out.push((el.tagName.toLowerCase() + "." + String(el.className).slice(0, 30)) + " " + Math.round(r.left) + ".." + Math.round(r.right) + " " + (el.getAttribute("aria-label") || el.textContent || "").trim().slice(0, 24)); } return out.slice(0, 6); })()`;
   const overflowJs = `(() => { const de = document.documentElement; const w = innerWidth; const bad = []; for (const el of document.querySelectorAll("body *")) { const r = el.getBoundingClientRect(); if (r.width === 0 || r.height === 0) continue; const cs = getComputedStyle(el); if (cs.position === "fixed" && r.right <= w + 1) continue; if (r.right > w + 1 || r.left < -1) { let p = el.parentElement, clipped = false; while (p && p !== document.body) { const o = getComputedStyle(p); if (/(hidden|auto|scroll|clip)/.test(o.overflowX) && p.getBoundingClientRect().right <= w + 1 && p.getBoundingClientRect().left >= -1) { clipped = true; break; } p = p.parentElement; } if (!clipped && bad.length < 4) bad.push((el.tagName + "." + String(el.className).slice(0, 40)) + " " + Math.round(r.left) + ".." + Math.round(r.right)); } } return { scroll: de.scrollWidth, client: de.clientWidth, w, bad }; })()`;
   const runOverflowFor = async (urls, labelPrefix = "") => {
     for (const [label, width, dpr, text] of [["320", 320, 1], ["375", 375, 1], ["640", 640, 1], ["768", 768, 1], ["200% zoom (640 @2x)", 640, 2], ["200% text (390)", 390, 1, true]]) {
@@ -161,6 +162,66 @@ try {
     const back = await page.eval(`(() => { const e = document.activeElement; return !!(e && e !== document.body && (${opener})); })()`);
     check(`${label}: Esc closes it and focus returns to the control that opened it`, back, await page.eval(`document.activeElement ? document.activeElement.tagName + " " + (document.activeElement.getAttribute("aria-label") || document.activeElement.textContent || "").slice(0, 40) : "none"`));
   };
+
+  // Rotate one mounted editor through the responsive breakpoint. The CDP metrics swap
+  // dimensions while retaining mobile/touch emulation; no navigation happens between sizes.
+  await open(`/studio/${DEMO}`, 480, 1024);
+  await page.eval(`window.__orientationJourney = {}; window.__orientationSurface = document.querySelector('[data-deck]')?.closest('.desk-surface'); document.body.focus(); 0`);
+  const initialEdition = await page.eval(`document.querySelector("[data-deck] figure[data-edition]")?.dataset.edition`);
+  const styleReached = await tabTo(`/Classic style/.test(e.getAttribute("aria-label") || "")`);
+  if (styleReached) await page.key("Enter");
+  const selected = await page.waitFor(`document.querySelector("[data-deck] figure[data-edition]")?.dataset.edition === "classic"`, 3000);
+  check("orientation: choose a different style by keyboard in portrait", styleReached && selected && initialEdition !== "classic", JSON.stringify({ initialEdition, styleReached, selected }));
+  try {
+    for (const [label, width, height] of [["portrait", 480, 1024], ["landscape", 1024, 480], ["portrait again", 480, 1024]]) {
+      await page.resize(width, height, 1, true);
+      await sleep(900);
+      const state = await page.eval(`({ width: innerWidth, height: innerHeight, samePage: !!window.__orientationJourney, sameEditor: (${sameEditorSurface.toString()})(document, window.__orientationSurface), edition: document.querySelector("[data-deck] figure[data-edition]")?.dataset.edition, desktop: matchMedia("(min-width: 960px)").matches })`);
+      const layout = await page.eval(overflowJs);
+      const cutOff = await page.eval(cutOffJs);
+      check(`orientation ${label}: same mounted editor, page, dimensions and style survive`, state.samePage && state.sameEditor && state.width === width && state.height === height && state.edition === "classic", JSON.stringify(state));
+      check(`orientation ${label}: no horizontal overflow`, layout.scroll <= layout.client + 1, JSON.stringify(layout));
+      check(`orientation ${label}: no action cut off`, cutOff.length === 0, cutOff.join("; "));
+      await page.eval(`document.body.focus(); 0`);
+      const facts = `(/^Facts/.test((e.textContent || "").trim()) && e.tagName === "BUTTON")`;
+      const reached = await tabTo(facts);
+      let opened = false, control = false, factsCutOff = null, dismissed = false, returned = false;
+      if (reached) {
+        await page.eval(`window.__factsTrigger = document.activeElement; window.__factsRegion = document.getElementById(window.__factsTrigger.getAttribute("aria-controls")); 0`);
+        if (state.desktop) {
+          const expanded = await page.eval(`document.activeElement.getAttribute("aria-expanded") === "true"`);
+          if (!expanded) await page.key("Enter");
+          opened = await page.waitFor(`document.activeElement === window.__factsTrigger && window.__factsTrigger.getAttribute("aria-expanded") === "true" && window.__factsRegion?.getAttribute("role") === "region" && window.__factsRegion?.getAttribute("aria-label") === "Facts"`, 3000);
+        } else {
+          await page.key("Enter");
+          opened = await page.waitFor(`(${factsSheetOpen.toString()})(document)`, 3000);
+          if (opened) await page.eval(`window.__factsRegion = document.activeElement.closest('[role="dialog"]'); 0`);
+        }
+        if (opened) {
+          ({ control, cutOff: factsCutOff } = await inspectOpenFacts(page));
+          check(`orientation ${label}: no action cut off with Facts open`, factsCutOff.length === 0, factsCutOff.join("; "));
+        }
+        if (state.desktop) {
+          if (await tabTo(`e === window.__factsTrigger`)) {
+            await page.key("Enter");
+            dismissed = await page.waitFor(`(${factsDismissed.toString()})(document, window.__factsTrigger, window.__factsRegion, true)`, 3000);
+            returned = await page.eval(`(${factsFocusReturned.toString()})(document, window.__factsTrigger)`);
+          }
+        } else {
+          await page.key("Escape");
+          dismissed = await page.waitFor(`(${factsDismissed.toString()})(document, window.__factsTrigger, window.__factsRegion, false)`, 3000);
+          returned = await page.eval(`(${factsFocusReturned.toString()})(document, window.__factsTrigger)`);
+        }
+      }
+      check(`orientation ${label}: Facts ${state.desktop ? "panel" : "sheet"} and a visible fact action are keyboard reachable`, reached && opened && control, JSON.stringify({ reached, opened, control }));
+      check(`orientation ${label}: Facts can be dismissed and focus returns to its entry`, dismissed && returned, JSON.stringify({ dismissed, returned }));
+      const continued = reached && await continueAfterFacts(page);
+      check(`orientation ${label}: keyboard focus continues to a visible editor control`, continued);
+      evidence.orientation.push({ label, ...state, layout, cutOff, reached, opened, factsCutOff, control, dismissed, returned, continued });
+    }
+  } finally {
+    await page.resize(390, 844, 1, true);
+  }
 
   // the cart
   await open("/make", 390, 844);
@@ -262,7 +323,7 @@ try {
   await page.key("Enter");
   await dialogCycle("wall lamp (lifted stub)", `e.hasAttribute("data-stub-id")`);
   await page.eval(`document.body.focus(); 0`);
-  check("wall: zoom and fullscreen controls can be reached by Tab", await tabTo(`e.getAttribute("aria-label") === "Fullscreen"`));
+  check("wall: Tab to Board view Zoom out, then End focuses Fullscreen", await reachBoardFullscreen(page, tabTo));
 
   // the sign-in sheet
   await open("/wall", 1280, 800);
@@ -445,7 +506,6 @@ try {
   await motion.close();
 
   // ---- 5. orientation & touch targets (GT-11.1, GT-11.4) ----
-  evidence.orientation = [];
   for (const url of ["/make", "/wall", `/studio/${DEMO}`, `/checkout/${DEMO}`, "/cart"]) {
     await open(url, 844, 390, { desktop: false });
     const landscapeMatch = await page.eval(`matchMedia("(orientation: landscape)").matches`);

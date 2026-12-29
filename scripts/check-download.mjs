@@ -20,6 +20,7 @@ import { writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { chromePath } from "./lib/cdp.mjs";
+import { screenReady } from "./lib/download-screen-ready.mjs";
 import { BEGIN_CAPTURE_PROVENANCE, captureFailureFrames, readCaptureProvenance } from "./lib/download-capture-diagnostics.mjs";
 import { DownloadLayerDiagnostics } from "./lib/download-layer-diagnostics.mjs";
 import { CaptureQualification, captureQualificationPlan, retainFirstCapture } from "./lib/download-capture-qualification.mjs";
@@ -68,6 +69,7 @@ const VIEWPORTS_ALL = [
 const VIEWPORTS = ONLY ? VIEWPORTS_ALL.filter((v) => v.name === (process.env.DOWNLOAD_VP || "390")) : VIEWPORTS_ALL;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failed = 0;
+const failures = [];
 let passed = 0;
 const T0 = Date.now();
 const evidence = { chrome: chromePath(), base, tolerance: TOLERANCE, cases: [] };
@@ -75,7 +77,7 @@ const capturePlan = captureQualificationPlan(VIEWPORTS);
 const qualification = new CaptureQualification(capturePlan, { diagnosticSubset: !!ONLY });
 function check(name, ok, detail = "") {
   if (ok) passed++;
-  else failed++;
+  else { failed++; failures.push(name); }
   console.log(`${ok ? "ok  " : "FAIL"} ${name}${ok ? "" : ` ${detail}`}${process.env.DOWNLOAD_TIMING ? ` [+${Math.round((Date.now() - T0) / 1000)}s]` : ""}`);
   return ok;
 }
@@ -269,8 +271,8 @@ try {
         await page.goto(`${base}/checkout/demo-${c.key}`, { settle: 1200 });
       }
       if (flip) {
-        await page.eval(`(() => { const b = [...document.querySelectorAll("button")].find((x) => /^(Flip|Show the back)$/i.test((x.textContent || "").trim()) && x.getBoundingClientRect().width > 0); if (b) b.click(); return !!b; })()`);
-        await sleep(900);
+        const clicked = await page.eval(`(() => { const b = [...document.querySelectorAll("button")].find((x) => /^(Flip|Show the back)$/i.test((x.textContent || "").trim()) && x.getBoundingClientRect().width > 0); if (b) b.click(); return !!b; })()`);
+        if (!clicked) throw new Error("no visible Flip control");
       }
       // Checkout mounts its image after hydration, so loadEventFired and a stationary figure do not imply painted art.
       // Wait for the actual figure's fonts and pictures, then decode and allow the scroll/layout change to paint.
@@ -301,6 +303,7 @@ try {
           await sleep(400);
         }
       }
+      if (!(await page.waitFor(`(${screenReady.toString()})(${figure}, ${flip})`, 15000))) throw new Error("screen stub did not settle before capture");
       const captureId = randomUUID();
       const info = await page.eval(`(() => {
         const f = ${figure};
@@ -539,6 +542,8 @@ try {
 }
 evidence.passed = passed;
 evidence.failed = failed;
+evidence.failures = failures;
+if (failed) console.log("Download assertion failures: " + JSON.stringify(failures));
 writeFileSync(join(outDir, "download-evidence.json"), JSON.stringify(evidence, null, 2));
 console.log(`\ndownload: ${passed} passed, ${failed} failed. Samples: ${outDir}`);
 process.exit(failed ? 1 : 0);

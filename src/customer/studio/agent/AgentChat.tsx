@@ -20,7 +20,9 @@ import { announce } from "@/customer/a11y/announce";
 import { MESSAGE_CODES } from "@/customer/feedback-messages/messages";
 import { AGENT_SCHEMA, describeAction, summarize } from "./protocol";
 import type { Action, ActionResult, PendingQuestion, ResultStatus } from "./protocol";
-import { applyToStub, proceduralArt, withArt } from "./apply";
+import { applyToStub, proceduralArt, remixResult, resultAnnouncement, resultLabel, withArt } from "./apply";
+import { validateAgentActionAgainstControls } from "../creative/controls";
+import { DesignControlsPanel } from "../creative/DesignControlsPanel";
 import type { GenerationController } from "../generation/operations";
 import { remixProducer } from "../generation/producers";
 import styles from "./AgentChat.module.css";
@@ -81,6 +83,9 @@ export function AgentChat(props: {
   onShowBack?: () => void;
   /** A line typed into a margin note: sent as the first message. */
   initial?: string;
+  /** Optional declarative design controls schema / wrapper override (fail-closed validated). */
+  controlSchema?: unknown;
+  controlEnvelope?: unknown;
 }) {
   const { stub } = props;
   const inputId = useId();
@@ -92,6 +97,7 @@ export function AgentChat(props: {
   const sentInitial = useRef(false);
   const [items, setItems] = useState<Record<string, ItemState>>({});
   const itemsRef = useRef<Record<string, ItemState>>({});
+  const [controlsOpen, setControlsOpen] = useState(false);
   // what the last follow-up reported: context for the next message
   const lastResults = useRef<ActionResult[]>([]);
   // the question the agent is waiting on: sent with the next message, cleared once it is answered or the topic changes
@@ -108,8 +114,9 @@ export function AgentChat(props: {
   });
 
   useEffect(() => {
+    if (messages.length <= 1 && !busy) return;
     const el = listRef.current;
-    if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: "auto" });
   }, [messages, busy]);
 
   const say = (text: string, by: "simulated" | "live" = "simulated", provenance?: Provenance, plan?: Action[]) =>
@@ -166,17 +173,14 @@ export function AgentChat(props: {
       }
       // what was typed is the vibe; only "custom" is reported. The controller commits the art (or holds it for review) against the current draft.
       try {
-        const { started, op } = await props.generation.start({
+        const result = await props.generation.start({
           via: "agent",
           vibe: action.vibe,
           fallback: "offer",
           run: remixProducer("agent", action.vibe, "custom", action.simulate),
         });
-        if (!started) return done("rejected", "busy");
-        if (op.phase === "applied") return done("applied");
-        // the cap is a failure for the agent: nothing was generated, and the procedural fallback is offered instead
-        if (op.phase === "ready") return done("rejected", "needs_review");
-        return done("failed", op.code ?? "unknown");
+        const { status, code } = remixResult(result);
+        return done(status, code);
       } catch (e) {
         return done("failed", errorCode(e));
       }
@@ -187,6 +191,8 @@ export function AgentChat(props: {
       return done("applied");
     }
     if (action.type === "ask_user" || action.type === "none") return done("rejected", "invalid_value");
+    const controlCheck = validateAgentActionAgainstControls(stubRef.current, action, props.controlSchema);
+    if (!controlCheck.ok) return done("rejected", controlCheck.code);
     const out = applyToStub(stubRef.current, action);
     if (!out.ok) return done("rejected", out.code);
     commit(out.stub);
@@ -231,7 +237,7 @@ export function AgentChat(props: {
     }
     setBusy(undefined);
     lastResults.current = results;
-    announce(`${results.filter((r) => r.status === "applied").length} of ${results.length} changes applied.`);
+    announce(resultAnnouncement(results));
     await turn(undefined, results);
   };
   const addWeather = () => {
@@ -393,7 +399,9 @@ export function AgentChat(props: {
                       <li key={it.key} className={styles.action} data-status={st?.status}>
                         <span className={styles.actionText}>{describeAction(it.action, state, stub.personal.note)}</span>
                         {st && st.status !== "applying" ? (
-                          <span className={styles.actionState}>{st.status === "applied" ? "Applied" : st.status === "failed" ? "Failed" : "Not applied"}</span>
+                          <span className={styles.actionState}>
+                            {resultLabel({ status: st.status, code: st.code })}
+                          </span>
                         ) : (
                           <PaperButton className={styles.apply} disabled={!!busy || !!st} onClick={() => void apply([it])}>
                             {st ? "Applying…" : "Apply"}
@@ -489,7 +497,24 @@ export function AgentChat(props: {
             }}
           />
         </form>
-        <MarkLegend marks={marks} />
+        <div className={styles.footMeta}>
+          <MarkLegend marks={marks} />
+          <PaperButton type="button" aria-expanded={controlsOpen} onClick={() => setControlsOpen((v) => !v)}>
+            {controlsOpen ? "Hide design controls" : "Design controls"}
+          </PaperButton>
+        </div>
+        {controlsOpen ? (
+          <div className={styles.controlsDrawer}>
+            <DesignControlsPanel
+              stub={stub}
+              onChange={commit}
+              generation={props.generation}
+              schemaOverride={props.controlSchema}
+              envelopeOverride={props.controlEnvelope}
+              onApplied={(summary) => say(summary, "simulated")}
+            />
+          </div>
+        ) : null}
       </div>
     </div>
   );

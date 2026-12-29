@@ -41,8 +41,9 @@ process.env.TICKETSTUB_FILES = join(scratch, "files");
 delete process.env.TICKETSTUB_OPS_TELEMETRY;
 
 const P = await import("../src/customer/studio/agent/protocol.ts");
+const { validateAgentActionAgainstControls, studioControlSchema } = await import("../src/customer/studio/creative/controls.ts");
 const { planDemo, findDate, INSTRUCTION, namesOtherField } = await import("../src/customer/studio/agent/planner.ts");
-const { applyToStub } = await import("../src/customer/studio/agent/apply.ts");
+const { applyToStub, remixResult, resultAnnouncement, resultLabel } = await import("../src/customer/studio/agent/apply.ts");
 const { PALE_HOURS, newStub } = await import("../src/customer/studio/fixtures.ts");
 const { currentVersion } = await import("../src/customer/studio/types.ts");
 const { memoryCollector, setOpsSink } = await import("../src/server/observability/sink.ts");
@@ -770,4 +771,248 @@ test("a pending date answer that is date-like but unresolvable keeps the date as
     assert.deepEqual(plan.actions.map((a) => a.type), ["remix_art", "show_back", "ask_user"], msg);
     assert.equal(plan.actions[2].field, "date");
   }
+});
+
+test("declarative control schema binding rejects locked, disallowed, or malformed control mutations from agent actions", () => {
+  const s = stub();
+  const baseSchema = studioControlSchema(
+    { tenantId: "t1", projectId: s.id },
+    `brief-${s.id}`,
+    { brief: "b1", design: currentVersion(s).id, composition: "c1" },
+    s,
+  );
+  // Lock edition & finish in the declarative control schema
+  const lockedSchema = {
+    ...baseSchema,
+    controls: baseSchema.controls.map((c) => (c.id === "edition" || c.id === "finish" ? { ...c, locked: true } : c)),
+  };
+  assert.equal(validateAgentActionAgainstControls(s, { type: "set_style", edition: "letterpress" }, baseSchema).ok, true);
+  assert.equal(validateAgentActionAgainstControls(s, { type: "set_style", edition: "letterpress" }, lockedSchema).code, "locked");
+  assert.equal(validateAgentActionAgainstControls(s, { type: "set_finish", finish: "holo" }, lockedSchema).code, "locked");
+  assert.equal(validateAgentActionAgainstControls(s, { type: "set_text", field: "note", value: "<script>alert(1)</script>" }, baseSchema).code, "invalid_value");
+
+  // Tampered schema (unsupported version or unknown privileged control) fails closed
+  assert.equal(validateAgentActionAgainstControls(s, { type: "set_style", edition: "letterpress" }, { ...baseSchema, schema_version: "creative-controls/9.9" }).code, "unsupported_version");
+  assert.equal(
+    validateAgentActionAgainstControls(s, { type: "set_style", edition: "letterpress" }, { ...baseSchema, approval: true }).code,
+    "validation",
+  );
+});
+
+test("validateAgentActionAgainstControls never throws FactIdentityMappingError on duplicate, empty, or ce_ fact IDs", () => {
+  const mk = (facts, hiddenFields = []) => {
+    const s = stub();
+    s.event.facts = facts;
+    s.personal.hiddenFields = hiddenFields;
+    return s;
+  };
+  const dup = mk([
+    { id: "note", clientEntityKey: "ce_1", label: "Note 1", value: "a", source: "page", confidence: 0.9, provenance: "simulated" },
+    { id: "note", clientEntityKey: "ce_2", label: "Note 2", value: "b", source: "page", confidence: 0.9, provenance: "simulated" },
+  ], ["ce_unknown"]);
+  const emptyId = mk([{ id: "", clientEntityKey: "ce_empty", label: "Empty", value: "v", source: "page", confidence: 0.9, provenance: "simulated" }]);
+  const ceId = mk([{ id: "ce_spoof", clientEntityKey: "ce_real", label: "Spoof", value: "v", source: "page", confidence: 0.9, provenance: "simulated" }]);
+
+  for (const s of [dup, emptyId, ceId]) {
+    assert.equal(validateAgentActionAgainstControls(s, { type: "set_style", edition: "letterpress" }).ok, true);
+    assert.equal(validateAgentActionAgainstControls(s, { type: "set_finish", finish: "holo" }).ok, true);
+    assert.equal(validateAgentActionAgainstControls(s, { type: "set_text", field: "note", value: "Safe note" }).ok, true);
+    assert.equal(validateAgentActionAgainstControls(s, { type: "set_fact", field: "keep", value: "note" }).ok, true);
+    assert.equal(validateAgentActionAgainstControls(s, { type: "set_fact", field: "keep", value: "ce_spoof" }).ok, true);
+  }
+});
+
+for (const mode of ["rules", "live"]) {
+  for (const remixFirst of [true, false]) {
+    test(`${mode} follow-up keeps remix recovery when the conflict comes ${remixFirst ? "last" : "first"}`, async () => {
+      const action = { type: "remix_art", vibe: "neon" };
+      const remix = { action, status: "failed", code: "provider_unavailable" };
+      const conflict = { action: { type: "set_fact", field: "venue", value: "Hall" }, status: "rejected", code: "not_found" };
+      const input = request({ results: remixFirst ? [remix, conflict] : [conflict, remix] });
+      let plan;
+      if (mode === "live") {
+        live();
+        globalThis.fetch = () => { assert.fail("unexpected provider call"); };
+        plan = await (await agent.POST(post(input))).json();
+        assert.equal(plan.provenance, "rules");
+      } else {
+        plan = planDemo(input);
+      }
+      assert.match(plan.reply, /review the conflicting venue rows/i);
+      assert.match(plan.reply, /art service did not respond/i);
+      assert.doesNotMatch(plan.reply, /other changes also/i);
+      assert.deepEqual(plan.actions, [{ ...action, procedural: true }, action]);
+    });
+  }
+}
+
+test("long applied results leave room for both conflict and remix recovery", () => {
+  const plan = planDemo(request({ results: [
+    { action: { type: "set_fact", field: "date", value: "2024-10-11" }, status: "rejected", code: "not_found" },
+    { action: { type: "remix_art" }, status: "failed", code: "art_limit" },
+    { action: { type: "set_text", field: "title", value: "x".repeat(120) }, status: "applied" },
+    { action: { type: "set_text", field: "subtitle", value: "y".repeat(100) }, status: "applied" },
+  ] }));
+  assert.match(plan.reply, /conflicting date rows/i);
+  assert.match(plan.reply, /daily art limit/i);
+  assert.match(plan.reply, /other changes went through/i);
+  assert.deepEqual(plan.actions, [{ type: "remix_art", procedural: true }, { type: "remix_art" }]);
+});
+
+test("live follow-ups explain ambiguous core rows without asking for another value", async () => {
+  live();
+  globalThis.fetch = () => { assert.fail("ambiguous follow-up should use the rules planner"); };
+  for (const field of ["date", "venue", "title"]) {
+    const action = { type: field === "title" ? "set_text" : "set_fact", field, value: field === "date" ? "2024-10-11" : "New value" };
+    const result = { action, status: "rejected", code: "not_found" };
+    const res = await agent.POST(post(request({ results: [result] })));
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.provenance, "rules");
+    const event = sink.events.findLast((e) => e.name === "api_request");
+    assert.equal(event.fields.dependency, "none");
+    assert.equal(event.fields.fallback, "rules");
+    assert.equal(sink.events.some((e) => e.name === "provider_attempt"), false);
+    assert.match(body.reply, new RegExp(`unique ${field} fact`, "i"));
+    assert.match(body.reply, new RegExp(`review the conflicting ${field} rows`, "i"));
+    assert.deepEqual(body.actions, []);
+  }
+  const results = [
+    { action: { type: "set_fact", field: "keep", value: "missing" }, status: "rejected", code: "not_found" },
+    { action: { type: "set_fact", field: "venue", value: "Hall" }, status: "rejected", code: "not_found" },
+    { action: { type: "set_text", field: "title", value: "Show" }, status: "rejected", code: "not_found" },
+    { action: { type: "set_finish", finish: "foil" }, status: "applied" },
+  ];
+  const body = await (await agent.POST(post(request({ results })))).json();
+  assert.match(body.reply, /conflicting venue, title rows/i);
+  assert.match(body.reply, /foil.*went through/i);
+  assert.match(body.reply, /other changes also could not be applied/i);
+  assert.deepEqual(body.actions, []);
+  const longResults = [results[1], ...Array.from({ length: 5 }, () => ({
+    action: { type: "set_text", field: "title", value: "x".repeat(120) }, status: "applied",
+  }))];
+  const longBody = await (await agent.POST(post(request({ results: longResults })))).json();
+  assert.match(longBody.reply, /review the conflicting venue rows/i);
+  assert.match(longBody.reply, /other changes went through/i);
+  assert.deepEqual(longBody.actions, []);
+});
+
+test("live turns still use the model for new messages and non-conflict rejections", async () => {
+  live();
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; return chat(JSON.stringify({ reply: "What venue?", actions: [{ type: "ask_user", question: "What venue?", field: "venue" }] })); };
+  const conflict = { action: { type: "set_fact", field: "venue", value: "Hall" }, status: "rejected", code: "not_found" };
+  for (const extra of [
+    { message: "Change the finish", results: [conflict] },
+    { results: [{ ...conflict, code: "invalid_value" }] },
+    { results: [{ action: { type: "set_fact", field: "keep", value: "missing" }, status: "rejected", code: "not_found" }] },
+  ]) {
+    const body = await (await agent.POST(post(request(extra)))).json();
+    assert.equal(body.provenance, "live");
+    assert.equal(body.actions[0].type, "ask_user");
+  }
+  assert.equal(calls, 3);
+});
+
+for (const [started, op, code] of [
+  [true, { phase: "ready" }, "needs_review"],
+  [true, { phase: "ready", code: "peer_selected" }, "needs_review"],
+  [true, { phase: "ready", code: "art_unverifiable" }, "art_unverifiable"],
+  [false, { phase: "pending" }, "busy"],
+  [false, { phase: "discarded", code: "project_removed" }, "project_removed"],
+  [true, { phase: "discarded", code: "project_removed" }, "project_removed"],
+  [true, { phase: "discarded", code: "project_changed" }, "project_changed"],
+  [true, { phase: "discarded", code: "version_conflict" }, "version_conflict"],
+  [true, { phase: "canceled", code: "canceled" }, "canceled"],
+]) {
+  test(`agent reports ${code} for ${op.code ?? op.phase} (started=${started})`, () => {
+    assert.deepEqual(remixResult({ started, op }), { status: "rejected", code });
+  });
+}
+
+for (const [code, guidance, procedural] of [
+  ["review_required", /required.*Facts/i, false],
+  ["review_required", /required.*Facts/i, true],
+  ["needs_review", /art.*ready.*review.*apply/i, false],
+  ["art_unverifiable", /cannot compare.*earlier.*discard.*try again.*reopen/i, false],
+  ["project_removed", /project.*removed.*cannot start.*generation/i, false],
+  ["project_changed", /project.*changed.*reopen/i, false],
+  ["busy", /already in progress/i, false],
+]) {
+  const remix = { action: { type: "remix_art", procedural }, status: "rejected", code };
+  const conflict = { action: { type: "set_fact", field: "venue", value: "Hall" }, status: "rejected", code: "not_found" };
+  const label = procedural ? "procedural art" : "remix";
+  for (const mode of ["rules", "live"]) {
+    test(`${mode} planner explains ${code} for ${label} alongside a venue conflict without retrying`, async () => {
+      if (mode === "live") {
+        live();
+        globalThis.fetch = () => { assert.fail("unexpected provider call"); };
+      }
+      for (const results of [[conflict, remix], [remix, conflict]]) {
+        const input = request({ results });
+        const plan = mode === "live" ? await (await agent.POST(post(input))).json() : planDemo(input);
+        assert.match(plan.reply, /review the conflicting venue rows/i);
+        assert.match(plan.reply, guidance);
+        assert.doesNotMatch(plan.reply, /something went wrong|try the remix|other changes also/i);
+        assert.deepEqual(plan.actions, []);
+      }
+    });
+  }
+
+  test(`rules explain standalone ${code} for ${label} without retrying`, () => {
+    const plan = planDemo(request({ results: [remix] }));
+    assert.match(plan.reply, guidance);
+    assert.deepEqual(plan.actions, []);
+  });
+}
+
+test("a failed remix keeps recovery and acknowledges applied edits", () => {
+  const plan = planDemo(request({ results: [
+    { action: { type: "set_finish", finish: "foil" }, status: "applied" },
+    { action: { type: "remix_art" }, status: "failed", code: "network" },
+  ] }));
+  assert.match(plan.reply, /foil.*went through/i);
+  assert.doesNotMatch(plan.reply, /unchanged/i);
+  assert.deepEqual(plan.actions, [{ type: "remix_art", procedural: true }, { type: "remix_art" }]);
+});
+
+for (const [phase, code, field, guidance] of [
+  ["discarded", "version_conflict", "venue", /histories differ.*reopen the project/i],
+  ["canceled", "canceled", "date", /canceled.*service may still finish.*ignore the result.*locally/i],
+  ["interrupted", "commit_unknown", "date", /confirm whether.*applied or saved.*check the open design.*wall/i],
+]) {
+  const outcome = remixResult({ started: true, op: { phase, code } });
+  const remix = { action: { type: "remix_art" }, ...outcome };
+  const edit = (field, code) => ({
+    action: { type: "set_fact", field, value: field === "date" ? "2024-10-11" : "Hall" },
+    status: "rejected", code,
+  });
+  const conflict = edit(field, "not_found");
+  const unchanged = edit(field === "date" ? "venue" : "date", "unchanged");
+
+  for (const mode of ["rules", "live"]) {
+    test(`${mode} explains ${code} without offering another remix`, async () => {
+      if (mode === "live") {
+        live();
+        globalThis.fetch = () => { assert.fail("unexpected provider call"); };
+      }
+      for (const results of [[conflict, remix], [remix, conflict], [unchanged, conflict, remix], [unchanged, remix], [remix]]) {
+        const input = request({ results });
+        const plan = mode === "live" ? await (await agent.POST(post(input))).json() : planDemo(input);
+        if (results.includes(conflict)) assert.match(plan.reply, new RegExp(`review the conflicting ${field} rows`, "i"));
+        assert.match(plan.reply, guidance);
+        assert.doesNotMatch(plan.reply, /something went wrong|not remixed|stub is unchanged|procedural|try the remix/i);
+        assert.deepEqual(plan.actions, []);
+      }
+    });
+  }
+}
+
+
+test("an interrupted save shows an unknown outcome in chat", () => {
+  const result = remixResult({ started: true, op: { phase: "interrupted", code: "commit_unknown" } });
+  assert.equal(resultLabel(result), "Outcome unknown");
+  const finish = { action: { type: "set_finish", finish: "foil" }, status: "applied" };
+  assert.equal(resultAnnouncement([finish, { action: { type: "remix_art" }, ...result }]), "1 change confirmed. Art remix outcome unknown.");
+  assert.equal(resultLabel({ status: "failed", code: "network" }), "Failed");
 });

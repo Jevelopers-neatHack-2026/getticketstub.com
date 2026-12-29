@@ -230,6 +230,52 @@ test("a repository map without composition-root dependencies gives a clear error
   assert.throws(() => buildManifest(root), /planned_package_dependencies/);
 }));
 
+test("composition inventory accepts either root spelling and preserves unlisted pending dependencies", withRepo((root) => {
+  const path = "integration/repository-map.json";
+  const map = JSON.parse(readFileSync(join(root, path), "utf8"));
+  for (const spelling of ["REPO-03", "app"]) {
+    if (map.integration_root !== spelling) {
+      map.integration_root = spelling;
+      put(root, path, JSON.stringify(map));
+      commit(root);
+    }
+    const manifest = buildManifest(root);
+    assert.equal(manifest.components.required.find((c) => c.name === "shared-contracts").status, "pending");
+    assert.deepEqual(verifyManifest(root, manifest), []);
+  }
+}));
+
+test("ambiguous or invalid composition inventories fail build and verification", withRepo((root) => {
+  const path = "integration/repository-map.json";
+  const original = JSON.parse(readFileSync(join(root, path), "utf8"));
+  const manifest = buildManifest(root);
+  const cases = [
+    ["duplicate name", (m) => { m.repositories[2].name = m.repositories[1].name; }],
+    ["duplicate id", (m) => { m.repositories[2].id = m.repositories[1].id; }],
+    ["conflicting root matches", (m) => { m.repositories[2].name = "REPO-03"; }],
+    ["missing root", (m) => { m.integration_root = "missing"; }],
+    ["blank root", (m) => { m.integration_root = " "; }],
+    ["invalid repository", (m) => { m.repositories.push(null); }],
+    ["blank repository name", (m) => { m.repositories[2].name = " "; }],
+    ["empty dependencies", (m) => { m.repositories[0].planned_package_dependencies = []; }],
+    ...[null, 7, {}, "", "  ", " agent-harness"].map((value) => [
+      `invalid dependency ${JSON.stringify(value)}`,
+      (m) => { m.repositories[0].planned_package_dependencies = [value]; },
+    ]),
+    ["duplicate dependencies", (m) => { m.repositories[0].planned_package_dependencies = ["agent-harness", "agent-harness"]; }],
+    ["root name dependency", (m) => { m.repositories[0].planned_package_dependencies = ["app"]; }],
+    ["root id dependency", (m) => { m.repositories[0].planned_package_dependencies = ["REPO-03"]; }],
+  ];
+  for (const [label, mutate] of cases) {
+    const map = structuredClone(original);
+    mutate(map);
+    put(root, path, JSON.stringify(map));
+    commit(root, label);
+    assert.throws(() => buildManifest(root), /repository map/, label);
+    assert.ok(verifyManifest(root, manifest).some((p) => /cannot derive expected identities from HEAD: repository map/.test(p)), label);
+  }
+}));
+
 test("vendored paths: traversal, absolute, backslash, untracked, ignored and secret-like entries are refused", withRepo((root) => {
   const original = readManifest(root);
   put(root, "outside.txt", "o");

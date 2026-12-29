@@ -90,8 +90,8 @@ interface Opts {
   /** The stub's printed width in inches for an edition. */
   inchesWide: (edition: string) => number;
   numClass: string;
-  /** Another gesture (a stub swipe) must give way, as a second finger landed. */
-  onCancelGesture: () => void;
+  /** Cancel the swipe and return its pointer ID only if it was dragging. */
+  onCancelGesture: (pointerId?: number) => number | undefined;
 }
 
 export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, numClass, onCancelGesture }: Opts): CameraApi {
@@ -506,6 +506,9 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
     // wheel
     const dev = { kind: (isMac() ? "pad" : "wheel") as Device, at: 0 };
     const onWheel = (e: WheelEvent) => {
+      const dock = (e.target as Element | null)?.closest?.<HTMLElement>("[data-dock]");
+      const toolbar = dock?.firstElementChild;
+      if (toolbar && (toolbar.scrollWidth > toolbar.clientWidth || toolbar.scrollHeight > toolbar.clientHeight)) return;
       e.preventDefault();
       const now = performance.now();
       const gap = now - dev.at;
@@ -544,6 +547,19 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
     let space = false;
     let hover = false;
     const drag = { id: -1, x: 0, y: 0, moved: 0, kind: "" };
+    // A finger can still click after a pinch is interrupted and another pointer taps.
+    // Each guard holds a timer ID once the pointer lifts, or zero while held.
+    const clickGuards = new Map<number, number>();
+    const clearClickGuard = (id: number) => {
+      const timer = clickGuards.get(id);
+      if (timer) window.clearTimeout(timer);
+      return clickGuards.delete(id);
+    };
+    const cancelSwipe = (id?: number, guard = true) => {
+      const draggedPointer = cancelRef.current(id);
+      if (guard && draggedPointer !== undefined) clickGuards.set(draggedPointer, 0);
+    };
+    let lastUp = -1;
     const touches = new Map<number, { x: number; y: number }>();
     let pinch: { d: number; s: number; mx: number; my: number; wx: number; wy: number } | null = null;
     const setMode = () => {
@@ -554,12 +570,33 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
       panning.current = false;
       delete area.dataset.panning;
     };
+    const releaseCapture = (id: number) => {
+      try {
+        area.releasePointerCapture(id);
+      } catch {
+        /* capture may already have gone */
+      }
+    };
+    const abandonDrag = (scope: "touch" | "all") => {
+      const ids = new Set(touches.keys());
+      // A single touch not owned by the camera may be an editor swipe that
+      // transferred capture to the area. Reset it before releasing capture.
+      if (touches.size === 1 && !pinch && !touches.has(drag.id)) cancelSwipe();
+      if (scope === "all" && drag.id !== -1) ids.add(drag.id);
+      if (ids.has(drag.id)) drag.id = -1;
+      touches.clear();
+      pinch = null;
+      if (drag.id === -1) stop();
+      for (const id of ids) releaseCapture(id);
+    };
     const onDown = (e: PointerEvent) => {
-      if (drag.id === -1 && !pinch) drag.moved = 0;
+      clearClickGuard(e.pointerId);
+      const middle = e.button === 1;
+      if (!middle && miniEl?.contains(e.target as Node)) return;
       if (e.pointerType === "touch") {
         touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
         if (touches.size === 2) {
-          cancelRef.current();
+          cancelSwipe();
           const [a, b] = [...touches.values()];
           const r = rectOf();
           const mx = (a.x + b.x) / 2 - r.left;
@@ -567,11 +604,10 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
           pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, s: cam.current.s, mx, my, wx: (mx - cam.current.x) / cam.current.s, wy: (my - cam.current.y) / cam.current.s };
           panning.current = true;
           area.dataset.panning = "true";
-          drag.moved = 99;
+          for (const id of touches.keys()) clickGuards.set(id, 0);
           return;
         }
       }
-      const middle = e.button === 1;
       const grab = middle || (e.button === 0 && (space || (!onStub(e.target) && !(e.target as HTMLElement).closest("[role='toolbar'], a, input, textarea, button"))));
       if (middle) e.preventDefault(); // no browser autoscroll
       if (!grab || drag.id !== -1 || pinch) return;
@@ -590,6 +626,10 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
       anchor.current = null;
       tgt.current = { ...cam.current };
     };
+    const trackMovement = (dx: number, dy: number) => {
+      drag.moved += Math.abs(dx) + Math.abs(dy);
+      if (drag.moved > 4) clickGuards.set(drag.id, 0);
+    };
     const onMove = (e: PointerEvent) => {
       if (e.pointerType === "touch" && touches.has(e.pointerId)) {
         const prev = touches.get(e.pointerId)!;
@@ -604,7 +644,7 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
           return;
         }
         if (drag.id === e.pointerId) {
-          drag.moved += Math.abs(e.clientX - prev.x) + Math.abs(e.clientY - prev.y);
+          trackMovement(e.clientX - prev.x, e.clientY - prev.y);
           jump(bound({ ...cam.current, x: cam.current.x + (e.clientX - prev.x), y: cam.current.y + (e.clientY - prev.y) }));
         }
         return;
@@ -614,37 +654,45 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
       const dy = e.clientY - drag.y;
       drag.x = e.clientX;
       drag.y = e.clientY;
-      drag.moved += Math.abs(dx) + Math.abs(dy);
+      trackMovement(dx, dy);
       jump(bound({ ...cam.current, x: cam.current.x + dx, y: cam.current.y + dy }));
     };
     const onUp = (e: PointerEvent) => {
       touches.delete(e.pointerId);
-      if (pinch && touches.size < 2) {
+      if (pinch && touches.size === 1) {
+        // Hand the pan to the remaining finger, releasing any displaced mouse.
         pinch = null;
-        drag.id = -1;
-        if (!touches.size) stop();
-        else {
-          // the finger left standing carries on as a pan
-          const [[id, p]] = [...touches.entries()];
-          drag.id = id;
-          drag.x = p.x;
-          drag.y = p.y;
-        }
+        const [[id, p]] = [...touches.entries()];
+        if (drag.id !== -1 && drag.id !== id) releaseCapture(drag.id);
+        drag.id = id;
+        drag.x = p.x;
+        drag.y = p.y;
+        drag.moved = 0;
+        clickGuards.set(id, 0);
         return;
       }
       if (e.pointerId !== drag.id) return;
       drag.id = -1;
-      stop();
-      try {
-        area.releasePointerCapture(e.pointerId);
-      } catch {
-        /* already released */
+      if (!pinch) stop();
+      releaseCapture(e.pointerId);
+    };
+    // Watch for release outside the mat too. Allow delayed touch clicks,
+    // then retire the guard even if the browser never sends a click.
+    const onPointerEnd = (e: PointerEvent) => {
+      const id = e.pointerId;
+      if (e.type === "pointercancel") {
+        clearClickGuard(id);
+        return;
+      }
+      if (e.isPrimary !== false) lastUp = id;
+      if (clickGuards.has(id)) {
+        clickGuards.set(id, window.setTimeout(() => clickGuards.delete(id), 1000));
       }
     };
-    // a drag that moved is not a click; a plain click on the empty mat still deselects
-    const onClickCap = (e: MouseEvent) => {
-      if (drag.moved > 4) {
-        drag.moved = 0;
+    const onClickCap = (e: PointerEvent) => {
+      if (e.detail === 0) return;
+      // Older browsers dispatch click as a MouseEvent without a pointer ID.
+      if (clearClickGuard(e.pointerId ?? lastUp)) {
         e.stopPropagation();
         e.preventDefault();
       }
@@ -759,22 +807,75 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
         /* already released */
       }
     };
+    const abandonMini = () => {
+      const id = mdrag.id;
+      mdrag.id = -1;
+      if (!miniEl) return;
+      delete miniEl.dataset.dragging;
+      if (id !== -1) {
+        try {
+          miniEl.releasePointerCapture(id);
+        } catch {
+          /* capture may already have gone */
+        }
+      }
+    };
+    const onMiniLost = (e: PointerEvent) => {
+      if (e.pointerId === mdrag.id) abandonMini();
+    };
+    const onCancel = (e: PointerEvent) => {
+      const id = e.pointerId;
+      const pinchPointers = pinch ? [...touches.keys()].slice(0, 2) : [];
+      if (pinchPointers.includes(id) || (id === drag.id && touches.has(id))) {
+        abandonDrag("touch");
+      } else if (id === drag.id) {
+        // A mouse pan can coexist with a pinch or a transferred touch swipe.
+        drag.id = -1;
+        if (!pinch) stop();
+        releaseCapture(id);
+      } else if (pinch && touches.delete(id)) {
+        // Only the first two tracked touches drive the current pinch.
+        releaseCapture(id);
+      } else if (touches.delete(id)) {
+        // A transferred swipe can end while another pointer keeps panning.
+        cancelSwipe(id, e.type !== "pointercancel");
+        releaseCapture(id);
+      }
+    };
+    const onLost = (e: PointerEvent) => {
+      if (e.target !== area && area.hasPointerCapture(e.pointerId)) return;
+      if (miniEl?.contains(e.target as Node)) return;
+      onCancel(e);
+    };
+    const onDocumentLost = (e: PointerEvent) => {
+      // Removing a capture target sends loss directly to the document.
+      if (e.target !== document) return;
+      if (e.pointerId === mdrag.id) onMiniLost(e);
+      else onLost(e);
+    };
     if (miniEl) {
       miniEl.addEventListener("pointerdown", onMiniDown);
       miniEl.addEventListener("pointermove", onMiniMove);
       miniEl.addEventListener("pointerup", onMiniUp);
       miniEl.addEventListener("pointercancel", onMiniUp);
+      miniEl.addEventListener("lostpointercapture", onMiniLost);
     }
     const onBlur = () => {
       space = false;
       setMode();
+      abandonDrag("all");
+      abandonMini();
     };
 
     area.addEventListener("wheel", onWheel, { passive: false });
     area.addEventListener("pointerdown", onDown, true);
     area.addEventListener("pointermove", onMove);
     area.addEventListener("pointerup", onUp);
-    area.addEventListener("pointercancel", onUp);
+    area.addEventListener("pointercancel", onCancel);
+    area.addEventListener("lostpointercapture", onLost);
+    document.addEventListener("lostpointercapture", onDocumentLost);
+    document.addEventListener("pointerup", onPointerEnd, true);
+    document.addEventListener("pointercancel", onPointerEnd, true);
     area.addEventListener("click", onClickCap, true);
     area.addEventListener("auxclick", noMiddle);
     area.addEventListener("mousedown", noMiddle);
@@ -791,7 +892,12 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
       area.removeEventListener("pointerdown", onDown, true);
       area.removeEventListener("pointermove", onMove);
       area.removeEventListener("pointerup", onUp);
-      area.removeEventListener("pointercancel", onUp);
+      area.removeEventListener("pointercancel", onCancel);
+      area.removeEventListener("lostpointercapture", onLost);
+      document.removeEventListener("lostpointercapture", onDocumentLost);
+      document.removeEventListener("pointerup", onPointerEnd, true);
+      document.removeEventListener("pointercancel", onPointerEnd, true);
+      for (const id of clickGuards.keys()) clearClickGuard(id);
       area.removeEventListener("click", onClickCap, true);
       area.removeEventListener("auxclick", noMiddle);
       area.removeEventListener("mousedown", noMiddle);
@@ -805,12 +911,12 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
         miniEl.removeEventListener("pointermove", onMiniMove);
         miniEl.removeEventListener("pointerup", onMiniUp);
         miniEl.removeEventListener("pointercancel", onMiniUp);
+        miniEl.removeEventListener("lostpointercapture", onMiniLost);
       }
       window.removeEventListener("keydown", onSpaceDown);
       window.removeEventListener("keyup", onSpaceUp);
       window.removeEventListener("blur", onBlur);
-      delete area.dataset.space;
-      stop();
+      onBlur();
     };
   }, [enabled, areaRef, zoomAt, jump, bound, glide, zoomBy, fit, paintMeasure]);
 

@@ -45,7 +45,11 @@ Everything below is read with `git ls-tree`/`git cat-file` from HEAD, never from
 | `acceptance` | always the fixed `not_accepted` object |
 
 `integration/repository-map.json` is hashed only as planning inventory; it never counts as a pin. Components absent
-from the checkout remain `pending` (GT-10B.1 is unmet until they have real revisions).
+from the checkout remain `pending` (GT-10B.1 is unmet until they have real revisions). Build and verify reject an
+inventory unless repository IDs and names are distinct and nonblank, the integration root identifies exactly one
+repository by ID or name, and its dependency list is nonempty with unique, nonblank names that do not refer to the root.
+Identity values must have no surrounding whitespace. Dependencies need not have an inventory row; absent installations
+remain pending.
 
 ## Dirty-tree policy
 

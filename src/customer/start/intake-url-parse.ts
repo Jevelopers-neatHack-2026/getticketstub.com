@@ -39,6 +39,8 @@ import { parseShowpassUrl } from "@/customer/studio/research/showpass";
 import { parseTicketinoUrl } from "@/customer/studio/research/ticketino";
 import { parseTicketPiaUrl } from "@/customer/studio/research/ticketpia";
 import { parseTicketmelonUrl } from "@/customer/studio/research/ticketmelon";
+import { isRestrictedEvent, manualFallback, providerForUrl } from "@/customer/studio/research/access";
+import { isFrontGateShortHost, isTicketWebHost, parseTicketmasterUrl, stripTrackingParams } from "@/customer/studio/research/ticketmaster";
 
 // Client-safe URL intake parsing, validation and normalization equivalent to src/server/intake-url.ts.
 // Must contain no server-only or Node built-in imports so browser intake screens can validate before dispatch.
@@ -218,10 +220,22 @@ export function parseIntakeUrlClient(input: string): UrlCheck {
   return checkUrlClient(url);
 }
 
-/** Canonical deduplication key: platform canonical URL when known, else normalized scheme/host/port/path/query. */
+function normalizeUrlKey(url: URL): string {
+  const u = new URL(url.href);
+  u.hash = "";
+  const host = u.hostname.toLowerCase();
+  const port = (u.protocol === "https:" && u.port === "443") || (u.protocol === "http:" && u.port === "80") || !u.port ? "" : `:${u.port}`;
+  const pathname = u.pathname === "/" ? "" : u.pathname.replace(/\/+$/, "");
+  return `${u.protocol}//${host}${port}${pathname}${u.search}`;
+}
+
+/** Deduplication key: provider identity or canonical URL when known, else normalized URL. */
 export function normalizeIntakeUrlKey(url: URL): string {
   const luma = parseLumaUrl(url);
-  if (luma?.kind === "event") return luma.url;
+  if (luma?.kind === "event") {
+    // Single-segment slugs keep their existing URL keys; explicit event IDs share one identity.
+    return luma.url === `https://luma.com/${luma.id}` ? luma.url : luma.canonicalId;
+  }
   const eb = parseEventbriteUrl(url);
   if (eb?.kind === "event") return eb.url;
   const dice = parseDiceUrl(url);
@@ -289,7 +303,7 @@ export function normalizeIntakeUrlKey(url: URL): string {
   const ticketco = parseTicketCoUrl(url);
   if (ticketco?.kind === "event") return ticketco.url;
   const ticketpass = parseTicketpassUrl(url);
-  if (ticketpass?.kind === "event") return ticketpass.url;
+  if (ticketpass?.kind === "event") return ticketpass.canonicalId;
   const sistic = parseSisticUrl(url);
   if (sistic?.kind === "event") return sistic.url;
   const sympla = parseSymplaUrl(url);
@@ -303,10 +317,19 @@ export function normalizeIntakeUrlKey(url: URL): string {
   const ticketino = parseTicketinoUrl(url);
   if (ticketino?.kind === "event") return ticketino.canonicalId;
 
-  const u = new URL(url.href);
-  u.hash = "";
-  const host = u.hostname.toLowerCase();
-  const port = (u.protocol === "https:" && u.port === "443") || (u.protocol === "http:" && u.port === "80") || !u.port ? "" : `:${u.port}`;
-  const pathname = u.pathname === "/" ? "" : u.pathname.replace(/\/+$/, "");
-  return `${u.protocol}//${host}${port}${pathname}${u.search}`;
+  const tm = parseTicketmasterUrl(url);
+  if (tm) {
+    const clean = tm.platform ? new URL(tm.url) : stripTrackingParams(new URL(tm.url));
+    return normalizeUrlKey(clean);
+  }
+  if (isTicketWebHost(url.hostname) || isFrontGateShortHost(url.hostname)) return normalizeUrlKey(stripTrackingParams(url));
+
+  const restrictedProvider = providerForUrl(url);
+  if (restrictedProvider?.id === "billetto" && isRestrictedEvent(url)) {
+    const billettoId = url.pathname.match(/^\/e\/[^/]+-(\d+)\/?$/i)?.[1];
+    if (billettoId) return `billetto:event:${billettoId}`;
+  }
+  if (isRestrictedEvent(url)) return normalizeUrlKey(new URL(manualFallback(url).url));
+
+  return normalizeUrlKey(url);
 }

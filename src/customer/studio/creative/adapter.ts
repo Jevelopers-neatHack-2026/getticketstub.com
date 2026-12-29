@@ -67,17 +67,39 @@ interface SourceRow {
   uri: string;
 }
 
-function sourcesOf(stub: Stub): SourceRow[] {
+function sourcesOf(stub: Stub): { rows: SourceRow[]; factIds: string[] } {
+  const facts = stub.event.facts;
+  const pairKey = (f: Stub["event"]["facts"][number]) => JSON.stringify([f.source, f.sourceUrl ?? null]);
+  const pairs = new Map(facts.map((f) => [pairKey(f), f]));
+  // Reserve every natural ID first, so a collision suffix cannot steal an ordinary ID.
+  const used = new Set([EVENT_SOURCE, ...facts.map((f) => slug(f.source))]);
+  const claimed = new Set([EVENT_SOURCE]);
+  const ids = new Map<string, string>();
+  for (const key of [...pairs.keys()].sort()) {
+    const base = slug(pairs.get(key)!.source);
+    let id = base;
+    if (claimed.has(id)) {
+      let suffix = 2;
+      do {
+        const tail = `-${suffix++}`;
+        id = `${base.slice(0, 100 - tail.length)}${tail}`;
+      } while (used.has(id));
+      used.add(id);
+    }
+    claimed.add(id);
+    ids.set(key, id);
+  }
   const rows = new Map<string, SourceRow>();
   rows.set(EVENT_SOURCE, { source_id: EVENT_SOURCE, uri: stub.event.sourceUrl ?? pending("source_uri") });
-  for (const f of stub.event.facts) {
-    const id = slug(f.source);
+  const factIds = facts.map((f) => {
+    const id = ids.get(pairKey(f))!;
     if (!rows.has(id)) rows.set(id, { source_id: id, uri: f.sourceUrl ?? pending("source_uri") });
-  }
-  return [...rows.values()];
+    return id;
+  });
+  return { rows: [...rows.values()], factIds };
 }
 
-const sourceRefsOf = (stub: Stub) => sourcesOf(stub).map((s) => `source:${s.source_id}`);
+const sourceRefsOf = (stub: Stub) => sourcesOf(stub).rows.map((s) => `source:${s.source_id}`);
 
 /** A fact is verified when we are 80%+ sure (the same line the studio uses for the pulsing chip) and it is not marked pending. */
 const isVerified = (f: Stub["event"]["facts"][number]) => f.confidence >= 0.8 && f.provenance !== "pending";
@@ -95,8 +117,9 @@ export function toCreativeBrief(stub: Stub, scope: CreativeScope): CreativeBrief
   for (const [key, value] of core) {
     if (value) verified.push({ fact_id: key, key, value, provenance_refs: [EVENT_SOURCE] });
   }
-  for (const f of stub.event.facts) {
-    const refs = [slug(f.source)];
+  const sources = sourcesOf(stub);
+  for (const [index, f] of stub.event.facts.entries()) {
+    const refs = [sources.factIds[index]];
     if (isVerified(f)) verified.push({ fact_id: f.id, key: f.id, value: f.value, provenance_refs: refs });
     else
       unresolved.push({
@@ -120,7 +143,7 @@ export function toCreativeBrief(stub: Stub, scope: CreativeScope): CreativeBrief
   return {
     contract: "CreativeBrief",
     schema_version: "1.0",
-    ...envelope(scope, sourceRefsOf(stub)),
+    ...envelope(scope, sources.rows.map((s) => `source:${s.source_id}`)),
     brief_id: briefIdFor(stub),
     research_package_ref: {
       contract: "EventIntelligencePackage",
@@ -128,7 +151,7 @@ export function toCreativeBrief(stub: Stub, scope: CreativeScope): CreativeBrief
       package_id: pending("research_package_id"),
       content_hash: pending("research_package_hash"),
     },
-    source_identity: sourcesOf(stub),
+    source_identity: sources.rows,
     facts: { verified, unresolved },
     preferences: { presence: prefs.length ? "present" : "absent", items: prefs },
     interpretations: { presence: "absent", items: [] },

@@ -5,7 +5,7 @@ import { MarkLegend, Rule, SandboxStrip, SourceMark, Stamp } from "@/customer/de
 import { play } from "@/customer/studio/feedback";
 import { formatMoney } from "@/customer/studio/types";
 import { LeavesMark, PageShell, EmptyState, StampLink, TearAnchor, ui } from "@/customer/pages/ui";
-import { loadCart, updateSeat, type CartItem } from "@/customer/pages/commerce";
+import { loadCart, updateSeat, type CartItem, type CartSeat } from "@/customer/pages/commerce";
 import { useMounted } from "@/customer/pages/useMounted";
 import { flow } from "@/customer/flows/events";
 import s from "./unclaimed.module.css";
@@ -18,23 +18,46 @@ const TIMELINE = [
 
 type Choice = "seat-only" | "gift" | "drop";
 
-export default function UnclaimedClient({ id, seatIndex }: { id: string; seatIndex?: number }) {
+function isOpenSeat(seat: CartSeat | null | undefined): seat is CartSeat {
+  return (
+    seat !== null && typeof seat === "object" && !Array.isArray(seat) &&
+    typeof seat.name === "string" && seat.claimed === false &&
+    seat.decision === undefined && (seat.seat === undefined || typeof seat.seat === "string")
+  );
+}
+
+function findCartLine(id: string, allowStubId = false): CartItem | null {
+  try {
+    const cart: unknown = loadCart();
+    if (!Array.isArray(cart) || cart.some((line) => !line || typeof line !== "object" || Array.isArray(line) || typeof line.id !== "string" || !line.id.trim())) return null;
+    const matches: CartItem[] = cart.filter((line) => line.id === id || (allowStubId && line.stubId === id));
+    if (matches.length !== 1 || cart.filter((line) => line.id === matches[0].id).length !== 1) return null;
+    return matches[0];
+  } catch {
+    return null;
+  }
+}
+
+export default function UnclaimedClient({ id, seatIndex }: { id: string; seatIndex?: number | null }) {
   const router = useRouter();
   const mounted = useMounted();
   const [item, setItem] = useState<CartItem | null | undefined>(undefined);
   const [choice, setChoice] = useState<Choice>("seat-only");
+  const [stale, setStale] = useState(false);
+  const [saveError, setSaveError] = useState(false);
 
-  if (mounted && item === undefined) setItem(loadCart().find((c) => c.id === id || c.stubId === id) ?? null);
+  if (mounted && item === undefined) setItem(findCartLine(id, true));
 
   if (!mounted || item === undefined) return <PageShell back={{ href: "/cart", label: "Cart" }}>{null}</PageShell>;
 
-  const idx = seatIndex ?? item?.seats.findIndex((x) => !x.claimed && !x.decision) ?? -1;
-  const seat = item && idx >= 0 ? item.seats[idx] : undefined;
+  const seats = Array.isArray(item?.seats) ? item.seats : [];
+  const idx = seatIndex === undefined ? seats.findIndex(isOpenSeat) : seatIndex;
+  const seat = typeof idx === "number" && Number.isSafeInteger(idx) && idx >= 0 ? seats[idx] : undefined;
 
-  if (!item || !seat) {
+  if (stale || !item || !isOpenSeat(seat)) {
     return (
       <PageShell back={{ href: "/cart", label: "Cart" }}>
-        <EmptyState kind="set" title="Every seat in this set is sorted." body="Nothing is waiting on you here. Everyone has claimed their stub or you've decided what to do with it.">
+        <EmptyState kind="set" title="This seat is no longer available." body="The seat may have changed, already been decided, or the link may be invalid. Return to your cart to review the current set.">
           <StampLink href="/cart">Back to your cart</StampLink>
         </EmptyState>
       </PageShell>
@@ -51,12 +74,30 @@ export default function UnclaimedClient({ id, seatIndex }: { id: string; seatInd
   ];
 
   function confirm() {
+    // Compare the complete reviewed line, including the seat and refund amount, with current storage.
+    const current = findCartLine(item!.id);
+    if (!current || JSON.stringify(current) !== JSON.stringify(item) ||
+        !isOpenSeat(current.seats?.[idx!])) {
+      setStale(true);
+      return;
+    }
     if (choice === "gift") {
       router.push(giftHref);
       return;
     }
-    // a sandbox decision: "drop" is a simulated refund, no money moves
-    if (updateSeat(item!.id, idx, { decision: choice })) flow("seat_decision", { decision: choice === "seat-only" ? "seat_only" : "drop" });
+    // A sandbox decision: "drop" is a simulated refund, no money moves.
+    let saved = false;
+    try {
+      saved = updateSeat(item!.id, idx!, { decision: choice });
+    } catch {
+      saved = false;
+    }
+    if (!saved) {
+      setSaveError(true);
+      return;
+    }
+    setSaveError(false);
+    flow("seat_decision", { decision: choice === "seat-only" ? "seat_only" : "drop" });
     if (choice === "drop") play("tear");
     router.push("/cart");
   }
@@ -113,6 +154,7 @@ export default function UnclaimedClient({ id, seatIndex }: { id: string; seatInd
         </div>
 
         <div className={s.actions}>
+          {saveError && <p role="alert">Could not save your choice. Please try again.</p>}
           <Stamp block onClick={confirm}>
             {cta}
             <LeavesMark />
