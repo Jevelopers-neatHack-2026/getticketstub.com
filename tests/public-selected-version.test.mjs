@@ -22,7 +22,7 @@ registerHooks({
   },
 });
 
-const { publicStub } = await import("../src/server/project.ts");
+const { publicStub, publicWallStub } = await import("../src/server/project.ts");
 const { currentVersion } = await import("../src/customer/studio/types.ts");
 const { EDITION_META } = await import("../src/customer/studio/stub/editions.ts");
 const { releaseArt } = await import("../src/customer/studio/versions/retention.ts");
@@ -39,6 +39,59 @@ function makeStub(selected = 0) {
     personal: { titleFont: 0, titleColor: "#000000", friends: ["secret guest"], note: "secret note" },
     material: "paper", finish: "matte", torn: false, wallAngle: 0, photos: ["secret photo"],
   };
+}
+
+for (const [name, project] of [["share", publicStub], ["wall", publicWallStub]]) {
+  test(`${name} respects the first duplicate even when its artwork is unusable`, async () => {
+    for (const bad of [{ kind: "image", unavailable: true }, null, {}]) {
+      const stub = makeStub();
+      stub.versions.length = 3;
+      stub.versions[1].id = stub.versions[2].id = "duplicate";
+      stub.versions[1].art = bad;
+      stub.currentVersionId = "duplicate";
+      const before = structuredClone(stub);
+      const projected = await project(stub);
+      assert.equal(currentVersion(projected).art.seed, 0);
+      assert.deepEqual(projected.versions.map(v => v.art.seed), [0]);
+      assert.deepEqual(await project(projected), projected);
+      assert.deepEqual(stub, before);
+    }
+  });
+
+  test(`${name} preserves parent identity through mixed ID collisions`, async () => {
+    for (const excluded of [false, true]) {
+      const stub = makeStub();
+      stub.versions.length = 4;
+      stub.versions[0].id = 42;
+      stub.versions[1].id = "42";
+      stub.versions[2].id = "42-1";
+      if (excluded) stub.versions[2].art.unavailable = true;
+      stub.versions[3].id = "child";
+      stub.versions[3].parentId = "42-1";
+      stub.currentVersionId = "child";
+      const projected = await project(stub);
+      const child = currentVersion(projected);
+      const parent = projected.versions.find(v => v.art.seed === 2);
+      assert.notEqual(child.parentId, projected.versions.find(v => v.art.seed === 1).id);
+      if (excluded) assert.ok(!projected.versions.some(v => v.id === child.parentId));
+      else assert.equal(child.parentId, parent.id);
+      assert.deepEqual(await project(projected), projected);
+    }
+    const stub = makeStub();
+    stub.versions.length = 3;
+    stub.versions[0].id = 42;
+    stub.versions[1].id = "42";
+    stub.versions[2].id = "child";
+    stub.versions[2].parentId = "42";
+    stub.currentVersionId = "child";
+    const projected = await project(stub);
+    assert.equal(currentVersion(projected).parentId, projected.versions.find(v => v.art.seed === 1).id);
+
+    stub.versions[1].art.unavailable = true;
+    const missingParent = await project(stub);
+    assert.ok(!missingParent.versions.some(v => v.id === currentVersion(missingParent).parentId));
+    assert.deepEqual(await project(missingParent), missingParent);
+  });
 }
 
 test("missing stored selection cannot evict an intact image", async () => {

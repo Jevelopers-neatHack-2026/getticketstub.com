@@ -211,8 +211,18 @@ async function projectStub(s: Stub, forWall: boolean): Promise<Stub> {
   const assets = Array.isArray(s.ownAssets) ? s.ownAssets : [];
   const fileAvailability = new Map<string, boolean>();
   const inactiveAssets = assets.filter((a) => a && (a.status === "removed" || a.status === "revoked"));
-  const versionRecords = source.filter((v) => !!v && typeof v === "object" && !Array.isArray(v)
-    && !!v.art && typeof v.art === "object" && !Array.isArray(v.art));
+  // The studio resolves exact IDs against the whole history, even if that first
+  // record later proves unusable. Do not allow a duplicate to replace it.
+  const seen = new Set<unknown>();
+  const firstRecords = source.filter((v) => {
+    if (!v || typeof v !== "object" || Array.isArray(v)) return false;
+    if (!versionId(v.id)) return true;
+    if (seen.has(v.id)) return false;
+    seen.add(v.id);
+    return true;
+  });
+  const versionRecords = firstRecords.filter((v) =>
+    !!v.art && typeof v.art === "object" && !Array.isArray(v.art));
   const activeRecords = versionRecords.filter(({ art }) => {
     const { assetId, assetVersion } = art;
     if (typeof assetId === "string" && inactiveAssets.some((a) => a.id === assetId)) return false;
@@ -254,29 +264,57 @@ async function projectStub(s: Stub, forWall: boolean): Promise<Stub> {
   const hasExactId = requestedId !== "" && source.some((v) => v?.id === s.currentVersionId);
   const matchesSelection = ({ id }: Pick<DesignVersion, "id">) => requestedId !== ""
     && (hasExactId ? id === s.currentVersionId : versionId(id) === requestedId);
-  // Exact source IDs retain first-match behavior, even when the first edition is retired.
-  const seen = new Set<unknown>();
-  const unique = usableVersions.filter((v) => !seen.has(v.id) && !!seen.add(v.id));
+  const unique = usableVersions;
   const selected = unique.find(matchesSelection)
     ?? unique.find((v) => !forWall || EDITIONS.includes(v.projected.edition));
   const eligible = unique.filter((v) => v === selected || EDITIONS.includes(v.projected.edition));
   // Distinct source IDs (such as 42 and "42") need distinct public IDs.
-  const reserved = new Set(eligible.map((v) => v.projected.id));
+  // Reserve IDs and references from the entire source, including excluded records.
+  const reserved = new Set(firstRecords.flatMap((v) => [versionId(v.id), ...(typeof v.parentId === "string" ? [v.parentId] : [])]));
   const used = new Set<string>(selected ? [selected.projected.id] : []);
-  const candidates = eligible.map((v) => {
+  for (const v of eligible) {
     const original = v.projected.id;
     let id = original;
-    for (let n = 1; v !== selected && used.has(id); n++) {
-      id = `${original}-${n}`;
-      if (reserved.has(id)) continue;
-      break;
+    if (v !== selected && used.has(id)) {
+      let n = 1;
+      do {
+        id = `${original}-${n++}`;
+      } while (used.has(id) || reserved.has(id));
     }
     used.add(id);
     if (id !== original) v.projected = { ...v.projected, id };
-    return v.projected;
+  }
+  const publicIds = new Map(eligible.map((v) => [v.id, v.projected.id]));
+  const missingParents = new Map<string, string>();
+  const exactParents = new Map(firstRecords.map((v) => [v.id, v]));
+  const normalizedParents = new Map<string, DesignVersion>();
+  for (const v of firstRecords) {
+    const id = versionId(v.id);
+    if (!normalizedParents.has(id)) normalizedParents.set(id, v);
+  }
+  const candidates = eligible.map((v) => {
+    const parentId = v.projected.parentId;
+    if (parentId === undefined) return v.projected;
+    const parent = exactParents.get(parentId) ?? normalizedParents.get(parentId);
+    const mapped = parent ? publicIds.get(parent.id) : undefined;
+    if (mapped !== undefined) return { ...v.projected, parentId: mapped };
+    let missing = missingParents.get(parentId);
+    if (missing === undefined) {
+      missing = parentId;
+      if (used.has(missing)) {
+        let n = 1;
+        do {
+          missing = `${parentId}-${n++}`;
+        } while (used.has(missing) || reserved.has(missing));
+      }
+      missingParents.set(parentId, missing);
+      used.add(missing);
+    }
+    return { ...v.projected, parentId: missing };
   });
   const retained = candidates.slice(0, 50);
-  if (selected && !retained.includes(selected.projected)) retained.splice(49, 1, selected.projected);
+  const selectedCandidate = selected ? candidates[eligible.indexOf(selected)] : undefined;
+  if (selectedCandidate && !retained.includes(selectedCandidate)) retained.splice(49, 1, selectedCandidate);
   let selectedId = selected?.projected.id ?? requestedId;
   // Prefer real artwork without an ID, then a seed-zero preview, then an unavailable marker.
   if (!retained.length) {
