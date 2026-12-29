@@ -487,7 +487,7 @@ function eventIdentities(references: Iterable<IdentityReference>, eventUrlIdenti
   return [JSON.stringify(subject === undefined ? [...otherUrls].sort() : [subject])];
 }
 
-function providerPerformanceKey(node: Json, name: string, start: string): string {
+function providerPerformanceDetails(node: Json, name: string, start: string): unknown[] {
   // The first copy supplies the mapped event, so all inputs to mapping and
   // timezone inference must agree before aliases can be treated as one event.
   const details = [
@@ -496,10 +496,19 @@ function providerPerformanceKey(node: Json, name: string, start: string): string
     node.eventStatus, node.image, node.description, node.keywords, node.superEvent,
     node["@type"],
   ];
-  return JSON.stringify(details, (_key, value) => {
-    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
-    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]]));
+  return details;
+}
+
+function normalizedDetail(value: unknown): string | undefined {
+  if (value == null || value === "") return undefined;
+  return JSON.stringify(value, (_key, item) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+    return Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]]));
   });
+}
+
+function providerPerformanceKey(node: Json, name: string, start: string): string {
+  return JSON.stringify(providerPerformanceDetails(node, name, start).map(normalizedDetail));
 }
 
 function groupPerformances(
@@ -562,7 +571,43 @@ function groupPerformances(
     if (!group) groups.set(key, [node]);
     else if (descriptions) group.push(node);
   });
-  return [...groups.values()];
+  const result = [...groups.values()];
+  if (!eventUrlIdentity) return result;
+
+  // A missing field is compatible with a supplied field, but never let a
+  // partial copy bridge two declarations that disagree with each other.
+  const details = new Map(nodes.map((node) => [node, providerPerformanceDetails(
+    node, typeof node.name === "string" ? node.name.trim() : "",
+    typeof node.startDate === "string" ? node.startDate.trim() : "",
+  ).map(normalizedDetail)]));
+  const nodeIdentities = (node: Json) => {
+    const description = descriptions?.get(node);
+    const name = typeof node.name === "string" && node.name.trim();
+    const start = typeof node.startDate === "string" && node.startDate.trim();
+    const parts = name && start ? description?.subject : description?.parts;
+    return eventIdentities(parts ? jsonLdIdentityReferences(parts, documentBase) : pageReferences(node, documentBase), eventUrlIdentity);
+  };
+  const ids = new Map(nodes.map((node) => [node, nodeIdentities(node)]));
+  result.sort((a, b) => details.get(b[0])!.filter(Boolean).length - details.get(a[0])!.filter(Boolean).length);
+  for (let i = 0; i < result.length; i++) {
+    for (let j = i + 1; j < result.length;) {
+      const a = result[i];
+      const b = result[j];
+      const linked = a.some((left) => b.some((right) => ids.get(left)!.some((id) => ids.get(right)!.includes(id))));
+      const compatible = a.every((left) => b.every((right) => {
+        const leftDetails = details.get(left)!;
+        const rightDetails = details.get(right)!;
+        const partial = !leftDetails[0] || !leftDetails[1] || !rightDetails[0] || !rightDetails[1];
+        return leftDetails.every((value, k) => value === rightDetails[k] ||
+          (partial && (value === undefined || rightDetails[k] === undefined)));
+      }));
+      if (linked && compatible) {
+        a.push(...b);
+        result.splice(j, 1);
+      } else j++;
+    }
+  }
+  return result;
 }
 
 function nodeMatchesTargets(

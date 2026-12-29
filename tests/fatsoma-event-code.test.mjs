@@ -940,3 +940,25 @@ test("ignores JSON-LD scripts without a closing tag", () => {
   assert.equal(fatsomaEvent(incomplete, link), undefined);
   assert.equal(fatsomaEvent(complete, link)?.kind, "ok");
 });
+
+test("coalesces compatible partial declarations without hiding conflicts", () => {
+  const show = (fields) => `<script type="application/ld+json">${JSON.stringify({
+    "@type": "Event", name: "Example Show", url: link.url, ...fields,
+  })}</script>`;
+  const complete = show({ startDate: "2026-10-29", location: { name: "East Hall" } });
+  const partial = show({});
+  const conflictingCode = show({ "@id": "/e/b2he728o" });
+  const otherTime = show({ startDate: "2026-10-30", location: { name: "East Hall" } });
+  const otherVenue = show({ startDate: "2026-10-29", location: { name: "West Hall" } });
+  for (const page of [complete + partial, partial + complete]) {
+    const result = fatsomaEvent(page, link);
+    assert.equal(result?.kind, "ok");
+    assert.equal(result.event.dateISO, "2026-10-29");
+    assert.equal(result.event.venue, "East Hall");
+  }
+  for (const page of [complete + conflictingCode, conflictingCode + complete,
+    complete + partial + otherTime, otherTime + partial + complete,
+    complete + partial + otherVenue, otherVenue + partial + complete]) {
+    assert.equal(fatsomaEvent(page, link)?.kind, "not_event");
+  }
+});
