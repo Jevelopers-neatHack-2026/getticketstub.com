@@ -168,6 +168,46 @@ test("a different row with the same source ID cannot resolve a peer correction",
   }
 });
 
+test("independently undone temporary core rows restore the event-page citation", () => {
+  const event = { ...structuredClone(PALE_HOURS), sourceUrl: "https://example.org/event" };
+  event.facts = event.facts.filter(f => f.id !== "date");
+  const initial = newStub(event, "multiple-temporary-rows");
+  for (const [field, id, replacement] of [["title", "event_name", "My title"], ["date", "event_date", "2024-10-14"], ["venue", "venue", "My venue"]]) {
+    const expected = has(brief(initial), id);
+    assert.deepEqual(expected.provenance_refs, ["event-page"]);
+    const peer = answer(initial, field, replacement, "peer-edit");
+    const peerRestored = undoCorrection(peer, field, new Date("2026-01-01"));
+    const merged = mergePeerStub({ ...initial, updatedAt: 2 }, { ...peerRestored, updatedAt: 1 });
+    assert.deepEqual(has(brief(merged), id), expected);
+
+    const local = answer(merged, field, replacement, "local-edit");
+    assert.notEqual(local.corrections.at(-1).clientEntityKey, peer.corrections[0].clientEntityKey);
+    assert.ok(unresolved(brief(local), id));
+    const restored = undoCorrection(local, field, new Date("2026-01-02"));
+    const withoutRows = mergePeerStub({ ...initial, updatedAt: 4 }, { ...restored, updatedAt: 3 });
+    for (const winner of [restored, withoutRows]) {
+      assert.deepEqual(has(brief(winner), id), expected);
+      assert.equal(unresolved(brief(winner), id), undefined);
+
+      const peerUndo = winner.corrections.find(c => c.undoes === "peer-edit");
+      for (const corrections of [
+        winner.corrections.filter(c => c !== peerUndo),
+        winner.corrections.map(c => c === peerUndo ? { ...c, undoes: "local-edit" } : c),
+        winner.corrections.map(c => c.id === "peer-edit" ? { ...c, original: { ...c.original, value: replacement } } : c),
+        winner.corrections.map(c => c.id === "peer-edit" ? { ...c, original: { ...c.original, source: "another source" } } : c),
+      ]) {
+        assert.equal(has(brief({ ...winner, corrections }), id), undefined);
+      }
+    }
+
+    const sameValue = answer(merged, field, expected.value, "same-value");
+    const undone = undoCorrection(sameValue, field, new Date("2026-01-03"));
+    const stale = mergePeerStub({ ...sameValue, updatedAt: 4 }, { ...undone, updatedAt: 3 });
+    assert.equal(has(brief(stale), id), undefined);
+    assert.deepEqual(has(brief(undone), id), expected);
+  }
+});
+
 test("peer undo does not verify a stale replacement retained by the winning copy", () => {
   for (const [field, id] of [["run", "run"], ["title", "event_name"], ["venue", "venue"]]) {
     const initial = newStub({ ...structuredClone(PALE_HOURS), sourceUrl: "https://example.org/event" }, `merge-${field}`);

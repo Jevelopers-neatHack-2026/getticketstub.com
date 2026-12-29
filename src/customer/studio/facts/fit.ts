@@ -65,39 +65,40 @@ function displaysResearchWeather(stub: Stub, f: Fact): boolean {
   const history = entries(stub, factKey(f));
   if (!history.length) return true;
   const original = researchOrigin(history)?.original;
-  // A peer's answer may be active even though this copy still displays the
-  // untouched research. Compare the complete snapshot before tracing edits.
-  if (matchesResearch(f, original)) return true;
   const active = activeCorrection(stub, factKey(f));
+  const output = (edit: Correction): Correction["original"] => ({ ...edit.original, ...edit.corrected, confidence: 1 });
+  const displayedEdit = active && matchesResearch(f, output(active)) ? active : undefined;
+  // A peer's answer can be active while this copy still displays the research.
+  // If the answer itself matches the display, check its lineage for retyping.
+  if (matchesResearch(f, original) && !displayedEdit) return true;
   if (original) {
     // Merge order cannot tell us which answer the winning event displays.
     // A confirmation may even survive on a peer that missed its undo.
     if (f.confidence !== 1 || f.source !== original.source || f.provenance !== original.provenance) return false;
-    const byId = new Map(history.map(c => [c.id, c]));
+    const edits = history.filter(c => c.kind !== "undo");
+    const byId = new Map(edits.map(c => [c.id, c]));
     // When the active answer itself matches, follow its lineage so that
     // retyping a previously confirmed observation cannot borrow its credit.
-    const candidates = active && active.corrected.value === f.value && active.corrected.label === f.label
-      ? [active] : history;
+    const candidates = displayedEdit ? [displayedEdit] : edits.filter(edit => matchesResearch(output(edit), f));
     const trace = (edit: Correction, snapshot: Correction["original"], seen: Set<string>): boolean => {
-      if (seen.has(edit.id) || edit.kind !== "confirm" || edit.original.value !== f.value ||
-        snapshot.confidence !== 1 || edit.corrected.value !== snapshot.value ||
-        edit.corrected.label !== snapshot.label || edit.original.source !== snapshot.source ||
-        edit.original.provenance !== snapshot.provenance) return false;
+      if (seen.has(edit.id) || edit.kind !== "confirm" || edit.original.value !== snapshot.value ||
+        !matchesResearch(output(edit), snapshot)) return false;
       const visited = new Set(seen).add(edit.id);
-      if (edit.previousEditId) {
-        const previous = byId.get(edit.previousEditId);
-        return !!previous && trace(previous, edit.original, visited);
-      }
+      // The active answer at edit time may belong to a losing peer. Only
+      // follow it when it produced the input this confirmation actually saw.
+      const previous = edit.previousEditId ? byId.get(edit.previousEditId) : undefined;
+      if (previous && matchesResearch(output(previous), edit.original)) return trace(previous, edit.original, visited);
       if (matchesResearch(edit.original, original)) return true;
-      // A peer can keep displaying a confirmation after its undo. A later
-      // confirmation then has no predecessor, so find earlier producers of
-      // its complete input snapshot. Ambiguous replacement producers cannot
-      // establish research credit, even if they were subsequently undone.
-      const producers = history.slice(0, history.indexOf(edit)).filter(c => c.kind !== "undo" &&
-        matchesResearch({ ...c.original, ...c.corrected, confidence: 1 }, edit.original));
+      if (edit.previousEditId && !previous) return false;
+      // Device clocks cannot order producers. A confirmation that leaves the
+      // snapshot unchanged adds no evidence about where it came from.
+      const producers = edits.filter(c => c.id !== edit.id && matchesResearch(output(c), edit.original) &&
+        (c.kind !== "confirm" || !matchesResearch(c.original, edit.original)));
       return producers.length > 0 && producers.every(c => trace(c, edit.original, visited));
     };
-    return candidates.some(candidate => trace(candidate, f, new Set()));
+    // With no matching active answer, a retained snapshot may have more than
+    // one producer. They must all lead back to the live observation.
+    return candidates.length > 0 && candidates.every(candidate => trace(candidate, f, new Set()));
   }
 
   let observation: Correction["original"] = f;

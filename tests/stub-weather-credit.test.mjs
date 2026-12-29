@@ -422,6 +422,71 @@ test("a losing peer's confirmed replacement does not remove credit from the winn
   }
 });
 
+test("reconfirmed weather keeps its credit when peer clocks reorder the confirmations", async () => {
+  const { applyCorrection, undoCorrection } = await import("../src/customer/studio/facts/corrections.ts");
+  const { mergePeerStub } = await import("../src/customer/studio/wall-merge.ts");
+  const observation = weather({ confidence: 0.75 });
+  const initial = newStub(event([observation], { type: "generic", setlist: undefined }), "reordered-reconfirmation");
+  const confirm = (stub, id, date) => applyCorrection(stub, { factId: "weather", value: observation.value, id, now: new Date(date) });
+  const credits = stub => renderToStaticMarkup(createElement(StubView, { stub })).split('class="face back"').map(count);
+  const first = confirm(initial, "first", "2026-01-03");
+  const undone = undoCorrection(first, "weather", new Date("2026-01-01"));
+  const stale = mergePeerStub({ ...first, updatedAt: 2 }, { ...undone, updatedAt: 1 });
+  const again = confirm(stale, "again", "2026-01-02");
+  assert.equal(again.corrections.at(-1).previousEditId, undefined);
+  assert.deepEqual(credits(again), [1, 1]);
+  const renamed = applyCorrection(initial, { factId: "title", value: "Peer title", now: new Date("2026-01-04") });
+  const reordered = mergePeerStub({ ...again, updatedAt: 3 }, { ...renamed, updatedAt: 2 });
+  assert.deepEqual(reordered.corrections.filter(c => c.kind === "confirm").map(c => c.id), ["again", "first"]);
+  assert.deepEqual(credits(reordered), [1, 1]);
+  assert.deepEqual(credits(confirm(reordered, "third", "2026-01-05")), [1, 1]);
+  const undoneAgain = undoCorrection(reordered, "weather", new Date("2026-01-06"));
+  const staleAgain = mergePeerStub({ ...reordered, updatedAt: 4 }, { ...undoneAgain, updatedAt: 3 });
+  assert.deepEqual(credits(confirm(staleAgain, "third", "2026-01-07")), [1, 1]);
+
+  const sunny = applyCorrection(initial, { factId: "weather", value: "Sunny", now: new Date("2026-01-05") });
+  const retyped = applyCorrection(sunny, { factId: "weather", value: observation.value, now: new Date("2026-01-06") });
+  const retypeUndone = undoCorrection(undoCorrection(retyped, "weather", new Date("2026-01-07")), "weather", new Date("2026-01-08"));
+  const ambiguous = mergePeerStub({ ...reordered, updatedAt: 4 }, { ...retypeUndone, updatedAt: 3 });
+  assert.deepEqual(credits(ambiguous), [0, 0]);
+  const staleAmbiguous = mergePeerStub({ ...staleAgain, updatedAt: 5 }, { ...retypeUndone, updatedAt: 4 });
+  assert.deepEqual(credits(staleAmbiguous), [0, 0]);
+  const cyclic = structuredClone(confirm(reordered, "third", "2026-01-05"));
+  cyclic.corrections.find(c => c.id === "again").previousEditId = "again";
+  assert.deepEqual(credits(cyclic), [0, 0]);
+});
+
+test("confirming the original forecast keeps credit after a losing peer edits it", async () => {
+  const { applyCorrection } = await import("../src/customer/studio/facts/corrections.ts");
+  const { mergePeerStub } = await import("../src/customer/studio/wall-merge.ts");
+  const observation = weather({ confidence: 0.75 });
+  const initial = newStub(event([observation], { type: "generic", setlist: undefined }), "confirm-after-peer-edit");
+  const peer = applyCorrection(initial, { factId: "weather", value: "Sunny", id: "peer-edit", now: new Date("2026-01-02") });
+  const confirm = stub => applyCorrection(stub, { factId: "weather", value: observation.value });
+  const credits = stub => renderToStaticMarkup(createElement(StubView, { stub })).split('class="face back"').map(count);
+  const merged = mergePeerStub({ ...initial, updatedAt: 2 }, { ...peer, updatedAt: 1 });
+  assert.deepEqual(credits(merged), [1, 1]);
+  const confirmed = confirm(merged);
+  assert.equal(confirmed.corrections.at(-1).previousEditId, "peer-edit");
+  assert.deepEqual(credits(confirmed), [1, 1]);
+  assert.deepEqual(credits(confirm(confirmed)), [1, 1]);
+  const first = applyCorrection(initial, { factId: "weather", value: observation.value, now: new Date("2026-01-01") });
+  const mergedConfirmed = mergePeerStub({ ...first, updatedAt: 2 }, { ...peer, updatedAt: 1 });
+  const reconfirmed = confirm(mergedConfirmed);
+  assert.equal(reconfirmed.corrections.at(-1).previousEditId, "peer-edit");
+  assert.deepEqual(credits(reconfirmed), [1, 1]);
+
+  const retyped = confirm(peer);
+  assert.deepEqual(credits(retyped), [0, 0]);
+  assert.deepEqual(credits(confirm(retyped)), [0, 0]);
+
+  const exact = newStub(event([weather({ label: observation.value, confidence: 1 })], { type: "generic", setlist: undefined }), "exact-weather-retype");
+  const exactReplacement = confirm(applyCorrection(exact, { factId: "weather", value: "Sunny" }));
+  assert.deepEqual(credits(exact), [1, 1]);
+  assert.deepEqual(credits(exactReplacement), [0, 0]);
+  assert.deepEqual(credits(confirm(exactReplacement)), [0, 0]);
+});
+
 test("public wall checks history before rendering live weather and preserves valid corrections", async () => {
   const { wallResult } = await import("../src/app/u/[token]/wall-result.ts");
   const { encodeWall, decodeWall } = await import("../src/customer/pages/share.ts");

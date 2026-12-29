@@ -1,10 +1,10 @@
 import { factKey, requireSourceIdentity, sourceReference, sourceHiddenFields } from "../facts/identity";
-import { activeCorrection, entries, factGroup, researchOrigin, unresolvedHistory } from "../facts/corrections";
+import { activeCorrection, entries, factGroup, matchesResearch, researchOrigin, unresolvedHistory } from "../facts/corrections";
 // Pure mapping between the studio's types/edits and creative-engine v1.0 contracts. No I/O, no runtime calls.
 // Swapping /api/art to creative-engine later means /api/art/route.ts calls toArtEditRequest() and fromDesignVersion().
 // Anything the engine needs that we cannot supply yet is a PENDING_ placeholder (see contracts.ts), never a fake value.
 import { currentVersion } from "../types";
-import type { ArtLayer, DesignVersion as StudioVersion, Edition, Finish, Material, Provenance, Stub } from "../types";
+import type { ArtLayer, Correction, DesignVersion as StudioVersion, Edition, Finish, Material, Provenance, Stub } from "../types";
 import { studioControls, validateControl } from "./controls";
 import { pending } from "./contracts";
 import type {
@@ -112,7 +112,7 @@ export function toCreativeBrief(stub: Stub, scope: CreativeScope): CreativeBrief
   const absent = (f: Stub["event"]["facts"][number]) => {
     const first = researchOrigin(entries(stub, factKey(f)));
     return first?.createdFact === true && !activeCorrection(stub, factKey(f)) &&
-      f.value === first.original.value && coreValue(f.id) === first.original.value;
+      matchesResearch(f, first.original) && coreValue(f.id) === first.original.value;
   };
 
   // A correction changes the displayed fact, not the research behind it. Use the
@@ -139,18 +139,29 @@ export function toCreativeBrief(stub: Stub, scope: CreativeScope): CreativeBrief
     };
   };
 
-  // A peer can undo a temporary row before merging with an event that
-  // never had it. Require cancellation on the same identity for every edit.
-  function restoredMissingCore(factId: string, value: string): boolean {
-    if (stub.event.facts.some(f => f.id === factId)) return false;
-    const history = entries(stub).filter(c => c.factId === factId);
-    const origin = researchOrigin(history);
-    if (!origin?.createdFact || origin.original.value !== value || !origin.clientEntityKey) return false;
-    const undos = history.filter(c => c.kind === "undo");
-    if (!undos.some(c => c.corrected.value === value && c.corrected.label === origin.original.label)) return false;
-    const cancelled = new Set(undos.map(c => c.undoes));
-    return history.every(c => !c.unresolvedIdentity && c.clientEntityKey === origin.clientEntityKey &&
-      (c.kind === "undo" || cancelled.has(c.id)));
+  // Independent peers can create temporary rows for the same core field.
+  // Each row must restore the event value using undos for its own edits.
+  function allowsCoreFallback(factId: string, value: string): boolean {
+    const byKey = new Map<string, Correction[]>();
+    for (const edit of entries(stub)) {
+      if (edit.factId !== factId) continue;
+      if (edit.unresolvedIdentity || !edit.clientEntityKey) return false;
+      const history = byKey.get(edit.clientEntityKey);
+      if (history) history.push(edit);
+      else byKey.set(edit.clientEntityKey, [edit]);
+    }
+    let original: Correction["original"] | undefined;
+    for (const history of byKey.values()) {
+      const origin = researchOrigin(history);
+      if (!origin?.createdFact || origin.original.value !== value) return false;
+      if (original && !matchesResearch(origin.original, original)) return false;
+      original = origin.original;
+      const undos = history.filter(c => c.kind === "undo");
+      if (!undos.some(c => c.corrected.value === value && c.corrected.label === origin.original.label)) return false;
+      const cancelled = new Set(undos.map(c => c.undoes));
+      if (history.some(c => c.kind !== "undo" && !cancelled.has(c.id))) return false;
+    }
+    return true;
   }
 
   const core: [string, string, string | undefined][] = [
@@ -167,7 +178,7 @@ export function toCreativeBrief(stub: Stub, scope: CreativeScope): CreativeBrief
     // A peer merge keeps both correction logs but only the winning event's rows.
     const supported = matches.length
       ? matches.every(({ f, state }) => state.supported && f.value === value)
-      : !!stub.event.sourceUrl && !manual && (!unresolvedHistory(stub, factId) || restoredMissingCore(factId, value));
+      : !!stub.event.sourceUrl && !manual && allowsCoreFallback(factId, value);
     if (supported) {
       verified.push({ fact_id: key, key, value, provenance_refs: [EVENT_SOURCE] });
     } else {
