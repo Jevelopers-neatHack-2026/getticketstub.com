@@ -154,3 +154,20 @@ test("normalizes trailing-dot TicketSpice FQDNs so non-event roots are refused p
     assert.deepEqual(pageCalls, []);
   }
 });
+
+test("resolves event identities against the final validated redirect URL", async () => {
+  for (const [identity, expected] of [["register", 200], ["/winter", 422]]) {
+    const visited = [];
+    setTransport(async (url) => {
+      visited.push(url.href);
+      if (url.pathname === "/summer") return new Response(null, { status: 302, headers: { location: "/summer/" } });
+      return new Response(`<script type="application/ld+json">${JSON.stringify({
+        "@type": "Event", name: "Summer Festival", startDate: "2026-10-03", url: identity,
+      })}</script>`);
+    });
+    const res = await POST(request("https://alpha.ticketspice.com/summer"));
+    assert.equal(res.status, expected, identity);
+    assert.deepEqual(visited, ["https://alpha.ticketspice.com/summer", "https://alpha.ticketspice.com/summer/"]);
+    if (expected === 200) assert.equal((await res.json()).sourceUrl, "https://alpha.ticketspice.com/summer");
+  }
+});
