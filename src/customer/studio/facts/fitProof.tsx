@@ -7,11 +7,10 @@ import { StubView } from "../stub/StubView";
 import {
   FIELD_LABELS,
   inspectStubTypography,
-  resolveFieldTypography,
-  type FontLoadState,
   type StubTypographyInspection,
   type TypographyFinding,
 } from "../stub/fonts";
+import { loadFieldFonts } from "./browser-fonts";
 import { includedExtraFacts } from "./inclusion";
 import {
   combineStubFactFit,
@@ -22,30 +21,6 @@ import {
   type FactFit,
   type StubLayoutFit,
 } from "./fit";
-
-function readBrowserFontStates(stub: Stub): Partial<Record<string, FontLoadState>> {
-  const states: Partial<Record<string, FontLoadState>> = {};
-  if (typeof document === "undefined" || !("fonts" in document)) return states;
-  const loadedFamilies = new Set<string>();
-  const loadingFamilies = new Set<string>();
-  for (const face of document.fonts) {
-    const fam = face.family.replace(/["']/g, "").toLowerCase();
-    if (face.status === "loaded") loadedFamilies.add(fam);
-    else if (face.status === "loading") loadingFamilies.add(fam);
-  }
-  for (const field of TYPOGRAPHY_FIELDS) {
-    const resolved = resolveFieldTypography(stub, field);
-    if (!resolved.font) continue;
-    const nameLower = resolved.font.name.toLowerCase();
-    // next/font/google registers hashed family names containing the base name or variable class
-    const matchLoaded = [...loadedFamilies].some((f) => f.includes(nameLower.replace(/\s+/g, "_")) || f.includes(nameLower));
-    const matchLoading = [...loadingFamilies].some((f) => f.includes(nameLower.replace(/\s+/g, "_")) || f.includes(nameLower));
-    if (matchLoaded) states[resolved.font.id] = "ready";
-    else if (matchLoading) states[resolved.font.id] = "loading";
-    else if (resolved.font.baseline) states[resolved.font.id] = "ready";
-  }
-  return states;
-}
 
 function measureDomTypographyOverflow(figure: HTMLElement, stub: Stub): TypographyFinding[] {
   const typo = stub.personal.typography;
@@ -86,6 +61,27 @@ function measureDomTypographyOverflow(figure: HTMLElement, stub: Stub): Typograp
   return findings;
 }
 
+/** Render once to discover field styles, then settle the chosen faces before measuring either proof. */
+async function renderProof(root: ReturnType<typeof createRoot>, host: HTMLElement, stub: Stub, bothSides: boolean) {
+  const render = (recordedFallbacks: StubTypographyInspection["recordedFallbacks"]) => {
+    flushSync(() => root.render(<>
+      <StubView stub={stub} size="lg" still="front" recordedFallbacks={recordedFallbacks} />
+      {bothSides && <StubView stub={stub} size="lg" still="back" recordedFallbacks={recordedFallbacks} />}
+    </>));
+  };
+  // A proof may start inside a React effect. flushSync needs to run after that commit.
+  await Promise.resolve();
+  render([]);
+  const figure = host.firstElementChild as HTMLElement | null;
+  if (!figure) throw new Error("Stub proof did not render.");
+  const fieldFontStates = await loadFieldFonts(stub, figure);
+  const { recordedFallbacks } = inspectStubTypography(stub, { fieldFontStates });
+  if (recordedFallbacks.length) render(recordedFallbacks);
+  host.getBoundingClientRect();
+  await document.fonts.ready;
+  return fieldFontStates;
+}
+
 /** Local browser proof only; not canonical print preflight or a supplier eligibility grant. */
 export async function checkStubLayoutFit(stub: Stub): Promise<StubLayoutFit> {
   const requested = includedExtraFacts(stub);
@@ -97,8 +93,7 @@ export async function checkStubLayoutFit(stub: Stub): Promise<StubLayoutFit> {
   document.body.appendChild(host);
   const root = createRoot(host);
   try {
-    flushSync(() => root.render(<><StubView stub={stub} size="lg" still="front" /><StubView stub={stub} size="lg" still="back" /></>));
-    await document.fonts.ready;
+    await renderProof(root, host, stub, true);
     const [frontEl, backEl] = Array.from(host.children) as [HTMLElement | undefined, HTMLElement | undefined];
     const frontFit = frontEl && requested.length ? measureFactFit(frontEl, requested, { stub, face: "front", backPlan }) : [];
     const backFit = backEl && requested.length ? measureFactFit(backEl, requested, { stub, face: "back", backPlan }) : [];
@@ -129,12 +124,10 @@ export async function checkTypographyFit(stub: Stub): Promise<StubTypographyInsp
   document.body.appendChild(host);
   const root = createRoot(host);
   try {
-    flushSync(() => root.render(<StubView stub={stub} size="lg" still="front" />));
-    await document.fonts.ready;
+    const fieldFontStates = await renderProof(root, host, stub, false);
     const figure = host.firstElementChild as HTMLElement | null;
     const layoutFindings = figure ? measureDomTypographyOverflow(figure, stub) : [];
-    const fontStates = readBrowserFontStates(stub);
-    return inspectStubTypography(stub, { fontStates, layoutFindings });
+    return inspectStubTypography(stub, { fieldFontStates, layoutFindings });
   } finally {
     root.unmount();
     host.remove();
