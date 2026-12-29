@@ -1,6 +1,8 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { access, stat } from "node:fs/promises";
+import { constants } from "node:fs";
 import { join, resolve } from "node:path";
 import type { Stub } from "@/customer/studio/types";
 import { HttpError } from "./http";
@@ -76,6 +78,39 @@ export function readStoredFile(name: string): { bytes: Buffer; type: string } | 
   } catch {
     return null;
   }
+}
+
+// Share concurrent checks without caching their results: removals must be visible on the next projection.
+const pendingAvailability = new Map<string, Promise<boolean>>();
+let runningAvailability = 0;
+const availabilityQueue: (() => void)[] = [];
+
+export function storedFileAvailable(name: string): Promise<boolean> {
+  if (!FILE_NAME.test(name)) return Promise.resolve(false);
+  const path = join(filesDir(), name);
+  const pending = pendingAvailability.get(path);
+  if (pending) return pending;
+  const result = new Promise<boolean>((resolveResult) => {
+    const run = () => {
+      runningAvailability++;
+      void (async () => {
+        try {
+          if (!(await stat(path)).isFile()) return false;
+          await access(path, constants.R_OK);
+          return true;
+        } catch { return false; }
+      })().then((available) => {
+        pendingAvailability.delete(path);
+        runningAvailability--;
+        availabilityQueue.shift()?.();
+        resolveResult(available);
+      });
+    };
+    if (runningAvailability < 8) run();
+    else availabilityQueue.push(run);
+  });
+  pendingAvailability.set(path, result);
+  return result;
 }
 
 export function removeStoredFiles(names: string[]): void {

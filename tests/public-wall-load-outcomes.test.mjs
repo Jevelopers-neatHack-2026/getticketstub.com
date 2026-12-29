@@ -16,6 +16,7 @@ const compile = (path, imports) => {
 registerHooks({
   resolve(specifier, context, next) {
     if (specifier === 'server-only') return { url: 'data:text/javascript,export{}', shortCircuit: true };
+    if (specifier === 'next/server') return next('next/server.js', context);
     if (specifier.startsWith('@/')) {
       const path = fileURLToPath(new URL(`../src/${specifier.slice(2)}.ts`, import.meta.url));
       if (existsSync(path)) return { url: pathToFileURL(path).href, shortCircuit: true };
@@ -37,12 +38,49 @@ const { decodeStub, readableWall } = await import('../src/customer/studio/store.
 const { validateTypographySettings } = await import('../src/customer/studio/stub/fonts.ts');
 const sizes = await import('../src/customer/studio/stub/sizes.ts');
 const { setFieldFontSize, setStubSize } = await import('../src/customer/studio/editor/ops.ts');
-const { publicStub } = await import('../src/server/project.ts');
+const { publicWallStub } = await import('../src/server/project.ts');
 const share = await import('../src/customer/pages/share.ts');
 const result = () => compile('../src/app/u/[token]/wall-result.ts', { '@/customer/studio/types': { currentVersion, EDITIONS }, '@/customer/studio/stub/sizes': sizes, '@/customer/studio/store': { readableWall }, '@/customer/studio/stub/fonts': { validateTypographySettings } });
 const stub = () => ({ id: 's', event: { title: 'Concert', facts: [], city: 'Paris' }, personal: { hiddenFields: [], friends: [] }, versions: [{ id: 'v', edition: 'classic', createdAt: '', art: { seed: 1, kind: 'procedural', provenance: 'simulated' } }], currentVersionId: 'v', finish: 'matte' });
 
-test('legacy duplicate IDs preserve first artwork and references on mixed public walls', () => {
+test('unavailable selection falls back to supported artwork on a mixed wall', async () => {
+  const row = { ...stub(), id: 'fallback' };
+  row.versions = [
+    { ...stub().versions[0], id: 'retired', edition: 'retired' },
+    { ...stub().versions[0], id: 'selected', art: { kind: 'image', provenance: 'live', unavailable: true } },
+    { ...stub().versions[0], id: 'healthy', art: { kind: 'procedural', seed: 42 } },
+  ];
+  row.currentVersionId = 'selected';
+  const projected = (await publicWallStub(row));
+  const wall = result().wallResult({ stubs: [projected, (await publicWallStub(stub()))] });
+  assert.equal(wall.status, 'success');
+  assert.equal(currentVersion(projected).id, 'healthy');
+  assert.deepEqual((await publicWallStub(projected)), projected);
+  row.versions.pop();
+  const placeholder = (await publicWallStub(row));
+  assert.equal(result().wallResult({ stubs: [placeholder, (await publicWallStub(stub()))] }).status, 'success');
+  assert.equal(currentVersion(placeholder).art.unavailable, true);
+  assert.ok(EDITIONS.includes(currentVersion(placeholder).edition));
+});
+
+test('numeric and string IDs survive eligibility and have distinct public IDs', async () => {
+  const row = stub();
+  row.versions = [
+    { ...stub().versions[0], id: 42, edition: 'retired', art: { kind: 'procedural', seed: 2 } },
+    { ...stub().versions[0], id: '42', art: { kind: 'procedural', seed: 3 } },
+    { ...stub().versions[0], id: 'selected' },
+  ];
+  row.currentVersionId = 'selected';
+  let projected = (await publicWallStub(row));
+  assert.deepEqual(projected.versions.map(v => v.art.seed), [3, 1]);
+  row.versions[0].edition = 'classic';
+  projected = (await publicWallStub(row));
+  assert.deepEqual(projected.versions.map(v => v.art.seed), [2, 3, 1]);
+  assert.equal(new Set(projected.versions.map(v => v.id)).size, 3);
+  assert.deepEqual((await publicWallStub(projected)), projected);
+});
+
+test('legacy duplicate IDs preserve first artwork and references on mixed public walls', async () => {
   const row = { ...stub(), id: 'legacy', torn: true };
   row.versions = [
     { ...row.versions[0], id: 'parent' },
@@ -53,7 +91,7 @@ test('legacy duplicate IDs preserve first artwork and references on mixed public
   const original = structuredClone(row);
   assert.ok(readableGenerationHistory(row));
   const token = [row, stub()].map(s => share.memoryPath(s).slice(3)).join('.');
-  for (const rows of [[publicStub(row), publicStub(stub())], share.decodeWall(token)]) {
+  for (const rows of [[(await publicWallStub(row)), (await publicWallStub(stub()))], share.decodeWall(token)]) {
     const wall = result().wallResult({ stubs: rows });
     assert.equal(wall.status, 'success');
     assert.deepEqual(wall.stubs.map(s => s.id), ['legacy', 's']);
@@ -67,14 +105,14 @@ test('legacy duplicate IDs preserve first artwork and references on mixed public
   assert.deepEqual(row, original);
 });
 
-test('duplicate IDs do not consume the public history limit or replace an unsupported first selection', () => {
+test('duplicate IDs do not consume the public history limit or replace an unsupported first selection', async () => {
   const row = stub();
   row.versions = [...Array.from({ length: 50 }, () => ({ ...row.versions[0] })), { ...row.versions[0], id: 'child', parentId: 'v' }];
-  const projected = publicStub(row);
+  const projected = (await publicWallStub(row));
   assert.deepEqual(projected.versions.map(v => v.id), ['v', 'child']);
   assert.equal(projected.versions[1].parentId, 'v');
   row.versions[0] = { ...row.versions[0], edition: 'legacy' };
-  assert.equal(result().wallResult({ stubs: [publicStub(row), publicStub(stub())] }).status, 'error');
+  assert.equal(result().wallResult({ stubs: [(await publicWallStub(row)), (await publicWallStub(stub()))] }).status, 'error');
   const token = [row, stub()].map(s => share.memoryPath(s).slice(3)).join('.');
   assert.equal(result().wallResult({ stubs: share.decodeWall(token) }).status, 'error');
 });
@@ -92,7 +130,7 @@ test('legacy facts cannot make a mixed public wall unreadable or print unsupport
     const h = harness(share);
     h.render(token);
     if (token === 'shared') {
-      h.requests[0].resolve({ stubs: pair.map(s => publicStub(s)) });
+      h.requests[0].resolve({ stubs: await Promise.all(pair.map(async s => (await publicWallStub(s)))) });
       await tick();
       h.render();
     }
@@ -111,38 +149,38 @@ test('legacy facts cannot make a mixed public wall unreadable or print unsupport
   assert.equal(row.event.facts[0].provenance, undefined);
 });
 
-test('projected researched stubs keep wide title bounds without exposing extra size fields', () => {
+test('projected researched stubs keep wide title bounds without exposing extra size fields', async () => {
   const row = stub();
   row.versions[0].edition = 'researched';
   row.personal.stubSize = { ...sizes.presetSizeSpec('classic_5_5x2'), extra: 'omit' };
   row.personal.typography = { catalogVersion: '2026-10-12.1', fields: { title: { sizePt: 30 } }, lockedFields: [] };
-  const projected = publicStub(row);
+  const projected = (await publicWallStub(row));
   assert.equal(projected.personal.typography.fields.title.sizePt, 30);
   assert.equal(result().wallResult({ stubs: [projected] }).status, 'success');
   assert.deepEqual(projected.personal.stubSize, sizes.presetSizeSpec('classic_5_5x2'));
 });
 
-test('public projection rebuilds custom sizes and omits invalid dimensions', () => {
+test('public projection rebuilds custom sizes and omits invalid dimensions', async () => {
   const row = stub();
   const { spec } = sizes.validateCustomSize({ width: 6, height: 3, unit: 'in', orientation: 'landscape' });
   row.personal.stubSize = { ...spec, templateId: 'untrusted' };
-  assert.deepEqual(publicStub(row).personal.stubSize, spec);
+  assert.deepEqual((await publicWallStub(row)).personal.stubSize, spec);
   row.personal.stubSize.widthIn = -1;
-  assert.equal(publicStub(row).personal.stubSize, undefined);
+  assert.equal((await publicWallStub(row)).personal.stubSize, undefined);
 });
 
-test('public projection bounds the selected ID like the version ID', () => {
+test('public projection bounds the selected ID like the version ID', async () => {
   const row = stub();
   for (const id of ['x'.repeat(129), ' '.repeat(128) + 'v']) {
     row.currentVersionId = row.versions[0].id = id;
-    const projected = publicStub(row);
+    const projected = (await publicWallStub(row));
     assert.ok(projected.currentVersionId.length <= 128);
     assert.equal(projected.currentVersionId, projected.versions[0].id);
     assert.equal(result().wallResult({ stubs: [projected] }).status, 'success');
   }
 });
 
-test('colliding public version IDs keep the selection and parent on a mixed wall', () => {
+test('colliding public version IDs keep the selection and parent on a mixed wall', async () => {
   const row = stub();
   row.id = 'other';
   const prefix = 'x'.repeat(128);
@@ -154,7 +192,7 @@ test('colliding public version IDs keep the selection and parent on a mixed wall
     { ...stub().versions[0], id: prefix, parentId: second },
   ];
   row.currentVersionId = second;
-  const projected = publicStub(row);
+  const projected = (await publicWallStub(row));
   assert.equal(result().wallResult({ stubs: [stub(), projected] }).status, 'success');
   assert.ok(projected.versions.every(v => v.id.length <= 128));
   const [a, b, c] = projected.versions;
@@ -163,7 +201,7 @@ test('colliding public version IDs keep the selection and parent on a mixed wall
   assert.equal(c.parentId, b.id);
 });
 
-test('public projection preserves selected artwork and parent links for distinct whitespace IDs', () => {
+test('public projection preserves selected artwork and parent links for distinct whitespace IDs', async () => {
   const row = { ...stub(), torn: true, currentVersionId: ' ' };
   const first = row.versions[0];
   row.versions.push(
@@ -172,7 +210,7 @@ test('public projection preserves selected artwork and parent links for distinct
     { ...first, id: 'version', parentId: '\t' },
   );
   assert.ok(readableGenerationHistory(row));
-  const projected = publicStub(row);
+  const projected = (await publicWallStub(row));
   assert.equal(currentVersion(projected).art.seed, 42);
   assert.equal(projected.versions.length, 4);
   assert.ok(readableWall([projected]));
@@ -184,11 +222,11 @@ test('public projection preserves selected artwork and parent links for distinct
   assert.equal(row.versions[1].id, ' ');
 });
 
-for (const kind of ['server', 'encoded']) test(`a lone space ID keeps both stubs readable on a mixed ${kind} wall`, () => {
+for (const kind of ['server', 'encoded']) test(`a lone space ID keeps both stubs readable on a mixed ${kind} wall`, async () => {
   const row = { ...stub(), torn: true, id: 'legacy', currentVersionId: ' ' };
   row.versions[0].id = ' ';
   row.versions[0].parentId = '  ';
-  const stubs = kind === 'server' ? [publicStub(row), stub()] : share.decodeWall(share.encodeWall([row, stub()]));
+  const stubs = kind === 'server' ? [(await publicWallStub(row)), stub()] : share.decodeWall(share.encodeWall([row, stub()]));
   const wall = result().wallResult({ stubs });
   assert.equal(wall.status, 'success');
   assert.deepEqual(wall.stubs.map(s => s.id), ['legacy', 's']);
@@ -199,16 +237,53 @@ for (const kind of ['server', 'encoded']) test(`a lone space ID keeps both stubs
   assert.notEqual(selected.parentId, selected.id);
 });
 
-test('public history keeps the selected version beyond the 50-version limit', () => {
+test('public history keeps the selected version beyond the 50-version limit', async () => {
   const row = stub();
   row.versions = Array.from({ length: 51 }, (_, i) => ({ ...stub().versions[0], id: String(i + 1) }));
   row.currentVersionId = '51';
-  const projected = publicStub(row);
+  const projected = (await publicWallStub(row));
   assert.equal(projected.versions.length, 50);
   assert.equal(result().wallResult({ stubs: [stub(), projected] }).status, 'success');
   assert.equal(projected.currentVersionId, '51');
   assert.equal(projected.versions.at(-1).id, '51');
 });
+
+for (const [status, edition] of [['revoked', 'classic'], ['removed', 'legacy']]) {
+  test(`a mixed public wall keeps both tiles when a ${status} upload was the only artwork`, async () => {
+    const row = { ...stub(), torn: true, id: 'unavailable' };
+    const src = `/api/files/${'a'.repeat(64)}.png`;
+    const asset = { id: 'inactive-art', src, version: 1, status };
+    row.ownAssets = [asset];
+    row.personal.assetOverlay = { assetId: asset.id, role: 'artwork' };
+    row.versions[0].edition = edition;
+    Object.assign(row.versions[0].art, { kind: 'image', src: `${src}#preview` });
+    if (status === 'revoked') Object.assign(row.versions[0].art, { assetId: asset.id, assetVersion: 1 });
+    row.versions[0].parentId = src;
+    if (status === 'removed') row.currentVersionId = row.versions[0].id = src;
+    const original = structuredClone(row);
+    const healthy = (await publicWallStub({ ...stub(), torn: true }));
+
+    const projected = (await publicWallStub(row));
+    const wall = result().wallResult({ stubs: [projected, healthy] });
+    assert.equal(wall.status, 'success');
+    assert.deepEqual(wall.stubs.map(s => s.id), ['unavailable', 's']);
+    assert.deepEqual(structuredClone(wall.stubs[1]), healthy);
+    const missing = wall.stubs[0];
+    assert.deepEqual(missing.versions.map(v => v.id), [missing.currentVersionId]);
+    const selected = currentVersion(missing);
+    assert.equal(selected.edition, edition === 'classic' ? 'classic' : 'researched');
+    assert.equal(selected.art.kind, 'procedural');
+    assert.equal(selected.art.unavailable, true);
+    assert.equal(selected.art.src, undefined);
+    assert.equal(selected.art.assetId, undefined);
+    assert.equal(selected.art.assetVersion, undefined);
+    assert.equal(missing.personal.assetOverlay, undefined);
+    assert.equal(missing.ownAssets, undefined);
+    assert.equal(JSON.stringify(missing).includes(src), false);
+    assert.deepEqual((await publicWallStub(projected)), projected);
+    assert.deepEqual(row, original);
+  });
+}
 
 test('reply validation keeps valid public rows and rejects unusable arrays and rows', () => {
   const { wallResult } = result();
@@ -265,7 +340,7 @@ test('resized typography is normalized on encoded and server public walls withou
   assert.deepEqual(memories.map(s => s.id), ['s', 'other']);
   assert.equal(memories[0].personal.typography.fields.title.sizePt, 24);
   assert.equal(row.personal.typography.fields.title.sizePt, 30);
-  const projected = publicStub(row);
+  const projected = (await publicWallStub(row));
   assert.equal(projected.personal.typography.fields.title.sizePt, 24);
   const server = harness(share);
   server.render('shared');
@@ -314,7 +389,7 @@ test('a stale synced selection keeps both wall entries and links to the first de
   const row = legacyStub();
   const h = harness(share);
   h.render('shared');
-  h.requests[0].resolve({ stubs: [publicStub(row), publicStub(stub())] });
+  h.requests[0].resolve({ stubs: [(await publicWallStub(row)), (await publicWallStub(stub()))] });
   await tick();
   h.render();
   const displayed = h.nodes().filter(n => n.type === 'stub').map(n => n.props.stub);
@@ -532,22 +607,22 @@ for (const [field, value] of Object.entries({
   });
 }
 
-test('public walls omit inactive unknown editions but reject an unknown selection', () => {
+test('public walls omit inactive unknown editions but reject an unknown selection', async () => {
   const row = { ...stub(), torn: true, id: 'mixed' };
   row.versions.unshift({ ...row.versions[0], id: 'old', edition: 'legacy' });
   assert.ok(readableGenerationHistory(row));
-  const projected = publicStub(row);
+  const projected = (await publicWallStub(row));
   assert.deepEqual(projected.versions.map(v => v.id), ['v']);
   const { wallResult } = result();
   for (const copy of [projected, share.decodeWall(share.memoryPath(row).slice(3))[0]]) {
-    const wall = wallResult({ stubs: [copy, publicStub(stub())] });
+    const wall = wallResult({ stubs: [copy, (await publicWallStub(stub()))] });
     assert.equal(wall.status, 'success');
     assert.deepEqual(wall.stubs.map(s => s.id), ['mixed', 's']);
     assert.deepEqual(wall.stubs[0].versions.map(v => v.edition), ['classic']);
   }
   assert.equal(row.versions.length, 2);
   for (const currentVersionId of ['old', 'stale']) {
-    const selected = publicStub({ ...row, currentVersionId });
-    assert.equal(wallResult({ stubs: [selected, publicStub(stub())] }).status, 'error');
+    const selected = (await publicWallStub({ ...row, currentVersionId }));
+    assert.equal(wallResult({ stubs: [selected, (await publicWallStub(stub()))] }).status, currentVersionId === 'old' ? 'error' : 'success');
   }
 });

@@ -20,6 +20,7 @@ import { announce } from "@/customer/a11y/announce";
 import { MESSAGE_CODES } from "@/customer/feedback-messages/messages";
 import { AGENT_SCHEMA, describeAction, summarize } from "./protocol";
 import type { Action, ActionResult, PendingQuestion, ResultStatus } from "./protocol";
+import type { ArtifactResolutions } from "../versions/retention";
 import { applyToStub, proceduralArt, remixResult, resultAnnouncement, resultLabel, withArt } from "./apply";
 import { validateAgentActionAgainstControls } from "../creative/controls";
 import { DesignControlsPanel } from "../creative/DesignControlsPanel";
@@ -75,6 +76,7 @@ function readPhoto(file: File, max = 1200): Promise<string> {
 }
 
 export function AgentChat(props: {
+  resolutions: ArtifactResolutions;
   stub: Stub;
   onChange: (s: Stub) => void;
   /** The editor's art-generation controller: an action asks it for art and learns what became of it. */
@@ -105,10 +107,12 @@ export function AgentChat(props: {
 
   // Latest stub/onChange for async handlers.
   const stubRef = useRef(stub);
+  const resolutionsRef = useRef(props.resolutions);
   const onChangeRef = useRef(props.onChange);
   const onShowBackRef = useRef(props.onShowBack);
   useLayoutEffect(() => {
     stubRef.current = stub;
+    resolutionsRef.current = props.resolutions;
     onChangeRef.current = props.onChange;
     onShowBackRef.current = props.onShowBack;
   });
@@ -193,7 +197,7 @@ export function AgentChat(props: {
     if (action.type === "ask_user" || action.type === "none") return done("rejected", "invalid_value");
     const controlCheck = validateAgentActionAgainstControls(stubRef.current, action, props.controlSchema);
     if (!controlCheck.ok) return done("rejected", controlCheck.code);
-    const out = applyToStub(stubRef.current, action);
+    const out = applyToStub(stubRef.current, action, { resolutions: resolutionsRef.current });
     if (!out.ok) return done("rejected", out.code);
     commit(out.stub);
     return done("applied");
@@ -506,6 +510,7 @@ export function AgentChat(props: {
         {controlsOpen ? (
           <div className={styles.controlsDrawer}>
             <DesignControlsPanel
+              resolutions={props.resolutions}
               stub={stub}
               onChange={commit}
               generation={props.generation}

@@ -13,7 +13,7 @@ const versions = await import("../src/customer/studio/versions/versions.ts");
 const types = await import("../src/customer/studio/types.ts");
 const make = (id, vibe, edition = "classic", artId = id, parentId = "parent") => ({
   id, edition, parentId, createdAt: "2026-01-01T00:00:00Z",
-  art: { kind: "image", src: artId, seed: 1, ...(vibe ? { vibe } : {}) },
+  art: { kind: "image", src: artId?.startsWith("data:") ? artId : `data:image/png;base64,${Buffer.from(String(artId)).toString("base64")}`, seed: 1, ...(vibe ? { vibe } : {}) },
 });
 const stub = (items, current = "current") => ({ id: "stub", versions: items, currentVersionId: current, event: { title: "Concert", facts: [] } });
 
@@ -139,6 +139,21 @@ test("equal timestamps keep history order, exclude current art and prefer curren
   assert.equal(choices[1].version, newestPreferred);
 });
 
+test("legacy remix labels share the same numbering as explicit Remix names", () => {
+  const upload = make("upload", "photo", "classic", "photo", null);
+  const legacy = {
+    ...make("legacy", "photo", "classic", null, upload.id),
+    art: { kind: "procedural", seed: 2, vibe: "photo", provenance: "simulated" },
+  };
+  const alternate = { ...legacy, id: "alternate", edition: "minimal", parentId: legacy.id };
+  const choices = history.earlierArtChoices(stub([
+    upload, legacy, alternate, make("literal", "Remix 2"), make("named", "Remix"), make("current", "current"),
+  ]));
+  assert.deepEqual(choices.map(({ version, label }) => [version.id, label]), [
+    ["named", "Remix"], ["literal", "Remix 2"], ["legacy", "Remix 3"], ["upload", "Your photo"],
+  ]);
+});
+
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier.endsWith(".css")) return { url: "data:text/javascript,export default {}", shortCircuit: true };
@@ -202,6 +217,7 @@ test("each rendered chip names and selects its exact existing version without ge
   const tree = exports.RemixPanel({ stub: s, onChange: (value) => changes.push(value), generation: { start: (...args) => starts.push(args) }, onDescribe() {} });
   const chips = descendants(tree).filter((n) => n.type === "Tag" && n.props["aria-label"]?.startsWith("Go back to "));
   const choices = history.earlierArtChoices(s);
+  assert.equal(choices.length, 3);
   assert.equal(chips.length, choices.length);
   chips.forEach((chip, i) => {
     const { version, label } = choices[i];

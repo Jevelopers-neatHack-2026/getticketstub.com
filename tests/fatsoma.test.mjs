@@ -50,7 +50,7 @@ delete process.env.TICKETMASTER_API_KEY;
 const { fatsomaEvent, parseFatsomaUrl } = await import("../src/customer/studio/research/fatsoma.ts");
 const { parseBatchPaste } = await import("../src/customer/start/make.ts");
 const { POST } = await import("../src/app/api/research/route.ts");
-const { setTransport } = await import("../src/server/intake-url.ts");
+const { setTransport, INTAKE_LIMITS } = await import("../src/server/intake-url.ts");
 
 const fixture = (name) => readFileSync(new URL(`../fixtures/research/fatsoma/${name}`, import.meta.url), "utf8");
 const request = (url) =>
@@ -150,6 +150,42 @@ test("refuses Fatsoma home and /discover pre-fetch and rejects home HTML without
   assert.equal(cfBody.error.code, "access_restricted");
   assert.equal(cfBody.fallback.provider, "fatsoma");
   assert.equal(pageCalls.length, 1);
+});
+
+test("selects the original or final event after a same-code redirect with recommendations", async () => {
+  const bare = "https://www.fatsoma.com/e/7724m810";
+  const final = bare + "/festival";
+  for (const eventUrl of [bare, "festival"]) {
+    pageCalls = [];
+    setTransport(async (url) => {
+      pageCalls.push(url.href);
+      if (url.href === bare) return Response.redirect(final);
+      return new Response(`<script type="application/ld+json">[
+        {"@type":"Event","name":"Recommendation","url":"/e/b2he728o"},
+        {"@type":"Event","name":"Festival Show","startDate":"2026-10-29","url":"${eventUrl}"}
+      ]</script>`);
+    });
+    const response = await POST(request(bare));
+    assert.deepEqual(pageCalls, [bare, final]);
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).title, "Festival Show");
+  }
+});
+
+test("refuses a conflicting relative event ID resolved against the accepted redirect", async () => {
+  const bare = "https://www.fatsoma.com/e/7724m810";
+  const final = bare + "/festival";
+  setTransport(async (url) => {
+    pageCalls.push(url.href);
+    if (url.href === bare) return Response.redirect(final);
+    return new Response(`<script type="application/ld+json">
+      {"@type":"Event","name":"Other Show","startDate":"2026-10-29","@id":"../b2he728o"}
+    </script>`);
+  });
+  const response = await POST(request(bare));
+  assert.deepEqual(pageCalls, [bare, final]);
+  assert.equal(response.status, 422);
+  assert.equal((await response.json()).error.code, "unsupported_url");
 });
 
 test("Fatsoma uses the venue address before a GBP offer", () => {
@@ -469,4 +505,53 @@ test("an ambiguous region cannot be overridden by a conflicting title or GBP off
     assert.equal(result?.kind, "ok");
     assert.equal(result.event.facts.find((fact) => fact.id === "date").confidence, 0.5);
   }
+});
+
+
+test("rejects oversized Fatsoma pages before mapping a capped event", async () => {
+  const url = "https://www.fatsoma.com/e/7724m810";
+  const event = JSON.stringify({ "@type": "Event", "@id": "urn:show", url, name: "Example Show", startDate: "2026-10-29" });
+  const opening = '<script type="application/ld+json">';
+  const conflict = '<script type="application/ld+json">' + JSON.stringify({ "@id": "urn:show", url: "/e/b2he728o" }) + '</script>';
+  for (const closed of [false, true]) {
+    const prefix = closed
+      ? (opening + event + '</script>').padEnd(INTAKE_LIMITS.pageBytes, " ")
+      : opening + " ".repeat(INTAKE_LIMITS.pageBytes - opening.length - event.length) + event;
+    const tail = (closed ? "" : '</script>') + conflict;
+    for (const split of [false, true]) {
+      setTransport(async () => split
+        ? new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(prefix)); c.enqueue(new TextEncoder().encode(tail)); c.close(); } }))
+        : new Response(prefix + tail));
+      const response = await POST(request(url));
+      assert.equal(response.status, 422);
+      const body = await response.json();
+      assert.equal(body.error.code, "too_large");
+      assert.equal(body.fallback?.provider, "fatsoma");
+    }
+  }
+  const exact = (opening + event + '</script>').padEnd(INTAKE_LIMITS.pageBytes, " ");
+  setTransport(async () => new Response(exact));
+  assert.equal((await POST(request(url))).status, 200);
+});
+
+test("Fatsoma checks event codes before mapping main's venue timezone", () => {
+  const link = parseFatsomaUrl("https://www.fatsoma.com/e/b2he728o");
+  const node = {
+    "@type": "Event", name: "Summer Show", startDate: "2026-07-18T02:00:00Z",
+    url: "/e/b2he728o/show",
+    location: { "@type": "Place", address: { addressLocality: "Summit", addressRegion: "NJ", addressCountry: "US" } },
+    offers: { "@type": "Offer", priceCurrency: "GBP" },
+  };
+  const render = () => `<script type="application/ld+json">${JSON.stringify(node)}</script>`;
+  const result = fatsomaEvent(render(), link);
+  assert.equal(result.kind, "ok");
+  assert.equal(result.event.dateISO, "2026-07-17");
+  node.name = "Guests from Oakland, CA live in Summit";
+  node.location.address = { addressLocality: "Summit", addressCountry: "US" };
+  const uncertain = fatsomaEvent(render(), link);
+  assert.equal(uncertain.kind, "ok");
+  assert.equal(uncertain.event.dateISO, "2026-07-18");
+  assert.equal(uncertain.event.facts.find((fact) => fact.id === "date").confidence, 0.5);
+  node.url = "/e/7724m810/show";
+  assert.equal(fatsomaEvent(render(), link).kind, "not_event");
 });

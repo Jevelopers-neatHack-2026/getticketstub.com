@@ -14,6 +14,7 @@ registerHooks({
       export const paginateVersions=(v,p,size)=>{const totalPages=Math.max(1,Math.ceil(v.length/size)); p=Math.min(Math.max(1,p),totalPages); return {page:p,totalPages,totalItems:v.length,items:v.slice((p-1)*size,p*size),startIndex:(p-1)*size+1,endIndex:Math.min(p*size,v.length),hasPrev:p>1,hasNext:p<totalPages};};
       export const findVersionPage=(v,id,size)=>Math.floor(v.findIndex(x=>x.id===id)/size)+1;
       export const selectedSummary=s=>({hash:s.currentVersionId,text:'selected'});
+      export const historyArt=(_,v)=>v.art;
       export const versionHash=v=>v.id; export const howMade=()=>({text:'made'}); export const artLabel=()=>({text:'art'});
       export const versionStatusBadges=()=>[]; export const compareVersions=()=>[]; export const compareFactRevisions=()=>null;
       export const restoreVersion=()=>{globalThis.pagerRestores++}; export const detectCrossTabSelectionConflict=()=>null;
@@ -58,7 +59,7 @@ for (const layout of ["side", "switch"]) test(`paging keeps focus usable in ${la
   let stub = { id: 'stub', versions, currentVersionId: 'v6', personal: {}, event: { facts: [] } };
   let tree, changes = 0;
   globalThis.pagerRestores = 0;
-  function Probe() { tree = VersionsPanel({ stub, pageSize: 2, layout, onChange: () => changes++ }); return null; }
+  function Probe() { tree = VersionsPanel({ stub, pageSize: 2, layout, resolutions: {}, retryArtifacts() {}, onChange: () => changes++ }); return null; }
   const container = { nodeType: 1, namespaceURI: 'http://www.w3.org/1999/xhtml', tagName: 'DIV', ownerDocument: { nodeType: 9, addEventListener() {}, removeEventListener() {} }, addEventListener() {}, removeEventListener() {}, appendChild() {}, removeChild() {} };
   const root = createRoot(container);
   const render = () => act(() => root.render(h(Probe)));

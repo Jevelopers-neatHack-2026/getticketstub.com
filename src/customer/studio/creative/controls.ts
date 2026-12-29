@@ -1,9 +1,10 @@
+import type { ArtifactResolutions } from "../versions/retention";
 import { factKey, requireSourceIdentity, resolveFact, sourceHiddenFields } from "../facts/identity";
 // The studio's allowlisted controls, declared in creative-engine's creative-controls/1.1 shape.
 // Ids, ranges and enums mirror the real editor (ops.ts, editions.ts, RemixSheet.tsx, Memories.tsx).
 // Upstream's producer only knows four fixed selects today (name_size, layout, logo_position, style), so every
 // control below needs their producer allowlist extended before MODE=live. CONTROL_UPSTREAM says which kind of gap.
-import { EDITIONS, TYPOGRAPHY_FIELDS, currentVersion } from "../types";
+import { EDITIONS, TYPOGRAPHY_FIELDS, currentVersion, remixVibe } from "../types";
 import type { Edition, Finish, Stub, TypographyField } from "../types";
 import { CURATED_FONTS, FIELD_LABELS, isTypographyFieldLocked, resolveFieldTypography, typographyBoundsFor } from "../stub/fonts";
 import { TITLE_SWATCHES, addArtVersion, setEdition, setFieldFontFamily, setFieldFontSize, setFinish, setFont, setHidden, setTitleColour, toggleFoil, toggleKept } from "../editor/ops";
@@ -24,6 +25,7 @@ import type {
 } from "./contracts";
 
 const FINISHES: Finish[] = ["matte", "foil", "holo"];
+
 /** Mirrors VIBES in editor/RemixSheet.tsx (a .tsx file, so it can't be imported from a node check). /api/art itself accepts any text up to 120 chars. */
 export const ART_VIBES = ["Neon", "Risograph", "70s", "Minimal"] as const;
 export const NOTE_MAX_LENGTH = 140; // Memories.tsx maxLength
@@ -1001,7 +1003,7 @@ export function applyControlDraftToStub(
   stub: Stub,
   schemaRaw: unknown,
   draftRaw: unknown,
-  opts: { allowArtworkUpdates?: boolean } = {},
+  opts: { allowArtworkUpdates?: boolean; resolutions?: ArtifactResolutions } = {},
 ): ApplyControlDraftResult {
   const schemaCheck = validateControlSchema(schemaRaw, { requireStudioAllowlist: true });
   if (!schemaCheck.ok) {
@@ -1024,7 +1026,7 @@ export function applyControlDraftToStub(
   for (const ch of draftCheck.compositionChanges) {
     switch (ch.controlId) {
       case "edition":
-        next = setEdition(next, ch.value as Edition);
+        next = setEdition(next, ch.value as Edition, opts.resolutions);
         break;
       case "title_font":
         if (isTypographyFieldLocked(next, "title")) {
@@ -1123,7 +1125,7 @@ export function applyControlDraftToStub(
     const baseArt = currentVersion(next).art;
     const vibeChange = draftCheck.artworkChanges.find((c) => c.controlId === "art_vibe");
     const seedChange = draftCheck.artworkChanges.find((c) => c.controlId === "art_seed");
-    const vibe = vibeChange ? ((vibeChange.value as string) || undefined) : baseArt.vibe;
+    const vibe = remixVibe(vibeChange ? (vibeChange.value as string) || undefined : baseArt.vibe);
     const seed = seedChange ? (seedChange.value as number) : baseArt.seed;
     next = addArtVersion(next, {
       kind: "procedural",

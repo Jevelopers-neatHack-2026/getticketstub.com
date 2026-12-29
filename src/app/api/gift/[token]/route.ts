@@ -19,7 +19,7 @@ export const GET = route(async (req: Request, ctx: Ctx) => {
   const own = rc.actor.kind !== "anonymous" && gift.ownerKey === rc.tenant.id;
   const seen = own ? gift : ((await getStorage().getGift(tokenHash, Date.now(), true)) ?? gift);
   return json(
-    { stub: publicStub(seen.stub), to: seen.to, message: seen.message, openedAt: seen.openedAt },
+    { stub: await publicStub(seen.stub), to: seen.to, message: seen.message, openedAt: seen.openedAt },
     { headers: { "x-robots-tag": "noindex, nofollow" } },
   );
 });

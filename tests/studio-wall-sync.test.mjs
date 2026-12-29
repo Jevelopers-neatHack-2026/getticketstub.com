@@ -11,6 +11,7 @@ import ts from "typescript";
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === "server-only") return { url: "data:text/javascript,export{}", shortCircuit: true };
+    if (specifier === "next/server") return nextResolve("next/server.js", context);
     if (specifier.startsWith("@/")) {
       const file = fileURLToPath(new URL(`../src/${specifier.slice(2)}.ts`, import.meta.url));
       if (existsSync(file)) return { url: pathToFileURL(file).href, shortCircuit: true };
