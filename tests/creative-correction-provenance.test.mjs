@@ -267,7 +267,7 @@ test("an early peer undo resolves its edit by ID regardless of the winning copy"
     const edited = applyCorrection(initial, { factId: field, value: "Customer answer", now: new Date("2026-01-02") });
     const undone = undoCorrection(edited, field, new Date("2026-01-01"));
     const merged = mergePeerStub({ ...edited, updatedAt: 2 }, { ...undone, updatedAt: 1 });
-    assert.equal(merged.corrections[0].kind, "undo");
+    assert.deepEqual(merged.corrections.filter(c => c.factId === field).map(c => c.kind), ["correct", "undo"]);
     const row = merged.event.facts.find(f => f.id === field);
     assert.ok(groupFacts(merged.event.facts, merged).unsure.includes(row));
     assert.ok(openQuestions(merged).some(q => q.factId === field));
@@ -370,7 +370,7 @@ test("a slower edit sorted before confirmation cannot raise restored date confid
   const undoBoth = s => undoCorrection(undoCorrection(s, "date"), "date");
   for (const s of [merge(undoBoth(edited)), undoBoth(merge(edited))]) {
     const date = s.event.facts.find(f => f.id === "date");
-    assert.equal(s.corrections.find(c => c.factId === "date").kind, "correct");
+    assert.deepEqual(s.corrections.filter(c => c.factId === "date").map(c => c.kind), ["confirm", "correct", "undo", "undo"]);
     for (const id of ["date", "event_date"]) {
       assert.equal(has(brief(s), id), undefined);
       assert.deepEqual(unresolved(brief(s), id), unresolved(brief(initial), id));
@@ -430,4 +430,22 @@ test("linked undos restore the research group and citation after successive lega
     Object.assign(ambiguous.corrections[1].original, change);
     assert.equal(has(brief(ambiguous), "run"), undefined);
   }
+});
+
+test("collision-safe undo and scoped audit preserve research provenance", () => {
+  let s = newStub({ ...structuredClone(PALE_HOURS), sourceUrl: "https://example.org/event" }, "collision-provenance");
+  const original = has(brief(s), "run");
+  s = answer(s, "run", "First", "shared");
+  s = answer(s, "run", "Second", "shared");
+  delete s.corrections[1].previousEditId;
+  // An ambiguous ID cannot safely identify the occurrence to undo.
+  assert.equal(activeCorrection(s, "run"), s.corrections[1]);
+  assert.equal(undoCorrection(s, "run"), s);
+  assert.equal(has(brief(s), "run"), undefined);
+  const audit = { ...s.corrections[0], id: "audit", factId: "venue", unresolvedIdentity: true };
+  s = { ...s, corrections: [...s.corrections, audit] };
+  assert.equal(has(brief(s), "venue"), undefined);
+  assert.equal(unresolved(brief(s), "venue").candidate_values, undefined);
+  assert.ok(original);
+  assert.ok(has(brief(s), "weather"));
 });

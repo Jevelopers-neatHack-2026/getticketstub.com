@@ -1,6 +1,7 @@
 // Pure logic for reviewing researched facts (GT-05): grouping, targeted questions, and the correction history.
 // A correction never rewrites the research. It adds an entry to stub.corrections (oldest first) that keeps the original
 // value, the new value, who, when and why. Undo is another entry. The fact itself is updated only so the stub renders the new value.
+import { CorrectionHistory, orderStoredUndos } from "./correction-history";
 import { factKey, resolveFact, uniqueFacts } from "./identity";
 import type { Correction, Fact, ReviewAsset, Stub } from "../types";
 
@@ -33,7 +34,7 @@ export function isIsoDate(v: string): boolean {
 }
 
 export function entries(stub: History, factId?: string): Correction[] {
-  const all = stub.corrections ?? [];
+  const all = orderStoredUndos(stub.corrections ?? [], stub.event?.facts ?? [], true);
   if (!factId) return all;
   const facts = stub.event?.facts;
   const target = facts ? resolveFact(facts, factId) : undefined;
@@ -42,15 +43,23 @@ export function entries(stub: History, factId?: string): Correction[] {
     : !c.clientEntityKey && c.factId === factId));
 }
 
-/** The entry that currently decides a fact: corrections and confirmations not yet undone, latest first. Undefined when there is none. */
-export function activeCorrection(stub: History, factId: string): Correction | undefined {
-  return latestActive(entries(stub, factId));
+function activeCorrectionHistory(stub: History, factId: string) {
+  const entriesForFact = entries(stub, factId);
+  const history = new CorrectionHistory(stub.event?.facts ?? []);
+  const sourceId = entriesForFact[0]?.factId;
+  for (const c of entries(stub)) {
+    if (!factId || c.factId === sourceId) history.accept(c);
+  }
+  return { history, active: latestActive(entriesForFact, c => history.isOutstanding(c)) };
 }
 
-function latestActive(history: Correction[]): Correction | undefined {
-  // A peer's clock can put an undo before the entry it cancels.
-  const undone = new Set(history.filter(c => c.kind === "undo").map(c => c.undoes));
-  const active = history.filter(c => c.kind !== "undo" && !undone.has(c.id));
+/** The entry that currently decides a fact: corrections and confirmations not yet undone, latest first. Undefined when there is none. */
+export function activeCorrection(stub: History, factId: string): Correction | undefined {
+  return activeCorrectionHistory(stub, factId).active;
+}
+
+function latestActive(history: Correction[], outstanding: (c: Correction) => boolean): Correction | undefined {
+  const active = history.filter(c => c.kind !== "undo" && outstanding(c));
   // Keep merge order for independent answers, but never prefer an ancestor
   // over its replacement, even if a peer undid an intermediate edit.
   const byId = new Map(history.map(c => [c.id, c]));
@@ -324,7 +333,7 @@ export function applyCorrection(stub: Stub, input: CorrectionInput): Stub {
   const confirming = value === base.value && !isMissingValue(base);
   const label = sourceId === "weather" && confirming ? base.label : labelFor(sourceId, value);
   const history = existing ? entries(stub, factKey(existing)) : [];
-  const previous = latestActive(history);
+  const previous = existing ? activeCorrection(stub, factKey(existing)) : undefined;
   const entry: Correction = {
     id: input.id ?? entryId(stub, now),
     factId: base.id,
@@ -344,12 +353,12 @@ export function applyCorrection(stub: Stub, input: CorrectionInput): Stub {
 
 /** Undo the entry currently deciding a fact by adding a new entry that restores the value before it. Nothing is rewritten. */
 export function undoCorrection(stub: Stub, factId: string, now = new Date()): Stub {
-  const active = activeCorrection(stub, factId);
+  const { history: replay, active } = activeCorrectionHistory(stub, factId);
   const f = resolveFact(stub.event.facts, factId);
   if (!active || !f) return stub;
   // A peer sort may have separated this entry from the answer it replaced.
   const history = entries(stub, factId);
-  const still = latestActive(history.filter(c => c !== active));
+  const still = latestActive(history.filter(c => c !== active), c => replay.isOutstanding(c));
   // Restore this edit's print preference separately from shared evidence.
   // An independent peer answer was itself marked kept when applied.
   const byId = new Map(history.filter(c => c.kind !== "undo").map(c => [c.id, c]));
@@ -376,6 +385,7 @@ export function undoCorrection(stub: Stub, factId: string, now = new Date()): St
     at: now.toISOString(),
     undoes: active.id,
   };
+  if (replay.targetFor(entry) !== active) return stub;
   const restored = { ...stub, corrections: [...(stub.corrections ?? []), entry] };
   return withValue(restored, f, back.value, back.label, back.confidence, kept);
 }
@@ -410,11 +420,28 @@ export function assetExplanation(a: ReviewAsset): string {
 
 /** Derived only: immutable legacy history is never rewritten to invent its target. */
 export function unresolvedHistory(stub: Stub, factId?: string): boolean {
-  return !!stub.corrections?.some(c => {
-    if (factId !== undefined && c.factId !== factId) return false;
-    const target = resolveFact(stub.event.facts, c.clientEntityKey ?? c.factId);
-    return c.unresolvedIdentity || !target || target.id !== c.factId;
-  });
+  const facts = stub.event.facts;
+  const history = new CorrectionHistory(facts);
+  const appliedTargets = new Set<Correction>();
+  const deferredTargets: Correction[] = [];
+  for (const c of entries(stub)) {
+    const fact = resolveFact(facts, c.clientEntityKey || c.factId);
+    const inScope = factId === undefined || c.factId === factId;
+    if (inScope && (!fact || fact.id !== c.factId)) return true;
+    const target = history.targetFor(c);
+    const accepted = history.accept(c);
+    if (inScope && c.unresolvedIdentity) {
+      // Audit-only entries do not retain a verified target occurrence. A
+      // matching ID may belong to a discarded correction from another peer.
+      if (!c.deferredUndo || !target) return true;
+      deferredTargets.push(target);
+    } else if (accepted && c.kind === "undo" && target) {
+      appliedTargets.add(target);
+    }
+  }
+  // A linked peer undo is redundant only if that same occurrence was undone.
+  // Device clocks can place the deferred undo before the effective one.
+  return deferredTargets.some(target => !appliedTargets.has(target));
 }
 
 export const questionKey = (q: Question): string => q.clientEntityKey ?? q.factId;

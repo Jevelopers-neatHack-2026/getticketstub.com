@@ -15,6 +15,7 @@ import {
 } from "@/customer/studio/store";
 import type { Stub } from "@/customer/studio/types";
 import { mergePeerStub } from "@/customer/studio/wall-merge";
+import { repairStoredUndos } from "@/customer/studio/facts/correction-history";
 import { api, ApiError, SyncConflictError, type SyncReply } from "./api";
 import { isSavingOff, markSavingOff, SAVING_OFF_CODE } from "./saving";
 import { errorCode, flow } from "@/customer/flows/events";
@@ -64,7 +65,9 @@ export function foldWall(
   const remoteInc = opts?.remoteIncarnations;
   const out: Stub[] = [];
   const seen = new Set<string>();
-  for (const s of remote) {
+  for (const stored of remote) {
+    const corrections = repairStoredUndos(stored.corrections, stored.event.facts);
+    const s = corrections === stored.corrections ? stored : { ...stored, corrections };
     seen.add(s.id);
     const mine = byId.get(s.id);
     if (!mine) {
