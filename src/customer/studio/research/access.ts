@@ -43,6 +43,10 @@ const STUBHUB_INTL_HOSTS = STUBHUB_INTL_DOMAINS.flatMap((d) => [d, `www.${d}`]);
 
 const FGT_SERVICE_SUBDOMAINS = new Set(["www", "support", "manage", "admin", "api", "assets", "static", "cart", "checkout", "queue"]);
 
+export function isFrontGateStorefrontEventPath(path: string): boolean {
+  return !/^\/events\/?$/i.test(path) && !/^\/(?:cart|checkout|login|account|support)(?:\/|$)/i.test(path);
+}
+
 const BILLETTO_DOMAINS = [
   "billetto.com",
   "billetto.co.uk",
@@ -318,7 +322,7 @@ export const PROVIDERS: readonly RestrictedProviderSpec[] = [
       if (host === "frontgatetickets.com" || host === "www.frontgatetickets.com") {
         return /^\/events\/[^/]+\/?$/i.test(url.pathname);
       }
-      return !/^\/(?:cart|checkout|login|account|support)(?:\/|$)/i.test(url.pathname);
+      return isFrontGateStorefrontEventPath(url.pathname);
     },
     nonEventMessage: "Use a FrontGate Tickets event or festival storefront link, not a listing or service page.",
     restrictedMessage: "We couldn't find this FrontGate Tickets event automatically. Enter the event details to make your stub.",
