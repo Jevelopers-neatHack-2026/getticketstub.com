@@ -373,6 +373,10 @@ export function mapSchemaOrgEvent(node: Json, opts: SchemaOrgMapOptions): EventD
   const addrObj = addrRaw && typeof addrRaw === "object" ? (addrRaw as Json) : undefined;
   const addrStr = typeof addrRaw === "string" ? cleanStr(addrRaw) : undefined;
   const streetAddr = addrObj ? cleanStr(addrObj.streetAddress) : undefined;
+  const isStreetDetail = (value: string | undefined): boolean => !!(
+    opts.redactStreetAddress && value &&
+    (STREET_LIKE_RE.test(value.trim()) || (streetAddr && value.trim().toLowerCase() === streetAddr.trim().toLowerCase()))
+  );
 
   const attendance = detectAttendance(node, rawVenue, addrStr);
   const hiddenVenue = !!(opts.hiddenVenuePattern && rawVenue && opts.hiddenVenuePattern.test(rawVenue));
@@ -394,8 +398,9 @@ export function mapSchemaOrgEvent(node: Json, opts: SchemaOrgMapOptions): EventD
       : !opts.redactStreetAddress && addrStr && addrStr.toLowerCase() !== "online"
         ? cleanStr(addrStr.split(",").slice(-2, -1)[0] ?? addrStr)
         : undefined;
-    if (rawCity && rawCity.toLowerCase() !== "online") city = rawCity;
-    region = addrObj ? cleanStr(addrObj.addressRegion) : undefined;
+    if (rawCity && rawCity.toLowerCase() !== "online" && !isStreetDetail(rawCity)) city = rawCity;
+    const rawRegion = addrObj ? cleanStr(addrObj.addressRegion) : undefined;
+    region = rawRegion && !isStreetDetail(rawRegion) ? rawRegion : undefined;
     country = readAddressCountry(addrObj?.addressCountry);
   }
 
