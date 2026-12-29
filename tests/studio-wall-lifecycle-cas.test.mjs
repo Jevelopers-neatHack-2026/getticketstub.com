@@ -35,6 +35,7 @@ after(() => {
 
 const store = await import("../src/customer/studio/store.ts");
 const sync = await import("../src/customer/account/sync.ts");
+const { applyCorrection, undoCorrection } = await import("../src/customer/studio/facts/corrections.ts");
 const { mergePeerStub } = await import("../src/customer/studio/wall-merge.ts");
 const { newStub, PALE_HOURS } = await import("../src/customer/studio/fixtures.ts");
 const { getStorage } = await import("../src/server/index.ts");
@@ -481,6 +482,56 @@ test("POST /api/wall/sync rejects corrupted or partial stub and deleted payloads
   // Legacy/fixture callers (e.g. smoke-server withArt) may override versions while keeping default currentVersionId.
   const legacyRes = await POST_WALL_SYNC(syncReq({ stubs: [{ ...base, id: "legacy-v", currentVersionId: "legacy-v-v1" }], deleted: [] }, cookie));
   assert.equal(legacyRes.status, 200);
+});
+
+test("POST /api/wall/sync rejects malformed correction replay lists and snapshots", async () => {
+  const { account, cookie } = await makeAccountSession();
+  const answered = applyCorrection(makeStub("date-snapshot"), { factId: "date", value: "2026-05-01" });
+  const seed = await POST_WALL_SYNC(syncReq({ stubs: [answered], deleted: [] }, cookie));
+  assert.equal(seed.status, 200);
+  const before = await storage.syncWall(account.id, [], [], Date.now());
+
+  const [answer] = answered.corrections;
+  const malformedLists = ["dateCorrectionIds", "auditOnlyDateIds", "peerOnlyNonDateIds", "performanceCorrectionIds"]
+    .flatMap(field => [{ [field]: {} }, { [field]: "c1" }, { [field]: [true] }]);
+  const malformedSnapshots = [
+    { original: undefined }, { original: { ...answer.original, value: [] } },
+    { corrected: null }, { corrected: { ...answer.corrected, label: 1 } },
+    { previousDateISO: {} }, { previousDateAnswerId: [] }, { previousDateClearedBy: false },
+  ].map(fields => ({ corrections: [{ ...answer, ...fields }] }));
+
+  for (const fields of [...malformedLists, ...malformedSnapshots]) {
+    const stubs = [{ ...answered, updatedAt: 200, ...fields }];
+    const response = await POST_WALL_SYNC(syncReq({ stubs, deleted: [] }, cookie));
+    assert.equal(response.status, 400, JSON.stringify(fields));
+  }
+  assert.deepEqual(await storage.syncWall(account.id, [], [], Date.now()), before);
+});
+
+test("wall sync and date Undo recover from malformed optional metadata in an older saved winner", async () => {
+  const { account, cookie } = await makeAccountSession();
+  const base = makeStub("legacy-replay", 200);
+  const answered = applyCorrection(base, { factId: "date", value: "2026-05-01", now: new Date(100) });
+  Object.assign(answered.corrections[0], { previousDateISO: {}, previousDateAnswerId: [], previousDateClearedBy: false });
+  const older = { ...answered, peerOnlyNonDateIds: {}, auditOnlyDateIds: false, dateCorrectionIds: [1], performanceCorrectionIds: "c1" };
+  await storage.syncWall(account.id, [older], [], Date.now());
+
+  const venue = applyCorrection(base, { factId: "venue", value: "Town Hall", now: new Date(170) });
+  const peer = applyCorrection(venue, { factId: "date", value: "2026-06-01", now: new Date(180) });
+  const response = await POST_WALL_SYNC(syncReq({ stubs: [{ ...peer, updatedAt: 100 }], deleted: [] }, cookie));
+  assert.equal(response.status, 200);
+  const { stubs: [merged] } = await response.json();
+  assert.equal(merged.event.dateISO, "2026-05-01");
+  assert.deepEqual(merged.corrections.map(c => c.id), [answered, venue, peer].map(s => s.corrections.at(-1).id));
+  assert.deepEqual(merged.dateCorrectionIds, [answered.corrections[0].id]);
+  assert.deepEqual(merged.peerOnlyNonDateIds, [venue.corrections[0].id]);
+  assert.equal(undoCorrection(older, "date").event.dateISO, base.event.dateISO);
+  assert.equal(undoCorrection(merged, "date").event.dateISO, base.event.dateISO);
+
+  tabBytes.set(WALL, JSON.stringify([older]));
+  globalThis.fetch = async (url, init) => POST_WALL_SYNC(syncReq(JSON.parse(init.body), cookie));
+  assert.equal((await sync.syncNow()).ok, true);
+  assert.equal(store.getStub(base.id).event.dateISO, "2026-05-01");
 });
 
 test("re-deleting a recreated incarnation bumps tombstone incarnation and blocks stale deletes", async () => {

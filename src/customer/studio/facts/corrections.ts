@@ -2,6 +2,7 @@
 // A correction never rewrites the research. It adds an entry to stub.corrections (oldest first) that keeps the original
 // value, the new value, who, when and why. Undo is another entry. The fact itself is updated only so the stub renders the new value.
 import { factKey, resolveFact, uniqueFacts } from "./identity";
+import { readCorrectionIds, readDateSnapshot, readPreviousDate } from "./correction-metadata";
 import type { Correction, Fact, ReviewAsset, Stub } from "../types";
 
 /** Anything that carries a correction history. Facts on the printing receipt have none yet. */
@@ -60,7 +61,7 @@ export function mergeCorrectionHistory(winner: Stub, peer: Stub): Stub {
   }
   const peerNonDateIds = extra.filter(c => c.factId !== "date").map(c => c.id);
   if (peerNonDateIds.length) {
-    merged.peerOnlyNonDateIds = [...(winner.peerOnlyNonDateIds ?? []), ...peerNonDateIds];
+    merged.peerOnlyNonDateIds = [...(readCorrectionIds(winner.peerOnlyNonDateIds) ?? []), ...peerNonDateIds];
   }
   if (!corrections.some(c => c.factId === "date")) return merged;
   const dateCorrectionIds = dateReplayIds(winner);
@@ -72,12 +73,16 @@ export function mergeCorrectionHistory(winner: Stub, peer: Stub): Stub {
 /** Older editors append to the audit without updating either list. Replay
  * those additions in append order before a new edit or merge can reorder them. */
 function dateReplayIds(stub: History): string[] {
-  const saved = stub.dateCorrectionIds;
+  const saved = readCorrectionIds(stub.dateCorrectionIds);
+  const peerIds = readCorrectionIds(stub.auditOnlyDateIds);
   const audit = stub.corrections ?? [];
-  if (!Array.isArray(saved)) return audit.filter(c => c.factId === "date").map(c => c.id);
+  if (!saved) {
+    const excluded = new Set(peerIds);
+    return audit.filter(c => c.factId === "date" && !excluded.has(c.id)).map(c => c.id);
+  }
   // Without the peer list we cannot distinguish older peer entries from later edits.
-  if (!Array.isArray(stub.auditOnlyDateIds)) return saved;
-  const known = new Set([...saved, ...stub.auditOnlyDateIds]);
+  if (!peerIds) return saved;
+  const known = new Set([...saved, ...peerIds]);
   const appended = audit.filter(c => c.factId === "date" && !known.has(c.id));
   return [...saved, ...appended.map(c => c.id)];
 }
@@ -85,10 +90,10 @@ function dateReplayIds(stub: History): string[] {
 /** Rebuild the winning date and venue history, including edits appended since the last merge. */
 function performanceHistory(stub: History): Correction[] {
   const dateIds = new Set(dateReplayIds(stub));
-  const peerIds = new Set(stub.peerOnlyNonDateIds);
+  const peerIds = new Set(readCorrectionIds(stub.peerOnlyNonDateIds));
   const eligible = entries(stub).filter(c => c.factId === "date" ? dateIds.has(c.id) : c.factId === "venue" && !peerIds.has(c.id));
-  const saved = stub.performanceCorrectionIds;
-  if (!Array.isArray(saved)) return eligible;
+  const saved = readCorrectionIds(stub.performanceCorrectionIds);
+  if (!saved) return eligible;
 
   const byId = new Map(eligible.map(c => [c.id, c]));
   const known = new Set(saved);
@@ -100,7 +105,7 @@ function matchesAnswer(state: Correction["original"], answer: Correction): boole
 }
 
 function unchangedLegacyAnswer(c: Correction): boolean {
-  return c.kind !== "undo" && c.previousDateISO === undefined && matchesAnswer(c.original, c);
+  return c.kind !== "undo" && readPreviousDate(c.previousDateISO) === undefined && matchesAnswer(c.original, c);
 }
 
 /** A legacy merge can leave peer answers in the audit, even after a later
@@ -133,12 +138,19 @@ function legacyPosition(entry: Correction): string | undefined {
   return match && match[2] === Date.parse(entry.at).toString(36) ? match[1] : undefined;
 }
 
+function precedesLegacyAnswer(previous: Correction, next: Correction, fork: number): boolean {
+  const previousPosition = legacyPosition(previous);
+  const nextPosition = legacyPosition(next);
+  return previousPosition !== undefined && nextPosition !== undefined &&
+    Number(previousPosition) < Number(nextPosition) && Number(nextPosition) < fork;
+}
+
 /** A fork in a legacy audit may start with a venue edit. Entries already
  * identified as losing peer history cannot establish such a fork. */
 function firstForkPosition(stub: History): number {
   const seen = new Set<string>();
-  const peerDates = new Set(stub.auditOnlyDateIds);
-  const peerNonDates = new Set(stub.peerOnlyNonDateIds);
+  const peerDates = new Set(readCorrectionIds(stub.auditOnlyDateIds));
+  const peerNonDates = new Set(readCorrectionIds(stub.peerOnlyNonDateIds));
   let first = Infinity;
   for (const entry of entries(stub)) {
     if ((entry.factId === "date" ? peerDates : peerNonDates).has(entry.id)) continue;
@@ -171,7 +183,7 @@ function eventEntries(stub: History, factId?: string): Correction[] {
   }
   if (factId && history[0]?.factId !== "date") return history;
   let replay = entries(stub);
-  if (Array.isArray(stub.dateCorrectionIds)) {
+  if (readCorrectionIds(stub.dateCorrectionIds) || readCorrectionIds(stub.auditOnlyDateIds)) {
     const byId = new Map(replay.map(c => [c.id, c]));
     replay = dateReplayIds(stub).flatMap(id => byId.get(id) ?? []);
   }
@@ -182,14 +194,14 @@ function eventEntries(stub: History, factId?: string): Correction[] {
   const own = applied.filter(c => target.has(c));
   if (!stub.event || !own.some(unchangedLegacyAnswer)) return own;
   const competing = applied.filter(c => !target.has(c) && c.kind !== "undo" &&
-    c.previousDateISO === undefined && !matchesAnswer(c.original, c));
+    readPreviousDate(c.previousDateISO) === undefined && !matchesAnswer(c.original, c));
   const fork = firstForkPosition(stub);
   return own.filter(c => !unchangedLegacyAnswer(c) || !ambiguousConfirmation(c, competing, fork));
 }
 
 function appendEntry(stub: Stub, entry: Correction): Stub {
   const corrections = [...(stub.corrections ?? []), entry];
-  if (entry.factId === "date" && Array.isArray(stub.dateCorrectionIds)) {
+  if (entry.factId === "date" && readCorrectionIds(stub.dateCorrectionIds)) {
     return { ...stub, corrections, dateCorrectionIds: [...dateReplayIds(stub), entry.id] };
   }
   return { ...stub, corrections };
@@ -459,10 +471,18 @@ function dateStack(stub: Stub) {
       })) continue;
     }
     if (c.kind !== "undo") {
-      const before = c.previousDateISO === undefined ? calendarDate(c.original.value) : c.previousDateISO;
+      const snapshot = readDateSnapshot(c);
+      const legacy = snapshot.previousDateISO === undefined;
+      const prior = stack.at(-1)?.answer;
+      // Legacy rows kept only their own original text. A reliably ordered
+      // preceding answer records what was printed across all date rows.
+      const inferred = legacy && prior && precedesLegacyAnswer(prior, c, fork) ? prior : undefined;
+      const before = snapshot.previousDateISO === undefined ? calendarDate(inferred?.corrected.value ?? c.original.value) : snapshot.previousDateISO;
       stack.push({
-        answer: c, before, previousAnswerId: c.previousDateAnswerId,
-        clearedBy: c.previousDateClearedBy, fromRow: c.previousDateISO === undefined,
+        answer: c, before,
+        previousAnswerId: legacy ? (before !== null ? inferred?.id : undefined) : snapshot.previousDateAnswerId,
+        clearedBy: legacy ? (before === null ? inferred?.id : undefined) : snapshot.previousDateClearedBy,
+        fromRow: legacy && !inferred,
       });
     } else {
       const i = stack.findIndex(item => item.answer.id === c.undoes);
@@ -473,10 +493,7 @@ function dateStack(stub: Stub) {
       if (!next) continue;
       // A matching date alone does not establish inheritance: older entries
       // need sequential positions, and new snapshots record the prior answer.
-      const previousPosition = legacyPosition(removed.answer);
-      const nextPosition = legacyPosition(next.answer);
-      const sequential = previousPosition !== undefined && nextPosition !== undefined &&
-        Number(previousPosition) < Number(nextPosition) && Number(nextPosition) < fork;
+      const sequential = precedesLegacyAnswer(removed.answer, next.answer, fork);
       const linked = next.previousAnswerId === removed.answer.id ||
         (next.previousAnswerId === undefined && sequential);
       if (next.before !== calendarDate(removed.answer.corrected.value)) continue;

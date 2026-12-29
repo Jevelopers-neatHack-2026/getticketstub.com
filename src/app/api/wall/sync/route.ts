@@ -1,4 +1,5 @@
 import { readableGenerationHistory } from "@/customer/studio/generation/readable-history";
+import { correctionReplayFields, readCorrectionIds, readableDateSnapshot } from "@/customer/studio/facts/correction-metadata";
 import type { Stub } from "@/customer/studio/types";
 import { accountOf, getRequestContext, requireCapability } from "@/server/context";
 import { HttpError, checkOrigin, errorJson, isObject, json, readJson, route } from "@/server/http";
@@ -80,6 +81,9 @@ function assertSyncStubValid(stub: Stub): Stub {
   if (stub.torn !== undefined && typeof stub.torn !== "boolean") {
     throw new HttpError(400, "bad_request", "A stub torn state is not valid.");
   }
+  if (correctionReplayFields.some(field => stub[field] !== undefined && !readCorrectionIds(stub[field]))) {
+    throw new HttpError(400, "bad_request", "A stub correction replay list is not valid.");
+  }
   if (stub.corrections !== undefined) {
     if (!Array.isArray(stub.corrections) || stub.corrections.length > MAX_CORRECTIONS_PER_STUB) {
       throw new HttpError(400, "bad_request", "A stub correction history is not valid.");
@@ -87,6 +91,17 @@ function assertSyncStubValid(stub: Stub): Stub {
     for (const c of stub.corrections) {
       if (!isObject(c) || typeof c.id !== "string" || c.id.length < 1 || typeof c.factId !== "string" || typeof c.at !== "string") {
         throw new HttpError(400, "bad_request", "A stub correction entry is not valid.");
+      }
+      const { original, corrected } = c;
+      if (
+        !isObject(original) || typeof original.value !== "string" || typeof original.label !== "string" ||
+        typeof original.source !== "string" || typeof original.provenance !== "string" ||
+        (original.confidence != null && !Number.isFinite(original.confidence)) ||
+        (original.kept !== undefined && typeof original.kept !== "boolean") ||
+        !isObject(corrected) || typeof corrected.value !== "string" || typeof corrected.label !== "string" ||
+        !readableDateSnapshot(c)
+      ) {
+        throw new HttpError(400, "bad_request", "A stub correction snapshot is not valid.");
       }
     }
   }

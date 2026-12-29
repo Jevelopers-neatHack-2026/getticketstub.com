@@ -532,6 +532,58 @@ test("legacy sequential answers on distinct rows retain the later applied date o
   }
 });
 
+for (const prior of ["2026-04-01", "Late spring"]) {
+  test(`legacy sequential undo restores the preceding answer ${prior} across date rows`, () => {
+    const { s, keys: [a, b] } = offlineDates();
+    const original = prior === "Late spring" ? "2026-03-14" : "Summer";
+    s.event.facts[1].value = original;
+    const reload = stub => normalizeStubFacts(JSON.parse(JSON.stringify(stub)));
+    const first = applyCorrection(s, { factId: a, value: prior, now: new Date(200) });
+    const second = applyCorrection(first, { factId: b, value: "2026-05-01", now: new Date(100) });
+    for (const entry of second.corrections) {
+      delete entry.previousDateISO;
+      delete entry.previousDateAnswerId;
+      delete entry.previousDateClearedBy;
+    }
+    const expected = prior === "Late spring" ? undefined : prior;
+    for (const saved of withVenueMerges(reload(second))) {
+      const june = applyCorrection(saved, { factId: a, value: "2026-06-01", now: new Date(300) });
+      const stillJune = reload(undoCorrection(june, b, new Date(400)));
+      assert.equal(stillJune.event.dateISO, "2026-06-01");
+      const restored = [reload(undoCorrection(saved, b)), reload(undoCorrection(stillJune, a))];
+      for (const stub of restored) {
+        assert.equal(stub.event.dateISO, expected);
+        assert.deepEqual(stub.event.facts.map(f => f.value), [prior, original]);
+        assert.equal(activeCorrection(stub, a)?.corrected.value, prior);
+        assert.deepEqual(blockers(stub).map(questionKey), expected ? [] : [a, b]);
+      }
+
+      const stillMay = reload(undoCorrection(saved, a));
+      assert.equal(stillMay.event.dateISO, "2026-05-01");
+      assert.equal(undoCorrection(stillMay, b).event.dateISO, undefined);
+    }
+  });
+}
+
+test("legacy undo falls back to the row when preceding date history is forked or unknown", () => {
+  const { s, keys: [a, b] } = offlineDates();
+  const first = applyCorrection(s, { factId: a, value: "2026-04-01", now: new Date(100) });
+  const second = applyCorrection(first, { factId: b, value: "2026-05-01", now: new Date(200) });
+  const venueFork = applyCorrection(s, { factId: "venue", value: "Town Hall", now: new Date(150) });
+  for (const entry of second.corrections) {
+    delete entry.previousDateISO;
+    delete entry.previousDateAnswerId;
+    delete entry.previousDateClearedBy;
+  }
+  for (const corrections of [
+    [...second.corrections, ...venueFork.corrections],
+    [{ ...second.corrections[0], id: "unknown-position" }, second.corrections[1]],
+  ]) {
+    const saved = normalizeStubFacts(JSON.parse(JSON.stringify({ ...second, corrections })));
+    assert.equal(undoCorrection(saved, b).event.dateISO, undefined);
+  }
+});
+
 test("undo after peer sync restores the winning event's missing date and both blockers", () => {
   const { keys, winner, peer } = offlineDates();
   const merged = JSON.parse(JSON.stringify(mergePeerStub(peer, winner)));
@@ -541,6 +593,20 @@ test("undo after peer sync restores the winning event's missing date and both bl
   assert.equal(restored.event.dateISO, undefined);
   assert.deepEqual(blockers(restored).map(questionKey), keys);
   assert.equal(undoCorrection(restored, keys[1]), restored);
+});
+
+test("an unreadable date order still excludes classified peer answers", () => {
+  const { s, keys: [a, b] } = offlineDates();
+  Object.assign(s.event.facts[1], { value: "2026-05-01", label: "1 May", kept: true });
+  const winner = applyCorrection(s, { factId: a, value: "2026-04-01", now: new Date(100) });
+  const peer = applyCorrection(s, { factId: b, value: "2026-05-01", now: new Date(200) });
+  const merged = mergePeerStub(winner, peer);
+  const saved = { ...merged, dateCorrectionIds: [peer.corrections[0].id, false] };
+  assert.equal(activeCorrection(saved, b), undefined);
+  assert.equal(activeCorrection(saved, a)?.id, winner.corrections[0].id);
+  const undone = undoCorrection(saved, a);
+  assert.equal(undone.event.dateISO, undefined);
+  assert.deepEqual(blockers(undone).map(questionKey), [a, b]);
 });
 
 test("a peer undo of the same answer stays audit-only through another merge and local edits", () => {

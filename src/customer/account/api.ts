@@ -2,6 +2,7 @@
 // The account API client. Every call fails soft: a missing server, a network error or an odd reply
 // becomes an ApiError the caller can ignore, so the signed-out, local-only app keeps working.
 import type { Order } from "@/customer/pages/commerce";
+import { withReadableCorrectionMetadata } from "@/customer/studio/facts/correction-metadata";
 import type { Stub } from "@/customer/studio/types";
 import type { ApprovalDrift, ApprovalSummary, Composition } from "@/customer/studio/approval/printed";
 import { SAVING_OFF_CODE, markSavingOff } from "./saving";
@@ -193,7 +194,7 @@ export const api = {
     opts?: { expectedRevision?: number; incarnations?: Record<string, number>; signal?: AbortSignal },
   ): Promise<SyncReply> => {
     const payload = {
-      stubs,
+      stubs: stubs.map(withReadableCorrectionMetadata),
       deleted,
       ...(opts?.expectedRevision !== undefined ? { expectedRevision: opts.expectedRevision } : {}),
       ...(opts?.incarnations && Object.keys(opts.incarnations).length > 0 ? { incarnations: opts.incarnations } : {}),
