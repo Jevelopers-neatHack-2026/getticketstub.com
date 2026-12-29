@@ -648,6 +648,21 @@ test("independent ItemList statements take precedence over the dated header", as
   }, 200);
 });
 
+test("independent included events are discovered through related nodes", async () => {
+  const page = (event) => ({
+    "@context": { included: "@included" },
+    "@type": "WebPage",
+    publisher: { "@type": "Organization", subject: { included: [event] } },
+  });
+  await checkShow(page({ ...show, url: "/no/en/e/other" }), 422);
+  await checkShow(page({ ...show, url: "/no/nb/e/show" }), 200);
+  await checkShow({
+    ...page(show),
+    mainEntity: { "@type": "ItemList", itemListElement: [{ item: { ...show, startDate: "2026-12-26" } }] },
+  }, 200);
+  await checkShow({ publisher: { subject: show } }, 200, { date: "2026-12-24" });
+});
+
 test("same-node event names must agree even when only one description is dated", async () => {
   const undated = { "@type": "Event", "@id": "#show", name: "Summer show" };
   for (const reverse of [false, true]) {
@@ -657,12 +672,73 @@ test("same-node event names must agree even when only one description is dated",
   }
 });
 
+test("same-node descriptions use names and dates inside nested groups", async () => {
+  const reference = { "@type": "Event", "@id": "#show", name: "Summer show" };
+  const description = {
+    "@context": { details: "@nest", title: "https://schema.org/name", start: "https://schema.org/startDate" },
+    "@type": "Event", "@id": "#show", startDate: show.startDate,
+    details: { title: show.name },
+  };
+  for (const reverse of [false, true]) {
+    const graph = (a, b) => ({ "@graph": reverse ? [b, a] : [a, b] });
+    await checkShow(graph(reference, description), 422);
+    await checkShow(graph({ ...reference, name: show.name }, {
+      ...description, startDate: undefined, details: { title: show.name, start: ` ${show.startDate} ` },
+    }), 200);
+    await checkShow(graph(show, {
+      ...description, startDate: undefined, details: { title: show.name, start: "2026-12-26" },
+    }), 422);
+    await checkShow(graph(show, {
+      ...description, startDate: undefined, details: { title: show.name, start: ` ${show.startDate} ` },
+    }), 200);
+  }
+});
+
 test("typed references combine with same graph event descriptions", async () => {
   const reference = { "@type": "Event", "@id": "#show" };
   for (const graph of [[show, { "@type": "WebPage", mainEntity: reference }], [{ "@type": "WebPage", mainEntity: reference }, show]]) {
     await checkShow({ "@graph": graph }, 200);
     await checkShow({ "@graph": [...graph, { ...show, startDate: "2026-12-26" }] }, 422);
     await checkShow({ "@graph": [...graph, { ...reference, url: "/no/en/e/other" }] }, 422);
+  }
+});
+
+test("duplicate references resolve in their own named graph before comparison", async () => {
+  const reference = { "@type": "Event", "@id": "#show" };
+  for (const wrap of [(node) => node, (mainEntity) => ({ "@type": "WebPage", mainEntity })]) {
+    const a = { "@id": "#a", "@graph": [wrap(reference)] };
+    const b = { "@id": "#b", "@graph": [wrap(reference), { ...show, url: showUrl }] };
+    for (const reverse of [false, true]) {
+      const graphs = (first, second) => reverse ? [second, first] : [first, second];
+      await checkShow(graphs(a, b), 200);
+      for (const selected of [a, b]) {
+        const conflict = { "@id": selected["@id"], "@graph": [{ "@id": "#show", url: "/no/en/e/other" }] };
+        await checkShow([...graphs(a, b), conflict], 422);
+      }
+      await checkShow(graphs({ ...a, "@graph": [...a["@graph"], { ...show, startDate: "2026-12-26" }] }, b), 422);
+    }
+  }
+});
+
+test("reference URLs are retained when named graphs repeat an event or reference", async () => {
+  const reference = { "@type": "Event", "@id": "#show" };
+  const named = (id, nodes) => ({ "@id": id, "@graph": nodes });
+  const b = named("#b", [reference, show]);
+  for (const [url, status] of [["/no/nb/e/show", 200], ["/no/en/e/other", 422]]) {
+    const linked = { ...reference, url };
+    await checkShow([named("#a", [linked, show]), b], status);
+    await checkShow([b, named("#a", [linked, reference])], status);
+  }
+});
+
+test("repeated partial descriptions follow their resolved copy in either graph order", async () => {
+  const partial = { "@type": "MusicEvent", "@id": "#show", name: show.name };
+  const a = { "@id": "#a", "@graph": [partial] };
+  const b = { "@id": "#b", "@graph": [partial, show] };
+  const c = { "@id": "#c", "@graph": [partial, { ...show, startDate: "2026-12-26" }] };
+  for (const graphs of [[a, b], [b, a]]) {
+    await checkShow(graphs, 200);
+    await checkShow([...graphs, c], 422);
   }
 });
 

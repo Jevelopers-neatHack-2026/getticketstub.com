@@ -364,6 +364,55 @@ test('TICKETINO uses the resolved type alias of a primary event', async () => {
   assert.equal((await response.json()).type, 'concert');
 });
 
+test('TICKETINO counts equivalent standalone and mainEntity events once', async () => {
+  const url = 'https://www.ticketino.com/de/Event/example/217466';
+  const event = { '@type': 'Event', name: 'Winter', startDate: '2026-12-25', url };
+  for (const reverse of [false, true]) {
+    const graph = (first, second) => reverse ? [second, first] : [first, second];
+    async function read(data) {
+      setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(data)}</script>`));
+      return POST(request(url));
+    }
+    const page = (mainEntity) => ({ '@type': 'WebPage', mainEntity });
+    for (const copy of [event, { ...event, startDate: ' 2026-12-25 ' }]) {
+      const response = await read(graph(event, page(copy)));
+      assert.equal(response.status, 200);
+      assert.equal((await response.json()).dateISO, event.startDate);
+    }
+    for (const copy of [{ ...event, startDate: '2026-12-26' }, { ...event, url: '/de/Event/other/42' }]) {
+      assert.equal((await read(graph(event, page(copy)))).status, 422);
+    }
+    for (const data of [graph([event, event], page(event)), graph(event, page([event, event]))]) {
+      assert.equal((await read(data)).status, 422);
+    }
+    const identified = { ...event, '@id': '#show' };
+    const named = (id, nodes) => ({ '@id': id, '@graph': nodes });
+    for (const [identity, status] of [['/fr/Event/hiver/217466', 200], ['/de/Event/other/42', 422], [null, 422]]) {
+      const nodes = graph(named('#a', [identified]), named('#b', [page(identified), { '@id': '#show', url: identity }]));
+      assert.equal((await read(nodes)).status, status);
+    }
+  }
+});
+
+test('TICKETINO deduplicates references after resolving each named graph', () => {
+  const url = 'https://www.ticketino.com/de/Event/example/217466';
+  const link = parseTicketinoUrl(url);
+  const reference = { '@type': 'Event', '@id': '#show' };
+  const event = { ...reference, name: 'Winter', startDate: '2026-12-25', url };
+  const a = { '@id': '#a', '@graph': [reference] };
+  const b = { '@id': '#b', '@graph': [reference, event] };
+  const read = (nodes) => findJsonLdEvents(`<script type="application/ld+json">${JSON.stringify(nodes)}</script>`, url);
+  for (const graphs of [[a, b], [b, a]]) {
+    const nodes = read(graphs);
+    assert.equal(nodes.length, 1);
+    assert.equal(ticketinoEvent(nodes, link)?.dateISO, event.startDate);
+    const conflict = { '@id': '#a', '@graph': [{ '@id': '#show', url: '/de/Event/other/42' }] };
+    const conflictingNodes = read([...graphs, conflict]);
+    assert.equal(conflictingNodes.length, 1);
+    assert.equal(ticketinoEvent(conflictingNodes, link), undefined);
+  }
+});
+
 test('TICKETINO resolves event identities against the final redirect destination', async () => {
   const url = 'https://www.ticketino.com/de/Event/example/217466';
   for (const [identity, status] of [['./', 200], ['./217466', 422]]) {

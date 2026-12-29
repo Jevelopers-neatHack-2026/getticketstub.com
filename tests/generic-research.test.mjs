@@ -276,3 +276,23 @@ test("a typed mainEntity reference preserves concert classification in either gr
     assert.equal((await response.json()).type, "concert");
   }
 });
+
+test("generic research ignores surrounding date whitespace in repeated events", async () => {
+  const url = "https://example.com/events/winter";
+  const event = { "@type": "Event", name: "Winter", startDate: "2026-12-25", endDate: "2026-12-26", url };
+  const copy = { ...event, startDate: " 2026-12-25 ", endDate: " 2026-12-26 " };
+  for (const other of [copy, { ...copy, startDate: " 2026-12-25T20:00:00 " }, { ...copy, endDate: " 2026-12-27 " }]) {
+    for (const events of [[event, other], [other, event]]) {
+      setTransport(async () => new Response(events.map((entry) =>
+        `<script type="application/ld+json">${JSON.stringify(entry)}</script>`).join("")));
+      const response = await POST(request(url));
+      const body = await response.json();
+      if (other === copy) {
+        assert.equal(response.status, 200);
+        assert.equal(body.dateISO, event.startDate);
+      } else {
+        assert.equal(response.status, 422);
+      }
+    }
+  }
+});
