@@ -216,6 +216,8 @@ export interface UpsertWalletPassInput {
   bindingHash: string;
   approvalId: string;
   shareToken: string | null;
+  /** Equivalent pre-v2 Google binding, for transactional migration on reuse. */
+  legacyBindingHash?: string;
 }
 
 export type WalletHandoffResult =

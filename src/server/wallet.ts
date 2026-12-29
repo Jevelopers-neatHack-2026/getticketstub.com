@@ -15,13 +15,15 @@ import {
   requireGoogleWalletConfig,
   type WalletProviderStatus,
 } from "./signing-keys";
-import type { WalletPassRow, WalletProvider } from "./storage";
+import type { Storage, WalletPassRow, WalletProvider } from "./storage";
 import { parseToken } from "./validate";
 import {
   buildApplePkpass,
+  buildComparableKeepsakePassModel,
   buildGoogleWalletSaveUrl,
   buildKeepsakePassModel,
   passBindingHash,
+  legacyPassBindingHash,
 } from "./wallet-pass";
 
 export const HANDOFF_TTL_MS = 15 * 60_000;
@@ -52,7 +54,38 @@ export interface WalletOverview {
   passes: WalletPassSummary[];
 }
 
-function summarizePass(row: WalletPassRow, currentVersionId: string): WalletPassSummary {
+async function summarizeStoredPasses(storage: Storage, rows: WalletPassRow[], stub: Stub, req?: Request) {
+  return Promise.all(rows.map(async (row) => {
+    // Revoking a share deletes its URL but leaves the issued token on the pass.
+    const missingShare = row.status === "active" && row.shareToken !== null
+      && (await storage.getShare(row.shareToken)) === null;
+    return summarizePass(row, stub, req, missingShare);
+  }));
+}
+
+function summarizePass(row: WalletPassRow, stub: Stub, req?: Request, missingShare = false): WalletPassSummary {
+  let needsReissue = false;
+  if (row.status === "active") {
+    const legacy = !row.bindingHash.startsWith("v2:");
+    const model = missingShare || row.revisionId !== stub.currentVersionId
+      ? null
+      : buildComparableKeepsakePassModel(stub, row.provider, legacy);
+    if (model && row.shareToken !== null) {
+      try {
+        if (!req) throw new HttpError(503, "origin_unavailable", "The public URL isn't configured on this server.");
+        model.memoryUrl = `${appOrigin(req)}/s/${row.shareToken}`;
+      } catch (err) {
+        if (!(err instanceof HttpError) || err.code !== "origin_unavailable") throw err;
+        // Without a trusted URL the issued content cannot be compared, so require reissue.
+        return passSummary(row, true);
+      }
+    }
+    needsReissue = !model || row.bindingHash !== (legacy ? legacyPassBindingHash(model, row.provider) : passBindingHash(model, row.provider));
+  }
+  return passSummary(row, needsReissue);
+}
+
+function passSummary(row: WalletPassRow, needsReissue: boolean): WalletPassSummary {
   return {
     id: row.id,
     provider: row.provider,
@@ -61,7 +94,7 @@ function summarizePass(row: WalletPassRow, currentVersionId: string): WalletPass
     revisionId: row.revisionId,
     status: row.status,
     reissueCount: row.reissueCount,
-    needsReissue: row.status === "active" && row.revisionId !== currentVersionId,
+    needsReissue,
     hasMemoryQr: row.shareToken !== null,
     createdAt: new Date(row.createdAt).toISOString(),
     updatedAt: new Date(row.updatedAt).toISOString(),
@@ -88,7 +121,7 @@ async function actorEmailFor(ctx: RequestContext): Promise<string | null> {
   return acct?.email ?? null;
 }
 
-export async function getWalletOverview(ctx: RequestContext, stubId?: string): Promise<WalletOverview> {
+export async function getWalletOverview(ctx: RequestContext, stubId?: string, req?: Request): Promise<WalletOverview> {
   const email = await actorEmailFor(ctx);
   const capabilities = {
     apple: appleWalletStatus(),
@@ -111,7 +144,7 @@ export async function getWalletOverview(ctx: RequestContext, stubId?: string): P
     signedIn: true,
     approved: approval !== null,
     approvalId: approval?.approval.id ?? null,
-    passes: passes.map((p) => summarizePass(p, stub.currentVersionId)),
+    passes: await summarizeStoredPasses(storage, passes, stub, req),
   };
 }
 
@@ -155,7 +188,7 @@ export async function issueWalletPass(
   }
 
   const model = buildKeepsakePassModel(stub, { memoryUrl });
-  const bindingHash = passBindingHash(model);
+  const bindingHash = passBindingHash(model, input.provider);
   const existing = (await storage.listWalletPasses(ctx.tenant.id, stub.id)).find((p) => p.provider === input.provider);
 
   if (input.provider === "apple" && appleCreds) {
@@ -180,7 +213,7 @@ export async function issueWalletPass(
       kind: "apple",
       buffer,
       filename: `ticketstub-${row.serialNumber.slice(0, 16)}.pkpass`,
-      pass: summarizePass(row, stub.currentVersionId),
+      pass: summarizePass(row, stub, req),
       action,
     };
   }
@@ -200,6 +233,7 @@ export async function issueWalletPass(
         serialNumber,
         revisionId: stub.currentVersionId,
         bindingHash,
+        legacyBindingHash: legacyPassBindingHash(model, "google"),
         approvalId: approval.approval.id,
         shareToken,
       },
@@ -216,7 +250,7 @@ export async function issueWalletPass(
       saveUrl: built.saveUrl,
       classId: built.classId,
       objectId: built.objectId,
-      pass: summarizePass(row, stub.currentVersionId),
+      pass: summarizePass(row, stub, req),
       action,
     };
   }
@@ -265,7 +299,7 @@ export async function createPhoneHandoff(
   return { token, path: `/wallet/h/${token}`, expiresAt: new Date(expiresAt).toISOString() };
 }
 
-export async function resolvePhoneHandoff(rawToken: string): Promise<{
+export async function resolvePhoneHandoff(rawToken: string, req?: Request): Promise<{
   stub: Stub;
   provider: WalletProvider | "any";
   expiresAt: string;
@@ -290,6 +324,6 @@ export async function resolvePhoneHandoff(rawToken: string): Promise<{
       apple: appleWalletStatus(),
       google: googleWalletStatus(acct?.email ?? null),
     },
-    passes: res.passes.map((p) => summarizePass(p, res.stub.currentVersionId)),
+    passes: await summarizeStoredPasses(storage, res.passes, res.stub, req),
   };
 }
