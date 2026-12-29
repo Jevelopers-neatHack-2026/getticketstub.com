@@ -140,6 +140,7 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, stubDra
     const cart = fs === "off" ? document.querySelector("[data-cart-button]") : null;
     const sidebar = fs === "off" ? document.querySelector('aside[aria-label="TicketStub"]') : null;
     const demo = fs === "off" ? document.querySelector("[data-demo-pill]") : null;
+    const content = fs === "off" ? document.querySelector<HTMLElement>("#content") : null;
     // Outside the frame the notice needs its own space in the page grid.
     // Keep the focused stub still, accounting for browser scroll anchoring.
     const reserveSpace = (above: number, below: number) => {
@@ -210,7 +211,13 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, stubDra
         // Keep the fixed navigation (including Sound) visible when the
         // top layer can still fit a readable column beside it.
         const railEdge = sidebar?.getBoundingClientRect().right ?? vx;
-        left = edge - railEdge >= 160 ? Math.max(vx, railEdge) : vx;
+        if (floating) left = edge - railEdge >= 160 ? Math.max(vx, railEdge) : vx;
+        else {
+          // A stage child is clipped by the content frame and sits below the rail.
+          const contentBox = content?.getBoundingClientRect?.();
+          left = Math.max(vx, railEdge, contentBox?.left ?? vx);
+          edge = Math.min(edge, contentBox?.right ?? edge);
+        }
       }
       if (!floating) returnToStage();
       else if (message.popover !== "manual") {
@@ -449,7 +456,6 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, stubDra
 
     // NavFrame mounts the cart and account sheets alongside the page. The cart
     // stays mounted through its closing animation, after aria-expanded resets.
-    const content = fs === "off" ? document.querySelector<HTMLElement>("#content") : null;
     const frame = content?.parentElement;
     const covered = () => Boolean(content?.inert || frame?.querySelector('[aria-modal="true"]'));
     message.hidden = covered();

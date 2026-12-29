@@ -670,7 +670,7 @@ test('a refused arrow move stays visible as the page and visual viewport move ov
   check();
 });
 
-function clippedWall(x, y, width, viewportWidth, navigation) {
+function clippedWall(x, y, width, viewportWidth, navigation, popovers = true) {
   const wall = harness();
   wall.refuse();
   wall.key('ArrowRight');
@@ -694,6 +694,10 @@ function clippedWall(x, y, width, viewportWidth, navigation) {
     get offsetHeight() { return this.offsetWidth < 250 ? 100 : 60; },
     get offsetTop() { return (this.open ? h.window.innerHeight : 440) - 18 - this.offsetHeight; },
   };
+  if (!popovers) {
+    delete message.showPopover;
+    delete message.hidePopover;
+  }
   const h = canvasHarness(false, { area, message, navigation });
   h.window.scrollBy = options => { scroll += options.top; };
   h.stage.querySelector = () => ({ getBoundingClientRect: () => ({ left: x + width - 290, bottom: boardTop() + 60 }) });
@@ -722,6 +726,23 @@ function clippedWall(x, y, width, viewportWidth, navigation) {
     retry: () => h.render(null),
   };
 }
+
+test('without popovers a narrow viewport keeps the notice inside the clipped content beside the rail', () => {
+  const rail = { getBoundingClientRect: () => ({ left: 0, right: 56 }) };
+  const content = { getBoundingClientRect: () => ({ left: 56, right: 800 }) };
+  const wall = clippedWall(180, 0, 620, 192, {
+    '#content': content,
+    'aside[aria-label="TicketStub"]': rail,
+  }, false);
+  for (const offset of [0, 4]) {
+    wall.viewport.offsetLeft = offset;
+    wall.viewport.dispatchEvent(new Event('scroll'));
+    const box = wall.bounds();
+    assert.ok(box.left >= 56, 'notice clears the rail and content clip');
+    assert.ok(box.right <= offset + 192, 'notice stays in the visual viewport');
+    assert.ok(box.right - box.left >= 132, 'notice has usable width');
+  }
+});
 
 function phoneWall() {
   const cart = { left: 256, right: 328, top: 6, bottom: 50 };
