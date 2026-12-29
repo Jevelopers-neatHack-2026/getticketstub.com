@@ -124,7 +124,7 @@ const ROW_GUIDANCE = "I can’t identify a single matching fact. Use the individ
 
 /** Guide both live and rules turns before a command can fill a pending field. */
 export function ambiguousFactCommand({ message, state }: AgentRequest): boolean {
-  return !!message && (!!state.ambiguousFactIds?.length || !!state.ambiguousFactLabel) && !!factCommand(message.trim().toLowerCase(), state)?.ambiguous;
+  return !!message && !!factCommand(message.trim().toLowerCase(), state)?.ambiguous;
 }
 
 // Recognize the request even when no row needs changing or the choice is ambiguous.
@@ -135,6 +135,7 @@ function factCommand(t: string, state: StateSummary) {
   if (instruction) {
     const { target, tokens } = instruction;
     const keepWord = /^(keep|include|add|print)$/.test(instruction.verb) ? "keep" : "unkeep";
+    if (instruction.exclusion) return { field: keepWord, matches: [], ambiguous: true } as const;
     const ids = state.facts.filter(f => tokens.has(f.id.toLowerCase()));
     const weather = tokens.has("weather") || (!ids.length && (tokens.has("rain") || tokens.has("temperature")));
     // Repeated sources are absent from facts. Never match them to another row's label.

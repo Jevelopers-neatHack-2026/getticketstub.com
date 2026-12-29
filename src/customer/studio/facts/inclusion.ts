@@ -1,6 +1,4 @@
-// @ts-expect-error Plain Node approval tools require the .ts extension.
 import { factKey } from "./identity.ts";
-// @ts-expect-error Plain Node approval tools require the .ts extension.
 import { activeCorrection } from "./corrections.ts";
 import type { Fact, Stub } from "../types";
 

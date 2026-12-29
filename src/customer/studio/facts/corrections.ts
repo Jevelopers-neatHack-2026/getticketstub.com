@@ -1,7 +1,6 @@
 // Pure logic for reviewing researched facts (GT-05): grouping, targeted questions, and the correction history.
 // A correction never rewrites the research. It adds an entry to stub.corrections (oldest first) that keeps the original
 // value, the new value, who, when and why. Undo is another entry. The fact itself is updated only so the stub renders the new value.
-// @ts-expect-error Plain Node approval tools require the .ts extension.
 import { factKey, resolveFact, uniqueFacts } from "./identity.ts";
 import type { Correction, Fact, ReviewAsset, Stub } from "../types";
 

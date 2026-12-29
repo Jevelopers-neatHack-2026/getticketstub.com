@@ -1,6 +1,5 @@
 import "server-only";
-import { isFactEligible } from "@/customer/studio/facts/inclusion";
-import { publicFactDefaults } from "@/customer/studio/facts/public";
+import { publicFactDefaults, publicFactSource } from "@/customer/studio/facts/public";
 import { EDITIONS } from "@/customer/studio/types";
 import { publicVersionHistory, uniquePublicVersions } from "@/customer/studio/versions/public-history";
 import { validateTypographySettings } from "@/customer/studio/stub/fonts";
@@ -44,15 +43,10 @@ function projectEvent(stub: Stub) {
     type: safeEvent.type,
     title: String(safeEvent.title ?? "").slice(0, 300),
     facts: (Array.isArray(safeEvent.facts) ? safeEvent.facts.slice(0, 200).filter((x): x is Fact => !!x && typeof x === "object") : []).map((original) => {
-      const projected = fact(original);
+      // Check the original value and identity before the public fields are truncated.
+      const projected = fact(publicFactSource(originalStub, original));
       if (hidden.has(original.id) || (original.clientEntityKey && hidden.has(original.clientEntityKey))) {
         displayHidden.add(projected.clientEntityKey ?? projected.id);
-      }
-      // Check the original value and identity before the public fields are truncated.
-      if (original.provenance === "pending" && typeof original.value === "string" && typeof (original.clientEntityKey ?? original.id) === "string" && isFactEligible(originalStub, original)) {
-        projected.provenance = "customer";
-        projected.source = "Customer";
-        delete projected.sourceUrl;
       }
       return projected;
     }),

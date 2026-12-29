@@ -2,7 +2,6 @@
 // (owner-only, never in the signed record) and the review sheet shows printedLines() for the stub in front of the owner.
 // The binding retains every kept row for compatibility. Only a printedAnswer flag makes an optional pending row
 // visible here, with customer attribution. The signed research provenance stays unchanged.
-// @ts-expect-error Plain Node approval tools require the .ts extension.
 import { approvalFacts, boundApprovalFacts, isCoreFact, type FactSelection } from "../facts/inclusion.ts";
 import type { Fact, Stub } from "../types";
 

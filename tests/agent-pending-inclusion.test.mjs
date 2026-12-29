@@ -111,6 +111,30 @@ test("weather shortcut accepts a customer answer but not a placeholder", () => {
   assert.equal(eligibleWeather(placeholder), undefined);
 });
 
+for (const field of ["unkeep", "keep"]) test(`fact commands to ${field} with exclusions direct customers to the row controls`, () => {
+  const stub = makeStub();
+  stub.event.facts[1].id = "winners";
+  const answered = applyCorrection(applyCorrection(stub, { factId: "teams", value: "Red" }), { factId: "winners", value: "Blue" });
+  const adding = field === "keep";
+  const shown = adding ? setHidden(answered, "facts", true) : answered;
+  const messages = adding
+    ? ["add Red, not winners", "include Red without winners", "print Red except for winners", "please do not add winners"]
+    : ["remove Red, not the winners", "remove Red rather than winners", "remove Red but keep winners", "don't remove winners"];
+  for (const message of messages) {
+    for (const pending of [undefined, { field: "venue", question: "Where was it?" }]) {
+      const result = plan(shown, message, pending);
+      assert.deepEqual(result.actions, [], message);
+      assert.match(result.reply, /individual row controls/i, message);
+    }
+  }
+  assert.deepEqual(plan(shown, adding ? "add Red" : "remove Red").actions, [{ type: "set_fact", field, value: "teams" }]);
+  const rows = shown.event.facts;
+  rows.splice(1, 0, ...Array.from({ length: 11 }, (_, i) => ({
+    ...rows[0], label: "Extra", id: "extra-" + i, clientEntityKey: "ce_extra" + i,
+  })));
+  assert.equal(summarize(shown, messages[0]).facts.some(f => f.id === "winners"), false);
+});
+
 test("explicit fact IDs take priority over answer labels and ambiguous prefixes are ignored", () => {
   function answers(teams, winners) {
     const stub = makeStub();
@@ -126,6 +150,9 @@ test("explicit fact IDs take priority over answer labels and ambiguous prefixes 
   }
   assert.deepEqual(remove(answers("Blue (home)", "Blue: away"), "blue"), []);
   assert.deepEqual(remove(answers("A (home)", "Blue"), "a"), []);
+  const stub = makeStub();
+  stub.event.facts[0].id = "without-a-score";
+  assert.deepEqual(remove(answer(stub), "without-a-score"), [{ type: "set_fact", field: "unkeep", value: "without-a-score" }]);
 });
 
 test("a redundant fact command clears the venue prompt without proposing a venue", () => {

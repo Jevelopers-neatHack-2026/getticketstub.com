@@ -70,16 +70,19 @@ export interface ActionResult {
 
 export const LEAD = String.raw`(?:(?:hi|hey|hello|ok(?:ay)?|so|well|actually|oh|u+m+|uh+|sorry|also|and|then|but|please|pls|kindly|(?:can|could|would|will) you(?: please)?|i'd like you to|i want you to|i (?:want|need|would like) to|i'd like to|let's|lets)\b[\s,.:;!-]*)*`;
 const FACT_VERB = /\b(keep|include|add|print|unkeep|drop|remove|hide)\b/;
-const FACT_INSTRUCTION = new RegExp(String.raw`(?:^|[,:;]|\b(?:and|then|also)\b)[\s,.:;!-]*${LEAD}${FACT_VERB.source}`);
+const FACT_INSTRUCTION = new RegExp(String.raw`(?:^|[,:;]|\b(?:and|then|also)\b)[\s,.:;!-]*${LEAD}(?:(do\s+not|don['’]t|never|not)\s+)?${FACT_VERB.source}`);
+const FACT_EXCLUSION = /(?:^|[^\p{L}\p{N}_-])(?:not|don['’]t|never|except|exclud(?:e|ing)|unless|without|with\s+no|other\s+than|rather\s+than|instead\s+of|apart\s+from|all\s+but)(?=$|[^\p{L}\p{N}_-])|\b(?:but|while)\s+(?:keep(?:ing)?|leav(?:e|ing)|preserv(?:e|ing)|skip(?:ping)?)\b|\bleave\b[^.!?;]*\b(?:alone|unchanged|as\s+is)\b/u;
 
 /** Use the same target for summary selection and command resolution. */
 export function factInstruction(t: string) {
   const instruction = FACT_INSTRUCTION.exec(t);
   if (!instruction) return;
+  const [, negation, verb] = instruction;
   const target = t.slice(instruction.index + instruction[0].length)
     .replace(/\b(?:from|to|on|in|for)\s+(?:(?:the|my|a)\s+)?print\b/g, "");
+  const exclusion = !!negation || FACT_EXCLUSION.test(target);
   const competing = FACT_VERB.test(t.slice(0, instruction.index)) || FACT_VERB.test(target);
-  return { verb: instruction[1], target, tokens: factIdTokens(target), competing };
+  return { verb, target, tokens: exclusion ? new Set<string>() : factIdTokens(target), competing, exclusion };
 }
 
 /** Match the same bounded label prefix before and after the summary limit. */
@@ -440,7 +443,7 @@ export function summarize(stub: Stub, message?: string): StateSummary {
   const mentioned = (id: string) => tokens?.has(id.toLowerCase()) ?? false;
   // A discarded row can be the only match or make a shorter label ambiguous.
   // Explicit sources and weather aliases take priority, as in the planner.
-  const labelMatches = instruction && ![...sources.keys()].some(mentioned)
+  const labelMatches = instruction && !instruction.exclusion && ![...sources.keys()].some(mentioned)
     ? ev.facts.filter(f => matchesFactLabel(agentLabel(f), instruction.target))
     : [];
   const [candidate] = labelMatches;

@@ -1039,3 +1039,25 @@ test("live requests for ambiguous sources or labels use row guidance before call
     assert.match(plan.reply, /individual row controls/i);
   }
 });
+
+test("live fact commands with exclusions use row guidance before calling the provider", async () => {
+  live();
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls++;
+    return chat(JSON.stringify({ reply: "Remove winners", actions: [{ type: "set_fact", field: "unkeep", value: "winners" }] }));
+  };
+  for (const [kept, message] of [[true, "remove Red, not the winners"], [false, "add Red, not winners"]]) {
+    const s = stub();
+    const state = { ...P.summarize(s), facts: [
+      { id: "teams", label: "Red", value: "Red", kept, provenance: "pending", eligible: true },
+      { id: "winners", label: "Blue", value: "Blue", kept, provenance: "pending", eligible: true },
+    ] };
+    const input = request({ state, message, pending: { field: "venue", question: "Where?" } });
+    const plan = await (await agent.POST(post(input))).json();
+    assert.equal(calls, 0);
+    assert.equal(plan.provenance, "rules");
+    assert.deepEqual(plan.actions, []);
+    assert.match(plan.reply, /individual row controls/i);
+  }
+});

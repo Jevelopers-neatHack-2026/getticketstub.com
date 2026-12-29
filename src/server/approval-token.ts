@@ -6,7 +6,6 @@
 // for THIS purpose, until expiresAt. It is not a purchase authorization, a payment, an order or an asset-rights
 // grant (notAuthorizes says so inside the signed record). Revocation and staleness are not in the token: they
 // are the issuer's current answer, passed to the verifier as `state` (see verifyApproval).
-// @ts-expect-error Plain Node approval tools require the .ts extension.
 import { boundApprovalFacts, type FactSelection } from "../customer/studio/facts/inclusion.ts";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 
