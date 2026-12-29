@@ -96,14 +96,16 @@ test("a throwing browser handoff is recoverable and does not claim success", asy
   assert.deepEqual(exports().map(([, fields]) => fields.result), ["failed"]);
 });
 
-test("a render finishing after the memory changes cannot announce success", async t => {
+test("a render finishing after the memory changes cannot start a download", async t => {
   let finish;
-  const m = await mount(t, () => new Promise(resolve => { finish = resolve; }));
+  let downloads = 0;
+  const m = await mount(t, () => new Promise(resolve => { finish = resolve; }), () => { downloads++; return true; });
   const button = m.button();
   await act(async () => button.click());
   await act(async () => m.root.render(createElement(MemoryPage, { token: "different", gift: false })));
   await act(async () => finish(new Blob(["png"], { type: "image/png" })));
   await flush();
+  assert.equal(downloads, 0);
   assert.doesNotMatch(document.body.textContent, /story image download is starting|Story saved/);
   assert.deepEqual(exports().map(([, fields]) => fields.result), ["failed"]);
 });

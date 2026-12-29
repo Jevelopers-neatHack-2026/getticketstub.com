@@ -281,6 +281,7 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
     say("Building your story image…");
     try {
       const blob = await renderStoryPng(stub);
+      if (!stillCurrent()) return;
       if (!blob) throw new Error("Story image render returned no image");
       const slug = e.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "stub";
       if (!downloadBlob(blob, `ticketstub-${slug}-story.png`)) throw new Error("Story image download was not handed off");
