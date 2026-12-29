@@ -130,7 +130,7 @@ export function NewStub() {
     return (
       <main className={`desk-surface ${styles.stage} ${styles.errorPage}`}>
         <div className={styles.card}>
-          <h1 className={styles.errorTitle}>Choose your festival day</h1>
+          <h1 className={styles.errorTitle} data-announce>Choose your festival day</h1>
           <p className={styles.muted}>This link has more than one day. Choose the day for your stub.</p>
           <div className={styles.actions}>
             {choices.map((choice, index) => (

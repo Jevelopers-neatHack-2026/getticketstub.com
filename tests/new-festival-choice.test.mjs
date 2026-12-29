@@ -96,6 +96,22 @@ test('direct URL shows labelled festival choices with supplied dates and selects
   assert.equal(JSON.stringify(h.prints.at(-1).input), JSON.stringify({ url: 'https://festival.example/day-two' }));
 });
 
+test('the live region gets the festival prompt on both initial and repeated ambiguity', () => {
+  const h = harness();
+  for (const attempt of ['initial', 'retry']) {
+    h.prints.at(-1).onError('ambiguous', ambiguity());
+    h.render();
+    const [heading] = h.byType('h1');
+    assert.equal(heading.props.children, 'Choose your festival day');
+    assert.equal(heading.props['data-announce'], true, attempt);
+    if (attempt === 'initial') {
+      h.byType('Stamp')[0].props.onClick();
+      h.render();
+      assert.equal(h.prints.length, 2);
+    }
+  }
+});
+
 test('retry can show another choice list and a later failure falls back to the general error', () => {
   const h = harness();
   h.prints[0].onError('ambiguous', ambiguity());
