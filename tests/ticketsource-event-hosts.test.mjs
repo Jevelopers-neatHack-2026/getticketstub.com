@@ -49,7 +49,7 @@ for (const domain of ['ticketsource.co.uk', 'ticketsource.com']) {
         const { error, fallback } = await researchOffline(t, `${url}?ref=x#tickets`);
         assert.equal(error.code, 'access_restricted');
         assert.match(error.message, /TicketSource/);
-        assert.match(error.message, /enter the event details manually/i);
+        assert.match(error.message, /enter the event details to make your stub/i);
         assert.deepEqual(fallback, { kind: 'manual_event', provider: 'ticketsource', url, title });
       });
     }
