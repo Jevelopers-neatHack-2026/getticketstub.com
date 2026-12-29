@@ -95,60 +95,108 @@ function formatHistoricalDate(dateISO?: string | null): string {
   return d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 }
 
-export function selectPassVersion(stub: KeepsakePassStub) {
-  return stub.versions.find((version) => version.id === stub.currentVersionId) ?? stub.versions[0];
-}
-
-export function passArtwork(version: KeepsakePassStub["versions"][number] | undefined, hidden: ReadonlySet<string>) {
-  const art = hidden.has("art") ? undefined : version?.art;
-  const src = art?.kind === "image" ? art.src : undefined;
-  const valid = (art == null || typeof art === "object") && (src == null || typeof src === "string");
-  // Never look up or publish /api/files/... or data: URLs.
-  const lookupUrl = valid && src && /^https:\/\//i.test(src) ? src : undefined;
-  return { valid, lookupUrl };
-}
+class UnreadablePassContent extends Error {}
 
 export function buildKeepsakePassModel(
   stub: KeepsakePassStub,
   opts: { memoryUrl?: string } = {},
 ): KeepsakePassModel {
-  const v = selectPassVersion(stub);
-  const hidden = new Set(stub.personal.hiddenFields ?? []);
+  return mapKeepsakePassModel(stub, opts.memoryUrl);
+}
+
+/** Return null when stored data needed for the pass is unreadable. */
+export function buildComparableKeepsakePassModel(stub: KeepsakePassStub, provider: "apple" | "google"): KeepsakePassModel | null {
+  try {
+    return mapKeepsakePassModel(stub, undefined, provider);
+  } catch (err) {
+    if (err instanceof UnreadablePassContent) return null;
+    throw err;
+  }
+}
+
+function mapKeepsakePassModel(
+  stub: KeepsakePassStub,
+  shareUrl?: string,
+  comparisonProvider?: "apple" | "google",
+): KeepsakePassModel {
+  // Check legacy values at the point where selection or rendering reads them.
+  const check = (readable: boolean) => {
+    if (comparisonProvider && !readable) throw new UnreadablePassContent();
+  };
+  const text = <T extends string | null | undefined>(value: T): T => {
+    check(value == null || typeof value === "string");
+    return value;
+  };
+  const hiddenFields = stub.personal.hiddenFields;
+  check(hiddenFields == null || (Array.isArray(hiddenFields) && hiddenFields.every((field) => typeof field === "string")));
+  const hidden = new Set(hiddenFields ?? []);
+  check(Array.isArray(stub.versions));
+  const v = stub.versions.find((version) => {
+    check(version != null && typeof version === "object");
+    return version.id === stub.currentVersionId;
+  }) ?? stub.versions[0];
+  check(v == null || typeof v.id === "string");
+
   const hiddenFact = (id: string, value?: string | null) => {
     if (hidden.has(id)) return true;
-    const facts = (stub.event.facts ?? []).filter((fact) => fact.id === id);
+    const entries = stub.event.facts ?? [];
+    check(Array.isArray(entries));
+    const facts = entries.filter((fact) => {
+      check(fact != null && typeof fact === "object");
+      return fact.id === id;
+    });
     // Corrections update both the fact value and the event field. When this identifies
     // one supplier, other local facts do not control it. Ambiguous data stays hidden.
-    const matching = facts.filter((fact) => value != null && fact.value?.trim() === value.trim());
-    const candidates = facts.length > 1 && matching.length === 1 ? matching : facts;
-    return candidates.some((fact) => fact.clientEntityKey != null && hidden.has(fact.clientEntityKey));
+    const matching = facts.length > 1 && value != null
+      ? facts.filter((fact) => text(fact.value)?.trim() === text(value).trim())
+      : [];
+    const candidates = matching.length === 1 ? matching : facts;
+    return candidates.some((fact) => {
+      const key = text(fact.clientEntityKey);
+      return key != null && hidden.has(key);
+    });
   };
-  const rawTitle = (stub.event.title || "Untitled event").replace(/\s+/g, " ").trim();
+  const rawTitle = (text(stub.event.title) || "Untitled event").replace(/\s+/g, " ").trim();
+  const subtitle = hidden.has("subtitle") ? undefined : text(stub.event.subtitle)?.trim();
   const venueParts = [
-    hiddenFact("venue", stub.event.venue) ? undefined : stub.event.venue?.trim(),
-    hiddenFact("city", stub.event.city) ? undefined : stub.event.city?.trim(),
+    hiddenFact("venue", stub.event.venue) ? undefined : text(stub.event.venue)?.trim(),
+    hiddenFact("city", stub.event.city) ? undefined : text(stub.event.city)?.trim(),
   ].filter((x): x is string => Boolean(x));
   const venueDisplay = venueParts.length ? truncate(venueParts.join(", "), 120) : "Venue not listed";
-  const dateDisplay = hiddenFact("date", stub.event.dateISO) ? "Date hidden" : formatHistoricalDate(stub.event.dateISO);
-  const seatDisplay = hiddenFact("seat", stub.event.seat) ? undefined : stub.event.seat?.trim() ? truncate(stub.event.seat, 60) : undefined;
-  const { lookupUrl } = passArtwork(v, hidden);
-  const publicArtworkUrl = lookupUrl && stub.event.assets?.some(
-    (asset) => asset.status === "allowed" && asset.sourceUrl === lookupUrl,
-  ) ? lookupUrl : undefined;
-  const memoryUrl = opts.memoryUrl && /^https?:\/\//i.test(opts.memoryUrl) ? opts.memoryUrl : undefined;
-  const accent = stub.personal.titleColor != null && HEX_COLOR.test(stub.personal.titleColor) ? stub.personal.titleColor : "#17140F";
+  const dateDisplay = hiddenFact("date", stub.event.dateISO) ? "Date hidden" : formatHistoricalDate(text(stub.event.dateISO));
+  const seat = hiddenFact("seat", stub.event.seat) ? undefined : text(stub.event.seat)?.trim();
+  const guestName = text(stub.personal.guestName)?.trim();
+
+  const art = hidden.has("art") ? undefined : v?.art;
+  check(art == null || typeof art === "object");
+  const src = art?.kind === "image" ? text(art.src) : undefined;
+  // Never look up or publish /api/files/... or data: URLs.
+  const lookupUrl = typeof src === "string" && /^https:\/\//i.test(src) ? src : undefined;
+  let publicArtworkUrl: string | undefined;
+  if (lookupUrl && stub.event.assets != null) {
+    check(Array.isArray(stub.event.assets));
+    if (stub.event.assets.some((asset) => {
+      check(asset != null && typeof asset === "object");
+      return asset.status === "allowed" && asset.sourceUrl === lookupUrl;
+    })) publicArtworkUrl = lookupUrl;
+  }
+
+  const memoryUrl = shareUrl && /^https?:\/\//i.test(shareUrl) ? shareUrl : undefined;
+  const titleColor = stub.personal.titleColor;
+  if (comparisonProvider === "apple") text(titleColor);
+  const accent = typeof titleColor === "string" && HEX_COLOR.test(titleColor) ? titleColor : "#17140F";
 
   return {
     stubId: stub.id,
     revisionId: v?.id ?? stub.currentVersionId,
     title: truncate(rawTitle, 240),
     displayTitle: truncate(rawTitle, 84),
-    ...(!hidden.has("subtitle") && stub.event.subtitle?.trim() ? { subtitle: truncate(stub.event.subtitle, 100) } : {}),
+    ...(subtitle ? { subtitle: truncate(subtitle, 100) } : {}),
     dateDisplay,
     venueDisplay,
-    ...(seatDisplay ? { seatDisplay } : {}),
-    ...(stub.personal.guestName?.trim() ? { guestName: truncate(stub.personal.guestName, 80) } : {}),
-    edition: v?.edition ?? "classic",
+    ...(seat ? { seatDisplay: truncate(seat, 60) } : {}),
+    ...(guestName ? { guestName: truncate(guestName, 80) } : {}),
+    edition: text(v?.edition) ?? "classic",
     finish: stub.finish || "matte",
     backgroundColor: "#FAF6EE",
     foregroundColor: "#17140F",

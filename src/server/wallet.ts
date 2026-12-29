@@ -19,11 +19,10 @@ import type { Storage, WalletPassRow, WalletProvider } from "./storage";
 import { parseToken } from "./validate";
 import {
   buildApplePkpass,
+  buildComparableKeepsakePassModel,
   buildGoogleWalletSaveUrl,
   buildKeepsakePassModel,
-  passArtwork,
   passBindingHash,
-  selectPassVersion,
 } from "./wallet-pass";
 
 export const HANDOFF_TTL_MS = 15 * 60_000;
@@ -54,37 +53,6 @@ export interface WalletOverview {
   passes: WalletPassSummary[];
 }
 
-// Wall sync permits optional fields with non-text values. Do not build a model
-// from those records: their issued content cannot be compared reliably.
-function hasComparableWalletFields(stub: Stub): boolean {
-  // The pass builder omits cleared fields or supplies their defaults.
-  const nullableText = (value: unknown) => value == null || typeof value === "string";
-  const hiddenFields = stub.personal.hiddenFields;
-  if (hiddenFields !== undefined && (!Array.isArray(hiddenFields) || !hiddenFields.every((field) => typeof field === "string"))) return false;
-  if (!Array.isArray(stub.versions) || !stub.versions.every((version) =>
-    version !== null && typeof version === "object" && typeof version.id === "string"
-  )) return false;
-  const selected = selectPassVersion(stub);
-  if (!nullableText(selected?.edition)) return false;
-  const artwork = passArtwork(selected, new Set(hiddenFields));
-  if (!artwork.valid) return false;
-  if (artwork.lookupUrl) {
-    const assets = stub.event.assets;
-    if (assets != null && (!Array.isArray(assets) || !assets.every((asset) =>
-      asset !== null && typeof asset === "object"
-    ))) return false;
-  }
-  const facts = stub.event.facts;
-  if (facts != null && (!Array.isArray(facts) || !facts.every((fact) =>
-    fact !== null && typeof fact === "object" && typeof fact.id === "string"
-    && nullableText(fact.value) && nullableText(fact.clientEntityKey)
-  ))) return false;
-
-  const { subtitle, venue, city, dateISO, seat } = stub.event;
-  return [subtitle, venue, city, dateISO, seat, stub.personal.guestName].every(nullableText)
-    && nullableText(stub.personal.titleColor);
-}
-
 async function summarizeStoredPasses(storage: Storage, rows: WalletPassRow[], stub: Stub, req?: Request) {
   return Promise.all(rows.map(async (row) => {
     // Revoking a share deletes its URL but leaves the issued token on the pass.
@@ -97,15 +65,14 @@ async function summarizeStoredPasses(storage: Storage, rows: WalletPassRow[], st
 function summarizePass(row: WalletPassRow, stub: Stub, req?: Request, missingShare = false): WalletPassSummary {
   let needsReissue = false;
   if (row.status === "active") {
-    if (missingShare || row.revisionId !== stub.currentVersionId || !hasComparableWalletFields(stub)) {
-      needsReissue = true;
-    } else {
-      if (row.shareToken !== null && !req) {
-        throw new HttpError(503, "origin_unavailable", "The public URL isn't configured on this server.");
-      }
-      const memoryUrl = row.shareToken !== null && req ? `${appOrigin(req)}/s/${row.shareToken}` : undefined;
-      needsReissue = row.bindingHash !== passBindingHash(buildKeepsakePassModel(stub, { memoryUrl }), row.provider);
+    const model = missingShare || row.revisionId !== stub.currentVersionId
+      ? null
+      : buildComparableKeepsakePassModel(stub, row.provider);
+    if (model && row.shareToken !== null) {
+      if (!req) throw new HttpError(503, "origin_unavailable", "The public URL isn't configured on this server.");
+      model.memoryUrl = `${appOrigin(req)}/s/${row.shareToken}`;
     }
+    needsReissue = !model || row.bindingHash !== passBindingHash(model, row.provider);
   }
   return {
     id: row.id,

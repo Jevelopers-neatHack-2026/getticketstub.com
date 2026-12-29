@@ -49,6 +49,15 @@ test("overview and handoff detect same-version content drift without exposing or
         ["unchanged", stub, {}, false],
         ["color changed", { ...stub, personal: { ...stub.personal, titleColor: "#FF8800" } }, {}, true],
         ...["venue", "city", "seat", "subtitle", "dateISO"].map((field) => [`invalid ${field}`, { ...stub, event: { ...stub.event, [field]: 42 } }, {}, true]),
+        ...[["city", "city"], ["seat", "seat"], ["subtitle", "subtitle"], ["dateISO", "date"]].map(([field, id]) => {
+          const hidden = { ...stub, personal: { ...stub.personal, hiddenFields: [id] } };
+          return [`hidden invalid ${field}`, { ...hidden, event: { ...hidden.event, [field]: 42 } }, row(token, hidden), false];
+        }),
+        ["invalid seat hidden by its fact key", {
+          ...stub,
+          event: { ...stub.event, seat: 42, facts: [{ id: "seat", value: "Row A", clientEntityKey: "ticket-seat" }] },
+          personal: { ...stub.personal, hiddenFields: ["ticket-seat"] },
+        }, {}, false],
         ["null subtitle with matching fact", {
           ...stub, event: { ...stub.event, subtitle: null, facts: [{ id: "subtitle", label: "Subtitle", value: "Old Hall" }] },
         }, {}, false],
@@ -61,17 +70,21 @@ test("overview and handoff detect same-version content drift without exposing or
         ["invalid guest name", { ...stub, personal: { ...stub.personal, guestName: 42 } }, {}, true],
         ...[
           ["object hidden fields", {}],
-          ["null hidden fields", null],
           ["non-string hidden field", ["venue", 42]],
         ].map(([description, hiddenFields]) => [description, { ...stub, personal: { ...stub.personal, hiddenFields } }, {}, true]),
+        ["null hidden fields use the empty default", { ...stub, personal: { ...stub.personal, hiddenFields: null } }, {}, false],
         ...[
           ["null version before current", [null, ...stub.versions]],
           ["primitive version", [42, ...stub.versions]],
-          ["invalid version id", [{ id: 42 }, ...stub.versions]],
           ["invalid version edition", [{ ...stub.versions[0], edition: 42 }]],
           ["invalid version artwork", [{ ...stub.versions[0], art: { kind: "image", src: 42 } }]],
           ["non-array versions", {}],
         ].map(([description, versions]) => [description, { ...stub, versions }, {}, true]),
+        ["invalid ID on a non-selected version", { ...stub, versions: [{ id: 42 }, ...stub.versions] }, {}, false],
+        ["null version after current", { ...stub, versions: [...stub.versions, null] }, {}, false],
+        ["invalid first ID when the selected version is missing", {
+          ...stub, currentVersionId: "missing", versions: [{ ...stub.versions[0], id: 42 }],
+        }, { revisionId: "missing" }, true],
         ["invalid historical edition", {
           ...stub, versions: [{ id: "old", edition: 42 }, ...stub.versions],
         }, {}, false],
@@ -98,13 +111,20 @@ test("overview and handoff detect same-version content drift without exposing or
         }, {}, false],
         ["null title color", { ...stub, personal: { ...stub.personal, titleColor: null } }, {}, true],
         ...[
-          ["numeric venue fact", [{ id: "venue", label: "Venue", value: 42 }]],
+          ["numeric venue fact when choosing among duplicates", [
+            { id: "venue", value: 42, clientEntityKey: "other-venue" }, { id: "venue", value: "Old Hall" },
+          ]],
           ["null fact entry", [null]],
           ["non-array facts", {}],
           ["primitive fact", [42]],
-          ["invalid fact id", [{ id: 42, value: "Old Hall" }]],
           ["invalid fact key", [{ id: "venue", value: "Old Hall", clientEntityKey: 42 }]],
         ].map(([description, facts]) => [description, { ...stub, event: { ...stub.event, facts } }, {}, true]),
+        ["fact ID outside the wallet fields", {
+          ...stub, event: { ...stub.event, facts: [{ id: 42, value: 120 }] },
+        }, {}, false],
+        ["unneeded numeric value on the only venue fact", {
+          ...stub, event: { ...stub.event, facts: [{ id: "venue", value: 42 }] },
+        }, {}, false],
         ["unchanged venue fact", { ...stub, event: { ...stub.event, facts: [{ id: "venue", value: "Old Hall" }] } }, {}, false],
         ...[
           ["procedural art", stub.versions[0].art, [], false],
@@ -160,6 +180,11 @@ test("overview and handoff detect same-version content drift without exposing or
       assert.equal((await wallet.getWalletOverview(ctx, stub.id, req)).passes[0].needsReissue, expected, `legacy ${provider} overview`);
       assert.equal((await wallet.resolvePhoneHandoff("handoffToken123", req)).passes[0].needsReissue, expected, `legacy ${provider} handoff`);
     }
+    current = { ...stub, personal: { ...stub.personal, titleColor: 42 } };
+    passes = [{ ...row(), provider: "google", bindingHash: legacyHash }];
+    assert.equal((await wallet.getWalletOverview(ctx, stub.id, req)).passes[0].needsReissue, false, "Google does not use the Apple label color");
+    assert.equal((await wallet.resolvePhoneHandoff("handoffToken123", req)).passes[0].needsReissue, false);
+    current = stub;
     passes = [row("opaqueToken123")];
     const differentOrigin = new Request("http://localhost:3001/api/wallet");
     assert.equal((await wallet.getWalletOverview(ctx, stub.id, differentOrigin)).passes[0].needsReissue, true);

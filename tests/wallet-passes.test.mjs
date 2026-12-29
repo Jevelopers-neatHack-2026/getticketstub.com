@@ -13,6 +13,7 @@ const signingKeys = await loadServerModule("src/server/signing-keys.ts");
 const sqliteMod = await loadServerModule("src/server/sqlite.ts");
 const approvalMod = await loadServerModule("src/server/approval.ts");
 const walletSvc = await loadServerModule("src/server/wallet.ts");
+const { readStub } = await loadServerModule("src/server/validate.ts");
 const cryptoMod = await loadServerModule("src/server/crypto.ts");
 const { sanitizePath } = await loadServerModule("src/customer/analytics/routes.ts");
 
@@ -319,7 +320,7 @@ describe("wallet credential gates (#128)", () => {
 });
 
 describe("wallet persistence, approval binding, reissue, revocation & phone handoff (#128)", () => {
-  test("enforces ownership & approval, reuses serial/objectId on repeats, reissues after approved edits, and resolves opaque handoffs", async () => {
+  test("enforces ownership & approval, reuses serial/objectId on repeats, reissues after approved edits, and resolves opaque handoffs", async (t) => {
     const dir = mkdtempSync(join(tmpdir(), "wallet-db-"));
     const dbFile = join(dir, "test.sqlite");
     const { privateKey } = generateKeyPairSync("rsa", {
@@ -620,6 +621,25 @@ describe("wallet persistence, approval binding, reissue, revocation & phone hand
               ? { ...version, art: stub.versions[0].art }
               : version),
           });
+
+          updatedAt += 2000;
+          for (const [title, patch, eventPatch] of [
+            ["Malformed asset after the allowed poster", {}, { assets: [...stubV2.event.assets, null] }],
+            ["Numeric attendance fact", {}, { facts: [{ id: "attendance", label: "Attendance", value: 120, kept: false }] }],
+            ["Hidden numeric seat", { personal: { ...stubV2.personal, hiddenFields: ["seat"] } }, { seat: 42 }],
+            ["Unused design with numeric ID", { versions: [{ ...stubV2.versions[0], id: 42 }, stubV2.versions[1]] }, {}],
+          ]) {
+            updatedAt += 1000;
+            await t.test(title, async () => {
+              const edited = readStub({
+                ...stubV2,
+                ...patch,
+                updatedAt,
+                event: { ...stubV2.event, ...eventPatch, title },
+              }, Date.now());
+              await checkContentEdit(edited);
+            });
+          }
 
           // Expired & malformed handoff tokens fail cleanly
           db.prepare("UPDATE wallet_handoffs SET expires_at = ?").run(Date.now() - 1000);
