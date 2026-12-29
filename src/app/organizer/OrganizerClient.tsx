@@ -427,6 +427,15 @@ export default function OrganizerClient() {
     () => buildBulkOrderQuote({ participants, deliveryMode, sharedAddress, material, finish }),
     [participants, deliveryMode, sharedAddress, material, finish],
   );
+  const rowErrorGroups = useMemo(() => {
+    const groups = new Map<string, typeof bulkQuote.rowErrors>();
+    for (const error of bulkQuote.rowErrors) {
+      const group = groups.get(error.rowId) ?? [];
+      group.push(error);
+      groups.set(error.rowId, group);
+    }
+    return [...groups.values()];
+  }, [bulkQuote]);
   const effectiveQty = bulkQuote.totalTickets;
   const run = quote(material, finish, size, effectiveQty);
   const total = participants.length > 0 ? bulkQuote.totalMinor : run.totalMinor;
@@ -1137,22 +1146,22 @@ export default function OrganizerClient() {
                             </p>
                           ) : null}
                         </div>
-                      ) : bulkQuote.rowErrors.length > 0 ? (
+                      ) : rowErrorGroups.length > 0 ? (
                         <div className={s.addrCard} data-announce>
                           <p className={ui.err}>
-                            {bulkQuote.rowErrors.length} {bulkQuote.rowErrors.length === 1 ? "row needs" : "rows need"} a valid delivery address or exclusion before placing this order.
+                            {rowErrorGroups.length} {rowErrorGroups.length === 1 ? "row needs" : "rows need"} corrections or exclusion before placing this order.
                           </p>
                           <ul className={s.errorRows}>
-                            {bulkQuote.rowErrors.map((err) => (
-                              <li key={err.rowId} className={s.errorRowItem}>
+                            {rowErrorGroups.map((errors) => (
+                              <li key={errors[0].rowId} className={s.errorRowItem}>
                                 <span>
-                                  <strong>{err.name}</strong>: {err.message}
+                                  <strong>{errors[0].name || "(missing name)"}</strong>: {errors.map((error) => error.message).join(" ")}
                                 </span>
                                 <div className={s.rowFixes}>
                                   <TearLink type="button" onClick={() => go(2)}>
                                     Edit row
                                   </TearLink>
-                                  <TearLink type="button" onClick={() => updateParticipant(err.rowId, { included: false })}>
+                                  <TearLink type="button" onClick={() => updateParticipant(errors[0].rowId, { included: false })}>
                                     Exclude
                                   </TearLink>
                                 </div>
