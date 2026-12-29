@@ -76,11 +76,17 @@ export function jsonLdBase(context: unknown, inherited: string | undefined, docu
   return base;
 }
 
-type Term = { id: string; prefix: boolean; map?: "@index" | "@id" | "@type"; context?: unknown };
+type Term = { id: string; prefix: boolean; map?: "@index" | "@id" | "@type" | "@language"; context?: unknown };
 type Terms = Map<string, Term>;
-type Scope = { base: string | undefined; terms: Terms };
+type Scope = { base: string | undefined; terms: Terms; previous?: Scope };
 type Description = Scope & { node: Json };
-type ScopedValue = Scope & { value: unknown; mapId?: string };
+type ScopedValue = Scope & {
+  value: unknown;
+  propertyContext?: unknown;
+  fromMap?: boolean;
+  literal?: boolean;
+  mapId?: string;
+};
 
 function compactPrefix(raw: string): string | undefined {
   const colon = raw.indexOf(":");
@@ -126,7 +132,7 @@ function jsonLdTerms(context: unknown, inherited: Terms): Terms {
         const prefix = typeof explicit === "boolean" ? explicit : /[:/?#@[\]]$/.test(expanded);
         const container = definition?.["@container"];
         const containers = Array.isArray(container) ? container : [container];
-        const map = containers.includes("@index") ? "@index" : containers.includes("@id") ? "@id" : containers.includes("@type") ? "@type" : undefined;
+        const map = (["@index", "@id", "@type", "@language"] as const).find((kind) => containers.includes(kind));
         terms.set(key, { id: expanded, prefix, map, context: definition?.["@context"] });
       }
     }
@@ -138,10 +144,16 @@ function propertyName(key: string, terms: Terms): string {
   return terms.get(key)?.id ?? expandCompactId(key, terms);
 }
 
-function localScope(parent: Scope, context: unknown, documentBase: string): Scope {
+function localScope(parent: Scope, context: unknown, documentBase: string, propagate = true): Scope {
+  if (context && typeof context === "object" && "@propagate" in context && typeof context["@propagate"] === "boolean") {
+    propagate = context["@propagate"];
+  }
+  const reset = context === null || (Array.isArray(context) && context.includes(null));
+  const previous = propagate || context === undefined ? parent.previous : parent.previous ?? parent;
   return {
     base: jsonLdBase(context, parent.base, documentBase),
     terms: jsonLdTerms(context, parent.terms),
+    previous: reset ? (propagate ? undefined : parent) : previous,
   };
 }
 
@@ -149,7 +161,7 @@ function typeScope(parent: Scope, types: unknown, documentBase: string): Scope {
   let scope = parent;
   const names = (Array.isArray(types) ? types : [types]).filter((type): type is string => typeof type === "string").sort();
   // Type contexts are looked up in the original context and applied in lexical order.
-  for (const name of names) scope = localScope(scope, parent.terms.get(name)?.context, documentBase);
+  for (const name of names) scope = localScope(scope, parent.terms.get(name)?.context, documentBase, false);
   return scope;
 }
 
@@ -163,15 +175,24 @@ function nodeScope(parent: Scope, node: Json, documentBase: string): Scope {
 // Index labels are data. ID keys provide a default subject for each node.
 function* propertyValues(parent: Description, key: string, value: unknown, documentBase: string): Iterable<ScopedValue> {
   const term = parent.terms.get(key);
-  const scope = localScope(parent, term?.context, documentBase);
-  if (term?.map && value && typeof value === "object" && !Array.isArray(value)) {
-    for (const [label, item] of Object.entries(value)) {
-      const mapId = term.map === "@id" && propertyName(label, scope.terms) !== "@none" ? label : undefined;
-      const itemScope = term.map === "@type" ? typeScope(scope, label, documentBase) : scope;
-      yield { ...itemScope, value: item, mapId };
+  if (!term?.map || !value || typeof value !== "object" || Array.isArray(value)) {
+    // Wait for each array member before deciding whether to restore the parent scope.
+    const { base, terms, previous } = parent;
+    yield { base, terms, previous, value, propertyContext: term?.context };
+    return;
+  }
+  const inherited = term.map === "@id" || term.map === "@type" ? parent.previous ?? parent : parent;
+  const scope = localScope(inherited, term.context, documentBase);
+  for (const [label, item] of Object.entries(value)) {
+    if (term.map === "@language") {
+      for (const text of Array.isArray(item) ? item : [item]) {
+        if (typeof text === "string") yield { ...scope, value: text, literal: true };
+      }
+      continue;
     }
-  } else {
-    yield { ...scope, value };
+    const mapId = term.map === "@id" && propertyName(label, scope.terms) !== "@none" ? label : undefined;
+    const itemScope = term.map === "@type" ? localScope(scope, scope.terms.get(label)?.context, documentBase) : scope;
+    yield { ...itemScope, value: item, mapId, fromMap: true };
   }
 }
 
@@ -189,7 +210,16 @@ function descriptionId(parts: Description[]): { id: string | undefined } | undef
 // @nest groups properties of the same subject. Keep their contexts local and
 // leave ordinary child nodes (such as offers) for separate indexing.
 function descriptionParts(node: Json, entry: ScopedValue, documentBase: string): Description[] {
-  const parts = [{ node, ...nodeScope(entry, node, documentBase) }];
+  let inherited: Scope = entry;
+  if (entry.previous && !entry.fromMap) {
+    const properties = Object.keys(node).map((key) => propertyName(key, entry.terms)).filter((key) => key !== "@context");
+    // Values, wrappers and ID-only references still use the enclosing node's terms.
+    const keepsScope = properties.some((key) => ["@value", "@list", "@set"].includes(key))
+      || (properties.length === 1 && properties[0] === "@id");
+    if (!keepsScope) inherited = entry.previous;
+  }
+  const scope = localScope(inherited, entry.propertyContext, documentBase);
+  const parts = [{ node, ...nodeScope(scope, node, documentBase) }];
   for (const part of parts) {
     for (const [key, nest] of Object.entries(part.node)) {
       if (propertyName(key, part.terms) !== "@nest") continue;
@@ -335,15 +365,11 @@ export function findJsonLdById(html: string): Map<string, Json> {
   return byId;
 }
 
-function normalizePathUrl(raw: string, base: string | undefined): string | undefined {
-  try {
-    const u = new URL(raw, base);
-    if (!/^https?:$/.test(u.protocol)) return undefined;
-    const path = u.pathname.replace(/\/+$/, "") || "/";
-    return `${u.origin.toLowerCase()}${path}`;
-  } catch {
-    return undefined;
-  }
+function pageTargetIdentity(raw: string, base: string | undefined, eventUrlIdentity?: AnalysisOptions["eventUrlIdentity"]): string | undefined {
+  const url = URL.parse(raw, base);
+  if (!url || !/^https?:$/.test(url.protocol)) return undefined;
+  const path = url.pathname.replace(/\/+$/, "") || "/";
+  return eventUrlIdentity?.(url) ?? `${url.origin.toLowerCase()}${path}`;
 }
 
 function* pageIdentityUrls(html: string): Iterable<string> {
@@ -371,7 +397,7 @@ function* pageReferences(node: Json, base: string): Iterable<IdentityReference> 
 
 // Preserve the originating property through arrays, URL nodes and wrappers.
 export function* jsonLdIdentityReferences(parts: Description[], documentBase: string): Iterable<IdentityReference> {
-  type Pending = ScopedValue & { kind: "url" | "id"; literal?: boolean };
+  type Pending = ScopedValue & { kind: "url" | "id" };
   const pending: Pending[] = [];
   for (const part of parts) {
     for (const [key, value] of Object.entries(part.node)) {
@@ -386,8 +412,9 @@ export function* jsonLdIdentityReferences(parts: Description[], documentBase: st
     }
   }
   for (const entry of pending) {
-    const { value, base, terms, literal, kind } = entry;
+    const { value, literal, kind } = entry;
     if (typeof value === "string") {
+      const { base, terms } = localScope(entry, entry.propertyContext, documentBase);
       const raw = literal ? value.trim() : expandCompactId(value.trim(), terms);
       // An empty reference identifies the active base unless it was cleared.
       if (raw || base) yield { raw, base, kind };
@@ -403,7 +430,7 @@ export function* jsonLdIdentityReferences(parts: Description[], documentBase: st
         const property = propertyName(key, part.terms);
         if (["@set", "@list", "@id", "@value"].includes(property)) {
           for (const scoped of propertyValues(part, key, child, documentBase)) {
-            pending.push({ ...scoped, kind, literal: property === "@value" });
+            pending.push({ ...scoped, kind, literal: scoped.literal || property === "@value" });
           }
         }
       }
@@ -499,10 +526,14 @@ function groupPerformances(
   return [...groups.values()];
 }
 
-function nodeMatchesTargets(references: Iterable<IdentityReference>, targets: Set<string>): boolean {
+function nodeMatchesTargets(
+  references: Iterable<IdentityReference>,
+  targets: Set<string>,
+  eventUrlIdentity?: AnalysisOptions["eventUrlIdentity"],
+): boolean {
   for (const { raw, base } of references) {
-    const norm = normalizePathUrl(raw, base);
-    if (norm && targets.has(norm)) return true;
+    const identity = pageTargetIdentity(raw, base, eventUrlIdentity);
+    if (identity && targets.has(identity)) return true;
   }
   return false;
 }
@@ -545,7 +576,8 @@ export function analyzeJsonLdEvents(
 
   const nodes = standalone.filter((node) => hasSchemaType(node, EVENT_TYPES));
 
-  const events = groupPerformances(nodes, descriptions, documentBase, options?.eventUrlIdentity);
+  const eventUrlIdentity = options?.eventUrlIdentity;
+  const events = groupPerformances(nodes, descriptions, documentBase, eventUrlIdentity);
 
   if (events.length === 0) {
     return itemListEvents.length > 0 ? { kind: "multi_event" } : { kind: "none" };
@@ -554,25 +586,25 @@ export function analyzeJsonLdEvents(
     return selected(events[0]);
   }
   const targets = new Set<string>();
-  const baseNorm = normalizePathUrl(pageUrl, pageUrl);
-  if (baseNorm) targets.add(baseNorm);
+  const pageIdentity = pageTargetIdentity(pageUrl, pageUrl, eventUrlIdentity);
+  if (pageIdentity) targets.add(pageIdentity);
   for (const raw of document?.identityUrls ?? pageIdentityUrls(html)) {
-    const norm = normalizePathUrl(raw, documentBase);
-    if (norm) targets.add(norm);
+    const identity = pageTargetIdentity(raw, documentBase, eventUrlIdentity);
+    if (identity) targets.add(identity);
   }
   if (options?.requestedUrl) {
-    const requested = normalizePathUrl(options.requestedUrl, pageUrl);
+    const requested = pageTargetIdentity(options.requestedUrl, pageUrl, eventUrlIdentity);
     if (requested) targets.add(requested);
   }
   // Several performances can share a subject. Resolve its descriptions once
   // while counting each distinct performance that points to the page.
   const subjectMatches = new Map<Description[], boolean>();
   const matches = events.filter((group) => group.some((node) => {
-    if (!descriptions) return nodeMatchesTargets(pageReferences(node, pageUrl), targets);
+    if (!descriptions) return nodeMatchesTargets(pageReferences(node, pageUrl), targets, eventUrlIdentity);
     const { subject } = descriptions.get(node)!;
     const cached = subjectMatches.get(subject);
     if (cached !== undefined) return cached;
-    const match = nodeMatchesTargets(jsonLdIdentityReferences(subject, documentBase), targets);
+    const match = nodeMatchesTargets(jsonLdIdentityReferences(subject, documentBase), targets, eventUrlIdentity);
     subjectMatches.set(subject, match);
     return match;
   }));

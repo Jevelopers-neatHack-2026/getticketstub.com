@@ -733,3 +733,80 @@ test("type maps apply type contexts for selection and all URL entries", () => {
     assert.equal(fatsomaEvent(other + show({ URL: { "@id": "fs:7724m810/original-slug" } }), link)?.event?.title, "Example Show");
   }
 });
+
+test("page selection finds the requested code across host aliases and slug changes", () => {
+  const other = html({ name: "Recommendation", url: "/e/b2he728o" });
+  for (const key of ["url", "@id"]) {
+    const show = html({ [key]: "https://fatsoma.com/e/7724M810/new-slug" });
+    for (const page of [other + show, show + other]) {
+      assert.equal(fatsomaEvent(page, link)?.event?.title, "Example Show");
+    }
+  }
+});
+
+test("an exact URL cannot decide between different showtimes for the same Fatsoma code", () => {
+  const exact = html({ url: link.url, startDate: "2026-10-30" });
+  for (const key of ["url", "@id"]) {
+    const show = html({ [key]: "https://fatsoma.com/e/7724M810/new-slug" });
+    for (const page of [exact + show, show + exact]) {
+      assert.equal(fatsomaEvent(page, link)?.kind, "not_event");
+    }
+  }
+});
+
+test("canonical and Open Graph targets also match by Fatsoma event code", () => {
+  const show = html({ url: link.url });
+  const other = html({ name: "Recommendation", url: "https://fatsoma.com/e/b2he728o/new-slug" });
+  for (const hint of ['<link rel="canonical" href="/e/b2he728o/old-slug">', '<meta property="og:url" content="/e/b2he728o/old-slug">']) {
+    assert.equal(fatsomaEvent(hint + other + show, link)?.kind, "not_event");
+  }
+});
+
+test("a parent type's URL mapping reaches child events only with explicit propagation", () => {
+  const page = (url, propagation) => html({
+    "@type": "WebPage",
+    "@id": "urn:show",
+    "@context": {
+      "@vocab": "https://schema.org/",
+      WebPage: { "@context": { url: "https://example.org/other", ...propagation } },
+    },
+    url: "/e/b2he728o",
+    subEvent: [{ "@type": "Event", "@id": "urn:show", name: "Show", startDate: "2026-10-29", url }],
+  });
+  assert.equal(fatsomaEvent(page("/e/b2he728o"), link)?.kind, "not_event");
+  assert.equal(fatsomaEvent(page(link.url), link)?.event?.title, "Show");
+  assert.equal(fatsomaEvent(page("/e/b2he728o", { "@propagate": true }), link)?.kind, "ok");
+});
+
+test("type scopes stay on ID references and nests while ordinary URL nodes get their own scope", () => {
+  const context = {
+    "@vocab": "https://schema.org/",
+    fs: "https://fatsoma.com/e/",
+    Event: { "@context": { fs: "https://example.org/" } },
+    url: { "@context": { ref: "@id" } },
+  };
+  const reference = { "@id": "fs:b2he728o" };
+  assert.equal(fatsomaEvent(html({ "@context": context, url: reference }), link)?.kind, "ok");
+  assert.equal(fatsomaEvent(html({ "@context": context, "@nest": { url: reference } }), link)?.kind, "ok");
+  const url = { ref: "fs:b2he728o", "@type": "Thing" };
+  assert.equal(fatsomaEvent(html({ "@context": context, url }), link)?.kind, "not_event");
+});
+
+test("declared language maps supply literal URLs for page selection and conflict checks", () => {
+  const other = html({ name: "Recommendation", url: "/e/b2he728o" });
+  const show = (links, container) => html({
+    "@context": {
+      "@base": "/e/",
+      fs: "https://fatsoma.com/e/",
+      links: { "@id": "https://schema.org/url", "@container": container },
+    },
+    links,
+  });
+  for (const container of ["@language", ["@language", "@set"]]) {
+    assert.equal(fatsomaEvent(show({ en: "b2he728o" }, container), link)?.kind, "not_event");
+    assert.equal(fatsomaEvent(show({ en: link.url, fr: [null, link.url, "/e/b2he728o"] }, container), link)?.kind, "not_event");
+    const matching = show({ "@none": link.url, fr: [link.url, "fs:b2he728o"] }, container);
+    assert.equal(fatsomaEvent(other + matching, link)?.event?.title, "Example Show");
+  }
+  assert.equal(fatsomaEvent(show({ en: "/e/b2he728o" }), link)?.kind, "ok");
+});
