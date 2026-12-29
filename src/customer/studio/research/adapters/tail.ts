@@ -210,6 +210,7 @@ export function mapTailSchemaEvent(
     canonicalUrl: string;
     defaultTimeZone?: string;
     defaultType?: EventType;
+    convertOffsets?: boolean;
     stripTitleSuffixRe?: RegExp;
   },
 ): EventData | undefined {
@@ -221,8 +222,8 @@ export function mapTailSchemaEvent(
   const { online, venue, city, region, country } = extractNodeLocation(node);
 
   const timeZone = resolveTailTimeZone({ country, region, city, fallback: opts.defaultTimeZone });
-  const dateISO = localCalendarDate(node.startDate, timeZone);
-  const endISO = localCalendarDate(node.endDate, timeZone);
+  const dateISO = localCalendarDate(node.startDate, timeZone, opts);
+  const endISO = localCalendarDate(node.endDate, timeZone, opts);
   const schemaTypes = (Array.isArray(node["@type"]) ? node["@type"] : [node["@type"]])
     .filter((t): t is string => typeof t === "string")
     .map((t) => t.replace(/^https?:\/\/schema\.org\//, ""));

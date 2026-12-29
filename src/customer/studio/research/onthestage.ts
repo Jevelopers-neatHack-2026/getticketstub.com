@@ -75,50 +75,81 @@ export function parseOnTheStageUrl(input: string | URL): OnTheStageUrlMatch | un
   return { kind: "not_event", message: ONTHESTAGE_NOT_EVENT_MESSAGE };
 }
 
-function collectPerformanceNodes(analysisNode: Json | undefined, allSubNodes?: Json[]): Json[] {
-  const list: Json[] = [];
-  if (analysisNode) {
-    if (Array.isArray(analysisNode.subEvent)) {
-      for (const s of analysisNode.subEvent) {
-        if (s && typeof s === "object") list.push(s as Json);
-      }
-    }
-    if (list.length === 0) list.push(analysisNode);
-  }
-  if (allSubNodes) list.push(...allSubNodes);
-  return list;
+function scheduledChildren(node: Json): Json[] {
+  const children = Array.isArray(node.subEvent) ? node.subEvent : [node.subEvent];
+  return children.filter((child): child is Json =>
+    !!child && typeof child === "object" && !!localCalendarDate((child as Json).startDate),
+  );
 }
 
-function performanceStartKey(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const start = value.trim();
-  if (!start) return undefined;
-  if (start.includes("T")) {
-    const instant = Date.parse(start);
-    if (Number.isFinite(instant)) return String(instant);
+function performanceStartKey(start: string, timeZone?: string): string {
+  if (!start.includes("T")) return start;
+  if (/(?:Z|[+-]\d{2}:?\d{2})$/.test(start)) return String(Date.parse(start));
+
+  // Treat the clock fields as UTC only for arithmetic, never as server-local time.
+  const wall = Date.parse(start + "Z");
+  if (timeZone) {
+    const formatter = new Intl.DateTimeFormat("en-US", { timeZone, timeZoneName: "longOffset" });
+    const offsetAt = (ms: number) =>
+      formatter.formatToParts(ms).find((part) => part.type === "timeZoneName")?.value.slice(3) || "Z";
+    // Try both sides of a possible daylight-saving transition. A skipped or
+    // repeated local hour cannot be matched to a unique instant.
+    const day = 86_400_000;
+    const offsets = new Set([offsetAt(wall - day), offsetAt(wall + day)]);
+    const matches = [...offsets].filter((offset) => {
+      const instant = Date.parse(start + offset);
+      return Number.isFinite(instant) && offsetAt(instant) === offset;
+    });
+    if (matches.length === 1) return String(Date.parse(start + matches[0]));
   }
-  return start;
+  return `wall:${timeZone ?? ""}:${wall}`;
 }
 
-function distinctPerformances(nodes: Json[], timeZone: (node: Json) => string | undefined): Json[] {
-  const distinct = new Map<string, Json>();
+interface Performance {
+  node: Json;
+  date: string;
+  timeZone?: string;
+}
+
+function showSchedule(candidates: Json[]) {
+  // The JSON-LD scan also returns typed children individually. Expand untyped
+  // children too, and keep a scheduled parent only as show metadata.
+  const nodes = new Set(candidates);
+  const starts: Json[] = [];
+  let parent: Json | undefined;
   for (const node of nodes) {
-    const date = localCalendarDate(node.startDate, timeZone(node));
-    const start = performanceStartKey(node.startDate);
-    if (!date || !start) continue;
-    const key = `${date}\u0000${start}`;
-    if (!distinct.has(key)) distinct.set(key, node);
+    const children = scheduledChildren(node);
+    if (children.length) {
+      parent ??= node;
+      for (const child of children) nodes.add(child);
+    } else {
+      starts.push(node);
+    }
   }
-  return [...distinct.values()];
+
+  const locationNode = [...nodes].find((node) => node.location);
+  parent ??= locationNode;
+  const location = parent?.location ?? locationNode?.location;
+  const venueTimeZone = resolveTailNodeTimeZone({ location }) ??
+    [...nodes].map((node) => resolveTailNodeTimeZone(node)).find(Boolean);
+  const distinct = new Map<string, Performance>();
+  for (const node of starts) {
+    const timeZone = resolveTailNodeTimeZone(node, venueTimeZone);
+    const date = localCalendarDate(node.startDate, timeZone, { convertOffsets: true });
+    if (!date || typeof node.startDate !== "string") continue;
+    const key = `${date}:${performanceStartKey(node.startDate.trim(), timeZone)}`;
+    if (!distinct.has(key)) distinct.set(key, { node, date, timeZone });
+  }
+  return { parent, location, perfs: [...distinct.values()] };
 }
 
-function performanceChoiceMessage(nodes: Json[], timeZone: (node: Json) => string | undefined): string {
-  const dates = [...new Set(nodes.map((n) => localCalendarDate(n.startDate, timeZone(n))).filter((d): d is string => !!d))];
+function performanceChoiceMessage(performances: Performance[]): string {
+  const dates = [...new Set(performances.map((performance) => performance.date))];
   return `This On The Stage show has multiple performances (${dates.slice(0, 4).join(", ")}). Pick the performance you attended or enter that date manually.`;
 }
 
 /**
- * Extracts On The Stage theatre show data (#171). When multiple distinct performance dates exist
+ * Extracts On The Stage theatre show data (#171). When multiple distinct starts exist
  * and no `?date=YYYY-MM-DD` was selected, asks the user which performance they attended instead of guessing.
  */
 export function onTheStageEvent(html: string, link: OnTheStageShowLink): TailExtractOutcome {
@@ -127,72 +158,32 @@ export function onTheStageEvent(html: string, link: OnTheStageShowLink): TailExt
   }
 
   const analysis = analyzeJsonLdEvents(html, link.canonicalUrl);
-  if (analysis.kind === "multi_event") {
-    const candidates = findJsonLdEvents(html);
-    const parent = candidates.find((n) => Array.isArray(n.subEvent) || n.location);
-    const locationNode = candidates.find((n) => n.location);
-    const venueTimeZone = candidates.map((n) => resolveTailNodeTimeZone(n)).find((tz): tz is string => !!tz);
-    const perfTimeZone = (n: Json) => resolveTailNodeTimeZone(n, venueTimeZone);
-    const perfs = distinctPerformances(candidates, perfTimeZone);
-    if (link.selectedDate) {
-      const matching = perfs.filter((n) => localCalendarDate(n.startDate, perfTimeZone(n)) === link.selectedDate);
-      if (matching.length === 1) {
-        const picked = matching[0];
-        const event = mapTailSchemaEvent(
-          { ...picked, name: parent?.name ?? picked.name, location: picked.location ?? locationNode?.location },
-          {
-            sourceName: "On The Stage",
-            canonicalUrl: link.canonicalUrl,
-            defaultType: "show",
-            defaultTimeZone: perfTimeZone(picked),
-          },
-        );
-        if (event) return { kind: "ok", event };
-      }
-    }
-    const dates = new Set(perfs.map((n) => localCalendarDate(n.startDate, perfTimeZone(n))).filter((d): d is string => !!d));
-    if (perfs.length >= 2 && (dates.size >= 2 || perfs.length > dates.size)) {
-      return { kind: "not_event", message: performanceChoiceMessage(perfs, perfTimeZone) };
-    }
-    return { kind: "not_event", message: ONTHESTAGE_NOT_EVENT_MESSAGE };
-  }
-
-  if (analysis.kind === "event") {
-    const rawPerfs = collectPerformanceNodes(analysis.node);
-    const venueTimeZone =
-      resolveTailNodeTimeZone(analysis.node) ??
-      rawPerfs.map((n) => resolveTailNodeTimeZone(n)).find((tz): tz is string => !!tz);
-    const perfTimeZone = (n: Json) => resolveTailNodeTimeZone(n, venueTimeZone);
-    const perfs = distinctPerformances(rawPerfs, perfTimeZone);
-    const dates = [...new Set(perfs.map((n) => localCalendarDate(n.startDate, perfTimeZone(n))).filter((d): d is string => !!d))];
-    if (perfs.length >= 2 && (dates.length >= 2 || perfs.length > dates.length)) {
-      if (link.selectedDate) {
-        const matching = perfs.filter((n) => localCalendarDate(n.startDate, perfTimeZone(n)) === link.selectedDate);
-        if (matching.length === 1) {
-          const picked = matching[0];
-          const event = mapTailSchemaEvent(
-            { ...picked, name: analysis.node.name ?? picked.name, location: picked.location ?? analysis.node.location },
-            {
-              sourceName: "On The Stage",
-              canonicalUrl: link.canonicalUrl,
-              defaultType: "show",
-              defaultTimeZone: perfTimeZone(picked),
-            },
-          );
-          if (event) return { kind: "ok", event };
-        }
-      }
-      return {
-        kind: "not_event",
-        message: performanceChoiceMessage(perfs, perfTimeZone),
-      };
-    }
-    const event = mapTailSchemaEvent(analysis.node, {
+  if (analysis.kind !== "none") {
+    const candidates = analysis.kind === "event" ? [analysis.node] : findJsonLdEvents(html);
+    const { parent, location, perfs } = showSchedule(candidates);
+    const options = {
       sourceName: "On The Stage",
       canonicalUrl: link.canonicalUrl,
       defaultType: "show",
-    });
-    if (event) return { kind: "ok", event };
+      convertOffsets: true,
+    } as const;
+    const matching = link.selectedDate ? perfs.filter((perf) => perf.date === link.selectedDate) : perfs;
+    if (matching.length === 1) {
+      const { node, timeZone } = matching[0];
+      const event = mapTailSchemaEvent(
+        { ...node, name: parent?.name ?? node.name, location: node.location ?? location },
+        { ...options, defaultTimeZone: timeZone },
+      );
+      if (event) return { kind: "ok", event };
+    }
+    if (perfs.length > 1) return { kind: "not_event", message: performanceChoiceMessage(perfs) };
+    if (analysis.kind === "multi_event" || (perfs.length && !matching.length)) {
+      return { kind: "not_event", message: ONTHESTAGE_NOT_EVENT_MESSAGE };
+    }
+    if (!perfs.length) {
+      const event = mapTailSchemaEvent(analysis.node, options);
+      if (event) return { kind: "ok", event };
+    }
   }
 
   const og = extractTailOpenGraphEvent(html, {

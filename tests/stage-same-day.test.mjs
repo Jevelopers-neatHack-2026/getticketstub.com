@@ -116,3 +116,63 @@ test("same-day subEvent performances use inherited show and venue details", () =
   assert.equal(selected.event.venue, "Civic Theatre");
   assert.equal(selected.event.city, "Chicago");
 });
+
+test("a show summary supplies details without adding an opening performance", () => {
+  const show = event("2026-11-12", "Hadestown", {
+    location: place,
+    subEvent: [event("2026-11-12T19:30"), event("2026-11-13T19:30")],
+  });
+  const selected = outcome(show, "2026-11-12");
+  assert.equal(selected.kind, "ok");
+  assert.equal(selected.event.title, show.name);
+  assert.equal(selected.event.venue, place.name);
+  assert.equal(selected.event.dateISO, "2026-11-12");
+});
+
+test("Chicago wall times match the venue offset and stay distinct from UTC clock readings", () => {
+  const local = event("2026-11-13T19:00", "Hadestown", { location: place });
+  const other = event("2026-11-14T19:00");
+  const mixed = outcome([local, event("2026-11-13T19:00:00Z"), other], "2026-11-13");
+  assert.equal(mixed.kind, "not_event");
+  assert.match(mixed.message, /multiple performances/);
+  assert.equal(outcome([local, event("2026-11-13T19:00:00-06:00"), other], "2026-11-13").kind, "ok");
+});
+
+test("unknown venues and repeated fall-back hours cannot prove a wall time equivalent", () => {
+  for (const [location, start, offset] of [
+    [undefined, "2026-11-13T19:00", "Z"],
+    [place, "2026-11-01T01:30", "-05:00"],
+  ]) {
+    const result = outcome([event(start, "Show", { location }), event(start + offset)], start.slice(0, 10));
+    assert.equal(result.kind, "not_event");
+    assert.match(result.message, /multiple performances/);
+  }
+});
+
+test("nonzero offsets use the Chicago date for prompts, selection and facts", () => {
+  const first = event("2026-11-14T02:30:00+01:00", "Hadestown", {
+    location: place, endDate: "2026-11-14T04:30:00+01:00",
+  });
+  const shows = [first, event("2026-11-14T01:30:00Z"), event("2026-11-15T19:30")];
+  assert.deepEqual(outcome(shows).message.match(/2026-11-\d\d/g), ["2026-11-13", "2026-11-15"]);
+  assert.equal(outcome(shows, "2026-11-14").kind, "not_event");
+  assert.equal(outcome([...shows, event("2026-11-14T19:30")], "2026-11-14").kind, "ok");
+  for (const result of [outcome(first), outcome(shows, "2026-11-13"), outcome(shows.slice(0, 2))]) {
+    assert.equal(result.kind, "ok");
+    assert.equal(result.event.dateISO, "2026-11-13");
+    assert.equal(result.event.facts.find((fact) => fact.id === "date").value, "2026-11-13");
+    assert.equal(result.event.facts.some((fact) => fact.id === "date_range"), false);
+  }
+});
+
+test("a canonical show with equivalent untyped children maps the performance date", () => {
+  const show = event("2026-11-12", "Hadestown", {
+    url: link.canonicalUrl,
+    location: place,
+    subEvent: [{ startDate: "2026-11-13T19:30" }, { startDate: "2026-11-14T02:30+0100" }],
+  });
+  const result = outcome(show);
+  assert.equal(result.kind, "ok");
+  assert.equal(result.event.dateISO, "2026-11-13");
+  assert.equal(result.event.title, show.name);
+});
