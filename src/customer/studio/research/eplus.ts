@@ -61,9 +61,11 @@ const str = (v: unknown): string | undefined =>
 const shortDate = (date: string) =>
   new Date(`${date}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 
-function schemaTypes(node: Json): string[] {
-  const raw = node["@type"];
-  return (Array.isArray(raw) ? raw : [raw])
+function schemaTypes(node: Json, context?: JsonLdContext): string[] {
+  const values = context
+    ? Object.entries(node).filter(([key]) => expandProperty(key, context.terms) === "@type" && !context.terms[key]?.json).map(([, value]) => value)
+    : [node["@type"]];
+  return values.flatMap((raw) => Array.isArray(raw) ? raw : [raw])
     .filter((t): t is string => typeof t === "string")
     .map((t) => t.replace(/^https?:\/\/schema\.org\//, ""));
 }
@@ -328,7 +330,7 @@ export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.ur
     if (children.some(([key]) => expandProperty(key, active.terms) === "@value")) continue;
     treeNodes.push(node);
     if (allowFallback) fallbackNodes.add(node);
-    if (isJsonLdEvent(node)) allNodes.push(node);
+    if (isJsonLdEvent({ "@type": schemaTypes(node, active) })) allNodes.push(node);
 
     for (let i = children.length - 1; i >= 0; i--) {
       const [key, child] = children[i];
@@ -366,7 +368,7 @@ export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.ur
       if (values.some((value) => !sameDetails(value, values[0]))) return;
       if (values.length) combined[field] = values[0];
     }
-    combined["@type"] = [...new Set(nodes.flatMap(schemaTypes))];
+    combined["@type"] = [...new Set(nodes.flatMap((node) => schemaTypes(node, nodeInfo.get(node)!.context)))];
     return combined;
   };
 
@@ -439,7 +441,7 @@ export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.ur
   const grouped: Json[] = [];
   const combinedNodes: Json[] = [];
   for (const [key, nodes] of definitions) {
-    if (nodes.some((node) => fallbackNodes.has(node) && isJsonLdEvent(node))) {
+    if (nodes.some((node) => fallbackNodes.has(node) && isJsonLdEvent({ "@type": schemaTypes(node, nodeInfo.get(node)!.context) }))) {
       const fallback = combineDetails(nodes.filter((node) => fallbackNodes.has(node)));
       if (fallback) combinedNodes.push(fallback);
     }

@@ -34,6 +34,23 @@ const node = (url, date, name = "Selected show") => ({
 const html = (...nodes) => `<script type="application/ld+json">${JSON.stringify(nodes)}</script>`;
 const path = (suffix) => `/sf/detail/1234567890-${suffix}`;
 
+test("event type aliases use their active context for matching and fallback", () => {
+  const recommendation = node(undefined, "2028-01-01", "Recommendation");
+  const event = (url) => ({ kind: "MusicEvent", name: "Alias", startDate: "2028-01-03", url });
+  for (const context of [{ kind: "@type" }, { kind: { "@id": "@type" } }, { kind: "alias", alias: "@type" }]) {
+    const page = (url) => ({ "@context": context, "@graph": [event(url), recommendation] });
+    assert.equal(eplusEvent(html(page(path("P0030002"))), link()), undefined);
+    const exact = eplusEvent(html(page(path("P0030001"))), link());
+    assert.equal(exact?.event.title, "Alias");
+    assert.equal(exact?.event.type, "concert");
+    assert.equal(eplusEvent(html({ "@context": context, "@graph": [event(undefined)] }), link())?.event.title, "Alias");
+  }
+  const scoped = { "@context": { mainEntity: { "@id": "mainEntity", "@context": { kind: "@type" } } }, mainEntity: event(path("P0030002")), subEvent: recommendation };
+  assert.equal(eplusEvent(html(scoped), link()), undefined);
+  const shadowed = { "@context": { kind: "@type" }, "@graph": [{ ...event(path("P0030002")), "@context": { kind: null } }, recommendation] };
+  assert.equal(eplusEvent(html(shadowed), link())?.event.title, "Recommendation");
+});
+
 test("exact suffix takes precedence over grouped children and URL-less recommendations", () => {
   const result = eplusEvent(html(
     node(undefined, "2028-01-01", "Recommendation"),
