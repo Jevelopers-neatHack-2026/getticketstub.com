@@ -365,10 +365,10 @@
   transition: grid-template-columns 380ms var(--ts-ease-standard);
 }
 .deskGrid[data-rail="folded"] {
-  --rail-w: 44px;
+  --rail-w: 46px;
 }
 .deskGrid[data-insp="folded"] {
-  --insp-w: 44px;
+  --insp-w: 46px;
 }
 .rail {
   overflow: hidden;
@@ -440,7 +440,7 @@
 }
 .fold:focus-visible {
   outline: 2px solid var(--desk-ink);
-  outline-offset: 1px;
+  outline-offset: -2px;
 }
 .rail[data-folded],
 .inspector[data-folded] {
@@ -779,10 +779,10 @@
     --insp-w: 380px;
   }
   .deskGrid[data-rail="folded"] {
-    --rail-w: 44px;
+    --rail-w: 46px;
   }
   .deskGrid[data-insp="folded"] {
-    --insp-w: 44px;
+    --insp-w: 46px;
   }
 }
 /* too narrow for the subtitle beside the title: the title keeps the row to itself */
@@ -802,7 +802,7 @@
     grid-template-columns: minmax(0, 1fr) var(--insp-w);
   }
   .deskGrid[data-insp="folded"] {
-    --insp-w: 44px;
+    --insp-w: 46px;
   }
   .rail {
     display: none;
@@ -1011,10 +1011,12 @@
     box-shadow: none;
   }
   .dot:focus-visible,
-  .allStyles:focus-visible,
+  .allStyles:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
   .fold:focus-visible,
   .area:focus-visible {
     outline: 2px solid Highlight;
-    outline-offset: 2px;
   }
 }

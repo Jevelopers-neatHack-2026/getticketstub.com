@@ -57,7 +57,6 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: -4px;
 }
 .count {
   font-variant-numeric: tabular-nums;
@@ -69,7 +68,6 @@
   min-height: 44px;
   width: 44px;
   height: 44px;
-  margin: -10px -10px -10px 0;
   border: 0;
   border-radius: 50%;
   background: none;
@@ -130,7 +128,7 @@
   top: 14px;
   right: 14px;
   z-index: 6;
-  width: min(272px, calc(100% - 28px));
+  width: min(320px, calc(100% - 28px));
   pointer-events: none;
 }
 .pinCard {
@@ -170,10 +168,7 @@
 .headBtns {
   display: flex;
   align-items: center;
-  margin: -10px -10px -10px 0;
-}
-.headBtns .close {
-  margin: 0;
+  margin-right: -10px;
 }
 .step {
   display: grid;

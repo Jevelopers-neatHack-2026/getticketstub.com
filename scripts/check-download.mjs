@@ -304,6 +304,7 @@ try {
         }
       }
       if (!(await page.waitFor(`(${screenReady.toString()})(${figure}, ${flip})`, 15000))) throw new Error("screen stub did not settle before capture");
+      if (flip) await within(page.eval("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))"), "the settled flip paint", 15000);
       const captureId = randomUUID();
       const info = await page.eval(`(() => {
         const f = ${figure};

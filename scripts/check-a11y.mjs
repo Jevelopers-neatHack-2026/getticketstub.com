@@ -57,7 +57,7 @@ try {
   check(`the demo stub is on the desk (/studio/${DEMO})`, seeded, await page.eval("location.pathname"));
 
   const open = async (url, width, height, extra = {}) => {
-    await page.resize(width, height, extra.dpr ?? 1, width < 700 && !extra.desktop);
+    await page.resize(width, height, extra.dpr ?? 1, extra.mobile ?? (width < 700 && !extra.desktop));
     await page.goto(base + url, { settle: 900 });
   };
 
@@ -507,7 +507,7 @@ try {
 
   // ---- 5. orientation & touch targets (GT-11.1, GT-11.4) ----
   for (const url of ["/make", "/wall", `/studio/${DEMO}`, `/checkout/${DEMO}`, "/cart"]) {
-    await open(url, 844, 390, { desktop: false });
+    await open(url, 844, 390, { mobile: true });
     const landscapeMatch = await page.eval(`matchMedia("(orientation: landscape)").matches`);
     const o = await page.eval(overflowJs);
     const cut = await page.eval(cutOffJs);
@@ -550,29 +550,33 @@ try {
       await open(url, width, height, { desktop: width >= 960 });
       const active = await page.eval(`matchMedia("(forced-colors: active)").matches`);
       await page.eval(`document.body.focus(); 0`);
-      let focusOutline = false;
-      for (let i = 0; i < 6; i++) {
-        await page.key("Tab");
-        focusOutline = await page.eval(`(() => { const e = document.activeElement; if (!e || e === document.body) return false; const r = e.getBoundingClientRect(); if (!r.width || !r.height) return false; const fcs = getComputedStyle(e); return parseFloat(fcs.outlineWidth) >= 2 && fcs.outlineStyle !== "none"; })()`);
-        if (focusOutline) break;
-      }
+      const target = url === "/make" ? isCart : width < 960
+        ? `e.closest('[aria-label="Styles"]') && e.matches("button")`
+        : `e.matches('[aria-label^="Cutting mat."]')`;
+      const focusOutline = await tabTo(target) && await page.eval(`(() => {
+        const s = getComputedStyle(document.activeElement);
+        const rect = document.activeElement.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0 && parseFloat(s.outlineWidth) >= 2 && s.outlineStyle !== "none" &&
+          (innerWidth < 960 || parseFloat(s.outlineOffset) + parseFloat(s.outlineWidth) <= 0);
+      })()`);
       const controls = await page.eval(`(() => {
-        const btns = [...document.querySelectorAll('button[aria-pressed="true"], button[aria-current="true"], [role="radio"][aria-checked="true"], [role="switch"][aria-checked="true"]')].filter((b) => b.getClientRects().length && !b.closest("[inert]"));
+        const btns = [...document.querySelectorAll('a[aria-current="page"], button[aria-pressed="true"], button[aria-current="true"], [role="radio"][aria-checked="true"], [role="switch"][aria-checked="true"]')].filter((b) => b.getClientRects().length && !b.closest("[inert]"));
         const withEdge = btns.map((b) => {
           const cs = getComputedStyle(b);
           const slot = b.querySelector('[class*="switchSlot"], [class*="swatchChip"]');
           const scs = slot ? getComputedStyle(slot) : null;
-          const hasBorder = (s) => parseFloat(s.borderTopWidth) > 0 || parseFloat(s.borderBottomWidth) > 0 || parseFloat(s.outlineWidth) > 0;
+          const hasBorder = (s) => ["borderTop", "borderBottom", "outline"].some(edge =>
+            parseFloat(s[edge + "Width"]) > 0 && !["transparent", "rgba(0, 0, 0, 0)"].includes(s[edge + "Color"]));
           const beforeCs = getComputedStyle(b, "::before");
           return {
             name: (b.getAttribute("aria-label") || b.textContent || "").trim().slice(0, 32),
-            edge: hasBorder(cs) || (scs ? hasBorder(scs) : false) || (beforeCs.content !== "none" && parseFloat(beforeCs.borderTopWidth) > 0),
+            edge: hasBorder(cs) || (scs ? hasBorder(scs) : false) || (beforeCs.content !== "none" && hasBorder(beforeCs)),
           };
         });
         return { count: withEdge.length, missingEdge: withEdge.filter((x) => !x.edge) };
       })()`);
       evidence.forcedColors.push({ url, width, active, focusOutline, ...controls });
-      check(`forced-colors ${url} @${width}: active state edges and focus outline remain visible`, active && controls.missingEdge.length === 0 && focusOutline, JSON.stringify({ active, focusOutline, ...controls }));
+      check(`forced-colors ${url} @${width}: active state edges and focus outline remain visible`, active && controls.count > 0 && controls.missingEdge.length === 0 && focusOutline, JSON.stringify({ active, focusOutline, ...controls }));
     }
   } finally {
     await page.send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "none" }, { name: "prefers-reduced-motion", value: "no-preference" }] });

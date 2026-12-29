@@ -1214,8 +1214,6 @@ button.chip:focus-visible {
   .qr {
     border: 1px solid CanvasText;
     box-shadow: none;
-  }
-  .qr svg {
     forced-color-adjust: none;
   }
 }

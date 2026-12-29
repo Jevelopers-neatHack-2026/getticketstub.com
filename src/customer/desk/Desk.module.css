@@ -811,6 +811,12 @@
   .tab {
     color: ButtonText;
   }
+  .tab .tabSub {
+    color: inherit;
+  }
+  .tab[aria-checked="true"] .tabSub {
+    color: HighlightText;
+  }
   .tab[aria-checked="true"] {
     border: 2px solid Highlight;
     border-radius: 7px;
@@ -854,11 +860,13 @@
     box-shadow: none;
   }
   .switchSlot {
-    border: 1.5px solid ButtonText;
+    border: 1px solid ButtonText;
     background: Canvas;
     box-shadow: none;
   }
   .switchKnob {
+    top: 2px;
+    left: 2px;
     border: 1.5px solid ButtonText;
     background: ButtonText;
     box-shadow: none;
