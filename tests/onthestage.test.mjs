@@ -456,6 +456,38 @@ test("maps the performance venue and date when all children share one local day"
   }
 });
 
+test("does not select ambiguous unknown-zone UTC performances by their UTC day", async () => {
+  const url = "https://www.onthestage.com/show/civic-theatre/summer-show";
+  for (const separate of [false, true]) {
+    const children = ["2026-07-02T01:00:00Z", "2026-07-02T23:00:00+00:00"].map((startDate, i) => ({
+      "@type": "TheaterEvent", name: "Summer Show", startDate, description: `Performance ${i}`,
+    }));
+    const data = separate ? children : { "@type": "TheaterEvent", name: "Summer Show", subEvent: children };
+    setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(data)}</script>`));
+    for (const suffix of ["", "?date=2026-07-01", "?date=2026-07-02", "?performance=2026-07-03"]) {
+      const response = await POST(request(url + suffix));
+      assert.equal(response.status, 422, `${separate}, ${suffix}`);
+      assert.match((await response.json()).error.message, /enter.*manually/i);
+    }
+  }
+});
+
+test("checks uncertain neighboring days against otherwise certain performances", async () => {
+  const url = "https://www.onthestage.com/show/civic-theatre/summer-show";
+  const schedule = { "@type": "TheaterEvent", name: "Summer Show", subEvent: [
+    { "@type": "Event", startDate: "2026-07-02T23:00:00Z" },
+    { "@type": "Event", startDate: "2026-07-03" },
+    { "@type": "Event", startDate: "2026-07-06" },
+  ] };
+  setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(schedule)}</script>`));
+  const ambiguous = await POST(request(url + "?date=2026-07-03"));
+  assert.equal(ambiguous.status, 422);
+  assert.match((await ambiguous.json()).error.message, /enter.*manually/i);
+  const unambiguous = await POST(request(url + "?date=2026-07-06"));
+  assert.equal(unambiguous.status, 200);
+  assert.equal((await unambiguous.json()).dateISO, "2026-07-06");
+});
+
 test("keeps separately listed performances alongside nested dates", async () => {
   const url = "https://www.onthestage.com/show/civic-theatre/summer-show";
   const show = { "@type": "TheaterEvent", name: "Summer Show", startDate: "2026-07-01" };

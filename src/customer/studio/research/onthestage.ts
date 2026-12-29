@@ -295,6 +295,17 @@ export function onTheStageEvent(html: string, link: OnTheStageShowLink): TailExt
     const dates = [...new Set(performances.map(p => p.date).filter((d): d is string => !!d))];
     const opts = { sourceName: "On The Stage", canonicalUrl: link.canonicalUrl, defaultType: "show" } as const;
     const selectedDate = link.selectedDate ?? (singleShow && dates.length === 1 ? dates[0] : undefined);
+    const uncertain = (p: Performance) => !!p.date && !p.timeZone && typeof p.node.startDate === "string" &&
+      /(?:Z|[+-]00:?00)$/i.test(p.node.startDate.trim());
+    // An unknown UTC instant may belong to either neighboring local day. Do not
+    // choose a record if another could belong to the selected day as well.
+    const comparisonDate = selectedDate ?? (dates.length === 1 ? dates[0] : undefined);
+    const possible = comparisonDate ? performances.filter(p => p.date && (p.date === comparisonDate ||
+      (uncertain(p) && Math.abs(Date.parse(p.date) - Date.parse(comparisonDate)) <= 86400000))) : [];
+    if ((possible.length > 1 && possible.some(uncertain)) ||
+        possible.some(p => uncertain(p) && p.date !== comparisonDate)) {
+      return { kind: "not_event", message: "This On The Stage show has uncertain local performance dates. Pick the performance you attended or enter its details manually." };
+    }
     if (selectedDate && (scheduleRoots.length || multi)) {
       const picked = performances.find(p => p.date === selectedDate);
       const event = picked && mapTailSchemaEvent(picked.node, { ...opts, timeZoneOverride: picked.timeZone ?? null });
