@@ -17,7 +17,7 @@ export const POST = route(async (req: Request) => {
   const body = await readJson(req, MAX_STUB_BODY + 1024);
   if (!isObject(body)) throw new HttpError(400, "bad_request", "Send { stub }.");
   const now = Date.now();
-  const stub = publicStub(readStub(body.stub, now));
+  const stub = await publicStub(readStub(body.stub, now));
   const ctx = await getRequestContext(req);
   requireCapability(ctx, "share.create");
   const device = ctx.actor.kind === "account" ? null : ensureDevice(req);

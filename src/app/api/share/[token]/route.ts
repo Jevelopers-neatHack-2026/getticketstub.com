@@ -10,5 +10,5 @@ export const GET = route(async (req: Request, ctx: { params: Promise<{ token: st
   const { token } = await ctx.params;
   const stub = await getStorage().getShare(parseToken(token));
   if (!stub) throw notFound();
-  return json({ stub: publicStub(stub) }); // projected again on the way out: older rows were stored whole
+  return json({ stub: await publicStub(stub) }); // projected again on the way out: older rows were stored whole
 });
