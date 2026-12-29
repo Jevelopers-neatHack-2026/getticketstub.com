@@ -21,7 +21,7 @@ const FADE_MS = 600;
 export function TearStage({ stub, onCancel, onSave, saveUnavailable }: { stub: Stub; onCancel: () => void; onSave: (stub: Stub) => boolean; saveUnavailable: boolean }) {
   const router = useRouter();
   const [leaving, setLeaving] = useState(false);
-  const [failedMethod, setFailedMethod] = useState<TearMethod | null>(null);
+  const [saveFailed, setSaveFailed] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   // a dialog: focus lands on the tear handle, Tab stays here, and "Back to styling" returns it to the tear strip
@@ -50,16 +50,20 @@ export function TearStage({ stub, onCancel, onSave, saveUnavailable }: { stub: S
     return () => window.removeEventListener("keydown", onKey);
   }, [cancel]);
 
-  // The one tear completion: the gesture only says how; this saves it and reports it.
-  const torn = (method: TearMethod) => {
+  const saveTear = () => {
     const stored = onSave({ ...stub, torn: true });
-    flow("tear_complete", { method, storage: stored ? "ok" : "failed" });
-    if (!stored) {
-      setFailedMethod(method);
-      return;
+    setSaveFailed(!stored);
+    if (stored) {
+      announce("Torn off. Pinning it to your wall.");
+      router.push(`/wall?pinned=${encodeURIComponent(stub.id)}`);
     }
-    announce("Torn off. Pinning it to your wall.");
-    router.push(`/wall?pinned=${encodeURIComponent(stub.id)}`);
+    return stored;
+  };
+
+  // Only the gesture reports a completion, with the first save outcome.
+  const torn = (method: TearMethod) => {
+    const stored = saveTear();
+    flow("tear_complete", { method, storage: stored ? "ok" : "failed" });
   };
 
   return (
@@ -69,7 +73,7 @@ export function TearStage({ stub, onCancel, onSave, saveUnavailable }: { stub: S
       <div className={styles.area}>
         <TearGesture stub={stub} onTorn={torn} />
       </div>
-      {failedMethod && <PaperButton type="button" onClick={() => torn(failedMethod)}>Try saving again</PaperButton>}
+      {saveFailed && <PaperButton type="button" onClick={saveTear}>Try saving again</PaperButton>}
       <PaperButton type="button" onClick={cancel}>
         Back to styling
       </PaperButton>

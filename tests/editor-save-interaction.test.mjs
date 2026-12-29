@@ -97,12 +97,12 @@ for (const initiallyUnavailable of [true, false]) test(`tear dialog handles a re
   t.after(async () => { await React.act(() => root.unmount()); for (const [key, value] of Object.entries(previous)) Object.defineProperty(globalThis, key, { value, writable: true, configurable: true }); dom.window.close(); });
   const common = { react: React, 'react/jsx-runtime': runtime };
   const { EditSaveNotice } = load(read('src/customer/studio/editor/EditSaveNotice.tsx'), { ...common, './EditSaveNotice.module.css': { default: {} } });
-  const paths = [], announcements = [], saves = [];
+  const paths = [], announcements = [], saves = [], events = [];
   let allow = false;
   const { TearStage } = load(read('src/customer/studio/editor/TearFlow.tsx'), {
     ...common, 'next/navigation': { useRouter: () => ({ prefetch() {}, push: path => paths.push(path) }) },
     '@/customer/studio/stub/TearGesture': { TearGesture: ({ onTorn }) => React.createElement('button', { onClick: () => onTorn('keyboard') }, 'Tear') },
-    '@/customer/flows/events': { flow() {} }, '@/customer/wayfinding/PathTrack': { PathTrack: () => null },
+    '@/customer/flows/events': { flow: (name, data) => events.push({ name, ...data }) }, '@/customer/wayfinding/PathTrack': { PathTrack: () => null },
     '@/customer/desk/Desk': { PaperButton: ({ children, ...props }) => React.createElement('button', props, children) },
     '@/customer/a11y/announce': { announce: text => announcements.push(text) }, '@/customer/a11y/focus': { useDialogFocus() {} },
     './EditSaveNotice': { EditSaveNotice }, './TearFlow.module.css': { default: {} },
@@ -117,6 +117,8 @@ for (const initiallyUnavailable of [true, false]) test(`tear dialog handles a re
   await React.act(() => [...dialog.querySelectorAll('button')].find(b => b.textContent === 'Tear').click());
   assert.deepEqual(paths, []);
   assert.deepEqual(announcements, []);
+  const completion = [{ name: 'tear_complete', method: 'keyboard', storage: 'failed' }];
+  assert.deepEqual(events, completion);
   assert.equal(saves[0].torn, true);
   assert.match(dialog.querySelector('[role=status]').textContent, /couldn't be saved/);
   const retry = [...dialog.querySelectorAll('button')].find(b => b.textContent === 'Try saving again');
@@ -127,6 +129,7 @@ for (const initiallyUnavailable of [true, false]) test(`tear dialog handles a re
   allow = true;
   await React.act(() => retry.click());
   assert.equal(saves.length, 3);
+  assert.deepEqual(events, completion);
   assert.equal(dialog.querySelector('[role=status]').textContent, '');
   assert.deepEqual(paths, ['/wall?pinned=one']);
   assert.deepEqual(announcements, ['Torn off. Pinning it to your wall.']);

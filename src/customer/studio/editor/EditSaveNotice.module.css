@@ -7,6 +7,14 @@
   padding: 12px 16px;
   box-shadow: 0 1px 0 var(--desk-rule-strong);
 }
+/* Editor and tear notices share the viewport edge with the fixed cart.
+   Sticky notices inside paper sheets already sit below it. */
+:not([role="dialog"]) > .sticky:not(:empty),
+.notice:not(:empty) {
+  padding-top: max(12px, env(safe-area-inset-top, 0px));
+  padding-right: max(16px, var(--corner-reserve, 0px), env(safe-area-inset-right, 0px));
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+}
 .sticky {
   position: sticky;
   top: 0;
