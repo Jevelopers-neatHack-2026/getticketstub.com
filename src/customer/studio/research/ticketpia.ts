@@ -71,7 +71,8 @@ function extractBundle(html: string) {
     "noembed", "noframes", "noscript", "plaintext",
   ]);
   const attr = (node: Element, name: string) => node.attrs.find((a) => a.name === name)?.value;
-  const hasProp = (node: Element, name: string) => attr(node, "itemprop")?.toLowerCase() === name;
+  const hasProp = (node: Element, name: string) =>
+    attr(node, "itemprop")?.toLowerCase().split(/\s+/).includes(name);
   const inactive = (node: Element) =>
     (node.namespaceURI === htmlNamespace && inactiveHtml.has(node.tagName))
       || node.tagName === "script" || node.tagName === "style";
@@ -102,7 +103,9 @@ function extractBundle(html: string) {
     }).join("").replace(/\s+/g, " ").trim();
   }
   function propertyText(node: Element): string | undefined {
-    return node.tagName === "meta" ? attr(node, "content")?.replace(/\s+/g, " ").trim() : textContent(node);
+    const value = node.tagName === "meta" ? attr(node, "content")
+      : node.tagName === "data" ? attr(node, "value") : textContent(node);
+    return value?.replace(/\s+/g, " ").trim();
   }
   function venueLocality(card: Element, venueNode: Element, venue: string, matchByName: boolean): string | undefined {
     const locations = descendants(card, "properties")

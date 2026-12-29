@@ -402,6 +402,32 @@ test("reads a meta locality when the structured venue matches the card's venue l
   assert.equal(event.facts.find((fact) => fact.id === "city")?.value, "八王子市");
 });
 
+test("treats each itemprop token as a property when deciding whether a venue name is unique", async () => {
+  const event = await researchPostalBundle(postalPerformance("2027-01-30", `
+    <span class="ticketSalesCard-2024__place">Central Hall</span>
+    ${postalLocation("Central Hall", '<meta itemprop="addressLocality" content="立川市">')}
+    <div itemprop="location" itemscope itemtype="https://schema.org/Place">
+      <span itemprop="name alternateName">Central Hall</span>
+      <div itemprop="address" itemscope itemtype="https://schema.org/PostalAddress">
+        <data itemprop="addressLocality" value="八王子市">Map</data>
+      </div>
+    </div>
+    <span class="ticketSalesCard-2024__region">東京都</span>`));
+  assert.equal(event.venue, "Central Hall");
+  assert.equal(event.city, "東京都");
+  assert.equal(event.facts.find((fact) => fact.id === "city")?.value, "東京都");
+});
+
+test("uses a data element's value attribute for a selected venue locality", async () => {
+  const event = await researchPostalBundle(postalPerformance("2027-01-30", `
+    <span class="ticketSalesCard-2024__place">Central Hall</span>
+    ${postalLocation("Central Hall", '<data itemprop="addressLocality" value="八王子市">Map</data>')}
+    <span class="ticketSalesCard-2024__region">東京都</span>`));
+  assert.equal(event.venue, "Central Hall");
+  assert.equal(event.city, "八王子市");
+  assert.equal(event.facts.find((fact) => fact.id === "city")?.value, "八王子市");
+});
+
 test("withholds a single city when dated venues have conflicting address localities", async () => {
   const region = '<span class="ticketSalesCard-2024__region">東京都</span>';
   const event = await researchPostalBundle(
