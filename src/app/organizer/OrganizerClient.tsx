@@ -170,7 +170,7 @@ export default function OrganizerClient() {
   const [finish, setFinish] = useState<Finish>("foil");
   const [sizePick, setSizePick] = useState<PrintSize | null>(null);
   const { status: acct, account, savingOff } = useAccount();
-  const { publication, progress: publishProgress, invalidateClaims: resetClaims, publishGuests, publishLocal, watchAccount } = useClaimPublication(account?.id);
+  const { publication, progress: publishProgress, invalidateClaims: resetClaims, publishGuests, publishLocal, verificationNeeded, retryVerification, watchAccount } = useClaimPublication(account?.id);
   const orderProgress = useProgress();
   const [heldOrder, setHeldOrder] = useState<Placed | null>(null);
   const [draftRef, setDraftRef] = useState<{ key: string; at: number } | null>(null);
@@ -549,6 +549,7 @@ export default function OrganizerClient() {
 
   /** Publishing keeps the guest links on the server, so it needs an account. */
   async function publishClaims() {
+    if (verificationNeeded) return;
     if (!requireReadyBatch() || claimError || savingOff) return;
     if (acct !== "in" || !account || !accountMatches) return signInToPublish();
     let capturedDraft: DisarmedPublishDraft | null;
@@ -560,7 +561,7 @@ export default function OrganizerClient() {
       return;
     }
     const base = { ...designStub(design, { id: `${design.setId}-base` }), material, finish };
-    const res = await publishGuests(account.id, () =>
+    await publishGuests(account.id, () =>
       api
         .publishEvent(
           design.title,
@@ -568,21 +569,18 @@ export default function OrganizerClient() {
           guests.map((g) => ({ name: g.name, seat: g.seat })),
           account.id,
         )
-        .then(result => {
-          finishPublishDraft(design.setId, capturedDraft);
-          return result;
-        })
         .catch((e: unknown) => {
           flow("organizer_publish", { mode: "links", result: "error", guest_count: n, error_code: errorCode(e) });
           throw e;
-        }),
+        }), (res) => {
+      finishPublishDraft(design.setId, capturedDraft);
+      // guest links kept on the server: prepared, not delivered (the organizer hands them out)
+      flow("organizer_publish", { mode: "links", result: "server", guest_count: res.claims.length });
+      setPublishRequest(null);
+      play("success");
+      haptic([18, 40, 28]);
+    },
     );
-    if (!res) return;
-    // guest links kept on the server: prepared, not delivered (the organizer hands them out)
-    flow("organizer_publish", { mode: "links", result: "server", guest_count: res.claims.length });
-    setPublishRequest(null);
-    play("success");
-    haptic([18, 40, 28]);
   }
 
   // Only an unchanged, explicitly authorized draft can publish on return.
@@ -1332,7 +1330,8 @@ export default function OrganizerClient() {
                   ) : (
                     <>
                       {claimError ? <p className={ui.err}>{claimError}</p> : null}
-                      <Stamp block disabled={publishProgress.busy || !canPublishGuests || savingOff} onClick={() => void publishClaims()}>
+                      {verificationNeeded ? <div role="alert"><p>Your guest links were created, but we couldn&apos;t verify your account. Keep this tab open and retry the account check to see them.</p><TearLink type="button" onClick={() => void retryVerification()}>Retry account check</TearLink></div> : null}
+                      <Stamp block disabled={verificationNeeded || publishProgress.busy || !canPublishGuests || savingOff} onClick={() => void publishClaims()}>
                         {publishProgress.busy ? "Publishing" : savingOff ? "Saving is off on this preview" : acct === "in" && accountMatches ? `Publish ${n} guest ${n === 1 ? "link" : "links"}` : "Sign in to publish"}
                       </Stamp>
                       <ProgressNote

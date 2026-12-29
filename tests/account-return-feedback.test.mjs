@@ -18,7 +18,7 @@ const deferred = () => { let resolve, reject; const promise = new Promise((a, b)
 const flush = async () => { for (let i = 0; i < 16; i++) await Promise.resolve(); };
 function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock = Date, tabStorage = new Map()) {
   const cells = [], effects = [], events = [], opens = [], accepted = [], listeners = new Map();
-  let refreshCalls = 0, resumes = 0, index = 0, state = { status: "loading" }, savingOff = false, syncCalls = 0;
+  let refreshCalls = 0, refreshFailures = 0, resumes = 0, index = 0, state = { status: "loading" }, savingOff = false, syncCalls = 0;
   let session, publishFailure, progressError, publishWait, linkWait, refreshWait, pendingRefresh, refreshFails = false;
   const refresh = deferred(), sync = deferred(), exports = {};
   const jsx = (type, props) => ({ type, props: props ?? {} });
@@ -48,12 +48,13 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock
     "./useAccount": {
       useAccount: () => ({ status: state.status, account: state.account ?? null, savingOff }),
       getAccountState: () => state,
+      accountRefreshFailures: () => refreshFailures,
       pendingAccountRefresh: () => pendingRefresh,
       refreshAccount: () => {
         refreshCalls++;
-        if (refreshFails) return Promise.resolve(false);
+        if (refreshFails) { refreshFailures++; return Promise.resolve(false); }
         if (refreshWait) {
-          pendingRefresh = refreshWait.promise.then(value => { state = value; return true; })
+          pendingRefresh = refreshWait.promise.then(value => { state = value; return true; }).catch(() => { refreshFailures++; return false; })
             .finally(() => { pendingRefresh = undefined; });
           return pendingRefresh;
         }
@@ -1516,6 +1517,85 @@ test("publication feedback waits for an account refresh already in progress", as
   await flush();
   assert.doesNotMatch(f.text(), /Published|private-claim-link/);
   assert.equal(f.accepted.length, 0);
+});
+
+test("a successful publication survives a failed account check without another POST", async () => {
+  const f = startPublish(new Map()), publish = deferred(), refresh = deferred();
+  await f.sendLink("guest@example.test");
+  f.signin.closeSignIn();
+  f.setState(account("a", "guest@example.test"));
+  f.delayPublish(publish);
+  f.buttons().find(b => b.props.children === "Publish 1 guest link").props.onClick();
+  f.render();
+  f.delayRefresh(refresh);
+  f.listeners.get("focus")();
+  publish.resolve({ claims: [{ name: "Private guest", token: "private-claim-link" }] });
+  await flush();
+  refresh.reject(new Error("offline"));
+  await flush();
+  assert.match(f.text(), /guest links were created/i);
+  assert.doesNotMatch(f.text(), /private-claim-link/);
+  assert.ok(f.organizer.recoverableDraft());
+  assert.equal(f.buttons().find(b => b.props.children === "Publish 1 guest link").props.disabled, true);
+  f.delayRefresh(null);
+  f.failRefresh(true);
+  f.buttons().find(b => b.props.children === "Retry account check").props.onClick();
+  await flush();
+  assert.match(f.text(), /guest links were created/i);
+  assert.equal(f.publications.length, 1);
+  f.failRefresh(false);
+  f.setSession(account("a", "guest@example.test"));
+  f.buttons().find(b => b.props.children === "Retry account check").props.onClick();
+  await flush();
+  assert.match(f.text(), /private-claim-link/);
+  assert.equal(f.publications.length, 1);
+  assert.equal(f.accepted.length, 1);
+  assert.equal(f.organizer.recoverableDraft(), null);
+});
+
+test("a retained publication is not revealed after verification finds another account", async () => {
+  const f = startPublish(new Map()), publish = deferred(), refresh = deferred();
+  await f.sendLink("guest@example.test");
+  f.signin.closeSignIn();
+  f.setState(account("a", "guest@example.test"));
+  f.delayPublish(publish);
+  f.buttons().find(b => b.props.children === "Publish 1 guest link").props.onClick();
+  f.render();
+  f.delayRefresh(refresh);
+  f.listeners.get("focus")();
+  publish.resolve({ claims: [{ name: "Private guest", token: "private-claim-link" }] });
+  await flush();
+  refresh.reject(new Error("offline"));
+  await flush();
+  assert.match(f.text(), /guest links were created/i);
+  f.delayRefresh(null);
+  f.setSession(account("b", "other@example.test"));
+  f.buttons().find(b => b.props.children === "Retry account check").props.onClick();
+  await flush();
+  assert.doesNotMatch(f.text(), /private-claim-link/);
+  assert.equal(f.accepted.length, 0);
+  assert.equal(f.publications.length, 1);
+  assert.ok(f.organizer.recoverableDraft());
+});
+
+test("a refresh that fails before the POST completes still requires verification", async () => {
+  const f = startPublish(new Map()), publish = deferred(), refresh = deferred();
+  await f.sendLink("guest@example.test");
+  f.signin.closeSignIn();
+  f.setState(account("a", "guest@example.test"));
+  f.delayPublish(publish);
+  f.buttons().find(b => b.props.children === "Publish 1 guest link").props.onClick();
+  f.render();
+  f.delayRefresh(refresh);
+  f.listeners.get("focus")();
+  refresh.reject(new Error("offline"));
+  await flush();
+  publish.resolve({ claims: [{ name: "Private guest", token: "private-claim-link" }] });
+  await flush();
+  assert.match(f.text(), /guest links were created/i);
+  assert.doesNotMatch(f.text(), /private-claim-link/);
+  assert.ok(f.organizer.recoverableDraft());
+  assert.equal(f.publications.length, 1);
 });
 
 

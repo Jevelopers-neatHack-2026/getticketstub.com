@@ -248,6 +248,7 @@ const organizerAccount = `
   export const session = {status: "out", account: {id: "organizer", email: "organizer@example.test"}};
   export const getAccountState = () => session, useAccount = getAccountState, refreshAccount = async () => true;
   export const pendingAccountRefresh = () => null;
+  export const accountRefreshFailures = () => 0;
 `;
 
 test("editing claim inputs clears published links and ignores an earlier request after republishing", async (t) => {

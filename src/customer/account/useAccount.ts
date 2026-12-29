@@ -11,6 +11,7 @@ export type AccountState = { status: "loading" } | { status: "out" } | { status:
 let state: AccountState = { status: "loading" };
 let inflight: Promise<boolean> | null = null;
 let generation = 0;
+let refreshFailures = 0;
 let pendingSignOuts = 0;
 let started = false;
 const listeners = new Set<() => void>();
@@ -22,7 +23,10 @@ function set(next: AccountState) {
 
 /** Return true only for a current server reply. Network failures keep the cached account. */
 export function refreshAccount(): Promise<boolean> {
-  if (pendingSignOuts > 0) return Promise.resolve(false);
+  if (pendingSignOuts > 0) {
+    refreshFailures++;
+    return Promise.resolve(false);
+  }
   if (inflight) return inflight;
   const readGeneration = generation;
   const request = api
@@ -38,7 +42,11 @@ export function refreshAccount(): Promise<boolean> {
     .finally(() => {
       if (inflight === request) inflight = null;
     })
-    .then((confirmed) => confirmed && generation === readGeneration);
+    .then((confirmed) => {
+      const current = confirmed && generation === readGeneration;
+      if (!current) refreshFailures++;
+      return current;
+    });
   inflight = request;
   return request;
 }
@@ -85,3 +93,4 @@ export function useAccount() {
 
 export const getAccountState = () => state;
 export const pendingAccountRefresh = () => inflight;
+export const accountRefreshFailures = () => refreshFailures;

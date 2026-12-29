@@ -207,8 +207,14 @@ test("an offline account refresh retains the cached account without confirming i
   const initial = store.refreshAccount();
   reads[0].resolve(account);
   assert.equal(await initial, true);
+  assert.equal(store.accountRefreshFailures(), 0);
   const offline = store.refreshAccount();
   reads[1].reject(new Error("offline"));
   assert.equal(await offline, false);
+  assert.equal(store.accountRefreshFailures(), 1);
   assert.equal(store.getAccountState().account, account);
+  const retry = store.refreshAccount();
+  reads[2].resolve(account);
+  assert.equal(await retry, true);
+  assert.equal(store.accountRefreshFailures(), 1);
 });
