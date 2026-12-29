@@ -512,11 +512,30 @@ test("Ticketmaster without a key is a skipped source and the slug fallback is la
   globalThis.fetch = async (url) => url.includes("ticketmaster") ? new Response("blocked", { status: 403 }) : assert.fail(`unexpected ${url}`);
   const res = await research.POST(req({ url: "https://www.ticketmaster.com/the-pale-hours-glasgow/event/1A2B3C4D5E" }));
   assert.equal(res.status, 200);
-  assert.equal((await res.json()).ticketmaster.status, "skipped");
+  const fallback = await res.json();
+  assert.equal(fallback.ticketmaster.status, "skipped");
   assert.deepEqual(named("source_fetch").map((e) => [e.fields.source, e.fields.outcome]), [["ticketmaster", "skipped"], ["event_page", "http_error"]]);
   const r = only("api_request");
   assert.deepEqual([r.fields.dependency, r.fields.fallback], ["ticketmaster", "slug"]);
   assertClean("ticketmaster.com", "1A2B3C4D5E", "pale");
+
+  const { newStub } = await import("../src/customer/studio/fixtures.ts");
+  const { applyCorrection, undoCorrection } = await import("../src/customer/studio/facts/corrections.ts");
+  const { toCreativeBrief } = await import("../src/customer/studio/creative/adapter.ts");
+  const scope = { tenantId: "tenant", projectId: "project", correlationId: "correlation", actor: { actorId: "actor" }, now: () => "2026-01-01T00:00:00.000Z", newId: kind => kind };
+  const initial = newStub(fallback, "blocked");
+  const edited = applyCorrection(initial, { factId: "title", value: "Corrected title" });
+  const restored = undoCorrection(edited, "title");
+  assert.equal(restored.event.title, fallback.title);
+  for (const stub of [edited, restored, initial]) {
+    const { facts } = toCreativeBrief(stub, scope);
+    for (const id of ["event_name", "title"]) {
+      assert.ok(!facts.verified.some(f => f.fact_id === id));
+      const row = facts.unresolved.find(f => f.fact_id === id);
+      assert.deepEqual(row.provenance_refs, []);
+      assert.equal(row.candidate_values, undefined);
+    }
+  }
 });
 
 test("research enrichment failure on a direct provider is a measured no_enrichment fallback", async () => {

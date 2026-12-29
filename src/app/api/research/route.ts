@@ -489,7 +489,12 @@ function slugEvent(link: TicketmasterUrl): EventData | undefined {
     title,
     sourceUrl: link.url,
     dateISO: undefined,
-    facts: [pending("date", "Date: pending"), pending("venue", "Venue: pending"), { id: "weather", label: "Weather: pending", value: "Needs a city and a date", source: "Open-Meteo", confidence: 0.2, provenance: "pending" }],
+    facts: [
+      { ...pending("title", title), value: title },
+      pending("date", "Date: pending"),
+      pending("venue", "Venue: pending"),
+      { id: "weather", label: "Weather: pending", value: "Needs a city and a date", source: "Open-Meteo", confidence: 0.2, provenance: "pending" },
+    ],
   };
 }
 

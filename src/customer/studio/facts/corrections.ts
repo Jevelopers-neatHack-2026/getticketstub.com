@@ -44,20 +44,88 @@ export function entries(stub: History, factId?: string): Correction[] {
 
 /** The entry that currently decides a fact: corrections and confirmations not yet undone, latest first. Undefined when there is none. */
 export function activeCorrection(stub: History, factId: string): Correction | undefined {
-  const stack: Correction[] = [];
-  for (const c of entries(stub, factId)) {
-    if (c.kind === "undo") {
-      const i = stack.findIndex((s) => s.id === c.undoes);
-      if (i >= 0) stack.splice(i, 1);
-    } else stack.push(c);
-  }
-  return stack[stack.length - 1];
+  return latestActive(entries(stub, factId));
 }
 
-/** The original researched value of a fact: the first thing the history recorded about it, or the fact as it stands. */
-export function originalOf(stub: History, fact: Fact): Correction["original"] {
-  const first = entries(stub, factKey(fact))[0];
-  return first?.original ?? { value: fact.value, label: fact.label, source: fact.source, provenance: fact.provenance, confidence: fact.confidence, kept: fact.kept };
+function latestActive(history: Correction[]): Correction | undefined {
+  // A peer's clock can put an undo before the entry it cancels.
+  const undone = new Set(history.filter(c => c.kind === "undo").map(c => c.undoes));
+  const active = history.filter(c => c.kind !== "undo" && !undone.has(c.id));
+  // Keep merge order for independent answers, but never prefer an ancestor
+  // over its replacement, even if a peer undid an intermediate edit.
+  const byId = new Map(history.map(c => [c.id, c]));
+  const replaced = new Set<string>();
+  for (const edit of active) {
+    let previous = edit.previousEditId;
+    while (previous && !replaced.has(previous)) {
+      replaced.add(previous);
+      previous = byId.get(previous)?.previousEditId;
+    }
+  }
+  return active.findLast(c => !replaced.has(c.id));
+}
+
+function sameAnswer(a: Correction["corrected"], b: Correction["corrected"]): boolean {
+  return a.value === b.value && a.label === b.label;
+}
+
+/** Legacy logs lack predecessor IDs. Only collapse a chain when each undo
+ * restores its own input and every intermediate snapshot has one producer. */
+function restoredLegacyOrigin(history: Correction[], roots: Correction[]): Correction | undefined {
+  const undos = history.filter(c => c.kind === "undo");
+  if (roots.some(edit => edit.researchStart !== undefined ||
+    !undos.some(u => u.undoes === edit.id) ||
+    undos.some(u => u.undoes === edit.id &&
+      (!sameAnswer(u.original, edit.corrected) || !sameAnswer(u.corrected, edit.original))))) return undefined;
+
+  const next = new Map<Correction, Correction>();
+  let first: Correction | undefined;
+  for (const edit of roots) {
+    const parents = roots.filter(parent => parent !== edit && matchesResearch(edit.original,
+      { ...parent.original, ...parent.corrected, confidence: 1 }));
+    if (!parents.length) {
+      if (first) return undefined;
+      first = edit;
+    } else {
+      if (parents.length !== 1 || next.has(parents[0])) return undefined;
+      next.set(parents[0], edit);
+    }
+  }
+  // Reject disconnected cycles even if there is a unique starting snapshot.
+  let current = first;
+  for (let i = 0; i < roots.length; i++) {
+    if (!current) return undefined;
+    current = next.get(current);
+  }
+  return first;
+}
+
+/** Device clocks can reorder edits and undos. Only the first edit on each
+ * branch snapshots research. Legacy edits without a marker are possible
+ * starting points too, so require agreement before attributing evidence. */
+export function researchOrigin(history: Correction[]): Correction | undefined {
+  const edits = history.filter(c => c.kind !== "undo");
+  const ids = new Set(edits.map(c => c.id));
+  if (history.some(c => c.kind === "undo" && (!c.undoes || !ids.has(c.undoes)))) return undefined;
+  const roots = edits.filter(c => c.researchStart !== false);
+  const first = roots[0];
+  if (!first) return undefined;
+  const original = first.original;
+  return roots.every(c => c.createdFact === first.createdFact &&
+    matchesResearch(c.original, original))
+    ? first : restoredLegacyOrigin(history, roots);
+}
+
+export function originalOf(stub: History, fact: Fact): Correction["original"] | undefined {
+  const history = entries(stub, factKey(fact));
+  if (history.length) return researchOrigin(history)?.original;
+  return { value: fact.value, label: fact.label, source: fact.source, provenance: fact.provenance, confidence: fact.confidence, kept: fact.kept };
+}
+
+/** A winning peer may still display an undone answer or its confidence. */
+export function matchesResearch(f: Correction["original"], original: Correction["original"] | undefined): boolean {
+  return !!original && f.value === original.value && f.label === original.label &&
+    Object.is(f.confidence, original.confidence) && f.source === original.source && f.provenance === original.provenance;
 }
 
 function isMissingValue(f: Fact): boolean {
@@ -74,8 +142,14 @@ function isUnsure(f: Fact): boolean {
   return !(typeof f.confidence === "number" && f.confidence >= SURE) || isConflicting(f);
 }
 
+function hasDisplayedCorrection(stub: History, f: Fact): boolean {
+  const correction = activeCorrection(stub, factKey(f));
+  return !!correction && sameAnswer(correction.corrected, f);
+}
+
 export function factGroup(stub: History, f: Fact): FactGroup {
-  if (activeCorrection(stub, factKey(f))) return "corrected";
+  if (hasDisplayedCorrection(stub, f)) return "corrected";
+  if (!matchesResearch(f, originalOf(stub, f))) return "unsure";
   if (isMissingValue(f)) return "missing";
   if (isUnsure(f)) return "unsure";
   return "source";
@@ -186,13 +260,16 @@ export function openQuestions(stub: Stub): Question[] {
             : `Or change the venue for ${ev.dateISO}?`,
           alternatives: conflict[id],
         });
-      } else if (!activeCorrection(stub, factKey(f)) && (isMissingValue(f) || isUnsure(f))) out.push(questionFor(f, id, ev));
+      } else if (["missing", "unsure"].includes(factGroup(stub, f))) out.push(questionFor(f, id, ev));
     }
   }
-  if (!ev.title.trim()) out.push(questionFor(undefined, "title", ev));
+  const titles = ev.facts.filter(f => f.id === "title");
+  const titleQuestions = titles.filter(f => ["missing", "unsure"].includes(factGroup(stub, f)));
+  if (!ev.title.trim() && !titleQuestions.length) out.push(questionFor(undefined, "title", ev));
+  for (const f of titleQuestions) out.push(questionFor(f, "title", ev));
   for (const f of ev.facts) {
-    if ((REQUIRED_FACTS as readonly string[]).includes(f.id) || activeCorrection(stub, factKey(f))) continue;
-    if (!isMissingValue(f) && isUnsure(f)) out.push(questionFor(f, f.id, ev));
+    if (f.id === "title" || (REQUIRED_FACTS as readonly string[]).includes(f.id)) continue;
+    if (factGroup(stub, f) === "unsure") out.push(questionFor(f, f.id, ev));
   }
   return out;
 }
@@ -246,11 +323,16 @@ export function applyCorrection(stub: Stub, input: CorrectionInput): Stub {
       : { id: input.factId, label: originalValue ? labelFor(input.factId, originalValue) : input.factId, value: originalValue, source: originalValue ? "current stub" : "not found", confidence: 0, provenance: "pending" })])[0];
   const confirming = value === base.value && !isMissingValue(base);
   const label = sourceId === "weather" && confirming ? base.label : labelFor(sourceId, value);
+  const history = existing ? entries(stub, factKey(existing)) : [];
+  const previous = latestActive(history);
   const entry: Correction = {
     id: input.id ?? entryId(stub, now),
     factId: base.id,
     clientEntityKey: base.clientEntityKey,
     kind: confirming ? "confirm" : "correct",
+    researchStart: history.length === 0,
+    ...(previous ? { previousEditId: previous.id } : {}),
+    ...(!existing ? { createdFact: true as const } : {}),
     original: { value: base.value, label: base.label, source: base.source, provenance: base.provenance, confidence: base.confidence, kept: base.kept },
     corrected: { value, label },
     by: "you",
@@ -265,7 +347,24 @@ export function undoCorrection(stub: Stub, factId: string, now = new Date()): St
   const active = activeCorrection(stub, factId);
   const f = resolveFact(stub.event.facts, factId);
   if (!active || !f) return stub;
-  const back = active.original;
+  // A peer sort may have separated this entry from the answer it replaced.
+  const history = entries(stub, factId);
+  const still = latestActive(history.filter(c => c !== active));
+  // Restore this edit's print preference separately from shared evidence.
+  // An independent peer answer was itself marked kept when applied.
+  const byId = new Map(history.filter(c => c.kind !== "undo").map(c => [c.id, c]));
+  const cancelled = new Set(history.filter(c => c.kind === "undo").map(c => c.undoes));
+  let snapshot = active;
+  const visited = new Set([active.id]);
+  while (snapshot.previousEditId && cancelled.has(snapshot.previousEditId) && !visited.has(snapshot.previousEditId)) {
+    const previous = byId.get(snapshot.previousEditId);
+    if (!previous) break;
+    visited.add(previous.id);
+    snapshot = previous;
+  }
+  const kept = still && still.id !== snapshot.previousEditId ? true : snapshot.original.kept;
+  const back = still ? { ...still.corrected, confidence: 1 }
+    : researchOrigin(history)?.original ?? active.original;
   const entry: Correction = {
     id: entryId(stub, now),
     factId: f.id,
@@ -278,10 +377,7 @@ export function undoCorrection(stub: Stub, factId: string, now = new Date()): St
     undoes: active.id,
   };
   const restored = { ...stub, corrections: [...(stub.corrections ?? []), entry] };
-  // Back to what the research said, unless an earlier correction of yours still stands.
-  const still = activeCorrection(restored, factId);
-  const first = entries(stub, factId)[0];
-  return withValue(restored, f, back.value, back.label, still ? 1 : (first?.original.confidence ?? back.confidence), still ? true : first?.original.kept);
+  return withValue(restored, f, back.value, back.label, back.confidence, kept);
 }
 
 /** Whether recording this answer would change what is printed on the stub (shown as "This changes the printed stub"). */
@@ -313,8 +409,9 @@ export function assetExplanation(a: ReviewAsset): string {
 }
 
 /** Derived only: immutable legacy history is never rewritten to invent its target. */
-export function unresolvedHistory(stub: Stub): boolean {
+export function unresolvedHistory(stub: Stub, factId?: string): boolean {
   return !!stub.corrections?.some(c => {
+    if (factId !== undefined && c.factId !== factId) return false;
     const target = resolveFact(stub.event.facts, c.clientEntityKey ?? c.factId);
     return c.unresolvedIdentity || !target || target.id !== c.factId;
   });
@@ -325,14 +422,17 @@ export const questionKey = (q: Question): string => q.clientEntityKey ?? q.factI
 function isUnresolvedBlocker(stub: Stub, q: Question): boolean {
   if (!q.required) return false;
   if (q.performanceConflict) return true;
-  if (q.factId === "title") return !stub.event.title.trim();
+  if (q.factId === "title") {
+    if (!stub.event.title.trim()) return true;
+    return stub.event.facts.some((f) => f.id === "title" && !hasDisplayedCorrection(stub, f) && isMissingValue(f));
+  }
   if (q.factId === "date") {
     if (!stub.event.dateISO || !isIsoDate(stub.event.dateISO)) return true;
-    return stub.event.facts.some((f) => f.id === "date" && !activeCorrection(stub, factKey(f)) && isMissingValue(f));
+    return stub.event.facts.some((f) => f.id === "date" && !hasDisplayedCorrection(stub, f) && isMissingValue(f));
   }
   if (q.factId === "venue") {
     if (!stub.event.venue?.trim()) return true;
-    return stub.event.facts.some((f) => f.id === "venue" && !activeCorrection(stub, factKey(f)) && isMissingValue(f));
+    return stub.event.facts.some((f) => f.id === "venue" && !hasDisplayedCorrection(stub, f) && isMissingValue(f));
   }
   return false;
 }
