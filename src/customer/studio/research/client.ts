@@ -10,6 +10,7 @@ import { readManualFallback, restrictedMessageFor } from "./access";
 import type { ManualDetails } from "./manual";
 
 const READ_ERROR = "We couldn't read that link.";
+const localResponseFailure = Symbol("localResponseFailure");
 
 type Api = "research" | "art" | "agent";
 type ApiCall = EventParams<"api_call">;
@@ -81,6 +82,7 @@ const serverCode = (data: unknown): string | undefined => {
 /** The words to show for a caught failure: our own copy (it carries a catalog code), never a raw runtime message. */
 export function failureCopy(e: unknown, fallback: string): string {
   if (!(e instanceof Error)) return fallback;
+  if (localResponseFailure in e) return fallback;
   const code = codeOf(e);
   if (code === "access_restricted") {
     const manual = readManualFallback((e as { fallback?: unknown }).fallback);
@@ -129,7 +131,7 @@ async function postJson<T>(api: Api, path: string, body: unknown, fallbackError:
     data = await res.json();
   } catch {
     reportCall(api, started, { status: res.status, result: "failure", parse: res.ok });
-    throw Object.assign(new Error(fallbackError), { code: "unavailable" });
+    throw Object.assign(new Error(fallbackError), { code: "unavailable", [localResponseFailure]: true });
   }
   const hasError = record(data) && "error" in data;
   const structuredError = record(data) && hasError && record(data.error) && typeof data.error.code === "string" && !!data.error.code && typeof data.error.message === "string";
@@ -139,7 +141,7 @@ async function postJson<T>(api: Api, path: string, body: unknown, fallbackError:
   }
   if (valid && (hasError || !valid(data))) {
     reportCall(api, started, { status: res.status, result: "failure", parse: true });
-    throw Object.assign(new Error(fallbackError), { code: "unavailable" });
+    throw Object.assign(new Error(fallbackError), { code: "unavailable", [localResponseFailure]: true });
   }
   const results = (data as { results?: unknown } | null)?.results;
   reportCall(api, started, { status: res.status, result: Array.isArray(results) && results.length === 0 ? "empty" : "success" });

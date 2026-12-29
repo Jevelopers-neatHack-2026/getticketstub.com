@@ -28,7 +28,7 @@ registerHooks({
   },
 });
 
-const { failureCopy, researchEvent } = await import("../src/customer/studio/research/client.ts");
+const { createManualEvent, failureCopy, researchEvent } = await import("../src/customer/studio/research/client.ts");
 const diagnostic = "https://internal.example/private\nprovider stack: SECRET_FIXTURE_DIAGNOSTIC";
 const localCopy = "We couldn't read that link.";
 
@@ -36,6 +36,26 @@ function respond(body, status = 400) {
   calls.length = 0;
   globalThis.fetch = async () => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 }
+
+test("malformed successful responses use the caller's copy and retain parse analytics", async () => {
+  for (const body of ["not json", JSON.stringify({ type: "concert" }), JSON.stringify({ error: diagnostic })]) {
+    for (const operation of [
+      () => researchEvent({ url: "https://example.com/event" }),
+      () => createManualEvent({}, "https://example.com/event"),
+    ]) {
+      calls.length = 0;
+      globalThis.fetch = async () => new Response(body, { status: 200 });
+      await assert.rejects(operation(), error => {
+        assert.equal(error.code, "unavailable");
+        assert.equal(failureCopy(error, "Operation-specific fallback"), "Operation-specific fallback");
+        return true;
+      });
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0][1].status_class, "2xx");
+      assert.equal(calls[0][1].error_code, "parse");
+    }
+  }
+});
 
 for (const [name, body] of [
   ["legacy bare string", { error: diagnostic }],
