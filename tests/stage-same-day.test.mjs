@@ -432,3 +432,39 @@ test("a canonical child excludes unrelated siblings even under an unlinked paren
   assert.equal(outcome(show, "2026-11-14").kind, "not_event");
   assert.equal(outcome(show).kind, "ok");
 });
+
+test("a page fragment cannot anchor a recommendation with another show URL", () => {
+  const own = event("2026-11-13", "Hadestown", { url: link.canonicalUrl });
+  const other = event("2026-11-14", "Hamlet", { url: "/show/other/hamlet", "@id": "#recommendation" });
+  const nested = { ...other, subEvent: event("2026-11-14", "Hamlet", { "@id": "#evening" }) };
+  for (const shows of [[own, other], [other, own], [{ ...own, url: undefined }, other], [own, nested]]) {
+    assert.equal(outcome(shows, "2026-11-14").kind, "not_event");
+    assert.equal(outcome(shows).event.title, "Hadestown");
+  }
+});
+
+test("filtering every scheduled child never turns the summary into a performance", () => {
+  const other = event("2026-11-14", "Hamlet", { url: "/show/other/hamlet" });
+  for (const subEvent of [other, [other, { ...other, startDate: "2026-11-15" }]]) {
+    const show = event("2026-11-12", "Hadestown", { url: link.canonicalUrl, subEvent });
+    for (const date of ["2026-11-14", "2026-11-12", undefined]) {
+      assert.equal(outcome(show, date).kind, "not_event");
+    }
+  }
+});
+
+test("Newark uses the local date for full and abbreviated US states", () => {
+  for (const addressRegion of ["New Jersey", "NJ"]) {
+    const location = { name: "Theatre", address: { addressCountry: "US", addressLocality: "Newark", addressRegion } };
+    const utc = event("2026-11-14T01:30Z", "Hadestown", { location });
+    const wall = { ...utc, startDate: "2026-11-13T20:30" };
+    for (const data of [utc, [utc, wall]]) {
+      const result = outcome(data, "2026-11-13");
+      assert.equal(result.kind, "ok");
+      assert.equal(result.event.dateISO, "2026-11-13");
+      assert.equal(result.event.facts.find(({ id }) => id === "date").value, "2026-11-13");
+      assert.equal(outcome(data, "2026-11-14").kind, "not_event");
+    }
+    assert.equal(outcome([utc, wall]).kind, "ok");
+  }
+});

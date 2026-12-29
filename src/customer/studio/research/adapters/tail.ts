@@ -209,8 +209,8 @@ function locationTimeZone(
   reliableOnly = false,
 ) {
   if (!reliableOnly) return resolveTailTimeZone({ country, region, city, fallback });
+  if (region) region = normalizeEventRegion(region, country);
   if (normalizeEventCountry(country) === "AU") {
-    if (region) region = normalizeEventRegion(region, country);
     // On The Stage also supports these country-qualified cities without a state.
     const locality = city?.trim().toUpperCase();
     if (!region && (locality === "PERTH" || locality === "ADELAIDE")) return TAIL_TIMEZONES[locality];

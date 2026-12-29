@@ -212,16 +212,29 @@ function showSchedule(html: string, link: OnTheStageShowLink) {
   const roots = [...nodes].filter((node) => !parents.has(node));
   const matches = pageEventMatcher(html, link.canonicalUrl);
   const anchors = new Set<Json>();
-  for (let node of nodes) {
-    if (!matches(node) && showId(node, link.canonicalUrl) !== link.canonicalId) continue;
-    while (parents.has(node)) node = parents.get(node)!;
-    anchors.add(node);
+  let hasPageMatch = false;
+  for (const node of nodes) {
+    const id = showId(node, link.canonicalUrl);
+    if (!matches(node) && id !== link.canonicalId) continue;
+    // A fragment can match the page even when the URL names another show.
+    hasPageMatch = true;
+    let root = node;
+    let rootId = id;
+    while (!rootId || rootId === link.canonicalId) {
+      const parent = parents.get(root);
+      if (!parent) {
+        anchors.add(root);
+        break;
+      }
+      root = parent;
+      rootId = showId(root, link.canonicalUrl);
+    }
   }
 
   const shows = roots.filter((node) => {
-    if (!anchors.size || anchors.has(node)) return true;
     const id = showId(node, link.canonicalUrl);
-    if (id && id !== link.canonicalId) return false;
+    if (hasPageMatch && id && id !== link.canonicalId) return false;
+    if (!anchors.size || anchors.has(node)) return true;
     return [...anchors].some((anchor) =>
       compatibleVenue(node, anchor) && compatibleTitle(node, anchor),
     );
@@ -234,7 +247,7 @@ function showSchedule(html: string, link: OnTheStageShowLink) {
     if (!children.length) starts.push({ node, timeZone, id });
     for (const child of children) {
       const childId = showId(child, link.canonicalUrl);
-      if (anchors.size && childId && childId !== link.canonicalId) continue;
+      if (hasPageMatch && childId && childId !== link.canonicalId) continue;
       const sameShow = !childId || !id || childId === id;
       const parent = sameShow && compatibleVenue(node, child) ? node : undefined;
       expand({
@@ -284,6 +297,8 @@ function showSchedule(html: string, link: OnTheStageShowLink) {
       prior.node.location = location;
     }
   }
+  // Only an undated, unfiltered show may fall back to its summary.
+  if (!distinct.size && (parents.size || shows.length !== roots.length)) return undefined;
   return [...distinct.values()].flat();
 }
 
@@ -304,6 +319,7 @@ export function onTheStageEvent(html: string, link: OnTheStageShowLink): TailExt
   const analysis = analyzeJsonLdEvents(html, link.canonicalUrl);
   if (analysis.kind !== "none") {
     const perfs = showSchedule(html, link);
+    if (!perfs) return { kind: "not_event", message: ONTHESTAGE_NOT_EVENT_MESSAGE };
     const options = {
       sourceName: "On The Stage",
       canonicalUrl: link.canonicalUrl,
