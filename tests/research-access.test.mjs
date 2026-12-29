@@ -35,6 +35,7 @@ delete process.env.ANTHROPIC_API_KEY;
 delete process.env.TICKETMASTER_API_KEY;
 delete process.env.OPEN_METEO_API_KEY;
 const { POST } = await import('../src/app/api/research/route.ts');
+const { openQuestions, requiredBlockers, applyCorrection, undoCorrection } = await import('../src/customer/studio/facts/corrections.ts');
 const { setTransport } = await import('../src/server/intake-url.ts');
 const { providerForUrl, isRestrictedEvent, isWaitingRoomHost, readManualFallback } = await import('../src/customer/studio/research/access.ts');
 const { readManualDetails } = await import('../src/customer/studio/research/manual.ts');
@@ -60,6 +61,27 @@ const request = (body) => {
   });
 };
 const manual = { title: 'Our night', dateISO: '2024-10-12', venue: 'The Hall', city: '' };
+
+test('blocked Ticketmaster slug requires title confirmation after date and venue are answered, including after undo', async () => {
+  setTransport(async () => new Response('blocked', { status: 403 }));
+  const res = await POST(request({ url: 'https://www.ticketmaster.com/the-pale-hours-glasgow/event/1A2B3C4D5E' }));
+  assert.equal(res.status, 200);
+  const event = await res.json();
+  assert.equal(event.facts.find(f => f.id === 'title').provenance, 'pending');
+  let stub = { event };
+  stub = applyCorrection(stub, { factId: 'date', value: '2026-10-10' });
+  stub = applyCorrection(stub, { factId: 'venue', value: 'The Hall' });
+  assert.deepEqual(openQuestions(stub).filter(q => q.factId === 'title').map(q => q.required), [true]);
+  assert.deepEqual(requiredBlockers(stub).map(q => q.factId), ['title']);
+  const guess = stub.event.title;
+  stub = applyCorrection(stub, { factId: 'title', value: guess });
+  assert.deepEqual(requiredBlockers(stub), []);
+  stub = undoCorrection(stub, 'title');
+  assert.equal(stub.event.title, guess);
+  assert.deepEqual(requiredBlockers(stub).map(q => q.factId), ['title']);
+  stub = applyCorrection(stub, { factId: 'title', value: 'A different title' });
+  assert.deepEqual(requiredBlockers(stub), []);
+});
 
 test('provider recognition uses exact roots and subdomain boundaries', () => {
   for (const [host, id] of [['axs.com','axs'],['www.seatgeek.com','seatgeek'],['seatgeek.ca','seatgeek'],['stubhub.com','stubhub_na'],['www.stubhub.ca','stubhub_na'],['www.viagogo.com','stubhub_na'],['www.viagogo.co.uk','stubhub_na'],['stubhub.co.uk','stubhub_intl'],['www.stubhub.ie','stubhub_intl'],['www.stubhub.de','stubhub_intl'],['www.stubhub.mx','stubhub_intl'],['ra.co','ra'],['www.residentadvisor.net','ra'],['www.eventim.de','eventim'],['www.eventim.at','eventim'],['www.eventim.us','eventim'],['seetickets.us','see_tickets'],['www.seetickets.fr','see_tickets'],['www.seetickets.nl','see_tickets'],['shotgun.live','shotgun'],['etix.com','etix'],['www.tixr.com','tixr'],['www.skiddle.com','skiddle'],['www.zeffy.com','zeffy'],['www.ticketsource.co.uk','ticketsource'],['www.ticketsource.us','ticketsource'],['www.ticketsource.eu','ticketsource'],['premier.ticketek.com.au','ticketek'],['www.ticketek.co.nz','ticketek'],['dubai.platinumlist.net','platinumlist'],['riyadh.platinumlist.net','platinumlist'],['klook.com','klook'],['www.klook.com','klook'],['kkday.com','kkday'],['www.kkday.com','kkday'],['in.bookmyshow.com','bookmyshow'],['billetto.co.uk','billetto'],['www.billetto.dk','billetto'],['billetto.se','billetto'],['go.billetto.com','billetto'],['kktix.com','kktix'],['www.kktix.com','kktix'],['organizer.kktix.cc','kktix'],['fienta.com','fienta'],['www.puntoticket.com','puntoticket'],['milwaukeekrampusnacht.ticketbud.com','ticketbud'],['www.eventbee.com','eventbee'],['www.moshtix.com.au','moshtix'],['world.nol.com','nolworld'],['eplus.jp','eplus'],['www.thaiticketmajor.com','thaiticketmajor'],['www.oztix.com.au','oztix'],['streetfood-arendal.ticketco.events','ticketco'],['ticketpass.org','ticketpass'],['www.sistic.com.sg','sistic'],['www.sympla.com.br','sympla'],['www.showpass.com','showpass'],['t.pia.jp','ticketpia'],['www.ticketmelon.com','ticketmelon'],['loudoun.ticketspice.com','ticketspice'],['springgala.eventcreate.com','eventcreate'],['gardens.simpletix.com','simpletix'],['www.onthestage.tickets','onthestage'],['www.trybooking.co.uk','trybooking'],['www.quicket.co.za','quicket'],['qkt.io','quicket'],['www.ticketino.com','ticketino'],['peatix.com','peatix'],['www.fatsoma.com','fatsoma'],['my.weezevent.com','weezevent'],['www.district.in','district'],['www.district.ae','district']]) {

@@ -258,9 +258,12 @@ export function openQuestions(stub: Stub): Question[] {
       } else if (["missing", "unsure"].includes(factGroup(stub, f))) out.push(questionFor(f, id, ev));
     }
   }
-  if (!ev.title.trim()) out.push(questionFor(undefined, "title", ev));
+  const titles = ev.facts.filter(f => f.id === "title");
+  const titleQuestions = titles.filter(f => ["missing", "unsure"].includes(factGroup(stub, f)));
+  if (!ev.title.trim() && !titleQuestions.length) out.push(questionFor(undefined, "title", ev));
+  for (const f of titleQuestions) out.push(questionFor(f, "title", ev));
   for (const f of ev.facts) {
-    if ((REQUIRED_FACTS as readonly string[]).includes(f.id)) continue;
+    if (f.id === "title" || (REQUIRED_FACTS as readonly string[]).includes(f.id)) continue;
     if (factGroup(stub, f) === "unsure") out.push(questionFor(f, f.id, ev));
   }
   return out;
@@ -413,7 +416,10 @@ export const questionKey = (q: Question): string => q.clientEntityKey ?? q.factI
 function isUnresolvedBlocker(stub: Stub, q: Question): boolean {
   if (!q.required) return false;
   if (q.performanceConflict) return true;
-  if (q.factId === "title") return !stub.event.title.trim();
+  if (q.factId === "title") {
+    if (!stub.event.title.trim()) return true;
+    return stub.event.facts.some((f) => f.id === "title" && !activeCorrection(stub, factKey(f)) && isMissingValue(f));
+  }
   if (q.factId === "date") {
     if (!stub.event.dateISO || !isIsoDate(stub.event.dateISO)) return true;
     return stub.event.facts.some((f) => f.id === "date" && !activeCorrection(stub, factKey(f)) && isMissingValue(f));
