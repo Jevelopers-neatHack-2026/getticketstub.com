@@ -37,6 +37,7 @@ export function uniqueUndoTarget(outstanding: Correction[], matches: (c: Correct
 export class CorrectionHistory {
   private readonly outstanding: Correction[] = [];
   private readonly targets: Correction[] = [];
+  private readonly pairedTargets = new Set<Correction>();
   private readonly facts: Fact[];
 
   constructor(facts: Fact[]) {
@@ -46,13 +47,17 @@ export class CorrectionHistory {
   targetFor(c: Correction): Correction | null | undefined {
     if (c.kind !== "undo" || !c.undoes || (c.unresolvedIdentity && !c.deferredUndo)) return undefined;
     const match = uniqueUndoTarget(this.outstanding, target => undoMatch(target, c, this.facts) === "match");
-    // Only fall back to a historical target for deferred or redundant undos.
-    return match === undefined
-      ? uniqueUndoTarget(this.targets, target => undoMatch(target, c, this.facts) !== "invalid")
-      : match;
+    if (match !== undefined) return match;
+
+    const compatible = this.targets.filter(target => undoMatch(target, c, this.facts) !== "invalid");
+    // A deferred link reserves its occurrence without applying the undo. A
+    // later use of the ID can be paired in order within the same row.
+    if (compatible.length < 2) return compatible[0];
+    if (!c.clientEntityKey && compatible.some(target => target.clientEntityKey !== compatible[0].clientEntityKey)) return null;
+    return uniqueUndoTarget(compatible, target => !this.pairedTargets.has(target));
   }
 
-  private advance(c: Correction): "apply" | "defer" | "ambiguous" | "invalid" | "audit" {
+  private advance(c: Correction, allowAmbiguous: boolean): "apply" | "defer" | "invalid" | "audit" {
     if (c.unresolvedIdentity && !c.deferredUndo) return "audit";
     if (c.kind !== "undo") {
       this.targets.push(c);
@@ -62,27 +67,27 @@ export class CorrectionHistory {
     const target = this.targetFor(c);
     if (!target) return "invalid";
     const match = undoMatch(target, c, this.facts);
+    if (match === "invalid" || (match === "ambiguous" && !allowAmbiguous)) return "invalid";
+    this.pairedTargets.add(target);
     const index = this.outstanding.indexOf(target);
     if (match === "match" && index >= 0) {
       this.outstanding.splice(index, 1);
       return "apply";
     }
-    return match === "ambiguous" ? "ambiguous" : match !== "invalid" ? "defer" : "invalid";
+    return "defer";
   }
 
   /** Incoming histories must already be in replay order with the correct markers. */
   accept(c: Correction): boolean {
-    const disposition = this.advance(c);
-    return disposition === "audit" || (c.deferredUndo && disposition === "ambiguous") || disposition === (c.deferredUndo ? "defer" : "apply");
+    const disposition = this.advance(c, c.deferredUndo === true);
+    return disposition === "audit" || disposition === (c.deferredUndo ? "defer" : "apply");
   }
 
-  /** Reclassify peer undos after a key change without reviving audit entries. */
-  reconcile(c: Correction, context: "stored" | "merged"): Correction | undefined {
-    switch (this.advance(c)) {
+  /** Only stored recovery or a verified peer link can upgrade an unmarked ambiguous undo. */
+  reconcile(c: Correction, allowAmbiguous: boolean): Correction | undefined {
+    switch (this.advance(c, allowAmbiguous || c.deferredUndo === true)) {
       case "apply": return replayCandidate(c);
       case "defer": return deferUndo(c);
-      // Older clients saved ambiguous merges without markers. New merges must verify the peer target first.
-      case "ambiguous": return context === "stored" || c.deferredUndo ? deferUndo(c) : undefined;
       case "audit": return c;
       case "invalid": return undefined;
     }
@@ -172,16 +177,11 @@ export function mergeCorrections(winner: Stub, loser: Stub): Correction[] | unde
     if (sourceTarget && winningTarget && sourceTarget !== winningTarget) {
       return { ...replayCandidate(c), unresolvedIdentity: true };
     }
-    const entry = replay.reconcile(c, "merged");
+    const entry = replay.reconcile(c, !!winningTarget);
     if (entry) return entry;
-    // Retry a valid peer link after temporary ambiguity; collisions stay audit-only.
-    // Leave references that were already invalid for server validation.
-    if (sourceTarget) {
-      if (winningTarget && undoMatch(winningTarget, c, facts) === "ambiguous") {
-        return deferUndo(c);
-      }
-      return { ...replayCandidate(c), unresolvedIdentity: true };
-    }
+    // Keep a verified link with no retained counterpart audit-only. Leave
+    // references that were already invalid for server validation.
+    if (sourceTarget) return { ...replayCandidate(c), unresolvedIdentity: true };
     return c;
   });
 }
@@ -218,6 +218,6 @@ export function repairStoredUndos(history: Correction[] | undefined, facts: Fact
   const ordered = orderStoredUndos(normalized, facts);
   const replay = new CorrectionHistory(facts);
   // Preserve invalid stored references for server validation.
-  const result = ordered.map((c) => replay.reconcile(c, "stored") ?? c);
+  const result = ordered.map((c) => replay.reconcile(c, true) ?? c);
   return result.every((c, i) => c === history[i]) ? history : result;
 }

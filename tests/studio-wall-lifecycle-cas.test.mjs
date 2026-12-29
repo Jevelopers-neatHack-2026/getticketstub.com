@@ -629,6 +629,51 @@ test("first sync defers a mixed undo already saved with two venue rows", async (
   assert.ok(saved.deleted.includes("removed"));
 });
 
+test("first sync repairs both saved mixed undos when their correction ID was reused", async () => {
+  const { activeCorrection } = await import("../src/customer/studio/facts/corrections.ts");
+  const { cookie } = await makeAccountSession();
+  const venue = { id: "venue", clientEntityKey: "ce_A", label: "Venue", value: "Old", source: "ticket", provenance: "live" };
+  const target = { ...makeCorrection("c1", "New", "2026-10-12T00:00:01Z"), clientEntityKey: "ce_A" };
+  const undo = { ...makeCorrection("u1", "Old", "2026-10-12T00:00:02Z"), kind: "undo", undoes: target.id };
+  const reused = { ...target, kind: "confirm", at: "2026-10-12T00:00:03Z" };
+  const secondUndo = { ...undo, id: "u2", at: "2026-10-12T00:00:04Z" };
+  const history = [target, undo, reused, secondUndo];
+  const merged = makeStub("saved-reuse", 200, { corrections: history });
+  merged.event.facts = [venue, { ...venue, clientEntityKey: "ce_B" },
+    { id: "weather", label: "Weather", value: "Clear", source: "ticket", provenance: "live" }];
+  const seed = await POST_WALL_SYNC(syncReq({ stubs: [makeStub("removed")], deleted: [] }, cookie));
+  assert.equal(seed.status, 200);
+  tabBytes.set(WALL, JSON.stringify([merged, makeStub("edited", 200, { wallAngle: 3 })]));
+  tabBytes.set(DELETED, JSON.stringify(["removed"]));
+  const displayed = store.readWall();
+  const snapshot = store.readWallSyncSnapshot();
+  assert.equal(displayed.status, "known");
+  assert.equal(snapshot.status, "known");
+  assert.ok(displayed.stubs[0].event.facts[2].clientEntityKey);
+  assert.deepEqual(snapshot.stubs, displayed.stubs);
+
+  const outcomes = [];
+  globalThis.fetch = async (_url, init) => {
+    const res = await POST_WALL_SYNC(syncReq(JSON.parse(init.body), cookie));
+    outcomes.push(res.status);
+    return res;
+  };
+  const synced = await sync.syncNow();
+  assert.deepEqual(outcomes, [200]);
+  assert.equal(synced.ok, true);
+  const saved = await (await POST_WALL_SYNC(syncReq({ stubs: [], deleted: [] }, cookie))).json();
+  const deferred = c => ({ ...c, unresolvedIdentity: true, deferredUndo: true });
+  const upgraded = saved.stubs.find((s) => s.id === merged.id);
+  assert.deepEqual(upgraded.corrections, [target, deferred(undo), reused, deferred(secondUndo)]);
+  assert.equal(saved.stubs.find((s) => s.id === "edited").wallAngle, 3);
+  assert.ok(saved.deleted.includes("removed"));
+
+  tabBytes.set(WALL, JSON.stringify([{ ...upgraded, event: { ...upgraded.event, facts: [venue] } }]));
+  const restored = store.readWallSyncSnapshot().stubs[0];
+  assert.deepEqual(restored.corrections, history);
+  assert.equal(activeCorrection(restored, "ce_A"), undefined);
+});
+
 test("stored redundant undos survive ambiguity and replay when the original venue becomes unique", async () => {
   const { activeCorrection } = await import("../src/customer/studio/facts/corrections.ts");
   const { account, cookie } = await makeAccountSession();

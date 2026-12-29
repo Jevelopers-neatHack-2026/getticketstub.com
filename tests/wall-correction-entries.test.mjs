@@ -149,6 +149,12 @@ test("validates undo targets in history order before saving any batch changes", 
     [deferred({ at: "2026-10-12T11:59:00Z" }), entry({ at: "2026-10-12T12:00:00Z" })],
     [entry(), entry({ corrected: { value: "Other", label: "Other" } }), undo()],
     [entry(), entry({ kind: "confirm" }), deferred()],
+    [entry(), deferred({ clientEntityKey: undefined }), entry({ clientEntityKey: "ce_other" }), deferred({ id: "u2", clientEntityKey: undefined })],
+    [
+      entry(), deferred({ clientEntityKey: undefined }),
+      entry(), entry({ clientEntityKey: "ce_other" }),
+      deferred({ id: "u2", clientEntityKey: undefined }),
+    ],
     [entry(), deferred()],
     [entry(), deferred({ undoes: "missing" })],
     [entry({ unresolvedIdentity: true }), deferred()],
@@ -260,6 +266,31 @@ test("client and SQLite defer an undo when a peer adds a second venue", async ()
     assert.deepEqual(copy.corrections, [target, { ...undo, unresolvedIdentity: true, deferredUndo: true }]);
     assert.deepEqual(entries(copy, "ce_A"), []);
     assert.deepEqual(entries(copy, "ce_B"), []);
+  }
+});
+
+test("peer merges preserve both undo occurrences when a venue becomes ambiguous or disappears", async () => {
+  const { mergePeerStub } = await import("../src/customer/studio/wall-merge.ts");
+  const { older, newer, target, undo } = venuePeers();
+  const keyed = { ...target, clientEntityKey: "ce_A" };
+  const legacyUndo = { ...undo };
+  delete legacyUndo.clientEntityKey;
+  for (const [correctionEntry, undoEntry] of [[keyed, legacyUndo], [target, undo]]) {
+    const secondUndo = { ...undoEntry, id: "u2" };
+    const history = [correctionEntry, undoEntry, { ...correctionEntry }, secondUndo];
+    const deferred = c => ({ ...c, unresolvedIdentity: true, deferredUndo: true });
+    const expected = [correctionEntry, deferred(undoEntry), correctionEntry, deferred(secondUndo)];
+    for (const facts of [newer.event.facts, newer.event.facts.slice(1)]) {
+      const winner = { ...newer, event: { ...newer.event, facts } };
+      const copies = await mergeAndResubmit({ ...older, corrections: history }, winner);
+      for (const copy of copies) {
+        assert.deepEqual(copy.corrections, expected);
+        const unique = { ...newer, updatedAt: 300, event: older.event };
+        const restored = mergePeerStub(unique, copy);
+        assert.deepEqual(restored.corrections, history);
+        assert.equal(activeCorrection(restored, "ce_A"), undefined);
+      }
+    }
   }
 });
 
