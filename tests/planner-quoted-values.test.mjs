@@ -875,3 +875,14 @@ test("standalone art requests after quotes stay separate from literal words", ()
     assert.deepEqual(plan(`title: "Encore, then ${word}"`).actions, [{ type: "set_text", field: "title", value: `Encore, then ${word}` }], word);
   }
 });
+
+test("art words in pending text answers need an explicit command to interrupt", () => {
+  for (const field of ["title", "subtitle", "venue", "note"]) {
+    const pending = { field, question: `What ${field}?` };
+    const type = field === "venue" ? "set_fact" : "set_text";
+    for (const value of ["moodier", "neon", "70s", "vibe", "mood", "summer", "retro", "Neon Summer", "A retro evening"]) {
+      assert.deepEqual(planDemo({ state, pending, message: value }).actions, [{ type, field, value }], `${field}: ${value}`);
+    }
+    assert.deepEqual(planDemo({ state, pending, message: "remix the art" }).actions, [{ type: "remix_art" }]);
+  }
+});

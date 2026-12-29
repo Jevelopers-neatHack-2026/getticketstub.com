@@ -149,8 +149,10 @@ const choicePair = (value: string, label: string) => String.raw`(?:${value}\s+${
 const choiceRequest = String.raw`(?:(?:a|the)\s+)?(?:${choicePair(editionWord, styleLabel)}|${choicePair(finishWord, "finish")}|${choicePair(materialWord, "material")}|${paperMaterial}\s+stock|as\s+a\s+${materialWord})\b`;
 // Bare finishes and materials can start a separate clause, but can also be a whole pending text answer.
 const bareChoice = String.raw`(?:${finishWord}|${bareMaterial})\b(?=\s*(?:$|${SEPARATOR}))`;
-const requestStart = String.raw`(?:${VERB}|(?:new\s+art|another\s+version|wrong\s+date|moodier|neon|70s|vibe|mood|summer|retro)\b|${venueDeterminer}${venueReport}|${choiceRequest})`;
-const COMMAND = String.raw`${LEAD}(?:${requestStart}|${bareChoice}|(?:the\s+)?${assignment})`;
+const requestStart = String.raw`(?:${VERB}|(?:new\s+art|another\s+version|wrong\s+date)\b|${venueDeterminer}${venueReport}|${choiceRequest})`;
+// Art words mark boundaries after quoted values, but can themselves be pending text answers.
+const bareArt = String.raw`(?:moodier|neon|70s|vibe|mood|summer|retro)\b`;
+const COMMAND = String.raw`${LEAD}(?:${requestStart}|${bareArt}|${bareChoice}|(?:the\s+)?${assignment})`;
 const commandStart = new RegExp(String.raw`(?:^|${SEPARATOR})${COMMAND}`, "i");
 const nextCommand = new RegExp(String.raw`${SEPARATOR}(?=${COMMAND})`, "i");
 const quotedSuffix = new RegExp(String.raw`^\s*${nextCommand.source}`, "i");
