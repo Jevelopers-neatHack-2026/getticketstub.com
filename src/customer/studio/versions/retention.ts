@@ -304,7 +304,7 @@ export async function fetchAuthorizedArtifactFile(
 
   const rawLength = res.headers?.get?.("content-length");
   const declaredLength = rawLength && /^\d+$/.test(rawLength.trim()) ? Number(rawLength.trim()) : NaN;
-  if (Number.isFinite(declaredLength) && declaredLength > MAX_ARTIFACT_BYTES) {
+  if (declaredLength > MAX_ARTIFACT_BYTES) {
     await res.body?.cancel().catch(() => undefined);
     return { stubId, versionId, status: "invalid", serverRef: parsed.url, reason: "Saved artwork size is outside safe bounds." };
   }

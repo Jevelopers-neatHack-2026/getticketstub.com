@@ -29,7 +29,7 @@ registerHooks({
 
 const retention = await import("../src/customer/studio/versions/retention.ts");
 const pngHeader = Buffer.from("89504e470d0a1a0a", "hex");
-const validPng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR4nGP8z8Dwn4GBgYGJAQoAHhgCAh6X4CYAAAAASUVORK5CYII=", "base64");
+const validPng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR4nGP4z8DwH4QZoPR/AEPOB/n6gUr9AAAAAElFTkSuQmCC", "base64");
 const png = (size) => Buffer.concat([pngHeader, Buffer.alloc(Math.max(0, size - pngHeader.length), 0x41)]);
 const refFor = (bytes) => `/api/files/${createHash("sha256").update(bytes).digest("hex")}.png`;
 const responseStream = (bytes, headers = {}) => new Response(new ReadableStream({
@@ -65,6 +65,10 @@ describe("authorized artwork streamed byte limits", () => {
 
   test("accepts a valid image split across chunks", async () => {
     const bytes = validPng;
+    const { default: sharp } = await import("sharp");
+    const decoded = await sharp(bytes, { failOn: "warning" }).raw().toBuffer({ resolveWithObject: true });
+    assert.equal(decoded.info.width, 2);
+    assert.equal(decoded.info.height, 2);
     const response = await retention.fetchAuthorizedArtifactFile(refFor(bytes), "stub-1", "v1", async () =>
       new Response(new ReadableStream({
         start(controller) {
@@ -77,6 +81,7 @@ describe("authorized artwork streamed byte limits", () => {
     );
     assert.equal(response.status, "resolved");
     assert.match(response.src, /^data:image\/png;base64,/);
+    assert.deepEqual(Buffer.from(response.src.split(",")[1], "base64"), bytes);
   });
 
   test("accepts exactly the byte limit and rejects overflow with no display URL", async () => {
@@ -103,6 +108,23 @@ describe("authorized artwork streamed byte limits", () => {
     assert.equal(cancelled, true);
     assert.equal((await fetchResult(png(retention.MAX_ARTIFACT_BYTES + 1), { "content-length": "1" })).status, "invalid");
     assert.equal((await fetchResult(png(64), { "content-length": String(retention.MAX_ARTIFACT_BYTES + 1) })).status, "invalid");
+  });
+
+  test("cancels an extremely large declared length before reading", async () => {
+    let cancelled = false;
+    let pulled = false;
+    const response = await retention.fetchAuthorizedArtifactFile(refFor(validPng), "stub-1", "v1", async () =>
+      new Response(new ReadableStream({
+        pull(controller) { pulled = true; controller.enqueue(validPng); controller.close(); },
+        cancel() { cancelled = true; },
+      }, { highWaterMark: 0 }), {
+        headers: { "content-type": "image/png", "content-length": "9".repeat(309) },
+      }),
+    );
+    assert.equal(response.status, "invalid");
+    assert.equal(response.src, undefined);
+    assert.equal(cancelled, true);
+    assert.equal(pulled, false);
   });
 
   test("returns an error without a display URL when the stream fails", async () => {
