@@ -3,6 +3,7 @@
 // Field names follow https://developer.ticketmaster.com/products-and-docs/apis/discovery-api/v2/ (Get Event Details).
 import type { EventData, EventType, Fact } from "../types";
 import { isValidCalendarDate } from "./dates.ts";
+import { isFrontGateStorefrontEventPath } from "./access.ts";
 
 const API = "https://app.ticketmaster.com/discovery/v2";
 const MAX_BYTES = 1_500_000;
@@ -121,6 +122,10 @@ export function isFrontGateHost(hostname: string): boolean {
   return !FGT_SERVICE_SUBDOMAINS.has(h.split(".")[0]);
 }
 
+export function isFrontGateStorefront(link: TicketmasterUrl): boolean {
+  return link.platform === "frontgate" && link.host !== "frontgatetickets.com" && link.host !== "www.frontgatetickets.com";
+}
+
 export function isFrontGateServiceHost(hostname: string): boolean {
   const h = hostname.toLowerCase().replace(/\.$/, "");
   if (!/^[a-z0-9-]+\.frontgatetickets\.com$/.test(h)) return false;
@@ -221,7 +226,7 @@ export function parseTicketmasterUrlResult(input: URL | string): TicketmasterUrl
     clean.searchParams.delete("tm_id");
     const isApex = host === "frontgatetickets.com" || host === "www.frontgatetickets.com";
     if (isApex && !/^\/events\/[^/]+\/?$/i.test(u.pathname)) return undefined;
-    if (!isApex && /^\/(?:cart|checkout|login|account|support)(?:\/|$)/i.test(u.pathname)) return undefined;
+    if (!isApex && !isFrontGateStorefrontEventPath(u.pathname)) return undefined;
     const pathSlugMatch = u.pathname.match(/^\/events?\/([^/]+?)\/?$/i);
     let pathSlug: string | undefined;
     try {
@@ -649,7 +654,7 @@ export async function lookupTicketmaster(
       const found = await discoveryGet("events.json", params, apiKey, fetchImpl);
       if (found.ok) {
         const want = tokens(link.keyword);
-        const storefrontSubdomain = link.platform === "frontgate" && link.host !== "frontgatetickets.com" && link.host !== "www.frontgatetickets.com";
+        const storefrontSubdomain = isFrontGateStorefront(link);
         const ranked = eventsOf(found.json)
           .map((ev) => {
             let evHostMatch = false;
