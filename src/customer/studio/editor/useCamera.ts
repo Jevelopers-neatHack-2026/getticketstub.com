@@ -437,6 +437,9 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
       if (!fig) return;
       const { x, y, s } = cam.current;
       const fr = fig.getBoundingClientRect();
+      // A hidden or not-yet-laid-out edition can briefly report zero width. Keep the last
+      // usable calibration until the figure has real bounds; zero would collapse the ruler scale.
+      if (!(fr.width > 0) || !Number.isFinite(fr.width)) return;
       const br = body.getBoundingClientRect();
       const next = {
         inch: fr.width / s / (inchesWide(fig.dataset.edition ?? "") || 2),
@@ -446,7 +449,10 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
         fh: fr.height / s,
       };
       const p = met.current;
-      if ((Object.keys(next) as (keyof Metrics)[]).every((k) => Math.abs(p[k] - next[k]) < 0.5)) return;
+      // Keep positional noise from triggering paints, but never hide a real inch-scale change:
+      // even a small custom-width change must recalibrate the grid and cursor readout.
+      if (Math.abs(p.ox - next.ox) < 0.5 && Math.abs(p.oy - next.oy) < 0.5 &&
+          Math.abs(p.fw - next.fw) < 0.5 && Math.abs(p.fh - next.fh) < 0.5 && p.inch === next.inch) return;
       met.current = next;
       paint();
     };
