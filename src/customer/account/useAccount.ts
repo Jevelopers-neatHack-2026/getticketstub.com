@@ -20,7 +20,7 @@ function set(next: AccountState) {
   listeners.forEach((l) => l());
 }
 
-/** Return false if sign-out blocks or invalidates the read. Network failures keep what we already knew. */
+/** Return true only for a current server reply. Network failures keep the cached account. */
 export function refreshAccount(): Promise<boolean> {
   if (pendingSignOuts > 0) return Promise.resolve(false);
   if (inflight) return inflight;
@@ -29,14 +29,16 @@ export function refreshAccount(): Promise<boolean> {
     .me()
     .then((account) => {
       if (inflight === request) set(account ? { status: "in", account } : { status: "out" });
+      return true;
     })
     .catch(() => {
       if (inflight === request && state.status === "loading") set({ status: "out" });
+      return false;
     })
     .finally(() => {
       if (inflight === request) inflight = null;
     })
-    .then(() => generation === readGeneration);
+    .then((confirmed) => confirmed && generation === readGeneration);
   inflight = request;
   return request;
 }
@@ -82,3 +84,4 @@ export function useAccount() {
 }
 
 export const getAccountState = () => state;
+export const pendingAccountRefresh = () => inflight;
