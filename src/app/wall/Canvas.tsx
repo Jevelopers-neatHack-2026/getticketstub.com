@@ -465,7 +465,7 @@ export function Canvas({ label, layoutKey, fitKey, panOverStubs = false, stubDra
       else placeNotice();
     });
     if (frame) overlays.observe(frame, { childList: true });
-    if (content) overlays.observe(content, { attributeFilter: ["inert"] });
+    if (content) overlays.observe(content, { childList: true, subtree: true, attributeFilter: ["inert"] });
 
     area.addEventListener("focusin", revealNotice);
     window.addEventListener("scroll", placeNotice);

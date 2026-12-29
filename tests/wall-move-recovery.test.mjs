@@ -4,6 +4,8 @@ import { test } from 'node:test';
 import vm from 'node:vm';
 import ts from 'typescript';
 import postcss from 'postcss';
+import { JSDOM } from 'jsdom';
+import { createRequire } from 'node:module';
 
 function harness() {
   let index = 0, dirty = false, tree, nextTimer = 0, writable = true;
@@ -99,10 +101,14 @@ function canvasHarness(native, board) {
   const exported = {};
   const source = ts.transpileModule(readFileSync(new URL('../src/app/wall/Canvas.tsx', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   class Observer {
-    constructor(callback) { this.callback = callback; }
+    constructor(callback) { this.callback = callback; this.native = board?.nativeObserver && new board.nativeObserver(callback); }
     targets = [];
-    observe(el) { el.changed = this.callback; this.targets.push(el); }
+    observe(el, options) {
+      if (this.native && el instanceof board.domNode) this.native.observe(el, options);
+      else { el.changed = this.callback; this.targets.push(el); }
+    }
     disconnect() {
+      this.native?.disconnect();
       for (const el of this.targets) if (el.changed === this.callback) delete el.changed;
     }
   }
@@ -670,7 +676,7 @@ test('a refused arrow move stays visible as the page and visual viewport move ov
   check();
 });
 
-function clippedWall(x, y, width, viewportWidth, navigation, popovers = true) {
+function clippedWall(x, y, width, viewportWidth, navigation, popovers = true, dom) {
   const wall = harness();
   wall.refuse();
   wall.key('ArrowRight');
@@ -698,7 +704,7 @@ function clippedWall(x, y, width, viewportWidth, navigation, popovers = true) {
     delete message.showPopover;
     delete message.hidePopover;
   }
-  const h = canvasHarness(false, { area, message, navigation });
+  const h = canvasHarness(false, { area, message, navigation, ...dom });
   h.window.scrollBy = options => { scroll += options.top; };
   h.stage.querySelector = () => ({ getBoundingClientRect: () => ({ left: x + width - 290, bottom: boardTop() + 60 }) });
   const viewport = h.window.visualViewport = Object.assign(new EventTarget(), {
@@ -966,4 +972,45 @@ test('lifting a stub hides the floating error until the lamp finishes closing', 
   assert.equal(wall.message(), error);
   assert.ok(message.open);
   assert.equal(bounds().left, viewport.offsetLeft);
+});
+
+// Use the real portal and MutationObserver: adding the sheet changes a descendant
+// of the frame, rather than notifying the observer directly as the mock does.
+test('a PaperSheet portal hides a floating save error until the sheet closes', async () => {
+  const dom = new JSDOM('<!doctype html><div id="frame"><main id="content"><div id="app"></div></main></div>');
+  globalThis.window = dom.window; globalThis.document = dom.window.document;
+  const require = createRequire(import.meta.url);
+  const React = require('react');
+  const { createRoot } = require('react-dom/client');
+  const { flushSync } = require('react-dom');
+  const modules = {
+    react: React, 'react/jsx-runtime': require('react/jsx-runtime'), 'react-dom': require('react-dom'),
+    '@/customer/a11y/focus': { useDialogFocus() {} },
+    '@/customer/studio/feedback': { play() {}, haptic() {} },
+    '@/customer/landing/MotionContext': { useReducedMotion: () => false },
+    './icons': { CloseIcon: () => null, RegistrationIcon: () => null },
+    './Desk.module.css': { default: {} },
+  };
+  const exported = {};
+  const source = ts.transpileModule(readFileSync(new URL('../src/customer/desk/Desk.tsx', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
+  vm.runInNewContext(source, { exports: exported, require: name => modules[name], document: dom.window.document, window: dom.window });
+  const content = dom.window.document.getElementById('content');
+  const root = createRoot(dom.window.document.getElementById('app'));
+  const wall = clippedWall(72, 0, 192, 280, { '#content': content }, true, { nativeObserver: dom.window.MutationObserver, domNode: dom.window.Node });
+  const renderSheet = open => flushSync(() => root.render(React.createElement(exported.PaperSheet, { open, onClose() {}, title: 'Sign in' }, 'Sign in content')));
+  try {
+    assert.ok(wall.message.open && !wall.message.hidden);
+    renderSheet(true);
+    await Promise.resolve();
+    assert.ok(content.querySelector('[aria-modal="true"]'), 'real sheet is portaled into content');
+    assert.ok(wall.message.hidden);
+    assert.equal(wall.message.open, false);
+    renderSheet(false);
+    await Promise.resolve();
+    assert.equal(content.querySelector('[aria-modal="true"]'), null);
+    assert.ok(wall.message.open && !wall.message.hidden);
+  } finally {
+    wall.retry();
+    flushSync(() => root.unmount());
+  }
 });
