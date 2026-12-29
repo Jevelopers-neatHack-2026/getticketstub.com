@@ -34,6 +34,22 @@ const node = (url, date, name = "Selected show") => ({
 const html = (...nodes) => `<script type="application/ld+json">${JSON.stringify(nodes)}</script>`;
 const path = (suffix) => `/sf/detail/1234567890-${suffix}`;
 
+test("aliased detail properties select the exact event and respect literals and conflicts", () => {
+  const child = node(path("P0030001P021001"), "2028-01-02", "Child");
+  const context = { n: "name", d: "startDate", place: "https://schema.org/location", desc: "description" };
+  const exact = { "@type": "Event", url: path("P0030001"), n: "Exact", d: "2028-01-03", place: "Exact venue", desc: "concert" };
+  const result = eplusEvent(html({ "@context": context, "@graph": [exact, child] }), link())?.event;
+  assert.equal(result?.title, "Exact");
+  assert.equal(result.dateISO, "2028-01-03");
+  assert.equal(result.venue, "Exact venue");
+  assert.equal(result.type, "concert");
+
+  const literalContext = { ...context, ignored: { "@id": "startDate", "@type": "@json" } };
+  assert.equal(eplusEvent(html({ "@context": literalContext, "@graph": [{ ...exact, ignored: "2028-01-04" }, child] }), link())?.event.dateISO, "2028-01-03");
+  assert.equal(eplusEvent(html({ "@context": context, "@graph": [{ ...exact, startDate: "2028-01-04" }, child] }), link())?.event.title, "Child");
+  assert.equal(eplusEvent(html({ "@context": { ...context, d: { "@id": "startDate", "@type": "@json" } }, "@graph": [exact, child] }), link())?.event.title, "Child");
+});
+
 test("event type aliases use their active context for matching and fallback", () => {
   const recommendation = node(undefined, "2028-01-01", "Recommendation");
   const event = (url) => ({ kind: "MusicEvent", name: "Alias", startDate: "2028-01-03", url });

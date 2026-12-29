@@ -365,12 +365,15 @@ export function eplusEvent(html: string, link: EplusEventLink, pageUrl = link.ur
     for (const field of ["name", "startDate", "location", "description"]) {
       const keys = schemaKeys(field);
       const values = nodes
-        .filter((node) => {
+        .flatMap((node) => {
           const { terms } = nodeInfo.get(node)!.context;
-          const property = expandProperty(field, terms);
-          return property !== undefined && keys.includes(property) && !terms[field]?.json;
+          return Object.entries(node)
+            .filter(([key]) => {
+              const property = expandProperty(key, terms);
+              return property !== undefined && keys.includes(property) && !terms[key]?.json;
+            })
+            .map(([, value]) => value);
         })
-        .map((node) => node[field])
         .filter((value) => value != null && value !== "" && !jsonLiterals.has(value));
       if (values.some((value) => !sameDetails(value, values[0]))) return;
       if (values.length) combined[field] = values[0];
