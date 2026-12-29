@@ -296,7 +296,7 @@ function writeWallAndDeletedDetailed(
 // Stable session identities for readable legacy rows even if persistence is refused.
 let cachedRaw: string | null | undefined;
 let cachedWall: Stub[] = [];
-function normalizedStoredWall(raw: string | null, stubs: Stub[]): Stub[] {
+function normalizedWall(raw: string | null, stubs: Stub[]): Stub[] {
   if (raw !== cachedRaw) {
     cachedWall = stubs.map((stored) => {
       const stub = normalizeStubFacts(stored);
@@ -305,7 +305,7 @@ function normalizedStoredWall(raw: string | null, stubs: Stub[]): Stub[] {
     });
     cachedRaw = raw;
   }
-  return cachedWall;
+  return structuredClone(cachedWall);
 }
 /** Null alone means first use. An exception, empty string or malformed row/history is unknown. */
 export function readWall(): WallRead {
@@ -314,8 +314,7 @@ export function readWall(): WallRead {
     metaFromValue(localStorage.getItem(WALL_META_KEY));
     const raw = localStorage.getItem(KEY);
     const read = wallFromValue(raw); // Validate exact stored bytes before allocating local identities.
-    const stubs = normalizedStoredWall(raw, read.stubs);
-    return { status: "known", stubs: structuredClone(stubs) };
+    return { status: "known", stubs: normalizedWall(raw, read.stubs) };
   }
   catch (e) { storageFailure("wall", "read", e); return { status: "unknown" }; }
 }
@@ -434,7 +433,7 @@ export function readWallSyncSnapshot(): WallSyncSnapshot {
     const meta = metaFromValue(rawMeta);
     return {
       status: "known",
-      stubs: structuredClone(normalizedStoredWall(rawWall, wall.stubs)),
+      stubs: normalizedWall(rawWall, wall.stubs),
       deleted: ids,
       meta,
       raw: { wall: rawWall, deleted: rawDeleted, meta: rawMeta },
