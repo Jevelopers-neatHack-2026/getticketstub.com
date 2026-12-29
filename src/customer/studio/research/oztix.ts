@@ -412,72 +412,85 @@ function indexDescriptions(blocks: unknown[], documentBase: string): Map<Json, I
   return descriptions;
 }
 
-/** Compare only identities expressed in the same Oztix URL format. */
-function hasConflictingIdentity(node: Json, link: OztixEventLink, documentBase: string, blocks: unknown[]): boolean {
-  const isOutlet = (url: string) => /^\/outlet\/event\//i.test(new URL(url).pathname);
-  const requestedOutlet = isOutlet(link.url);
-  const requestedId = decodeUnreserved(link.id).toLowerCase();
+const isIdentityUrl = (name: string) => name === "url" || /^https?:\/\/schema\.org\/url$/.test(name);
+
+function resolveEventIdentities(blocks: unknown[], documentBase: string) {
   const descriptions = indexDescriptions(blocks, documentBase);
+  const identities = new Map<Json, { subject?: string; urls: Set<string> }>();
+  const bySubject = new Map<string, Set<string>>();
 
-  function subject(properties: IdentityProperty[]): string | undefined {
-    for (const { name, value, context } of properties) {
-      if (name === "@id" && typeof value === "string") return resolveIdentity(value, context);
+  function collectUrls(raw: unknown, context: IdentityContext, urls: Set<string>, useVocab = false): void {
+    if (Array.isArray(raw)) {
+      for (const item of raw) collectUrls(item, context, urls, useVocab);
+    } else if (raw && typeof raw === "object") {
+      for (const { name, value, context } of descriptions.get(raw as Json) ?? []) {
+        if (name === "@list" || name === "@set") collectUrls(value, context, urls, useVocab);
+        else if (name === "@id" || name === "@value") collectUrls(value, context, urls);
+      }
+    } else if (typeof raw === "string") {
+      const href = resolveIdentity(raw, context, useVocab);
+      if (href) urls.add(href);
     }
-  }
-
-  function conflicts(raw: unknown, context: IdentityContext, useVocab = false): boolean {
-    if (Array.isArray(raw)) return raw.some((item) => conflicts(item, context, useVocab));
-    if (raw && typeof raw === "object") {
-      const nested = descriptions.get(raw as Json);
-      return !!nested?.some(({ name, value, context }) => {
-        if (name === "@list" || name === "@set") return conflicts(value, context, useVocab);
-        return (name === "@id" || name === "@value") && conflicts(value, context);
-      });
-    }
-    if (typeof raw !== "string") return false;
-    const href = resolveIdentity(raw, context, useVocab);
-    const resolved = href && URL.parse(href);
-    if (!resolved) return false;
-    resolved.pathname = decodeUnreserved(resolved.pathname);
-    const identity = parseOztixUrl(resolved);
-    return identity?.kind === "event" && isOutlet(identity.url) === requestedOutlet &&
-      identity.id.toLowerCase() !== requestedId;
   }
 
-  const event = descriptions.get(node);
-  if (!event) return true;
-  const selected = subject(event);
-  const isUrl = (name: string) => name === "url" || /^https?:\/\/schema\.org\/url$/.test(name);
-  function referencesSelected(raw: unknown, context: IdentityContext, coercion: IdentityProperty["coercion"]): boolean {
-    if (!selected) return false;
-    if (Array.isArray(raw)) return raw.some((item) => referencesSelected(item, context, coercion));
-    if (typeof raw === "string") {
-      return !!coercion && resolveIdentity(raw, context, coercion === "@vocab") === selected;
+  for (const [node, properties] of descriptions) {
+    const id = properties.find(({ name, value }) => name === "@id" && typeof value === "string");
+    const subject = typeof id?.value === "string" ? resolveIdentity(id.value, id.context) : undefined;
+    // All descriptions of a named subject contribute to its URL evidence.
+    let urls = subject ? bySubject.get(subject) : undefined;
+    if (!urls) {
+      urls = new Set<string>();
+      if (subject) bySubject.set(subject, urls);
     }
-    if (!raw || typeof raw !== "object") return false;
-    const properties = descriptions.get(raw as Json);
-    return !!properties && (subject(properties) === selected ||
-      properties.some(({ name, value, context }) => name === "@set" && referencesSelected(value, context, coercion)));
-  }
-  // Reverse URL statements make the referenced node the subject and this
-  // description's ID the URL, regardless of the order of descriptions.
-  for (const properties of descriptions.values()) {
-    const source = subject(properties);
-    if (!source || !conflicts(source, { base: documentBase, definitions: new Map(), terms: new Map(), prefixes: new Map() })) continue;
-    for (const { name, value, context, coercion, reverse } of properties) {
-      if (reverse && isUrl(name) && referencesSelected(value, context, coercion)) return true;
-    }
-  }
-  for (const properties of descriptions.values()) {
-    if (properties !== event && (!selected || subject(properties) !== selected)) continue;
-    for (const { name, value, context, coercion, reverse } of properties) {
-      if (!reverse && (name === "@id" || isUrl(name)) &&
-        conflicts(value, context, name !== "@id" && coercion === "@vocab")) {
-        return true;
+    identities.set(node, { subject, urls });
+    if (subject && !id?.reverse) urls.add(subject);
+    for (const entry of properties) {
+      const { name, value, context, coercion, reverse } = entry;
+      if (entry !== id && !reverse && (name === "@id" || isIdentityUrl(name))) {
+        collectUrls(value, context, urls, name !== "@id" && coercion === "@vocab");
       }
     }
   }
-  return false;
+
+  function addReverseUrl(raw: unknown, context: IdentityContext, coercion: IdentityProperty["coercion"], url: string): void {
+    if (Array.isArray(raw)) {
+      for (const item of raw) addReverseUrl(item, context, coercion, url);
+    } else if (typeof raw === "string" && coercion) {
+      const subject = resolveIdentity(raw, context, coercion === "@vocab");
+      if (subject) bySubject.get(subject)?.add(url);
+    } else if (raw && typeof raw === "object") {
+      const subject = identities.get(raw as Json)?.subject;
+      if (subject) bySubject.get(subject)?.add(url);
+      for (const { name, value, context } of descriptions.get(raw as Json) ?? []) {
+        if (name === "@set") addReverseUrl(value, context, coercion, url);
+      }
+    }
+  }
+
+  // A reverse URL places the enclosing subject's ID on each referenced event.
+  for (const [node, properties] of descriptions) {
+    const url = identities.get(node)?.subject;
+    if (!url) continue;
+    for (const { name, value, context, coercion, reverse } of properties) {
+      if (reverse && isIdentityUrl(name)) addReverseUrl(value, context, coercion, url);
+    }
+  }
+  return identities;
+}
+
+/** Compare only identities expressed in the same Oztix URL format. */
+function compareRequestedIdentity(link: OztixEventLink) {
+  const isOutlet = (url: string) => /^\/outlet\/event\//i.test(new URL(url).pathname);
+  const requestedOutlet = isOutlet(link.url);
+  const requestedId = decodeUnreserved(link.id).toLowerCase();
+  return (href: string) => {
+    const resolved = URL.parse(href);
+    if (!resolved) return undefined;
+    resolved.pathname = decodeUnreserved(resolved.pathname);
+    const identity = parseOztixUrl(resolved);
+    if (identity?.kind !== "event" || isOutlet(identity.url) !== requestedOutlet) return undefined;
+    return identity.id.toLowerCase() === requestedId ? "match" : "conflict";
+  };
 }
 
 export type OztixExtractResult =
@@ -489,13 +502,21 @@ export type OztixExtractResult =
 /** Extract Oztix structured Event JSON-LD if present; never let the JS shell title become a stub. */
 export function oztixEvent(html: string, link: OztixEventLink, pageUrl = link.url): OztixExtractResult {
   const { blocks, documentBase } = oztixDocument(html, pageUrl);
-  const analysis = analyzeJsonLdEvents(html, pageUrl, blocks);
+  const identities = resolveEventIdentities(blocks, documentBase);
+  const compareIdentity = compareRequestedIdentity(link);
+  const analysis = analyzeJsonLdEvents(html, pageUrl, {
+    blocks,
+    documentBase,
+    identify: (node) => identities.get(node),
+    matchesRequested: (url) => compareIdentity(url) === "match",
+  });
   if (analysis.kind === "multi_event") {
     return { kind: "not_event", message: OZTIX_NOT_EVENT_MESSAGE };
   }
   if (analysis.kind === "event") {
     const node = analysis.node;
-    if (hasConflictingIdentity(node, link, documentBase, blocks)) {
+    const identity = identities.get(node);
+    if (!identity || [...identity.urls].some((url) => compareIdentity(url) === "conflict")) {
       return { kind: "not_event", message: OZTIX_NOT_EVENT_MESSAGE };
     }
     const rawName = str(node.name);

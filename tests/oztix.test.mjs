@@ -249,6 +249,84 @@ for (const [slug, url, expectedStatus] of [
 const desired = "https://www.oztix.com.au/events/desired-show";
 const other = "https://www.oztix.com.au/events/other-show";
 const legacy = "https://tickets.oztix.com.au/outlet/event/ABCD-1234";
+const desiredEvent = { "@type": "Event", name: "Desired Show", startDate: "2027-02-20" };
+const recommendedEvent = { "@type": "Event", name: "Other Show", startDate: "2027-02-21" };
+
+for (const [label, first, second, status] of [
+  ["distinct event IDs", { "@id": "#event", url: desired }, { "@id": other, url: desired }, 422],
+  ["distinct aliased event IDs", { subject: "#event", url: desired }, { subject: other, url: desired }, 422],
+  ["identical event copies", { "@id": "#event", url: desired }, { "@id": desired + "#event", url: desired }, 200],
+  ["the same relative ID under different bases", { "@id": "#event", url: desired }, {
+    "@context": { "@base": other }, "@id": "#event", url: desired,
+  }, 422],
+  ["anonymous copies with different URL references", { url: [desired] }, { url: [desired, other] }, 422],
+]) {
+  for (const reverse of [false, true]) {
+    test(`Oztix selects among ${label} (${reverse ? "reversed" : "original"} order)`, async () => {
+      const events = [{ ...desiredEvent, ...first }, { ...desiredEvent, ...second }];
+      if (reverse) events.reverse();
+      const page = { "@context": { subject: "@id" }, "@graph": events };
+      setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(page)}</script>`));
+      const res = await POST(request(desired));
+      const body = await res.json();
+      assert.equal(res.status, status);
+      if (status === 422) {
+        assert.equal(body.error.code, "unsupported_url");
+        assert.equal(body.facts, undefined);
+      } else {
+        assert.equal(body.dateISO, desiredEvent.startDate);
+      }
+    });
+  }
+}
+
+for (const [label, markup, primary, recommendation, destination = desired, requested = desired] of [
+  ["the requested event after a storefront redirect", '<base href="desired-show">', {
+    url: "#event",
+  }, { url: other }, other],
+  ["the requested event on the direct page with an HTML base", '<base href="other-show">', {
+    url: desired,
+  }, { url: "#recommendation" }],
+  ["a requested URL reference resolved in its local context", "", {
+    "@context": { page: "https://schema.org/url" },
+    page: { "@context": { "@base": desired, ref: "@id" }, ref: "#event" },
+  }, { url: "#recommendation" }, other],
+  ["a requested storefront URL in an equivalent format", "", {
+    url: "https://oztix.com.au/tickets/%44ESIRED-SHOW",
+  }, { url: other }, other],
+  ["the requested outlet event over the fetched storefront event", "", {
+    url: "https://www.oztix.com.au/outlet/event/abcd-1234",
+  }, { url: other }, other, legacy],
+  ["a requested event identified by a reverse URL", "", {
+    "@id": "_:event", related: { "@id": desired, "@reverse": { url: { "@id": "_:event" } } },
+  }, { url: other }, other],
+  ["the fetched storefront event after an outlet redirect", "", {
+    url: "#event",
+  }, { url: "/events/different-show" }, other, legacy],
+  ["a relative canonical storefront URL after an outlet redirect", '<base href="/tickets/"><link rel="canonical" href="desired-show">', {
+    url: "/tickets/desired-show",
+  }, { url: "/events/different-show" }, other, legacy],
+]) {
+  for (const reverse of [false, true]) {
+    test(`Oztix selects ${label} (${reverse ? "reversed" : "original"} order)`, async () => {
+      const events = [{ ...desiredEvent, ...primary }, { ...recommendedEvent, ...recommendation }];
+      if (reverse) events.reverse();
+      setTransport(async (url) => {
+        pageCalls.push(url.href);
+        if (requested !== destination && url.href === requested) return Response.redirect(destination);
+        return new Response(`${markup}<script type="application/ld+json">${JSON.stringify(events)}</script>`);
+      });
+
+      const res = await POST(request(requested));
+      const body = await res.json();
+      assert.deepEqual(pageCalls, requested === destination ? [requested] : [requested, destination]);
+      assert.equal(res.status, 200);
+      assert.equal(body.dateISO, desiredEvent.startDate);
+      assert.equal(body.sourceUrl, requested);
+    });
+  }
+}
+
 const site = "https://www.oztix.com.au/";
 const shows = { "@id": "site:events/", "@prefix": true };
 const vocabUrl = { "@vocab": "https://schema.org/", url: { "@type": "@vocab" } };

@@ -105,7 +105,7 @@ function normalizePathUrl(raw: string, base: string): string | undefined {
   }
 }
 
-function extractPageIdentityUrls(html: string, pageUrl: string): Set<string> {
+function extractPageIdentityUrls(html: string, pageUrl: string, documentBase: string): Set<string> {
   const targets = new Set<string>();
   const baseNorm = normalizePathUrl(pageUrl, pageUrl);
   if (baseNorm) targets.add(baseNorm);
@@ -118,26 +118,28 @@ function extractPageIdentityUrls(html: string, pageUrl: string): Set<string> {
   ]) {
     const m = activeHtml.match(re);
     if (m?.[1]) {
-      const norm = normalizePathUrl(decodeHtmlEntities(m[1]), pageUrl);
+      const norm = normalizePathUrl(decodeHtmlEntities(m[1]), documentBase);
       if (norm) targets.add(norm);
     }
   }
   return targets;
 }
 
-function eventDistinctKey(node: Json, pageUrl: string): string {
-  let identity = "";
+function rawEventIdentity(node: Json, pageUrl: string): string {
   for (const raw of [node.url, node["@id"]]) {
     if (typeof raw === "string" && raw.trim()) {
       try {
         const u = new URL(raw.trim(), pageUrl);
-        identity = `${u.origin.toLowerCase()}${u.pathname.replace(/\/+$/, "") || "/"}${u.hash}`;
+        return `${u.origin.toLowerCase()}${u.pathname.replace(/\/+$/, "") || "/"}${u.hash}`;
       } catch {
-        identity = raw.trim();
+        return raw.trim();
       }
-      break;
     }
   }
+  return "";
+}
+
+function eventDistinctKey(node: Json, identity: string | string[] | null): string {
   // A page URL can represent several performances, so it is not sufficient
   // identity on its own. Keep missing details distinct rather than guessing.
   return JSON.stringify([
@@ -161,21 +163,37 @@ export type JsonLdAnalysis =
   | { kind: "multi_event" }
   | { kind: "none" };
 
+interface EventIdentity {
+  subject?: string;
+  urls: ReadonlySet<string>;
+}
+
+interface JsonLdEventOptions {
+  blocks?: unknown[];
+  documentBase?: string;
+  identify?: (node: Json) => EventIdentity | undefined;
+  matchesRequested?: (url: string) => boolean;
+}
+
 /**
- * Analyze JSON-LD blocks on a generic event page:
- * - Rejects multi-event pages and ItemList event listings unless exactly one standalone
- *   Event matches the page URL / canonical URL / @id.
+ * Select a standalone Event after deduplication. On pages with several events,
+ * a unique requested identity takes priority over a unique page URL match.
  */
-export function analyzeJsonLdEvents(html: string, pageUrl: string, blocks = parseJsonLdBlocks(html)): JsonLdAnalysis {
+export function analyzeJsonLdEvents(html: string, pageUrl: string, options: JsonLdEventOptions = {}): JsonLdAnalysis {
+  const { blocks = parseJsonLdBlocks(html), documentBase = pageUrl, identify, matchesRequested } = options;
   const standalone: Json[] = [];
   const itemListEvents: Json[] = [];
   for (const block of blocks) collectNodes(block, standalone, itemListEvents);
 
-  const distinct = new Map<string, Json>();
+  const distinct = new Map<string, { node: Json; identity?: EventIdentity }>();
   for (const node of standalone) {
     if (!hasSchemaType(node, EVENT_TYPES)) continue;
-    const key = eventDistinctKey(node, pageUrl);
-    if (!distinct.has(key)) distinct.set(key, node);
+    const identity = identify?.(node);
+    // Descriptions with the same resolved subject share URL evidence. For
+    // anonymous events, keep all resolved URLs in the key.
+    const identityKey = identity ? identity.subject ?? [...identity.urls].sort() : null;
+    const key = eventDistinctKey(node, identify ? identityKey : rawEventIdentity(node, pageUrl));
+    if (!distinct.has(key)) distinct.set(key, { node, identity });
   }
   const events = [...distinct.values()];
 
@@ -183,12 +201,28 @@ export function analyzeJsonLdEvents(html: string, pageUrl: string, blocks = pars
     return itemListEvents.length > 0 ? { kind: "multi_event" } : { kind: "none" };
   }
   if (events.length === 1) {
-    return { kind: "event", node: events[0] };
+    return { kind: "event", node: events[0].node };
   }
-  const targets = extractPageIdentityUrls(html, pageUrl);
-  const matches = events.filter((node) => nodeMatchesTargets(node, pageUrl, targets));
-  if (matches.length === 1) {
-    return { kind: "event", node: matches[0] };
+  function matchResolvedEvents(matchesUrl: (url: string) => boolean) {
+    const byUrls = new Map<ReadonlySet<string>, boolean>();
+    return events.filter(({ identity }) => {
+      if (!identity) return false;
+      const cached = byUrls.get(identity.urls);
+      if (cached !== undefined) return cached;
+      const matches = [...identity.urls].some(matchesUrl);
+      byUrls.set(identity.urls, matches);
+      return matches;
+    });
   }
+  if (matchesRequested) {
+    const matches = matchResolvedEvents(matchesRequested);
+    if (matches.length === 1) return { kind: "event", node: matches[0].node };
+    if (matches.length > 1) return { kind: "multi_event" };
+  }
+  const targets = extractPageIdentityUrls(html, pageUrl, documentBase);
+  const matches = identify
+    ? matchResolvedEvents((url) => targets.has(normalizePathUrl(url, pageUrl) ?? ""))
+    : events.filter(({ node }) => nodeMatchesTargets(node, pageUrl, targets));
+  if (matches.length === 1) return { kind: "event", node: matches[0].node };
   return { kind: "multi_event" };
 }
