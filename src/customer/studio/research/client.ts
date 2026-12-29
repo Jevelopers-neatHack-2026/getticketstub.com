@@ -49,6 +49,7 @@ function errorClass(code: string | undefined, status: number): NonNullable<ApiCa
     case "demo_only":
     case "access_restricted":
     case "multiple_events":
+    case "multiple_performances":
       return "unsupported_url";
     case "bad_origin":
     case "unauthorized":
@@ -103,6 +104,10 @@ function apiError(data: unknown, fallback: string): Error {
     const manual = readManualFallback((data as { fallback?: unknown })?.fallback);
     const message = manual ? restrictedMessageFor(manual) : messageFor(code).message;
     return Object.assign(new Error(message), { code, fallback: manual });
+  }
+  if (code === "multiple_performances") {
+    const fallback = readManualFallback((data as { fallback?: unknown })?.fallback);
+    return Object.assign(new Error(messageFor(code).message), { code, fallback });
   }
   if (code === "multiple_events") {
     const rawChoices = (data as { choices?: unknown })?.choices;

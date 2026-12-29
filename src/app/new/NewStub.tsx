@@ -47,6 +47,7 @@ export function NewStub() {
   const [choiceUrl, setChoiceUrl] = useState<string | undefined>();
   const [unsaved, setUnsaved] = useState<EventData | null>(null);
   const [manual, setManual] = useState<ManualFallback | undefined>();
+  const [manualGuidance, setManualGuidance] = useState<string | undefined>();
   const [manualEvent, setManualEvent] = useState<EventData | undefined>();
   const client = useIsClient();
   const ready = !pick || client;
@@ -122,7 +123,7 @@ export function NewStub() {
 
   if (manual) return (
     <main className={`desk-surface ${styles.stage} ${styles.errorPage}`}>
-      <ManualEvent fallback={manual} onDone={(event) => { setManualEvent(event); setManual(undefined); setError(null); }} onCancel={() => router.push("/make")} />
+      <ManualEvent fallback={manual} guidance={manualGuidance} onDone={(event) => { setManualEvent(event); setManual(undefined); setError(null); }} onCancel={() => router.push("/make")} />
     </main>
   );
 
@@ -190,7 +191,7 @@ export function NewStub() {
           flow("creation_error", { entry: "new_page", input_source: inputSource(input, !!picked), error_code: errorCode(err) });
           const details = err as { fallback?: unknown; choices?: unknown; code?: unknown } | null;
           const fallback = readManualFallback(details?.fallback);
-          if (fallback) { setChoices(null); setError(null); setManual(fallback); return; }
+          if (fallback) { setChoices(null); setError(null); setManualGuidance(details?.code === "multiple_performances" ? message : undefined); setManual(fallback); return; }
           if (details?.code === "multiple_events") {
             const raw = Array.isArray(details.choices) ? details.choices : [];
             const safe = raw.flatMap((value) => {

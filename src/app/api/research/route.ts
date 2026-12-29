@@ -260,7 +260,7 @@ function shortDate(iso: string): string {
 
 type ExtractResult =
   | { kind: "ok"; parser: "schema_org" | "title"; event: EventData; text: string; dateConfidence: number }
-  | { kind: "not_event"; message: string }
+  | { kind: "not_event"; message: string; code?: "multiple_performances" }
   | { kind: "private_manual"; message: string }
   | { kind: "not_found"; message?: string }
   | { kind: "access_restricted"; message?: string; suggestedTitle?: string }
@@ -272,7 +272,7 @@ function extract(html: string, url: string, adapter?: MatchedEventAdapter, docum
   if (adapter) {
     const res = adapter.extract(html, url, documentUrl);
     if (!res) return undefined;
-    if (res.kind === "not_event") return { kind: "not_event", message: res.message };
+    if (res.kind === "not_event") return { kind: "not_event", message: res.message, code: res.code };
     if (res.kind === "private_manual") return { kind: "private_manual", message: res.message };
     if (res.kind === "not_found") return { kind: "not_found", message: res.message };
     if (res.kind === "access_restricted") return { kind: "access_restricted", message: res.message, suggestedTitle: res.suggestedTitle };
@@ -565,7 +565,7 @@ const TM_OUTCOME: Record<TmLookupMiss["reason"], SourceOutcome> = {
 };
 
 /** A refusal before any lookup or fetch. One fixed message per class; the input is never echoed or logged. */
-async function intakeRefusal(req: Request, status: number, code: string, message: string, source?: "link" | "search" | "manual", startedAt?: number) {
+async function intakeRefusal(req: Request, status: number, code: string, message: string, source?: "link" | "search" | "manual", startedAt?: number, extra?: Record<string, unknown>) {
   annotate({ code });
   if (source) {
     await recordEvent(req, "intake_validated", {
@@ -576,7 +576,7 @@ async function intakeRefusal(req: Request, status: number, code: string, message
     });
   }
   await recordEvent(req, "intake_rejected", { code });
-  return errorJson(status, code, message);
+  return errorJson(status, code, message, extra);
 }
 
 const URL_REFUSAL: Record<IntakeRejection, string> = {
@@ -788,7 +788,8 @@ export const POST = route(observeRoute("research", async (req: Request) => {
     const ex = tmLink && isFrontGateStorefrontLandingPage(tmLink) ? undefined : extract(html, url.toString(), adapter, documentUrl);
     if (ex?.kind === "not_event") {
       recordParse({ parser: "none", facts: 0, date: false });
-      return intakeRefusal(req, 422, "unsupported_url", ex.message);
+      return intakeRefusal(req, 422, ex.code ?? "unsupported_url", ex.message, undefined, undefined,
+        ex.code === "multiple_performances" ? { fallback: adapterFallback(url, adapter) } : undefined);
     }
     if (ex?.kind === "not_found") {
       recordParse({ parser: "none", facts: 0, date: false });

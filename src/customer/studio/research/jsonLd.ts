@@ -466,6 +466,11 @@ function nodeMatchesTargets(node: Json, pageUrl: string, targets: Set<string>): 
   return false;
 }
 
+export function pageEventMatcher(html: string, pageUrl: string) {
+  const targets = extractPageIdentityUrls(html, pageUrl, htmlDocumentBase(html, pageUrl));
+  return (node: Json) => nodeMatchesTargets(node, pageUrl, targets);
+}
+
 // Entity identity keeps fragments and queries, and can be a non-HTTP IRI such as a URN.
 function resolvedId(node: Json, pageUrl: string): string | undefined {
   for (const group of propertyGroups(node)) {
@@ -545,6 +550,7 @@ function primaryEventDeclarations(nodes: Json[], byId: Map<string, Json[]>, page
     entities.push(node);
   }
   return linkedDeclarations(entities, byId, pageUrl, EVENT_TYPES);
+
 }
 
 export type JsonLdAnalysis =
@@ -644,4 +650,5 @@ export function analyzeJsonLdEvents(html: string, pageUrl: string, requestedUrl 
   // Include those declarations for validation without changing which node supplies facts.
   const declarations = linkedDeclarations(selected, byResolvedId, pageUrl);
   return { kind: "event", node: selected[0], declarations, primaryDeclarations: primaryEventDeclarations(standalone, byResolvedId, pageUrl) };
+
 }

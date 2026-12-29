@@ -2,12 +2,13 @@ import type { EventData, EventType, Fact, ReviewAsset } from "../../types";
 import { analyzeJsonLdEvents, decodeHtmlEntities, type JsonLdAnalysis } from "../jsonLd";
 import { guessDateRangeFromText, isValidTimeZone, localCalendarDate } from "../dates";
 import { cleanEventName } from "../names";
+import { normalizeEventCountry, normalizeEventRegion, resolveEventTimeZone, resolveTicketbudTimeZone } from "./timezones";
 
 export type Json = Record<string, unknown>;
 
 export type TailExtractOutcome =
   | { kind: "ok"; event: EventData; dateConfidence?: number }
-  | { kind: "not_event"; message: string }
+  | { kind: "not_event"; message: string; code?: "multiple_performances" }
   | { kind: "private_manual"; message: string }
   | undefined;
 
@@ -166,7 +167,7 @@ function isOnlineLocation(node: Json, venue?: string, address?: string): boolean
   return (venue ?? "").trim().toLowerCase() === "online" || (address ?? "").trim().toLowerCase() === "online";
 }
 
-function extractNodeLocation(node: Json): {
+export function extractNodeLocation(node: Json): {
   online: boolean;
   venue?: string;
   city?: string;
@@ -198,9 +199,25 @@ function extractNodeLocation(node: Json): {
 }
 
 /** Resolves a schema.org Event node's venue timezone using the same location extraction as `mapTailSchemaEvent`. */
-export function resolveTailNodeTimeZone(node: Json, fallback?: string): string | undefined {
-  const { country, region, city } = extractNodeLocation(node);
-  return resolveTailTimeZone({ country, region, city, fallback });
+export function resolveTailNodeTimeZone(node: Json, fallback?: string, reliableOnly = false): string | undefined {
+  return locationTimeZone(extractNodeLocation(node), fallback, reliableOnly);
+}
+
+function locationTimeZone(
+  { country, region, city }: ReturnType<typeof extractNodeLocation>,
+  fallback?: string,
+  reliableOnly = false,
+) {
+  if (!reliableOnly) return resolveTailTimeZone({ country, region, city, fallback });
+  const locality = city?.trim().toUpperCase();
+  const australianRegion = region && normalizeEventRegion(region, "AU");
+  if ((!country || normalizeEventCountry(country) === "AU") &&
+      ((locality === "PERTH" && (!region || australianRegion === "WA")) ||
+       (locality === "ADELAIDE" && (!region || australianRegion === "SA")))) {
+    return TAIL_TIMEZONES[locality];
+  }
+  if (region) region = normalizeEventRegion(region, country);
+  return resolveEventTimeZone({ country, region, city }) ?? resolveTicketbudTimeZone({ country, region, city });
 }
 
 export function mapTailSchemaEvent(
@@ -210,6 +227,8 @@ export function mapTailSchemaEvent(
     canonicalUrl: string;
     defaultTimeZone?: string;
     defaultType?: EventType;
+    convertOffsets?: boolean;
+    reliableTimeZoneOnly?: boolean;
     stripTitleSuffixRe?: RegExp;
   },
 ): EventData | undefined {
@@ -218,11 +237,12 @@ export function mapTailSchemaEvent(
   if (title && opts.stripTitleSuffixRe) title = title.replace(opts.stripTitleSuffixRe, "").trim();
   if (!title) return undefined;
 
-  const { online, venue, city, region, country } = extractNodeLocation(node);
+  const location = extractNodeLocation(node);
+  const { online, venue, city, country } = location;
 
-  const timeZone = resolveTailTimeZone({ country, region, city, fallback: opts.defaultTimeZone });
-  const dateISO = localCalendarDate(node.startDate, timeZone);
-  const endISO = localCalendarDate(node.endDate, timeZone);
+  const timeZone = locationTimeZone(location, opts.defaultTimeZone, opts.reliableTimeZoneOnly);
+  const dateISO = localCalendarDate(node.startDate, timeZone, opts);
+  const endISO = localCalendarDate(node.endDate, timeZone, opts);
   const schemaTypes = (Array.isArray(node["@type"]) ? node["@type"] : [node["@type"]])
     .filter((t): t is string => typeof t === "string")
     .map((t) => t.replace(/^https?:\/\/schema\.org\//, ""));

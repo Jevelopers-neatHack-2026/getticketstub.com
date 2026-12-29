@@ -47,7 +47,7 @@ function harness(provider = 'ticketmaster') {
   };
   const fallback = { provider, url: 'https://example.com/event', title: 'Prefilled' };
   const done = [];
-  const render = () => { index = 0; return ManualEvent({ fallback, onDone: e => done.push(e), onCancel() {} }); };
+  const render = (guidance) => { index = 0; return ManualEvent({ fallback, guidance, onDone: e => done.push(e), onCancel() {} }); };
   function walk(node, predicate) {
     if (!node || typeof node !== 'object') return;
     if (predicate(node)) return node;
@@ -127,4 +127,11 @@ test('AXS form explains manual entry, suggests the slug and submits the customer
 test('KKday fallback asks for the event or visit date', () => {
   const h = harness('kkday');
   assert.match(JSON.stringify(h.render()), /event or visit date/i);
+});
+
+
+test('manual guidance remains available alongside provider-specific fallback copy', () => {
+  const h = harness('axs');
+  assert.match(JSON.stringify(h.render()), /AXS doesn't let us read/);
+  assert.match(JSON.stringify(h.render('Choose a performance manually.')), /Choose a performance manually/);
 });
