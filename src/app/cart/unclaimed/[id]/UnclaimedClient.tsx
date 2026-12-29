@@ -134,13 +134,26 @@ export default function UnclaimedClient({ id, seatIndex }: { id: string; seatInd
         <Rule kind="perf" />
 
         <div role="radiogroup" aria-label="What happens to this seat" className={s.choices}>
-          {options.map((o) => (
+          {options.map((o, index) => (
             <button
               key={o.id}
               type="button"
               role="radio"
               aria-checked={choice === o.id}
+              tabIndex={choice === o.id ? 0 : -1}
               className={s.choice}
+              onKeyDown={(event) => {
+                if (event.key !== "ArrowRight" && event.key !== "ArrowDown" && event.key !== "ArrowLeft" && event.key !== "ArrowUp") return;
+                event.preventDefault();
+                const direction = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : -1;
+                const next = (index + direction + options.length) % options.length;
+                const nextChoice = options[next].id;
+                if (choice !== nextChoice) {
+                  play("select", { direction: direction > 0 ? "forward" : "back" });
+                  setChoice(nextChoice);
+                }
+                event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus();
+              }}
               onClick={() => {
                 if (choice !== o.id) play("select", { direction: options.findIndex((x) => x.id === o.id) > options.findIndex((x) => x.id === choice) ? "forward" : "back" });
                 setChoice(o.id);
