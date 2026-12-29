@@ -204,6 +204,7 @@ export default function OrganizerClient() {
   const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>("shared");
   const [sharedAddress, setSharedAddress] = useState<ShippingAddress>(() => ({ ...SANDBOX_SHARED_ADDRESS }));
   const [participants, setParticipants] = useState<RosterParticipant[]>([]);
+  const [quantityDrafts, setQuantityDrafts] = useState<Record<string, string>>({});
   const [bulkMap, setBulkMap] = useState<BulkColumnMap | null>(null);
   const [recoveringShipment, setRecoveringShipment] = useState<string | null>(null);
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
@@ -379,6 +380,7 @@ export default function OrganizerClient() {
     setMap(auto);
     setBulkMap(autoBulk);
     setParticipants(imported);
+    setQuantityDrafts({});
     setPage(0);
     setSelectedRowId(null);
     setShown(PAGE);
@@ -903,18 +905,27 @@ export default function OrganizerClient() {
                   <p className={ui.status}>Distinct rows stay separate even when guests share names or addresses. Invalid rows can be fixed or explicitly excluded.</p>
                   <ul className={s.rosterList}>
                     {participants.map((p, index) => {
-                      const rowErr = bulkQuote.rowErrors.find((er) => er.rowId === p.rowId);
+                      const rowErrors = bulkQuote.rowErrors.filter((er) => er.rowId === p.rowId);
+                      const nameError = rowErrors.find((er) => er.fields.includes("name"));
+                      const quantityError = rowErrors.find((er) => er.fields.includes("quantity"));
+                      const addressError = rowErrors.find((er) => er.fields.some((field) => field !== "name" && field !== "quantity"));
                       return (
                         <li key={p.rowId} className={s.rosterRow} data-excluded={!p.included ? "" : undefined}>
                           <div className={s.rosterRowHead}>
                             <span className={ui.status}>Row {index + 1}</span>
-                            <input
-                              aria-label={`Participant name for ${p.rowId}`}
-                              className={s.inlineInput}
-                              value={p.name}
-                              onChange={(e) => updateParticipant(p.rowId, { name: e.target.value })}
-                              placeholder="Guest name"
-                            />
+                            <div>
+                              <input
+                                id={`roster-name-${p.rowId}`}
+                                aria-label={`Participant name for ${p.rowId}`}
+                                aria-invalid={!!nameError}
+                                aria-describedby={nameError ? `roster-name-error-${p.rowId}` : undefined}
+                                className={s.inlineInput}
+                                value={p.name}
+                                onChange={(e) => updateParticipant(p.rowId, { name: e.target.value })}
+                                placeholder="Guest name"
+                              />
+                              {nameError ? <p className={ui.err} id={`roster-name-error-${p.rowId}`}>{nameError.message}</p> : null}
+                            </div>
                             <input
                               aria-label={`Seat for ${p.rowId}`}
                               className={s.inlineInput}
@@ -928,11 +939,19 @@ export default function OrganizerClient() {
                                 type="number"
                                 min={1}
                                 max={50}
+                                step="any"
                                 aria-label={`Quantity for ${p.name || p.rowId}`}
+                                aria-invalid={!!quantityError}
+                                aria-describedby={quantityError ? `roster-quantity-error-${p.rowId}` : undefined}
                                 className={s.qtyInput}
-                                value={p.quantity}
-                                onChange={(e) => updateParticipant(p.rowId, { quantity: Math.max(0, Number.parseInt(e.target.value || "0", 10) || 0) })}
+                                value={quantityDrafts[p.rowId] ?? p.quantity}
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  setQuantityDrafts((drafts) => ({ ...drafts, [p.rowId]: raw }));
+                                  updateParticipant(p.rowId, { quantity: raw === "" ? 0 : Number(raw) });
+                                }}
                               />
+                              {quantityError ? <p className={ui.err} id={`roster-quantity-error-${p.rowId}`}>{quantityError.message}</p> : null}
                             </label>
                             <PaperButton type="button" onClick={() => updateParticipant(p.rowId, { included: !p.included })}>
                               {p.included ? "Exclude" : "Include"}
@@ -979,8 +998,8 @@ export default function OrganizerClient() {
                           ) : (
                             <p className={ui.status}>Excluded from this batch.</p>
                           )}
-                          {rowErr && deliveryMode === "participant" ? (
-                            <p className={ui.err}>{rowErr.message}</p>
+                          {addressError && deliveryMode === "participant" ? (
+                            <p className={ui.err}>{addressError.message}</p>
                           ) : null}
                         </li>
                       );
