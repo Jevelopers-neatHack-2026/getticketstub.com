@@ -71,6 +71,31 @@ for (const provider of providers) {
   });
 }
 
+test("country aliases resolve city, region and single-zone evidence", () => {
+  const link = parseTicketSpiceUrl("https://loudoun.ticketspice.com/harvest-fair");
+  for (const [address, zone, day] of [
+    [{ addressLocality: "Los Angeles", addressRegion: "CA", addressCountry: " United States of America " }, "America/Los_Angeles", "2026-07-01"],
+    [{ addressLocality: "Oakland", addressRegion: "CA", addressCountry: "USA" }, "America/Los_Angeles", "2026-07-01"],
+    [{ addressLocality: "Vancouver", addressRegion: "BC", addressCountry: "CAN" }, "America/Vancouver", "2026-07-01"],
+    [{ addressLocality: "Sydney", addressRegion: "NSW", addressCountry: "AUS" }, "Australia/Sydney", "2026-07-02"],
+    [{ addressLocality: "Auckland", addressCountry: "NZL" }, "Pacific/Auckland", "2026-07-02"],
+    [{ addressLocality: "Tokyo", addressCountry: "JPN" }, "Asia/Tokyo", "2026-07-02"],
+    [{ addressCountry: "GBR" }, "Europe/London", "2026-07-02"],
+  ]) {
+    const eventNode = node(address);
+    assert.equal(resolveTailNodeTimeZone(eventNode), zone);
+    const html = `<script type="application/ld+json">${JSON.stringify(eventNode)}</script>`;
+    const result = ticketSpiceEvent(html, link);
+    assert.equal(result.kind, "ok");
+    assert.equal(result.event.dateISO, day);
+    assert.equal(result.event.facts.find(f => f.id === "date").confidence, 0.9);
+    assert.equal(result.event.facts.find(f => f.id === "date_range").confidence, 0.9);
+  }
+  for (const country of ["JPN", "unrecognized country"]) {
+    assert.equal(resolveTailTimeZone({ city: "Los Angeles", region: "CA", country, fallback: "Europe/London" }), undefined);
+  }
+});
+
 test("unknown UTC location stays reviewable", () => {
   const conflict = { addressLocality: "Vancouver", addressRegion: "BC", addressCountry: "JP" };
   assert.equal(resolveTailNodeTimeZone(node(conflict, { timeZone: "America/Vancouver" })), "America/Vancouver");

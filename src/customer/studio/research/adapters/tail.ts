@@ -2,7 +2,7 @@ import type { EventData, EventType, Fact, ReviewAsset } from "../../types";
 import { analyzeJsonLdEvents, decodeHtmlEntities, type JsonLdAnalysis } from "../jsonLd";
 import { guessDateRangeFromText, normalizeTimeZone, localCalendarDate } from "../dates";
 import { cleanEventName } from "../names";
-import { isUsOrAustralianRegion, resolveEventTimeZone } from "./timezones";
+import { isUsOrAustralianRegion, normalizeEventCountry, resolveEventTimeZone } from "./timezones";
 import { shiftCalendarDay } from "./schemaOrg";
 
 export type Json = Record<string, unknown>;
@@ -108,7 +108,7 @@ export function resolveTailTimeZone(opts: {
 }): string | undefined {
   const explicit = opts.explicit && normalizeTimeZone(opts.explicit);
   if (explicit) return explicit;
-  const country = opts.country?.trim().toUpperCase();
+  const country = normalizeEventCountry(opts.country) ?? opts.country?.trim().toUpperCase();
   const region = opts.region?.trim().toUpperCase();
   const city = opts.city?.trim().toUpperCase();
   const match = city && CITY_ZONES[city];
