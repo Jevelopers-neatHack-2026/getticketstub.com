@@ -43,8 +43,10 @@ export interface ReviewAsset {
 
 /** One entry in a stub's correction history. Entries are never edited or removed; an undo is a new entry (GT-05). */
 export interface Correction {
-  /** Legacy duplicate IDs made this history entry's target unknowable. Retained for audit only. */
+  /** Retained for audit only, including ambiguous targets and redundant peer undos. */
   unresolvedIdentity?: true;
+  /** A peer undo set aside during reconciliation can apply again when the winning facts change. */
+  deferredUndo?: true;
   id: string;
   factId: string; // original source identity
   clientEntityKey?: string; // local target, absent on legacy history

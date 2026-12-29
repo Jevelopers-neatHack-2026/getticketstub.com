@@ -1,4 +1,5 @@
 "use client";
+import { readableConfidence, repairStoredUndos } from "./facts/correction-history";
 // Local persistence: the cache and the signed-out mode. Signed in, account/sync.ts merges it with the account's wall.
 // Old share links carry the stub itself (see encodeStub),
 // so memory pages work without a backend. Storage can throw (private mode): every access is guarded.
@@ -121,8 +122,7 @@ function readableFact(value: unknown): boolean {
     && (value.kept === undefined || typeof value.kept === "boolean")
     && (value.retrievedAt === undefined || typeof value.retrievedAt === "string")
     && (value.sourceUrl === undefined || typeof value.sourceUrl === "string")
-    && (value.confidence == null || typeof value.confidence === "number"
-      && Number.isFinite(value.confidence) && value.confidence >= 0 && value.confidence <= 1)
+    && readableConfidence(value.confidence)
     && (factProvenances as readonly unknown[]).includes(value.provenance)
     && (value.clientEntityKey === undefined || typeof value.clientEntityKey === "string")
     && readablePerformances(value.performances)
@@ -304,7 +304,11 @@ let cachedRaw: string | null | undefined;
 let cachedWall: Stub[] = [];
 function normalizedWall(raw: string | null, stubs: Stub[]): Stub[] {
   if (raw !== cachedRaw) {
-    cachedWall = stubs.map(normalizeStubFacts);
+    cachedWall = stubs.map((stored) => {
+      const stub = normalizeStubFacts(stored);
+      const corrections = repairStoredUndos(stub.corrections, stub.event.facts);
+      return corrections === stub.corrections ? stub : { ...stub, corrections };
+    });
     cachedRaw = raw;
   }
   return structuredClone(cachedWall);
