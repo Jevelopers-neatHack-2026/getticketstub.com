@@ -212,6 +212,7 @@ const CITY_TZ: Record<string, { country: string; zone: string }> = {
   "CAPE TOWN": { country: "ZA", zone: "Africa/Johannesburg" },
   DURBAN: { country: "ZA", zone: "Africa/Johannesburg" },
   TOKYO: { country: "JP", zone: "Asia/Tokyo" },
+  OSAKA: { country: "JP", zone: "Asia/Tokyo" },
   "NEW DELHI": { country: "IN", zone: "Asia/Kolkata" },
   DELHI: { country: "IN", zone: "Asia/Kolkata" },
   MUMBAI: { country: "IN", zone: "Asia/Kolkata" },

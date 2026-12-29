@@ -152,8 +152,13 @@ function showTitle(node: Json) {
     ? "" : name;
 }
 
+// A fragment or query identifies something on this page, not the production.
+function explicitLink(value: unknown) {
+  return typeof value === "string" && /^[^?#]/.test(value.trim()) ? value.trim() : undefined;
+}
+
 function showId(node: Json, base: string) {
-  for (const raw of [node.url, node["@id"]]) {
+  for (const raw of [explicitLink(node.url), explicitLink(node["@id"])]) {
     if (typeof raw !== "string" || !URL.canParse(raw, base)) continue;
     const parsed = parseOnTheStageUrl(new URL(raw, base));
     if (parsed?.kind === "event") return parsed.canonicalId;
@@ -196,6 +201,21 @@ function performanceDetails({ node, id }: Start, donors: Iterable<Start>) {
   };
 }
 
+// Only identical starts may share performance-specific facts.
+function mergePerformance(preferred: Json, other: Json): Json {
+  return {
+    ...preferred,
+    name: normalized(preferred.name) ? preferred.name : other.name,
+    location: completeLocation(preferred, other),
+    endDate: preferred.endDate ?? other.endDate,
+    organizer: preferred.organizer ?? other.organizer,
+    image: preferred.image ?? other.image,
+    description: preferred.description ?? other.description,
+    eventAttendanceMode: preferred.eventAttendanceMode ?? other.eventAttendanceMode,
+    "@type": preferred["@type"] ?? other["@type"],
+  };
+}
+
 function showSchedule(html: string, link: OnTheStageShowLink) {
   // Keep undated containers on paths to real starts, but ignore empty branches
   // so an undated placeholder cannot hide a dated performance.
@@ -228,6 +248,7 @@ function showSchedule(html: string, link: OnTheStageShowLink) {
     if (!matches(node) && id !== link.canonicalId) continue;
     // A fragment can match the page even when the URL names another show.
     hasPageMatch = true;
+    if (!id && !matches({ url: explicitLink(node.url), "@id": explicitLink(node["@id"]) })) continue;
     let root = node;
     let rootId = id;
     while (!rootId || rootId === link.canonicalId) {
@@ -251,13 +272,15 @@ function showSchedule(html: string, link: OnTheStageShowLink) {
   });
 
   const starts: Start[] = [];
-  function expand(node: Json, id?: string, inheritedZone?: string) {
+  function expand(node: Json, id?: string, inheritedZone?: string, anchored = anchors.has(node)) {
     const timeZone = resolveTailNodeTimeZone(node, inheritedZone, true);
     const children = scheduledChildren(node);
     if (!children.length) starts.push({ node, timeZone, id });
     for (const child of children) {
       const childId = showId(child, link.canonicalUrl);
       if (hasPageMatch && childId && childId !== link.canonicalId) continue;
+      if (anchored && !childId && matches(child)
+        && (!compatibleTitle(node, child) || !compatibleVenue(node, child))) continue;
       const sameShow = !childId || !id || childId === id;
       const parent = sameShow && compatibleVenue(node, child) ? node : undefined;
       expand({
@@ -269,7 +292,7 @@ function showSchedule(html: string, link: OnTheStageShowLink) {
         description: child.description ?? parent?.description,
         "@type": child["@type"] ?? node["@type"],
         eventAttendanceMode: child.eventAttendanceMode ?? parent?.eventAttendanceMode,
-      }, childId ?? id, parent ? timeZone : undefined);
+      }, childId ?? id, parent ? timeZone : undefined, anchored);
     }
   }
   shows.forEach((show) => expand(show, showId(show, link.canonicalUrl)));
@@ -300,11 +323,12 @@ function showSchedule(html: string, link: OnTheStageShowLink) {
       group.push({ node, date, timeZone, priority, id });
       distinct.set(key, group);
     } else {
-      // Keep accumulated venue evidence so a sparse record cannot bridge two theatres.
-      const location = completeLocation(node, prior.node);
-      if (priority > prior.priority) Object.assign(prior, { node, date, timeZone, priority });
+      if (priority > prior.priority) {
+        Object.assign(prior, { node: mergePerformance(node, prior.node), date, timeZone, priority });
+      } else {
+        prior.node = mergePerformance(prior.node, node);
+      }
       prior.id ??= id;
-      prior.node.location = location;
     }
   }
   // Only an undated, unfiltered show may fall back to its summary.

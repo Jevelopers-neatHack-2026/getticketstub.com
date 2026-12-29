@@ -234,9 +234,11 @@ test("a canonical performance includes siblings but excludes recommendations", (
 test("an explicit local offset wins over UTC for one instant without a venue", () => {
   const local = event("2026-11-13T19:30-06:00");
   for (const suffix of ["Z", "+00:00"]) {
-    const utc = event("2026-11-14T01:30" + suffix);
+    const utc = event("2026-11-14T01:30" + suffix, "Performance", { organizer: "Civic Company" });
     for (const shows of [[utc, local], [local, utc]]) {
-      assert.equal(outcome(shows).event?.dateISO, "2026-11-13");
+      const selected = outcome(shows).event;
+      assert.equal(selected.dateISO, "2026-11-13");
+      assert.equal(selected.facts.find(({ id }) => id === "organizer")?.value, utc.organizer);
       assert.equal(outcome(shows, "2026-11-13").kind, "ok");
       assert.equal(outcome(shows, "2026-11-14").kind, "not_event");
     }
@@ -512,4 +514,59 @@ test("a typed performance inherits show and venue details through undated contai
     assert.equal(result.event.facts.find(({ id }) => id === "organizer").value, "Civic Company");
   }
   assert.equal(outcome(show, "2026-11-12").kind, "not_event");
+});
+
+test("fragment-only siblings must match the explicit production even when it is undated", () => {
+  const show = event(undefined, "Hadestown", { location: place, url: link.canonicalUrl });
+  const sibling = event("2026-11-14", "Hadestown", { "@id": "#evening", location: place });
+  for (const other of [
+    { ...sibling, name: "Hamlet" },
+    { ...sibling, location: "Other Theatre" },
+    { ...sibling, name: "Hamlet", url: "#recommendation", "@id": "/show/other/hamlet" },
+  ]) {
+    for (const date of [undefined, sibling.startDate]) {
+      assert.equal(outcome([show, other], date).kind, "not_event");
+      assert.equal(outcome([other, show], date).kind, "not_event");
+      assert.equal(outcome({ ...show, subEvent: other }, date).kind, "not_event");
+    }
+  }
+  const linked = { ...show, startDate: "2026-11-13" };
+  const container = { ...show, url: undefined, subEvent: [linked, { ...sibling, name: "Hamlet" }] };
+  assert.equal(outcome(container, sibling.startDate).kind, "not_event");
+  assert.equal(outcome([show, sibling]).event.title, "Hadestown");
+});
+
+test("an equivalent start supplies a missing performance label in either order", () => {
+  const unnamed = event("2026-11-13T19:00", undefined, { name: undefined, location: place });
+  const named = event("2026-11-14T01:00Z", "Evening", { location: place });
+  for (const data of [[unnamed, named], [named, unnamed]]) {
+    assert.equal(outcome(data).event.title, "Evening");
+  }
+});
+
+test("equivalent standalone and nested starts retain performance details in either order", () => {
+  const sparse = event("2026-11-13T19:00", "Hadestown", { location: place });
+  const show = event(undefined, "Hadestown", {
+    location: place, organizer: "Civic Company", image: "https://example.com/show.jpg",
+    subEvent: { startDate: "2026-11-14T01:00Z", endDate: "2026-11-14T07:00Z" },
+  });
+  for (const data of [[sparse, show], [show, sparse]]) {
+    const result = outcome(data, "2026-11-13").event;
+    assert.equal(result.facts.find(({ id }) => id === "organizer")?.value, show.organizer);
+    assert.equal(result.assets[0].sourceUrl, show.image);
+    assert.equal(result.facts.find(({ id }) => id === "date_range")?.value, "2026-11-13 – 2026-11-14");
+  }
+});
+
+test("Osaka alone resolves UTC dates and equivalent wall times unless the country conflicts", () => {
+  const location = { address: { addressLocality: "Osaka" } };
+  const utc = event("2026-11-13T16:00Z", "Hadestown", { location });
+  const wall = { ...utc, startDate: "2026-11-14T01:00" };
+  for (const data of [utc, [utc, wall], [wall, utc]]) {
+    assert.equal(outcome(data).event.dateISO, "2026-11-14");
+    assert.equal(outcome(data, "2026-11-14").kind, "ok");
+    assert.equal(outcome(data, "2026-11-13").kind, "not_event");
+  }
+  const conflict = { address: { ...location.address, addressCountry: "US" } };
+  assert.equal(outcome({ ...utc, location: conflict }).event.dateISO, "2026-11-13");
 });
