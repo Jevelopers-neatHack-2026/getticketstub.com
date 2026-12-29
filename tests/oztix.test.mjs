@@ -397,6 +397,15 @@ for (const [label, requested, identity, status, context, markup = ""] of [
     "@context": { url: "https://schema.org/url" }, url: { "@id": desired, name: other },
   }, 200, indexedUrl],
   ["type-scoped URL alias", desired, { page: "/events/other-show" }, 422, scopedEvent],
+  ["expanded type uses scoped URL alias", desired, {
+    "@type": "https://schema.org/Event", "@id": "#event", page: "/events/other-show",
+  }, 422, scopedEvent],
+  ["compact type uses scoped URL alias", desired, {
+    "@type": "s:Event", "@id": "#event", page: "/events/other-show",
+  }, 422, { ...scopedEvent, s: "https://schema.org/" }],
+  ["expanded type accepts matching scoped URL", desired, {
+    "@type": "https://schema.org/Event", "@id": "#event", page: desired,
+  }, 200, scopedEvent],
   ["matching type-scoped URL alias", desired, { page: desired }, 200, scopedEvent],
   ["type-scoped URL exclusion", desired, { url: other }, 200, {
     Event: { "@id": "https://schema.org/Event", "@context": { url: null } },

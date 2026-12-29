@@ -267,6 +267,8 @@ function resolveIdentity(raw: string, context: IdentityContext, useVocab = false
   return id.startsWith("_:") ? id : URL.parse(id, context.base)?.href;
 }
 
+const scopedTypeTerms = new WeakMap<IdentityContext, Map<string, string[]>>();
+
 function typeContext(entry: Json, local: IdentityContext, documentBase: string, mapType?: string): IdentityContext {
   const types = mapType === undefined ? [] : [mapType];
   for (const [key, value] of Object.entries(entry)) {
@@ -275,10 +277,30 @@ function typeContext(entry: Json, local: IdentityContext, documentBase: string, 
       if (typeof type === "string") types.push(type);
     }
   }
-  // Look up all types before applying their contexts in JSON-LD term order.
+  if (!types.length) return local;
+  // Resolve types and definitions in the original context before applying scopes.
+  // Cache the index so many nodes sharing a large context only scan it once.
+  let index = scopedTypeTerms.get(local);
+  if (!index) {
+    index = new Map();
+    for (const [term, definition] of local.definitions) {
+      if (!("@context" in definition)) continue;
+      const expanded = property(term, local);
+      if (expanded === null) continue;
+      const terms = index.get(expanded) ?? [];
+      terms.push(term);
+      index.set(expanded, terms);
+    }
+    scopedTypeTerms.set(local, index);
+  }
+  const scopedTerms = new Set<string>();
+  for (const type of types) {
+    const expanded = property(type, local);
+    if (expanded !== null) for (const term of index.get(expanded) ?? []) scopedTerms.add(term);
+  }
   let active = local;
-  for (const type of types.sort()) {
-    active = localContext(local.definitions.get(type)?.["@context"], active, documentBase, false);
+  for (const term of [...scopedTerms].sort()) {
+    active = localContext(local.definitions.get(term)?.["@context"], active, documentBase, false);
   }
   return active;
 }
