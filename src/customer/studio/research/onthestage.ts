@@ -174,7 +174,12 @@ interface Start {
 function compatibleTitle(a: Json, b: Json) {
   const left = showTitle(a);
   const right = showTitle(b);
-  return !left || !right || left === right;
+  const qualified = (title: string, production: string) => {
+    if (!title.startsWith(production)) return false;
+    const suffix = title.slice(production.length).match(/^\s*[-–—:]\s*(.+)$/)?.[1];
+    return !!suffix && !showTitle({ name: suffix });
+  };
+  return !left || !right || left === right || qualified(left, right) || qualified(right, left);
 }
 
 // Compare donors with the original record, then require them to agree with
@@ -189,7 +194,9 @@ function performanceDetails({ node, id }: Start, donors: Iterable<Start>) {
     if (!compatibleTitle(node, candidate) || !compatibleVenue(node, candidate)) continue;
     if ((sourceId && other && sourceId !== other) || !compatibleTitle(source, candidate)) return { ...node };
     sourceId ??= other;
-    if (!showTitle(source) && showTitle(candidate)) source = candidate;
+    const sourceTitle = showTitle(source);
+    const candidateTitle = showTitle(candidate);
+    if (candidateTitle && (!sourceTitle || candidateTitle.length < sourceTitle.length)) source = candidate;
     if (!candidate.location || extractNodeLocation(candidate).online) continue;
     if (venue && !compatibleVenue(venue, candidate)) conflictingVenues = true;
     else venue = { location: completeLocation(candidate, venue) };
@@ -241,7 +248,7 @@ function showSchedule(html: string, link: OnTheStageShowLink) {
   }
   const roots = [...nodes].filter((node) => !parents.has(node));
   const matches = pageEventMatcher(html, link.canonicalUrl);
-  const anchors = new Set<Json>();
+  const anchors = new Map<Json, Json[]>();
   let hasPageMatch = false;
   for (const node of nodes) {
     const id = showId(node, link.canonicalUrl);
@@ -254,7 +261,9 @@ function showSchedule(html: string, link: OnTheStageShowLink) {
     while (!rootId || rootId === link.canonicalId) {
       const parent = parents.get(root);
       if (!parent) {
-        anchors.add(root);
+        const evidence = anchors.get(root) ?? [];
+        evidence.push(node);
+        anchors.set(root, evidence);
         break;
       }
       root = parent;
@@ -266,20 +275,22 @@ function showSchedule(html: string, link: OnTheStageShowLink) {
     const id = showId(node, link.canonicalUrl);
     if (hasPageMatch && id && id !== link.canonicalId) return false;
     if (!anchors.size || anchors.has(node)) return true;
-    return [...anchors].some((anchor) =>
-      compatibleVenue(node, anchor) && compatibleTitle(node, anchor),
+    return [...anchors].some(([anchor, evidence]) =>
+      compatibleVenue(node, anchor) && compatibleTitle(node, anchor)
+      && evidence.some((match) => compatibleVenue(node, match) && compatibleTitle(node, match)),
     );
   });
 
   const starts: Start[] = [];
-  function expand(node: Json, id?: string, anchored = anchors.has(node)) {
+  function expand(node: Json, id?: string, evidence = anchors.get(node)) {
     const children = scheduledChildren(node);
     if (!children.length) starts.push({ node, id });
     for (const child of children) {
       const childId = showId(child, link.canonicalUrl);
       if (hasPageMatch && childId && childId !== link.canonicalId) continue;
-      if (anchored && !childId && matches(child)
-        && (!compatibleTitle(node, child) || !compatibleVenue(node, child))) continue;
+      if (evidence && !childId && matches(child)
+        && (!compatibleTitle(node, child) || !compatibleVenue(node, child)
+          || !evidence.some((match) => compatibleTitle(match, child) && compatibleVenue(match, child)))) continue;
       const sameShow = !childId || !id || childId === id;
       const parent = sameShow && compatibleVenue(node, child) ? node : undefined;
       expand({
@@ -291,7 +302,7 @@ function showSchedule(html: string, link: OnTheStageShowLink) {
         description: child.description ?? parent?.description,
         "@type": child["@type"] ?? node["@type"],
         eventAttendanceMode: child.eventAttendanceMode ?? parent?.eventAttendanceMode,
-      }, childId ?? id, anchored);
+      }, childId ?? id, evidence);
     }
   }
   shows.forEach((show) => expand(show, showId(show, link.canonicalUrl)));

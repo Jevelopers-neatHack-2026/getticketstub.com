@@ -52,6 +52,51 @@ const outcome = (data, selectedDate) => onTheStageEvent(html(data), {
   ...(selectedDate ? { selectedDate } : {}),
 });
 
+test("production-qualified fragment labels preserve same-day performances", () => {
+  for (const label of ["Hadestown - Evening Performance", "Hadestown: Friday Show", "Hadestown — Matinee"]) {
+    const show = event(undefined, "Hadestown", {
+      url: link.canonicalUrl, location: place,
+      subEvent: [
+        event("2026-11-13T14:00", "Matinee", { "@id": "#matinee" }),
+        event("2026-11-13T19:30", label, { "@id": "#evening" }),
+      ],
+    });
+    for (const date of [undefined, "2026-11-13"]) {
+      const result = outcome(show, date);
+      assert.equal(result.kind, "not_event");
+      assert.match(result.message, /multiple performances/);
+    }
+  }
+});
+
+test("standalone production-qualified labels share a title and equivalent starts", () => {
+  const own = event("2026-11-13T19:00-06:00", "Hadestown", { url: link.canonicalUrl, location: place });
+  const qualified = event("2026-11-14T01:00Z", "Hadestown - Evening Performance", { "@id": "#evening", location: place });
+  for (const shows of [[own, qualified], [qualified, own]]) {
+    assert.equal(outcome(shows, "2026-11-13").event?.title, "Hadestown");
+    const later = { ...qualified, startDate: "2026-11-14T02:00Z" };
+    assert.match(outcome([own, later], "2026-11-13").message, /multiple performances/);
+    const other = { ...later, name: "Hamlet - Evening Performance" };
+    assert.equal(outcome([own, other], "2026-11-13").event?.title, "Hadestown");
+  }
+});
+
+test("an unnamed container uses its canonical child's title and venue to filter fragments", () => {
+  const own = event("2026-11-13T19:00", "Hadestown", { url: link.canonicalUrl, location: place });
+  for (const other of [
+    event("2026-11-14T19:00", "Hamlet", { "@id": "#recommendation", location: place }),
+    event("2026-11-14T19:00", "Hadestown", { "@id": "#other-venue", location: "Other Theatre" }),
+    { name: "Hamlet", "@id": "#recommendation", subEvent: { startDate: "2026-11-14T19:00" } },
+  ]) {
+    for (const subEvent of [[own, other], [other, own]]) {
+      const show = { "@type": "TheaterEvent", subEvent };
+      assert.equal(outcome(show).event?.title, "Hadestown");
+      assert.equal(outcome(show, "2026-11-13").event?.title, "Hadestown");
+      assert.equal(outcome(show, "2026-11-14").kind, "not_event");
+    }
+  }
+});
+
 test("same-day matinee and evening remain ambiguous in either standalone order", () => {
   const matinee = event("2026-11-13T19:00:00-06:00", "Matinee", { location: place });
   const evening = event("2026-11-14T02:00:00Z", "Evening", { name: "Evening Show" });
