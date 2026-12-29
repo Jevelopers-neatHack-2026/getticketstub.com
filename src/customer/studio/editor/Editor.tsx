@@ -345,6 +345,7 @@ function EditorLoaded({ id }: { id: string }) {
   }, [visitId]);
 
   const flip = useCallback((method: "button" | "keyboard" = "button") => {
+    setPeek(false);
     flow("studio_flip", { method });
     setFlipped((f) => {
       announce(f ? "Showing the front." : "Showing the back.");
@@ -355,6 +356,7 @@ function EditorLoaded({ id }: { id: string }) {
   }, []);
 
   const showBack = useCallback(() => {
+    setPeek(false);
     setFlipped(true);
     setSelected(null);
     play("flip");
@@ -856,7 +858,7 @@ function EditorLoaded({ id }: { id: string }) {
                         onShowBack={showBack}
                         variant="pin"
                         skipQuestions={panels.insp}
-                        folded={camAway && !peek}
+                        folded={(flipped || camAway) && !peek}
                         onUnfold={() => {
                           play("open", { emphasis: "subtle" });
                           setPeek(true);
