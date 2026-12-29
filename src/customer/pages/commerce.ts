@@ -229,17 +229,51 @@ export function cartTotals(items: CartItem[]) {
 }
 
 export function updateSeat(itemId: string, seatIndex: number, patch: Partial<CartSeat>): boolean {
-  return saveCart(loadCart().map((c) => (c.id === itemId ? { ...c, seats: c.seats.map((x, i) => (i === seatIndex ? { ...x, ...patch } : x)) } : c)));
+  const cart = tryLoadCart();
+  if (!Array.isArray(cart) || !Number.isSafeInteger(seatIndex) || seatIndex < 0) return false;
+  const item = cart.find((c) => c?.id === itemId);
+  if (!item || !Array.isArray(item.seats) || !item.seats[seatIndex] || typeof item.seats[seatIndex] !== "object") return false;
+  return saveSeat(cart, item, seatIndex, patch);
+}
+
+function saveSeat(cart: CartItem[], item: CartItem, seatIndex: number, patch: Partial<CartSeat>) {
+  return saveCart(cart.map((c) => (c === item ? { ...c, seats: c.seats.map((x, i) => (i === seatIndex ? { ...x, ...patch } : x)) } : c)));
+}
+
+export type GiftSeat = { item: CartItem; index: number };
+
+export function reviewGiftSeat(itemId: string, stubId: string, index: number): GiftSeat | null {
+  return findGiftSeat(tryLoadCart(), itemId, stubId, index);
+}
+
+function findGiftSeat(cart: CartItem[] | null, itemId: string, stubId: string, index: number): GiftSeat | null {
+  if (!Array.isArray(cart) || !Number.isSafeInteger(index) || index < 0) return null;
+  const matches = cart.filter(line => line?.id === itemId);
+  const item = matches[0];
+  if (matches.length !== 1 || item.stubId !== stubId || !Array.isArray(item.seats)) return null;
+  const seat = item.seats[index];
+  if (!seat || Array.isArray(seat) || typeof seat.name !== "string" || seat.claimed !== false ||
+      seat.decision !== undefined || (seat.seat !== undefined && typeof seat.seat !== "string")) return null;
+  return { item, index };
+}
+
+/** Check and patch the same cart snapshot, preserving changes to unrelated lines. */
+export function saveGiftSeat(reviewed: GiftSeat, name: string): boolean | "conflict" {
+  const cart = tryLoadCart();
+  if (cart === null) return false;
+  const current = findGiftSeat(cart, reviewed.item.id, reviewed.item.stubId, reviewed.index);
+  if (!current || JSON.stringify(current.item) !== JSON.stringify(reviewed.item)) return "conflict";
+  return saveSeat(cart, current.item, current.index, { decision: "gift", name });
 }
 
 const storeOf = (key: string) => (key === CART_KEY ? "cart" : "orders");
-function read<T>(key: string): T[] {
+function read<T>(key: string): T[] | null {
   try {
     const raw = localStorage.getItem(key);
     return raw ? (JSON.parse(raw) as T[]) : [];
   } catch (e) {
     storageFailure(storeOf(key), "read", e);
-    return [];
+    return null;
   }
 }
 /** True when stored. A failure is reported (store and reason only, never the records). */
@@ -257,7 +291,7 @@ function write<T>(key: string, value: T[]): boolean {
 /** Thrown when an order names a variant the gate won't let through (live mode and a preview, or an unavailable finish). */
 export class OrderBlocked extends Error {}
 
-export const loadOrders = () => read<Order>(ORDERS_KEY);
+export const loadOrders = () => read<Order>(ORDERS_KEY) ?? [];
 /** The sandbox record, as addOrder() returns it, and whether it reached this device's storage. */
 export function addOrderStored(order: Omit<Order, "id" | "mode" | "createdAt">): { order: Order; stored: boolean } {
   const mode = runtimeMode();
@@ -280,7 +314,9 @@ export function addOrder(order: Omit<Order, "id" | "mode" | "createdAt">): Order
   return addOrderStored(order).order;
 }
 
-export const loadCart = () => read<CartItem>(CART_KEY);
+/** A failed refresh must be distinguishable from a genuinely empty cart. */
+export const tryLoadCart = () => read<CartItem>(CART_KEY);
+export const loadCart = () => tryLoadCart() ?? [];
 /** True when the cart was stored. */
 export function saveCart(items: CartItem[]): boolean {
   const ok = write(CART_KEY, items);

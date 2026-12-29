@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { closeSync, copyFileSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, copyFileSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { FILE_NAME } from "./files";
@@ -34,6 +34,8 @@ export interface BackupManifest {
 }
 
 const sha256 = (b: Buffer) => createHash("sha256").update(b).digest("hex");
+const EMPTY_SHA256 = sha256(Buffer.alloc(0));
+const backupStamp = (date: string) => date.replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
 const quote = (s: string) => `'${s.replaceAll("'", "''")}'`;
 const ident = (s: string) => `"${s.replaceAll('"', '""')}"`;
 const ART_REF = /\/api\/files\/([a-f0-9]{64}\.(?:png|jpg|webp))/g;
@@ -64,7 +66,7 @@ export function inspectDatabase(file: string): { integrity: string; tables: Reco
 
 export function createBackup(opts: { dbFile: string; filesDir: string; now?: Date }): BackupManifest {
   const now = opts.now ?? new Date();
-  const id = `${now.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z")}-${randomBytes(3).toString("hex")}`;
+  const id = `${backupStamp(now.toISOString())}-${randomBytes(3).toString("hex")}`;
   const root = backupsDir(opts.dbFile);
   const partial = join(root, `${id}.partial`);
   mkdirSync(join(partial, "files"), { recursive: true });
@@ -123,20 +125,59 @@ function finish(opts: { dbFile: string; filesDir: string }, id: string, now: Dat
   return manifest;
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const isCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+const isBackupFile = (value: unknown): value is BackupFile =>
+  isRecord(value) && typeof value.name === "string" && isCount(value.bytes) &&
+  typeof value.sha256 === "string" && /^[a-f0-9]{64}$/.test(value.sha256) &&
+  (value.bytes === 0) === (value.sha256 === EMPTY_SHA256);
+
+function isManifest(value: unknown, id: string): value is BackupManifest {
+  if (!isRecord(value) || value.schema !== BACKUP_SCHEMA || value.id !== id || typeof value.createdAt !== "string" ||
+      typeof value.ok !== "boolean" || typeof value.downloadable !== "boolean") return false;
+  const time = Date.parse(value.createdAt);
+  if (!Number.isFinite(time) || new Date(time).toISOString() !== value.createdAt) return false;
+  const stamp = backupStamp(value.createdAt);
+  if (!id.startsWith(`${stamp}-`) || !/^[a-f0-9]{6}$/.test(id.slice(stamp.length + 1))) return false;
+  const db = value.database;
+  // VACUUM INTO writes whole SQLite pages, each a power of two of at least 512 bytes.
+  if (!isBackupFile(db) || db.bytes === 0 || db.bytes % 512 !== 0 || db.name !== "ticketstub.sqlite" ||
+      !isRecord(db) || typeof db.integrity !== "string" ||
+      !isRecord(db.tables) || !Object.values(db.tables).every(isCount)) return false;
+  if (!Array.isArray(value.files) || !Array.isArray(value.missing)) return false;
+  const names = new Set<string>();
+  for (const file of value.files) {
+    if (!isBackupFile(file) || !FILE_NAME.test(file.name) || file.sha256 !== file.name.slice(0, 64) || names.has(file.name)) return false;
+    names.add(file.name);
+  }
+  for (const name of value.missing) {
+    if (typeof name !== "string" || !FILE_NAME.test(name) || names.has(name)) return false;
+    names.add(name);
+  }
+  if (value.ok && (db.integrity !== "ok" || value.missing.length > 0)) return false;
+  if (value.downloadable && (db.bytes >= DOWNLOAD_LIMIT_BYTES || value.files.some((file: BackupFile) => file.bytes >= DOWNLOAD_LIMIT_BYTES))) return false;
+  return true;
+}
+
 /** Finished backups, newest first. Unfinished `.partial` folders are skipped. */
 export function listBackups(dbFile: string): Pick<BackupManifest, "id" | "createdAt" | "ok" | "downloadable">[] {
   const root = backupsDir(dbFile);
   let ids: string[] = [];
   try {
-    ids = readdirSync(root).filter((n) => !n.endsWith(".partial") && statSync(join(root, n)).isDirectory());
+    ids = readdirSync(root);
   } catch {
     return [];
   }
   const out = [];
   for (const id of ids) {
     try {
-      const m = JSON.parse(readFileSync(join(root, id, "manifest.json"), "utf8")) as BackupManifest;
-      out.push({ id: m.id, createdAt: m.createdAt, ok: m.ok, downloadable: m.downloadable });
+      if (id.endsWith(".partial") || !lstatSync(join(root, id)).isDirectory()) continue;
+      const manifest = join(root, id, "manifest.json");
+      // Opening a named pipe for reading would block until a writer connects.
+      if (!lstatSync(manifest).isFile()) continue;
+      const m: unknown = JSON.parse(readFileSync(manifest, "utf8"));
+      if (isManifest(m, id)) out.push({ id: m.id, createdAt: m.createdAt, ok: m.ok, downloadable: m.downloadable });
     } catch {
       /* not a backup */
     }

@@ -209,6 +209,20 @@ test("readCapped stops at the byte cap", async () => {
   assert.equal((await intake.readCapped(new Response(stream), 2500)).length, 2500);
 });
 
+test("readCapped distinguishes an exact fit from overflow after empty chunks", async () => {
+  const response = (tail) => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode("café"));
+      controller.enqueue(new Uint8Array());
+      if (tail) controller.enqueue(new TextEncoder().encode(tail));
+      controller.close();
+    },
+  }));
+  const options = { throwOnExceed: true };
+  assert.equal(await intake.readCapped(response(""), 5, options), "café");
+  await assert.rejects(intake.readCapped(response("!"), 5, options), intake.PageTooLargeError);
+});
+
 test("demo keywords still work and make no outbound request", async () => {
   offline();
   assert.equal((await post({ url: "neathack" })).status, 200);

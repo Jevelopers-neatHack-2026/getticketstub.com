@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import "./analytics-hooks.mjs";
+import { GiftAttempt } from "../src/app/gift/[id]/gift-attempt.ts";
 
 const {
   addToCart, billableSeats, CART_KEY, cartTotals, loadCart, restoreCartItem,
-  saveCart, SHIPPING_ESTIMATE_MINOR, updateSeat,
+  saveCart, SHIPPING_ESTIMATE_MINOR, tryLoadCart, updateSeat,
 } = await import("../src/customer/pages/commerce.ts");
 
 const originalStorage = globalThis.localStorage;
@@ -111,4 +112,62 @@ test("reloading and undoing removal of a fully dropped line never revives its ch
   assert.deepEqual(cartTotals(loadCart()), { itemsMinor: 900, shippingMinor: 0, totalMinor: 900 });
   assert.equal(updateSeat("file", 0, { decision: "drop" }), true);
   assert.deepEqual(cartTotals(loadCart()), { itemsMinor: 0, shippingMinor: 0, totalMinor: 0 });
+});
+
+test("cart reads distinguish inaccessible storage from an empty cart", () => {
+  memoryStorage();
+  assert.deepEqual(tryLoadCart(), []);
+  assert.equal(saveCart([item("first", "digital", retained(1))]), true);
+  assert.equal(tryLoadCart()[0].id, "first");
+  globalThis.localStorage = {
+    getItem() { throw new Error("read denied"); },
+    setItem() { throw new Error("write denied"); },
+  };
+  assert.equal(saveCart([]), false);
+  assert.equal(tryLoadCart(), null);
+  assert.deepEqual(loadCart(), []);
+});
+
+test("missing cart targets fail without writing", () => {
+  const values = memoryStorage();
+  const lines = [item("present", "print", [seat("Guest"), null]), item("legacy", "print", null)];
+  assert.equal(saveCart(lines), true);
+  const before = values.get(CART_KEY);
+  let writes = 0;
+  globalThis.localStorage.setItem = () => { writes++; };
+  for (const [id, index] of [["removed", 0], ["present", 1], ["present", 2], ["present", -1], ["present", 0.5], ["legacy", 0]]) {
+    assert.equal(updateSeat(id, index, { decision: "gift" }), false, `${id} seat ${index}`);
+  }
+  assert.equal(writes, 0);
+  assert.equal(values.get(CART_KEY), before);
+  globalThis.localStorage.getItem = () => { throw new Error("read denied"); };
+  assert.equal(updateSeat("present", 0, { decision: "gift" }), false);
+  assert.equal(writes, 0);
+});
+
+test("a removed seat leaves a prepared gift recoverable and retries only the seat", async () => {
+  const values = memoryStorage();
+  const line = item("gift", "print", [seat("Guest")]);
+  saveCart([line]);
+  let resolvePreparation, preparations = 0, prints = 0, writes = 0;
+  const prepare = () => { preparations++; return new Promise(resolve => { resolvePreparation = resolve; }); };
+  const attempt = new GiftAttempt();
+  const input = { recipient: "A", message: "hello", wrap: true, delivery: "print" };
+  const deps = { prepare, print: () => { prints++; return true; }, seat: () => updateSeat("gift", 0, { decision: "gift", name: "A" }) };
+  const pending = attempt.run(input, deps);
+  values.set(CART_KEY, JSON.stringify([])); // Another tab removes the item during preparation.
+  globalThis.localStorage.setItem = (key, value) => { writes++; values.set(key, value); };
+  resolvePreparation({ link: "link", token: null });
+  const result = await pending;
+  assert.equal(result.link, "link");
+  assert.equal(result.failed, "seat");
+  assert.equal(writes, 0);
+  values.set(CART_KEY, JSON.stringify([line]));
+  const retry = await attempt.run(input, deps);
+  assert.equal(retry.failed, null);
+  assert.equal(retry.link, "link");
+  assert.equal(preparations, 1);
+  assert.equal(prints, 1);
+  assert.equal(writes, 1);
+  assert.equal(loadCart()[0].seats[0].decision, "gift");
 });

@@ -238,3 +238,20 @@ test("the back's fact list credits the weather it lists, and not a programme", (
   assert.equal(count(last), 0);
   assert.ok(!last.includes("17°C · rain") && last.includes("Fact 7"), "eight facts, no uncredited weather");
 });
+
+test("public wall checks history before rendering live weather and preserves valid corrections", async () => {
+  const { wallResult } = await import("../src/app/u/[token]/wall-result.ts");
+  const { encodeWall, decodeWall } = await import("../src/customer/pages/share.ts");
+  const { applyCorrection } = await import("../src/customer/studio/facts/corrections.ts");
+  const stub = newStub(event([weather()]), "wall-weather");
+  function renderWall(row) {
+    const result = wallResult({ stubs: decodeWall(encodeWall([row])) });
+    if (result.status !== "success") return result.status;
+    return count(renderToStaticMarkup(createElement(StubView, { stub: result.stubs[0], size: "sm" })));
+  }
+  assert.equal(renderWall(stub), 1);
+  assert.equal(renderWall(applyCorrection(stub, { factId: "weather", value: "Sunny" })), 0);
+  for (const corrections of [{}, [null], [{}]]) {
+    assert.equal(renderWall({ ...stub, corrections }), "error");
+  }
+});

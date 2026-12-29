@@ -1,7 +1,7 @@
 import type { EventData } from "../types";
 import { analyzeJsonLdEvents } from "./jsonLd";
-import { cleanStr, coerceHttpUrl, firstItem, mapSchemaOrgEvent, type Json } from "./adapters/schemaOrg";
-import { resolveEventTimeZone } from "./adapters/timezones";
+import { cleanStr, coerceHttpUrl, firstItem, mapSchemaOrgEvent, readAddressCountry, type Json } from "./adapters/schemaOrg";
+import { isSplitUSState, normalizeEventCountry, resolveEventTimeZone } from "./adapters/timezones";
 
 const FATSOMA_HOSTS = new Set(["fatsoma.com", "www.fatsoma.com"]);
 const CODE_RE = /^[a-z0-9]{8}$/i;
@@ -70,22 +70,26 @@ function cleanFatsomaTitle(raw: string): string {
 function inferFatsomaTimeZone(node: Json): string | undefined {
   const loc = firstItem(node.location) as Json | undefined;
   const addr = loc?.address as Json | undefined;
-  const country = cleanStr(addr?.addressCountry);
+  const country = readAddressCountry(addr?.addressCountry);
   const region = cleanStr(addr?.addressRegion);
   const city = cleanStr(addr?.addressLocality);
-  const resolved = resolveEventTimeZone({ country, region, city });
+  const resolved = resolveEventTimeZone({ explicit: cleanStr(node.timeZone), country, region, city });
   if (resolved) return resolved;
+  const countryCode = normalizeEventCountry(country);
+
+  // A title or currency cannot disambiguate an ambiguous region in the address.
+  if (!country && region?.toUpperCase() === "DE") return undefined;
+  if ((!country || countryCode === "US") && isSplitUSState(region)) return undefined;
 
   const title = cleanStr(node.name) ?? "";
   const stateMatch = /,\s*(NJ|NY|MA|PA|CT|CA|TX|FL|IL|WA)\b/i.exec(title);
-  if (stateMatch) {
-    const usTz = resolveEventTimeZone({ country: "US", region: stateMatch[1] });
-    if (usTz) return usTz;
+  if (stateMatch && (!country || countryCode === "US")) {
+    return resolveEventTimeZone({ country: "US", region: stateMatch[1], city });
   }
 
   const offers = Array.isArray(node.offers) ? node.offers : node.offers ? [node.offers] : [];
   const gbpOffer = offers.some((o) => o && typeof o === "object" && (o as Json).priceCurrency === "GBP");
-  if (gbpOffer) return "Europe/London";
+  if (gbpOffer && (!country || countryCode === "GB")) return "Europe/London";
 
   return undefined;
 }
