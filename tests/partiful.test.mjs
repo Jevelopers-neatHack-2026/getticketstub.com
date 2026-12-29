@@ -185,3 +185,158 @@ test("Partiful keeps local festival ranges for US state codes and ISO subdivisio
   assert.equal(unknown.facts.find((f) => f.id === "date").confidence, 0.5);
   assert.equal(unknown.facts.find((f) => f.id === "date_range"), undefined);
 });
+
+test("full US country name converts Los Angeles UTC dates", () => {
+  const link = parsePartifulUrl("https://partiful.com/e/sunset1234");
+  const html = `<script type="application/ld+json">${JSON.stringify({
+    "@context": "https://schema.org", "@type": "Event", name: "Synthetic Celebration",
+    startDate: "2026-07-18T02:00:00Z",
+    location: { "@type": "Place", name: "The Hall", address: {
+      "@type": "PostalAddress", addressCountry: "United States of America", addressLocality: "Los Angeles",
+    } },
+  })}</script>`;
+  const result = partifulEvent(html, link);
+  assert.equal(result?.kind, "ok");
+  assert.equal(result.event.dateISO, "2026-07-17");
+  assert.equal(result.event.facts.find((fact) => fact.id === "date").confidence, 0.9);
+});
+
+test("Canadian three-letter country code converts Vancouver UTC dates", () => {
+  const link = parsePartifulUrl("https://partiful.com/e/sunset1234");
+  const html = `<script type="application/ld+json">${JSON.stringify({
+    "@context": "https://schema.org", "@type": "Event", name: "Synthetic Celebration",
+    startDate: "2026-07-18T06:00:00Z",
+    location: { "@type": "Place", name: "The Hall", address: {
+      "@type": "PostalAddress", addressCountry: "CAN", addressLocality: "Vancouver",
+    } },
+  })}</script>`;
+  const result = partifulEvent(html, link);
+  assert.equal(result?.kind, "ok");
+  assert.equal(result.event.dateISO, "2026-07-17");
+  assert.equal(result.event.facts.find((fact) => fact.id === "date").confidence, 0.9);
+});
+
+test("Australian and Chatham Islands exceptions use the local date across midnight", () => {
+  const link = parsePartifulUrl("https://partiful.com/e/sunset1234");
+  for (const [country, region, city, startDate, expected] of [
+    ["AUS", "NSW", "Broken Hill", "2026-06-06T14:15:00Z", "2026-06-06"],
+    ["AUS", "WA", "Eucla", "2026-06-06T15:30:00Z", "2026-06-07"],
+    ["NZL", undefined, "Chatham Islands", "2026-07-18T11:30:00Z", "2026-07-19"],
+    ["NZL", "Chatham Islands", "Waitangi", "2026-07-18T11:30:00Z", "2026-07-19"],
+  ]) {
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@context": "https://schema.org", "@type": "Event", name: "Synthetic Celebration", startDate,
+      location: { "@type": "Place", address: { "@type": "PostalAddress", addressCountry: country, addressRegion: region, addressLocality: city } },
+    })}</script>`;
+    const result = partifulEvent(html, link);
+    assert.equal(result?.kind, "ok");
+    assert.equal(result.event.dateISO, expected, city);
+    assert.equal(result.event.facts.find((fact) => fact.id === "date").confidence, 0.9, city);
+  }
+});
+
+for (const city of ["El Paso", "Unknown"]) {
+  test(`Partiful requires a known Texas locality for United States of America (${city})`, () => {
+    const link = parsePartifulUrl("https://partiful.com/e/sunset1234");
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@context": "https://schema.org", "@type": "Event", name: "Synthetic event",
+      startDate: "2026-07-18T05:30:00Z",
+      location: { "@type": "Place", address: {
+        "@type": "PostalAddress", addressCountry: "United States of America", addressRegion: "TX", addressLocality: city,
+      } },
+    })}</script>`;
+    const result = partifulEvent(html, link);
+    assert.equal(result?.kind, "ok");
+    const date = result.event.facts.find((fact) => fact.id === "date");
+    if (city === "El Paso") {
+      assert.equal(result.event.dateISO, "2026-07-17");
+      assert.equal(date.kept, true);
+    } else {
+      assert.equal(date.confidence, 0.5);
+      assert.deepEqual(date.alternatives, ["2026-07-17", "2026-07-18", "2026-07-19"]);
+    }
+  });
+}
+
+for (const [city, state, code] of [
+  ["Phoenix", "Arizona", "AZ"],
+  ["Miami", "Florida", "FL"],
+  ["Las Vegas", "Nevada", "NV"],
+]) {
+  test(`Partiful confirms the previous local day in ${city} with either state spelling`, () => {
+    const link = parsePartifulUrl("https://partiful.com/e/sunset1234");
+    for (const addressRegion of [state, code]) {
+      const html = `<script type="application/ld+json">${JSON.stringify({
+        "@context": "https://schema.org", "@type": "Event", name: "Synthetic event",
+        startDate: "2026-07-18T02:00:00Z",
+        location: { "@type": "Place", address: {
+          "@type": "PostalAddress", addressCountry: "US", addressRegion, addressLocality: city,
+        } },
+      })}</script>`;
+      const result = partifulEvent(html, link);
+      assert.equal(result?.kind, "ok");
+      assert.equal(result.event.dateISO, "2026-07-17", addressRegion);
+      assert.equal(result.dateConfidence, 0.9, addressRegion);
+      assert.equal(result.event.facts.find((fact) => fact.id === "date").kept, true, addressRegion);
+    }
+  });
+}
+
+test("Mumbai with region IN resolves to India only without a conflicting US country", () => {
+  const link = parsePartifulUrl("https://partiful.com/e/sunset1234");
+  for (const addressCountry of [undefined, "US"]) {
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@type": "Event", name: "Synthetic event", startDate: "2026-07-18T20:00:00Z",
+      location: { "@type": "Place", address: {
+        "@type": "PostalAddress", addressCountry, addressRegion: "IN", addressLocality: "Mumbai",
+      } },
+    })}</script>`;
+    const result = partifulEvent(html, link);
+    assert.equal(result?.kind, "ok");
+    const date = result.event.facts.find((fact) => fact.id === "date");
+    if (addressCountry === "US") {
+      assert.equal(date.confidence, 0.5);
+      assert.deepEqual(date.alternatives, ["2026-07-17", "2026-07-18", "2026-07-19"]);
+    } else {
+      assert.equal(result.event.dateISO, "2026-07-19");
+      assert.equal(date.kept, true);
+    }
+  }
+});
+
+for (const [city, state, code] of [
+  ["Las Vegas", "Nevada", "NV"], ["Reno", "Nevada", "NV"],
+  ["Portland", "Oregon", "OR"], ["Eugene", "Oregon", "OR"],
+  ["Phoenix", "Arizona", "AZ"], ["Tucson", "Arizona", "AZ"],
+  ["Detroit", "Michigan", "MI"], ["Anchorage", "Alaska", "AK"],
+  ["Orlando", "Florida", "FL"], ["Dallas", "Texas", "TX"],
+]) {
+  test(`Partiful keeps the local festival range in ${city}, ${code}`, () => {
+    const link = parsePartifulUrl("https://partiful.com/e/sunset1234");
+    const festival = (addressLocality, addressRegion) => {
+      const node = {
+        "@type": "Festival", name: "July Festival",
+        startDate: "2026-07-18T03:00:00Z", endDate: "2026-07-20T03:00:00Z",
+        location: { "@type": "Place", address: { addressLocality, addressRegion, addressCountry: "US" } },
+      };
+      const result = partifulEvent(`<script type="application/ld+json">${JSON.stringify(node)}</script>`, link);
+      assert.equal(result?.kind, "ok");
+      return result.event;
+    };
+    for (const region of [state, code, `US-${code}`]) {
+      const event = festival(city, region);
+      assert.equal(event.dateISO, "2026-07-17", region);
+      assert.equal(event.facts.find((f) => f.id === "date")?.kept, true, region);
+      assert.equal(event.facts.find((f) => f.id === "date_range")?.value, "2026-07-17 – 2026-07-19", region);
+
+      for (const unclearCity of [undefined, "Unknown"]) {
+        const unknown = festival(unclearCity, region);
+        assert.equal(unknown.dateISO, "2026-07-18", region);
+        const date = unknown.facts.find((f) => f.id === "date");
+        assert.equal(date?.confidence, 0.5, region);
+        assert.deepEqual(date?.alternatives, ["2026-07-17", "2026-07-18", "2026-07-19"], region);
+        assert.equal(unknown.facts.find((f) => f.id === "date_range"), undefined, region);
+      }
+    }
+  });
+}

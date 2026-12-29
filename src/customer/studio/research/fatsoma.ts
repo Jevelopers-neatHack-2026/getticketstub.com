@@ -92,11 +92,18 @@ function inferFatsomaTimeZone(node: Json): string | undefined {
   const title = cleanStr(node.name) ?? "";
   // A title like "Toronto, CA" can end in a country code. Only fill a missing US state.
   const titleState = !region && city && country && isUSCountry(country) ? titleStateForCity(title, city) : undefined;
-  const resolved = resolveEventTimeZone({ country, region: region ?? titleState, city });
+  const venueRegion = region ?? titleState;
+  const resolved = resolveEventTimeZone({
+    explicit: cleanStr(node.timeZone),
+    country,
+    region: venueRegion,
+    // Fatsoma's bare locality can be a namesake or part of a different place in the title.
+    city: venueRegion || (country && !isUSCountry(country)) ? city : undefined,
+  });
   if (resolved) return resolved;
 
   // Fatsoma sometimes puts the UK country name in addressRegion.
-  if (country?.toUpperCase() === "GBR" || (!country && region?.toUpperCase() === "UNITED KINGDOM")) {
+  if (!country && region?.trim().toUpperCase() === "UNITED KINGDOM") {
     return "Europe/London";
   }
   // Only use currency when there are no unresolved location hints.

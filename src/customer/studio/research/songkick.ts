@@ -104,8 +104,10 @@ export function songkickEvent(html: string, link: SongkickEventLink): SongkickEx
   }
   if (analysis.kind !== "event") return undefined;
 
+  const { address } = physicalLocation(analysis.node);
+  // Songkick needs a country before its venue locality can identify a zone.
   const timeZone = resolveEventTimeZone({
-    ...physicalLocation(analysis.node).address,
+    ...(address.country ? address : {}),
     explicit: cleanStr(analysis.node.timeZone),
   });
 

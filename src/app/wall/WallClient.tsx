@@ -265,15 +265,28 @@ export default function WallClient({ emailSent, pinnedId, liftId }: { emailSent:
       });
   }
 
-  /** Let go of a stub drag in progress (a second finger landed: that is a pinch, not a move). */
+  function clearDragPreview(li: HTMLElement | null) {
+    if (!li) return;
+    li.style.removeProperty("--drag-x");
+    li.style.removeProperty("--drag-y");
+    delete li.dataset.drag;
+  }
+
+  /** Restore a stub when its drag gives way to a pinch or is interrupted. */
   const cancelDrag = useCallback(() => {
     const d = drag.current;
     drag.current = null;
     if (!d) return;
     const li = d.el.closest<HTMLElement>("[data-stub-area]");
-    li?.style.setProperty("--x", `${d.ox}px`);
-    li?.style.setProperty("--y", `${d.oy}px`);
-    if (li) delete li.dataset.drag;
+    clearDragPreview(li);
+    if (d.el.hasPointerCapture(d.pid)) {
+      try {
+        d.el.releasePointerCapture(d.pid);
+      } catch {
+        /* already released */
+      }
+    }
+    return d.moved ? d.pid : undefined;
   }, []);
 
   function stubDown(e: React.PointerEvent<HTMLButtonElement>, st: PlacedStub) {
@@ -308,8 +321,8 @@ export default function WallClient({ emailSent, pinnedId, liftId }: { emailSent:
     const k = canvasApi.current?.scale() || 1;
     d.x = d.ox + dx / k;
     d.y = d.oy + dy / k;
-    li.style.setProperty("--x", `${d.x}px`);
-    li.style.setProperty("--y", `${d.y}px`);
+    li.style.setProperty("--drag-x", `${d.x}px`);
+    li.style.setProperty("--drag-y", `${d.y}px`);
   }
 
   function stubUp(e: React.PointerEvent<HTMLButtonElement>, st: PlacedStub) {
@@ -328,7 +341,7 @@ export default function WallClient({ emailSent, pinnedId, liftId }: { emailSent:
     const angle = freshAngle();
     const li = d.el.closest<HTMLElement>("[data-stub-area]");
     li?.style.setProperty("--angle", `${angle}deg`);
-    if (li) delete li.dataset.drag;
+    clearDragPreview(li);
     const next: PlacedStub = { ...st, wallX: Math.round(d.x), wallY: Math.round(d.y), wallAngle: angle };
     setStubs((prev) => prev.map((x) => (x.id === next.id ? { ...next, updatedAt: Date.now() } : x)));
     flow("wall_reorder", { method: "drag", storage: upsertStub(next) ? "ok" : "failed" });
@@ -478,6 +491,7 @@ export default function WallClient({ emailSent, pinnedId, liftId }: { emailSent:
             layoutKey={layoutKey}
             fitKey={activeFilter}
             apiRef={canvasApi}
+            stubDragRef={drag}
             onCancelGesture={cancelDrag}
             overlay={lift && liftedStub ? <Lamp key={liftedStub.id} stub={liftedStub} lift={lift} onPutBack={putBack} onDelete={remove} /> : null}
           >
@@ -509,7 +523,9 @@ export default function WallClient({ emailSent, pinnedId, liftId }: { emailSent:
                   onPointerDown={(e) => stubDown(e, st)}
                   onPointerMove={stubMove}
                   onPointerUp={(e) => stubUp(e, st)}
-                  onPointerCancel={cancelDrag}
+                  onPointerCancel={(e) => {
+                    if (drag.current?.pid === e.pointerId) cancelDrag();
+                  }}
                   onClick={(e) => {
                     // a click with no pointer detail came from the keyboard (Enter or Space)
                     if (!suppressClick.current) openLift(st.id, e.detail === 0 ? "keyboard" : "pointer");

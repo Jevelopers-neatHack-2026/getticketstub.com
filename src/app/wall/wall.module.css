@@ -68,12 +68,12 @@
 .board {
   scroll-margin-top: 12px;
 }
-/* a stub's spot on the canvas is --x/--y (canvas px); its tilt is --angle. The drag writes all three straight to the element. */
+/* A drag temporarily overrides the committed --x/--y position in canvas pixels. */
 .pinned {
   position: absolute;
   left: 0;
   top: 0;
-  translate: var(--x, 0px) var(--y, 0px);
+  translate: var(--drag-x, var(--x, 0px)) var(--drag-y, var(--y, 0px));
   transform: rotate(var(--angle));
   animation: settle 520ms var(--ts-ease-enter) both;
   animation-delay: calc(var(--i) * 40ms);

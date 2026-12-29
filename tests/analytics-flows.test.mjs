@@ -610,8 +610,8 @@ describe("organizer guest list", () => {
 describe("organizer steps", () => {
   test("a fresh wizard reports Design once, even when Strict Mode runs the opening effect twice", () => {
     const seen = { current: false };
-    organizer.reportOpeningStep(seen, false);
-    organizer.reportOpeningStep(seen, false); // Strict Mode's second run
+    organizer.reportOpeningStep(seen, 0);
+    organizer.reportOpeningStep(seen, 0); // Strict Mode's second run
     organizer.reportStepMove(0, 1);
     organizer.reportStepMove(1, 2);
     organizer.reportStepMove(2, 2); // the step already shown is not a move
@@ -626,15 +626,15 @@ describe("organizer steps", () => {
 
   test("a draft restored after sign-in opens on Publish once; the second Strict Mode run (draft already taken) adds no Design", () => {
     const seen = { current: false };
-    organizer.reportOpeningStep(seen, true); // first run took the draft
-    organizer.reportOpeningStep(seen, false); // second run finds none
+    organizer.reportOpeningStep(seen, 3); // first run took the draft
+    organizer.reportOpeningStep(seen, 0); // second run finds none
     organizer.reportStepMove(3, 2);
     assert.deepEqual(events("organizer_step"), [
       { step: "publish", via: "restore" },
       { step: "check", via: "nav" },
     ]);
     // a remount (a new visit) is a new opening
-    organizer.reportOpeningStep({ current: false }, false);
+    organizer.reportOpeningStep({ current: false }, 0);
     assert.equal(events("organizer_step").length, 3);
   });
 });

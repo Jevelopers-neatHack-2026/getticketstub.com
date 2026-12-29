@@ -20,7 +20,13 @@ export const GET = route(async (req: Request) => {
   if (!m) throw notFound();
   const ctx = await getRequestContext(req, { kind: "stub", id: m[1] });
   requireCapability(ctx, "stub.approve"); // a stub that isn't theirs is a 404, exactly as if it did not exist
-  return json({ approvals: await listApprovals(ctx.tenant.id, m[1]) });
+  const approvals = await listApprovals(ctx.tenant.id, m[1]);
+  // An active approval can expire while the list and its current bindings are being read.
+  const serverTimeMs = Date.now();
+  for (const view of approvals) {
+    if (view.status === "active" && Date.parse(view.approval.expiresAt) <= serverTimeMs) view.status = "expired";
+  }
+  return json({ approvals, serverTimeMs });
 });
 
 /** POST /api/approvals { stubId, purpose, expectedVersionId, size? }: approve the stub's selected version for one purpose. */
@@ -44,5 +50,5 @@ export const POST = route(async (req: Request) => {
     { purpose: body.purpose, approval: refOf(view.approval.id), reissued: !created },
     { project: body.stubId, ctx, idempotencyKey: `approval:${view.approval.id}` },
   );
-  return json({ ...view, created });
+  return json({ ...view, created, serverTimeMs: Date.now() });
 });
