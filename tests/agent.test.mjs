@@ -1061,3 +1061,23 @@ test("live fact commands with exclusions use row guidance before calling the pro
     assert.match(plan.reply, /individual row controls/i);
   }
 });
+
+test("live ambiguous fact labels containing core fields use row guidance", async () => {
+  live();
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; return chat(JSON.stringify({ reply: "Change venue", actions: [{ type: "set_fact", field: "venue", value: "well" }] })); };
+  for (const field of ["venue", "date", "title", "subtitle"]) {
+    const s = stub();
+    s.event.facts = ["first", "second"].map(id => ({ ...s.event.facts[0], id, label: `${field} history` }));
+    const message = `remove ${field} history as well`;
+    const state = P.summarize(s, message);
+    assert.equal(state.ambiguousFactLabel, true);
+    for (const pending of [undefined, { field: "venue", question: "Where?" }]) {
+      const plan = await (await agent.POST(post(request({ state, message, pending })))).json();
+      assert.equal(calls, 0);
+      assert.equal(plan.provenance, "rules");
+      assert.deepEqual(plan.actions, []);
+      assert.match(plan.reply, /individual row controls/i);
+    }
+  }
+});

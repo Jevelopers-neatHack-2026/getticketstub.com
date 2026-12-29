@@ -356,3 +356,17 @@ test("displayed fact labels containing core field words remain removal commands"
     }
   }
 });
+
+test("ambiguous labels containing core fields never propose a core edit", () => {
+  for (const field of ["venue", "date", "title", "subtitle"]) {
+    const stub = makeStub();
+    stub.event.facts = ["first", "second"].map(id => ({ ...stub.event.facts[0], id, label: `${field} history` }));
+    const message = `remove ${field} history as well`;
+    assert.equal(summarize(stub, message).ambiguousFactLabel, true);
+    for (const pending of [undefined, { field: "venue", question: "Where?" }]) {
+      const result = plan(stub, message, pending);
+      assert.deepEqual(result.actions, []);
+      assert.match(result.reply, /individual row controls/i);
+    }
+  }
+});

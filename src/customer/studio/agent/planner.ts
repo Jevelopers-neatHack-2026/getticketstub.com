@@ -142,8 +142,11 @@ function factCommand(t: string, state: StateSummary) {
     if (state.ambiguousFactIds?.some(id => tokens.has(id.toLowerCase()) || (weather && id.toLowerCase() === "weather"))) {
       return { field: keepWord, matches: [], ambiguous: true } as const;
     }
+    if (!instruction.competing && !ids.length && !weather && state.ambiguousFactLabel) {
+      return { field: keepWord, matches: [], ambiguous: true } as const;
+    }
     if (/\b(date|venue|title|subtitle)\b/.test(t)) {
-      if (!instruction.competing && !ids.length && !weather && !state.ambiguousFactLabel) {
+      if (!instruction.competing && !ids.length && !weather) {
         const matches = state.facts.filter(f => matchesFactLabel(f.label, target));
         if (matches.length) return { field: keepWord, matches } as const;
       }
@@ -155,7 +158,6 @@ function factCommand(t: string, state: StateSummary) {
     // Explicit sources and weather aliases outrank labels even if the row is ineligible.
     if (ids.length) return { field: keepWord, matches: ids } as const;
     if (weather) return { field: keepWord, matches: state.facts.filter(f => f.id.toLowerCase() === "weather") } as const;
-    if (state.ambiguousFactLabel) return { field: keepWord, matches: [], ambiguous: true } as const;
     const matches = state.facts.filter(f => matchesFactLabel(f.label, target));
     if (matches.length) return { field: keepWord, matches } as const;
   }
