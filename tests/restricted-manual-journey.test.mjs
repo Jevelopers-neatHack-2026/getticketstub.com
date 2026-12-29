@@ -27,6 +27,24 @@ registerHooks({
   },
 });
 
+const { seatGeekDateSuggestion } = await import('../src/customer/studio/research/seatgeek.ts');
+
+test('SeatGeek suggestions revalidate the link and ignore ambiguous or misplaced dates', () => {
+  const path = '/our-night-tickets/boston-2028-02-29/concert/123';
+  const fallback = { kind: 'manual_event', provider: 'seatgeek', title: 'Our night', url: `https://www.seatgeek.com${path}` };
+  assert.equal(seatGeekDateSuggestion(fallback), '2028-02-29');
+  assert.equal(seatGeekDateSuggestion({ ...fallback, provider: 'axs' }), undefined);
+  for (const url of [
+    `https://www.seatgeek.ca${path}`, `https://seatgeek.com.example.org${path}`,
+    `ftp://seatgeek.com${path}`, `https://seatgeek.com:8080${path}`, 'not a URL',
+    'https://seatgeek.com/our-night-tickets/boston-2028-02-29/concert/not-an-id',
+    'https://seatgeek.com/our-night-tickets/boston-2028-02-29-to-2028-03-01/concert/123',
+    'https://seatgeek.com/our-night-tickets/boston-2028-02-29-8-70-pm/concert/123',
+    'https://seatgeek.com/events/our-night-2028-02-29/123',
+    'https://seatgeek.ca/concerts?date=2028-02-29',
+  ]) assert.equal(seatGeekDateSuggestion({ ...fallback, url, dateISO: '2028-02-29' }), undefined, url);
+});
+
 test('restricted links lead through the client to customer-entered events offline', async () => {
   const scratch = mkdtempSync(join(tmpdir(), 'restricted-journey-'));
   const env = {
@@ -67,12 +85,16 @@ test('restricted links lead through the client to customer-entered events offlin
     };
 
     const cases = [
+      ['https://seatgeek.com/our-night-tickets/new-york-2028-06-15-11-30-pm/concert/123/', 'seatgeek', 'SeatGeek', 'our night'],
+      ['https://seatgeek.com/our-night-tickets/boston-2027-02-29/concert/123', 'seatgeek', 'SeatGeek', 'our night'],
+      ['https://seatgeek.ca/events/our-night/123', 'seatgeek', 'SeatGeek', 'our night'],
       ['https://www.zeffy.com/fr-CA/ticketing/123e4567-e89b-12d3-a456-426614174000', 'zeffy', 'Zeffy', ''],
       ['https://seatgeek.ca/our-night-tickets/toronto-2026-10-15-8-pm/concert/987654', 'seatgeek', 'SeatGeek', 'our night'],
       ['https://www.viagogo.com/Concert-Tickets/Rock-and-Pop/Indie-Band-Tickets/E-123456', 'stubhub_na', 'StubHub', 'Indie Band Tickets'],
       ['https://www.stubhub.be/fr/concert-nuit/billets/456', 'stubhub_intl', 'StubHub International', 'concert nuit'],
       ['https://billetto.dk/e/farm-halloween-tickets-1977196', 'billetto', 'Billetto', 'farm halloween'],
     ];
+    const suggestedDates = new Map();
     for (const [url, provider, label, title] of cases) {
       let failure;
       try {
@@ -84,6 +106,8 @@ test('restricted links lead through the client to customer-entered events offlin
       assert.equal(failure.code, 'access_restricted', provider);
       assert.equal(failure.message, `${label} doesn't let us read this page automatically. Enter the event details to make your stub.`);
       assert.deepEqual(failure.fallback, { kind: 'manual_event', provider, url, title });
+      const suggestedDate = seatGeekDateSuggestion(failure.fallback);
+      if (suggestedDate !== undefined) suggestedDates.set(url, suggestedDate);
       const details = { title: 'Customer corrected title', dateISO: '2028-06-15', venue: 'The Hall', city: '' };
       const event = await createManualEvent(details, failure.fallback.url);
       assert.equal(event.title, details.title);
@@ -99,7 +123,12 @@ test('restricted links lead through the client to customer-entered events offlin
       assert.ok(facts.every((fact) => fact.provenance === 'customer' && fact.source === 'Entered by you'));
       assert.equal(event.facts.find((fact) => fact.id === 'weather')?.provenance, 'pending');
     }
-    assert.equal(localCalls, cases.length * 2);
+    assert.deepEqual(suggestedDates, new Map([
+      ['https://seatgeek.com/our-night-tickets/new-york-2028-06-15-11-30-pm/concert/123/', '2028-06-15'],
+      ['https://seatgeek.ca/our-night-tickets/toronto-2026-10-15-8-pm/concert/987654', '2026-10-15'],
+    ]));
+    await assert.rejects(researchEvent({ url: 'https://seatgeek.ca/concerts?date=2028-06-15' }), { code: 'unsupported_url' });
+    assert.equal(localCalls, cases.length * 2 + 1);
     assert.equal(outbound, 0);
   } finally {
     globalThis.fetch = originalFetch;
