@@ -17,7 +17,7 @@ import { Breadcrumbs } from "@/customer/nav/Breadcrumbs";
 import { LeavesMark } from "@/customer/pages/ui";
 import { HandleIcon } from "@/customer/nav/icons";
 import { PathTrack } from "@/customer/wayfinding/PathTrack";
-import { PaperButton, PaperSheet, Stamp, Tag, Tags, Tool, Tools } from "@/customer/desk/Desk";
+import { PaperButton, PaperSheet, SheetNoticeContext, Stamp, Tag, Tags, Tool, Tools } from "@/customer/desk/Desk";
 import { AskIcon, FlipIcon, FriendsIcon, PreviewIcon, RemixIcon } from "@/customer/desk/icons";
 import { toggleProjectFact, editChanges, formatDate, hiddenLabel, setEdition, setHidden, stepEdition, type Selectable } from "./ops";
 import { flow } from "@/customer/flows/events";
@@ -25,6 +25,7 @@ import { GenerationController, editorHost } from "../generation/operations";
 import { subscribeGenerationAnnouncements } from "../generation/announcements";
 import { GenerationStatus } from "../generation/GenerationStatus";
 import { FloatingToolbar } from "./FloatingToolbar";
+import { EditSaveNotice } from "./EditSaveNotice";
 import { DockedToolbar } from "./Dock";
 import { ChipPopover } from "./ChipPopover";
 import { StyleGrid, StyleGridItems } from "./StyleGrid";
@@ -125,6 +126,7 @@ export function Editor({ id }: { id: string }) {
 function EditorLoaded({ id }: { id: string }) {
   const router = useRouter();
   const [stub, setStub] = useState<Stub | null>(() => getStub(id) ?? null);
+  const [saveUnavailable, setSaveUnavailable] = useState(false);
   useRegisterWebMcpProject(stub);
   const status = stub ? "ready" : "missing";
   // The studio opened (or found nothing): once per stub visit, after mount, never per render or Strict Mode re-run.
@@ -193,6 +195,7 @@ function EditorLoaded({ id }: { id: string }) {
     setStub(s);
     // persist: false is the generation controller refusing to write into a wall it cannot read
     const stored = opts?.persist === false ? false : upsertStub(s);
+    if (opts?.persist !== false) setSaveUnavailable(!stored);
     // One event per committed change, named by what changed (never the values); a deal says how it was dealt.
     if (prev) {
       const method = dealMethod.current;
@@ -578,16 +581,6 @@ function EditorLoaded({ id }: { id: string }) {
 
   const shareToken = useMemo(() => (stub ? encodeStub(stub) : ""), [stub]);
 
-  const onTorn = () => {
-    // TearStage saves the tear and reports it; this is the editor's fallback hand-off only
-    if (!stub) return;
-    update({ ...stub, torn: true });
-    play("pin");
-    haptic([30, 30, 60]);
-    setTearing(false);
-    setSheet("finish");
-  };
-
   if (status === "missing" || !stub) {
     return (
       <main className={`${styles.missing} desk-surface`}>
@@ -719,7 +712,7 @@ function EditorLoaded({ id }: { id: string }) {
   };
 
   const overlays = (
-    <>
+    <SheetNoticeContext.Provider value={<EditSaveNotice show={saveUnavailable} sticky />}>
       <ChipPopover stub={stub} factId={chipFact} onChange={update} onToggleFact={toggleFact} onClose={() => setChipFact(null)} />
       <StyleGrid open={sheet === "styles"} onClose={() => setSheet(null)} stub={stub} onPick={(ed) => dealTo(ed, "grid")} />
       <RemixSheet open={sheet === "remix"} onClose={() => setSheet(null)} stub={stub} onChange={update} onDescribe={() => ask()} onReviewFacts={() => openSheet("facts")} generation={generation} />
@@ -767,20 +760,26 @@ function EditorLoaded({ id }: { id: string }) {
       {tearing && (
         <TearStage
           stub={stub}
-          onTorn={onTorn}
+          saveUnavailable={saveUnavailable}
+          onSave={(tornStub) => {
+            const stored = upsertStub(tornStub);
+            setSaveUnavailable(!stored);
+            return stored;
+          }}
           onCancel={() => {
             flow("tear_cancel");
             setTearing(false);
           }}
         />
       )}
-    </>
+    </SheetNoticeContext.Provider>
   );
 
   /* ---------------- Desktop ---------------- */
   if (desktop) {
     return (
-      <div className={`${styles.root} desk-surface`}>
+      <div className={`${styles.root} ${styles.desktopRoot} desk-surface`}>
+        <EditSaveNotice show={saveUnavailable} sticky />
         <div className={styles.desk}>
           <header className={styles.deskHeader}>
             <Breadcrumbs className={styles.crumbs} />
@@ -966,6 +965,7 @@ function EditorLoaded({ id }: { id: string }) {
   /* ---------------- Phone ---------------- */
   return (
     <div className={`${styles.root} desk-surface`}>
+      <EditSaveNotice show={saveUnavailable} sticky />
       <main className={styles.phone}>
         <header ref={phoneHeader} className={styles.topBar}>
           <Breadcrumbs className={styles.crumbs} />
