@@ -125,7 +125,8 @@ const isWebKitOnly = () => /AppleWebKit/.test(navigator.userAgent) && !/Chrome|C
 /** Renders one face of the stub to a PNG blob. Throws an Error with a catalog `code` when it can't. */
 export async function renderStubPng(stub: Stub, side: StubSide = "front"): Promise<Blob> {
   if ((await checkFactFit(stub)).some((f) => f.state !== "visible")) throw coded("fact_layout_overflow");
-  if ((await checkTypographyFit(stub)).approvalBlocked) throw coded("fact_layout_overflow");
+  const typography = await checkTypographyFit(stub);
+  if (typography.approvalBlocked) throw coded("fact_layout_overflow");
   const assets = validateOwnAssetsForOutput(stub);
   if (!assets.ok) throw coded(assets.blocked.some((issue) => issue.code === "asset_stale") ? "asset_stale" : "bad_image");
   if (typeof document === "undefined") throw coded("unknown");
@@ -140,7 +141,7 @@ export async function renderStubPng(stub: Stub, side: StubSide = "front"): Promi
   document.body.appendChild(host);
   const root = createRoot(host);
   try {
-    flushSync(() => root.render(<StubView stub={drawn} size="lg" still={side} />));
+    flushSync(() => root.render(<StubView stub={drawn} size="lg" still={side} recordedFallbacks={typography.recordedFallbacks} />));
     const node = host.firstElementChild as HTMLElement | null;
     if (!node) throw coded("unknown");
     // Fonts first (the faces are fetched when the text is laid out), then every picture decoded.

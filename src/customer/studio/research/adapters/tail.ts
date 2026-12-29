@@ -386,6 +386,6 @@ export function extractTailOpenGraphEvent(
 }
 
 /** Checks JSON-LD on non-event marketing HTML (`WebSite`, `Organization`, `Corporation`, `ItemList`) cleanly. */
-export function analyzeTailHtml(html: string, url: string): JsonLdAnalysis {
-  return analyzeJsonLdEvents(html, url);
+export function analyzeTailHtml(html: string, url: string, requestedUrl = url, matchesRequested?: (url: string) => boolean | undefined): JsonLdAnalysis {
+  return analyzeJsonLdEvents(html, url, requestedUrl, matchesRequested);
 }

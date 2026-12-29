@@ -21,11 +21,12 @@ function board({ enabled = true } = {}) {
     useCallback(fn, deps) { const i = cursor++; if (!slots[i] || !same(slots[i].deps, deps)) slots[i] = { fn, deps }; return slots[i].fn; },
     useEffect(fn, deps) { const i = cursor++; if (!slots[i] || !same(slots[i].deps, deps)) effects.push(() => { slots[i]?.cleanup?.(); slots[i] = { deps, cleanup: fn() }; }); },
   };
+  React.useLayoutEffect = React.useEffect;
   const cam = { scale: () => 1, panning: { current: false }, measure() {}, fitNow() {}, fit() {}, zoomBy() {}, touched: { current: false } };
   const jsx = (type, props) => ({ type, props: props ?? {} });
   const source = ts.transpileModule(readFileSync(new URL("../src/app/wall/Canvas.tsx", import.meta.url), "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText;
   const exports = {};
-  const modules = { react: React, "react/jsx-runtime": { jsx, jsxs: jsx }, "@/customer/studio/feedback": { play() {}, useMuted: () => [false, () => {}] }, "@/customer/desk/icons": { SoundIcon() {} }, "./chrome": { chrome: {} }, "./useBoardCamera": { useBoardCamera: () => cam }, "./canvas.module.css": { __esModule: true, default: {} } };
+  const modules = { react: React, "react/jsx-runtime": { jsx, jsxs: jsx }, "@/customer/studio/feedback": { play() {}, useMuted: () => [false, () => {}] }, "@/customer/desk/icons": { SoundIcon() {} }, "@/customer/a11y/announce": { setLiveRegionTarget() {} }, "./chrome": { chrome: {} }, "./useBoardCamera": { useBoardCamera: () => cam }, "./canvas.module.css": { __esModule: true, default: {} } };
   vm.runInNewContext(source, { exports, require: name => { if (!(name in modules)) throw Error(name); return modules[name]; }, document, window, requestAnimationFrame: () => 1, cancelAnimationFrame() {}, clearTimeout() {} });
   function render() { do { dirty = false; cursor = 0; tree = exports.Canvas({ label: "board", layoutKey: "", onFullscreen: on => notifications.push(on), children: null }); tree.props.ref.current = stage; while (effects.length) effects.shift()(); } while (dirty); }
   render();

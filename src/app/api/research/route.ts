@@ -277,12 +277,12 @@ function extract(html: string, url: string, adapter?: MatchedEventAdapter, docum
     if (res.kind === "not_found") return { kind: "not_found", message: res.message };
     if (res.kind === "access_restricted") return { kind: "access_restricted", message: res.message, suggestedTitle: res.suggestedTitle };
     if (res.kind === "ok") {
-      const dateConfidence = res.dateConfidence ?? res.event.facts.find(f => f.id === "date")?.confidence ?? 0.9;
+      const dateConfidence = res.dateConfidence ?? res.event.facts.find((fact) => fact.id === "date")?.confidence ?? 0.9;
       return { kind: "ok", parser: "schema_org", event: res.event, text, dateConfidence };
     }
     // "fallback_title": continue into the standard low-confidence title parser below.
   }
-  const analysis = analyzeJsonLdEvents(html, url);
+  const analysis = analyzeJsonLdEvents(html, documentUrl ?? url, url);
   if (analysis.kind === "multi_event") return { kind: "multi_event" };
   const node = analysis.kind === "event" ? analysis.node : undefined;
   const facts: Fact[] = [];

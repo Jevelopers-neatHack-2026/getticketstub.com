@@ -179,6 +179,7 @@ test("known foreign regions prevent country-only conversion unless a zone is exp
   const opts = { sourceName: "Synthetic", canonicalUrl: "https://example.com/" };
   for (const address of [
     { addressRegion: "California", addressCountry: "JP" },
+    { addressRegion: "Tennessee", addressCountry: "Japan" },
     { addressLocality: "Oakland", addressRegion: "CA", addressCountry: "Japan" },
     { addressRegion: "Ontario", addressCountry: "SG" },
     { addressRegion: "ACT", addressCountry: "GB" },
