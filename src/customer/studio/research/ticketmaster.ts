@@ -206,9 +206,11 @@ export function parseTicketmasterUrlResult(input: URL | string): TicketmasterUrl
     } catch {
       return MALFORMED_EVENT_SLUG;
     }
+    const eventPath = /^\/events\//i.test(path) || /^\/events\//i.test(u.pathname);
+    // Encoded slashes can change the event path shape, even into a valid trailing slash.
+    if (eventPath && /%2f/i.test(u.pathname)) return MALFORMED_EVENT_SLUG;
     const m = path.match(UNIVERSE_EVENT_PATH);
-    // Do not let a recognized raw event path fall through after decoding changes its shape.
-    if (!m) return UNIVERSE_EVENT_PATH.test(u.pathname) ? MALFORMED_EVENT_SLUG : undefined;
+    if (!m) return eventPath ? MALFORMED_EVENT_SLUG : undefined;
     const clean = stripTrackingParams(u);
     clean.hostname = "www.universe.com";
     const rawSlug = m[1] ?? "";
