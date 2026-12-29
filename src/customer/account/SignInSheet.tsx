@@ -99,11 +99,16 @@ function Form({ request }: { request: SignInRequest }) {
       try {
         if (isPaySignIn(prepared)) {
           // Do not use an older in-flight read as the baseline for this submission.
-          await pendingAccountRefresh();
-          if (await refreshAccount()) {
-            const current = getAccountState();
-            priorSession = current.status === "out" ? null : current.status === "in" ? current.account.sessionMarker : undefined;
+          try {
+            await pendingAccountRefresh();
+            if (await refreshAccount()) {
+              const current = getAccountState();
+              priorSession = current.status === "out" ? null : current.status === "in" ? current.account.sessionMarker : undefined;
+            }
+          } catch {
+            // A failed baseline cannot safely identify a new session on return.
           }
+          if (priorSession === undefined) throw { code: "signin_baseline_unavailable" };
         }
         const r = await api.link(to, prepared.reason, prepared.returnTo);
         if (!r || r.ok !== true || (r.sandbox !== undefined && r.sandbox !== true) ||

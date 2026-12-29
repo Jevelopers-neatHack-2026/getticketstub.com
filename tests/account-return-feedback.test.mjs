@@ -93,7 +93,7 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock
   modules["@/customer/feedback-messages/progress"] = { useProgress: () => {
     const generation = react.useRef(0);
     return {
-      run: async fn => { const mine = ++generation.current; try { const value = await fn(); return mine === generation.current ? value : undefined; } catch (e) { if (mine !== generation.current) return; if (e === publishFailure) { progressError = e.code; return; } if (e !== lostResponse && e?.code !== "signin_link_unconfirmed") throw e; } },
+      run: async fn => { const mine = ++generation.current; try { const value = await fn(); return mine === generation.current ? value : undefined; } catch (e) { if (mine !== generation.current) return; if (e === publishFailure || e?.code === "signin_baseline_unavailable") { progressError = e.code; return; } if (e !== lostResponse && e?.code !== "signin_link_unconfirmed") throw e; } },
       reset() { generation.current++; progressError = undefined; }, state: progressError ? { phase: "failed", code: progressError } : { phase: "idle" },
     };
   } };
@@ -177,6 +177,8 @@ function fixture(query = "?signedIn=1", pathname = "/wall", clientStorage, clock
     delayRefresh(value) { refreshWait = value; },
     delayLink(value) { linkWait = value; },
     sheetText: () => JSON.stringify(sheetBody()),
+    retrySheet() { all(sheetBody()).find(n => n.props.onRetry).props.onRetry(); },
+    get linkCount() { return links.length; },
     beginLink(email, lost = false) {
       render();
       loseResponse = lost;
@@ -772,7 +774,7 @@ test("checkout recognizes a new session for the same account and ignores a dismi
   assert.equal(f.resumes, 1);
 });
 
-test("failed checkout refreshes never confirm a cached session", async () => {
+test("checkout retries a failed baseline before sending and resumes only for a new session", async () => {
   const f = fixture("", "/cart");
   f.setState(account("a", "a@example.test", "old"));
   f.setSession(account("a", "a@example.test", "old"));
@@ -780,13 +782,20 @@ test("failed checkout refreshes never confirm a cached session", async () => {
   f.failRefresh(true);
   f.signin.openSignIn({ reason: "checkout", onGuest() {} });
   await f.sendLink("a@example.test");
-  assert.ok(f.signin.useSignInRequest()?.sent);
-  f.setSession(account("a", "a@example.test", "new"));
-  f.listeners.get("poll")(); await flush();
+  assert.equal(f.linkCount, 0);
+  assert.equal(f.signin.useSignInRequest()?.sent, undefined);
+  assert.match(f.sheetText(), /signin_baseline_unavailable/);
   f.failRefresh(false);
+  f.retrySheet(); await flush(); f.render();
+  assert.equal(f.linkCount, 1);
+  assert.equal(f.signin.useSignInRequest()?.sent?.priorSession, "old");
   f.listeners.get("poll")(); await flush();
   assert.ok(f.signin.useSignInRequest());
   assert.equal(f.resumes, 0);
+  f.setSession(account("a", "a@example.test", "new"));
+  f.listeners.get("poll")(); await flush();
+  assert.equal(f.signin.useSignInRequest(), null);
+  assert.equal(f.resumes, 1);
 });
 
 test("a closed pay sheet cannot resume payment on a later wall sign-in", () => {
