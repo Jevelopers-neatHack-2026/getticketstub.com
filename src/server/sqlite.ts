@@ -13,7 +13,7 @@ export class LockedTypographyError extends Error {}
 export class AccountNotFoundError extends Error {}
 import { EVENT_RETENTION_MS, EVENT_SCHEMA, type StoredEvent, type TicketstubEvent } from "./events";
 import { migrate } from "./migrations";
-import { publicStub } from "./project";
+import { publicStub, publicWallStub } from "./project";
 import type { Account, AccountState, ApprovalRow, ArtQuota, ArtQuotaResult, ClaimResult, ClaimView, GiftView, LoginLinkRecord, NewApproval, NewClaim, NewOrderAuth, OrderAuthRow, OrderAuthSnapshot, OrderClaimOutcome, OrderClaimRow, Storage, UpsertWalletPassInput, WallState, WallSyncOptions, WallSyncOutcome, WalletHandoffResult, WalletPassRow, WalletProvider } from "./storage";
 
 const STORED_FILE_NAME = /^[a-f0-9]{64}\.(png|jpg|webp)$/;
@@ -542,6 +542,16 @@ export class SqliteStorage implements Storage {
     });
   }
 
+  private *fileCandidates(sql: string, like: string): Generator<Row> {
+    let after: number | null = null;
+    while (true) {
+      const rows = this.all(sql, like, after, after);
+      if (rows.length === 0) return;
+      for (const row of rows) yield row;
+      after = rows[rows.length - 1].candidate_id as number;
+    }
+  }
+
   async canReadFile(name: string, actorTenantId: string | null): Promise<boolean> {
     if (!STORED_FILE_NAME.test(name)) return false;
     const ref = `/api/files/${name}`;
@@ -558,22 +568,22 @@ export class SqliteStorage implements Storage {
       if (this.get("SELECT 1 AS x FROM organizer_events WHERE account_id = ? AND stub LIKE ? LIMIT 1", actorTenantId, like)) return true;
       if (this.get("SELECT 1 AS x FROM claims c JOIN organizer_events e ON e.id = c.event_id WHERE c.claimed_by = ? AND e.stub LIKE ? LIMIT 1", actorTenantId, like)) return true;
     }
-    for (const r of this.all("SELECT data FROM shares WHERE data LIKE ? LIMIT 20", like)) {
+    for (const r of this.fileCandidates("SELECT rowid AS candidate_id, data FROM shares WHERE data LIKE ? AND (? IS NULL OR rowid > ?) ORDER BY rowid LIMIT 20", like)) {
       try {
         if (JSON.stringify(publicStub(JSON.parse(r.data as string) as Stub)).includes(ref)) return true;
       } catch { /* ignore malformed row */ }
     }
-    for (const r of this.all(
-      "SELECT w.data FROM wall_stubs w JOIN accounts a ON a.id = w.account_id WHERE a.wall_public = 1 AND w.deleted = 0 AND w.data LIKE ? LIMIT 20",
+    for (const r of this.fileCandidates(
+      "SELECT w.rowid AS candidate_id, w.data FROM wall_stubs w JOIN accounts a ON a.id = w.account_id WHERE a.wall_public = 1 AND w.deleted = 0 AND w.data LIKE ? AND (? IS NULL OR w.rowid > ?) ORDER BY w.rowid LIMIT 20",
       like,
     )) {
       try {
         const s = JSON.parse(r.data as string) as Stub;
-        if (s.torn === true && JSON.stringify(publicStub(s)).includes(ref)) return true;
+        if (s.torn === true && JSON.stringify(publicWallStub(s)).includes(ref)) return true;
       } catch { /* ignore malformed row */ }
     }
-    for (const r of this.all(
-      "SELECT e.stub FROM organizer_events e WHERE e.stub LIKE ? AND EXISTS (SELECT 1 FROM claims c WHERE c.event_id = e.id) LIMIT 20",
+    for (const r of this.fileCandidates(
+      "SELECT e.rowid AS candidate_id, e.stub FROM organizer_events e WHERE e.stub LIKE ? AND (? IS NULL OR e.rowid > ?) AND EXISTS (SELECT 1 FROM claims c WHERE c.event_id = e.id) ORDER BY e.rowid LIMIT 20",
       like,
     )) {
       try {

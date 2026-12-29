@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { MarkLegend, PaperButton, Rule, FinishSwatches, PunchTabs, SandboxStrip, SourceMark, Stamp, TearLink, type MarkKind } from "@/customer/desk/Desk";
 import { StubView } from "@/customer/studio/stub/StubView";
 import { MaterialFrame } from "@/customer/studio/editor/MaterialFrame";
@@ -42,6 +42,9 @@ import { useMounted, nowMs } from "@/customer/pages/useMounted";
 import { flow, major, variantId } from "@/customer/flows/events";
 import s from "./checkout.module.css";
 
+// The existing lightweight hook host implements passive effects only.
+const useCheckoutCommitEffect = useLayoutEffect ?? useEffect;
+
 const MATERIAL_OPTIONS = MATERIALS.map((m) => ({ value: m.id, label: m.label, sub: formatMoney(m.priceMinor) }));
 
 /** A size is a tab ("Classic stub") with what its number measures beneath ("2 × 5.5 in trim"). */
@@ -69,7 +72,7 @@ export default function CheckoutClient({ id }: { id: string }) {
   const receipt = useReceiptEmail();
   const email = receipt.email;
   const [error, setError] = useState("");
-  const [authNotice, setAuthNotice] = useState("");
+  const [authNotice, setAuthNotice] = useState<string | { authorizationId: string; message: string } | { revokedBinding: string }>("");
   const [paid, setPaid] = useState(false);
   const orderFlow = useOrderFlow();
   const { placed, progress, place: placeOrder, retry } = orderFlow;
@@ -84,10 +87,24 @@ export default function CheckoutClient({ id }: { id: string }) {
     authorizations: ServerOrderAuthView[] | null;
   } | null>(null);
   const [activeAuth, setActiveAuth] = useState<BoundOrderAuthorization | null>(null);
-  const [revokedAuthId, setRevokedAuthId] = useState<string | null>(null);
+  const [revokedTerms, setRevokedTerms] = useState<Record<string, { quote: string; attempt: number }>>({});
+  const [confirmedTerms, setConfirmedTerms] = useState<Record<string, number>>({});
+  const [revokedAuthIds, setRevokedAuthIds] = useState<Set<string>>(() => new Set());
+  const pendingRevocations = useRef(new Set<string>());
   const deskRef = useRef<HTMLDivElement>(null);
   const guestPlacement = useRef<(() => void) | null>(null);
   const standingPromise = useRef<Promise<{ approvals: ApprovalInfo[] | null; authorizations: ServerOrderAuthView[] | null }> | null>(null);
+  const authAttempt = useRef(0);
+  const authMounted = useRef(false);
+
+  useCheckoutCommitEffect(() => {
+    authMounted.current = true;
+    const attemptRef = authAttempt;
+    return () => {
+      authMounted.current = false;
+      attemptRef.current++;
+    };
+  }, []);
 
   if (mounted && stub === undefined) {
     const st = getStub(id) ?? null;
@@ -186,10 +203,40 @@ export default function CheckoutClient({ id }: { id: string }) {
     );
   }, [printApprovals, stub, draft, currentEdition, material, finish, size]);
 
+  // A refreshed quote still needs reconfirmation if its binding is unchanged.
+  const quoteTerms = JSON.stringify([stub?.id, stub?.currentVersionId, material, finish, size, q.quoteId,
+    q.totalMinor, q.currency, q.capabilityVersion, destination?.ref, destination?.digest]);
+  const approvalTerms = (approval: ApprovalInfo | null) => JSON.stringify([quoteTerms, approval?.approval.id]);
+  const terms = approvalTerms(matchingApproval);
+  // Compare request order so a late revocation cannot supersede a newer confirmation.
+  function requiresReconfirmation(approval: ApprovalInfo | null) {
+    const key = approvalTerms(approval);
+    if (approval) return (revokedTerms[key]?.attempt ?? 0) > (confirmedTerms[key] ?? 0);
+    // Missing standing cannot establish that a different approval covers this quote.
+    return Object.entries(revokedTerms).some(([binding, revoked]) =>
+      revoked.quote === quoteTerms && revoked.attempt > (confirmedTerms[binding] ?? 0),
+    );
+  }
+  const needsReconfirmation = requiresReconfirmation(matchingApproval);
+
+  // A generation also changes when a quote is revisited, so an old reply cannot
+  // become current again just because the visible terms happen to match.
+  useCheckoutCommitEffect(() => {
+    authAttempt.current++;
+  }, [id, quoteTerms, quoteAt, expired, receipt.signedIn, receipt.savingOff]);
+
+  // Pay can be waiting for the first standing read. Only a subsequent
+  // change of approval supersedes the attempt that requested that read.
+  const hadStanding = useRef(false);
+  useCheckoutCommitEffect(() => {
+    if (hadStanding.current) authAttempt.current++;
+    hadStanding.current = standingReady;
+  }, [standingReady, matchingApproval?.approval.id]);
+
   const hydratedServerAuth = useMemo(() => {
     if (!stub || !destination || !matchingApproval || !serverAuths || typeof toBoundAuthorization !== "function") return null;
     for (const view of serverAuths) {
-      if (revokedAuthId && view.authorization.id === revokedAuthId) continue;
+      if (revokedAuthIds.has(view.authorization.id)) continue;
       const candidate = toBoundAuthorization(view);
       if (!candidate) continue;
       const bound = { ...candidate, stubId: stub.id };
@@ -215,12 +262,12 @@ export default function CheckoutClient({ id }: { id: string }) {
       }
     }
     return null;
-  }, [stub, destination, matchingApproval, serverAuths, revokedAuthId, material, finish, size, q, now]);
+  }, [stub, destination, matchingApproval, serverAuths, revokedAuthIds, material, finish, size, q, now]);
 
   const validBoundAuth = useMemo(() => {
-    const candidate = activeAuth ?? hydratedServerAuth;
-    if (!canAuthorizeSandbox || !stub || !destination || !candidate || expired) return null;
-    if (revokedAuthId === candidate.authorizationId) return null;
+    const candidate = activeAuth && !revokedAuthIds.has(activeAuth.authorizationId) ? activeAuth : hydratedServerAuth;
+    if (needsReconfirmation || !canAuthorizeSandbox || !stub || !destination || !candidate || expired) return null;
+    if (revokedAuthIds.has(candidate.authorizationId)) return null;
     const ok = boundAuthorizationMatches(candidate, {
       stubId: stub.id,
       versionId: stub.currentVersionId,
@@ -238,7 +285,7 @@ export default function CheckoutClient({ id }: { id: string }) {
       nowMs: now,
     });
     return ok ? candidate : null;
-  }, [canAuthorizeSandbox, stub, destination, activeAuth, hydratedServerAuth, expired, revokedAuthId, material, finish, size, q, matchingApproval, now]);
+  }, [needsReconfirmation, canAuthorizeSandbox, stub, destination, activeAuth, hydratedServerAuth, expired, revokedAuthIds, material, finish, size, q, matchingApproval, now]);
 
   const handoff = useMemo(
     () =>
@@ -255,14 +302,24 @@ export default function CheckoutClient({ id }: { id: string }) {
     [material, physical, destination, validBoundAuth],
   );
 
-  const effectiveAuthNotice = expired && activeAuth
-    ? "Your order confirmation expired with the quote. Refresh the quote and confirm again."
-    : authNotice;
+  function currentAuthNotice() {
+    if (expired && activeAuth) return "Your order confirmation expired with the quote. Refresh the quote and confirm again.";
+    if (typeof authNotice === "string") return authNotice;
+    if ("revokedBinding" in authNotice) {
+      return needsReconfirmation && authNotice.revokedBinding === terms
+        ? "Order confirmation revoked. No order will be placed until you confirm again."
+        : "";
+    }
+    return receipt.signedIn && !receipt.savingOff && validBoundAuth?.authorizationId === authNotice.authorizationId
+      ? authNotice.message
+      : "";
+  }
+  const effectiveAuthNotice = currentAuthNotice();
 
   const newestServerAuth = serverAuths?.[0] ?? null;
   const authBlockedReason = useMemo(() => {
     if (!receipt.signedIn || !canAuthorizeSandbox) return "";
-    if (revokedAuthId && !validBoundAuth) {
+    if (needsReconfirmation) {
       return "Your order confirmation was revoked. Confirm the updated terms again or review in studio before placing.";
     }
     if (matchingApproval) return "";
@@ -279,9 +336,10 @@ export default function CheckoutClient({ id }: { id: string }) {
       return "Your previous order confirmation is no longer current. Review in studio and confirm again before ordering.";
     }
     return "";
-  }, [receipt.signedIn, canAuthorizeSandbox, revokedAuthId, validBoundAuth, matchingApproval, newestApproval, newestServerAuth]);
+  }, [receipt.signedIn, canAuthorizeSandbox, needsReconfirmation, matchingApproval, newestApproval, newestServerAuth]);
 
   function invalidateOnTermChange(what: string) {
+    authAttempt.current++;
     orderFlow.resetAttempt?.();
     if (activeAuth) {
       setActiveAuth(null);
@@ -332,6 +390,7 @@ export default function CheckoutClient({ id }: { id: string }) {
     if (!destination || typeof orderFlow.authorize !== "function") return;
     setError("");
     setAuthNotice("");
+    const attempt = ++authAttempt.current;
     const res = await orderFlow.authorize({
       stubId: stub.id,
       approvalId: matchingApproval.approval.id,
@@ -345,28 +404,51 @@ export default function CheckoutClient({ id }: { id: string }) {
       destination,
       capabilityVersion: q.capabilityVersion,
     });
+    if (!authMounted.current || authAttempt.current !== attempt || Date.now() >= expiresAt) return;
     if (!res.ok) {
       setActiveAuth(null);
       setError(res.message);
       return;
     }
-    setRevokedAuthId(null);
+    if (!boundAuthorizationMatches(res.authorization, {
+      stubId: stub.id, versionId: stub.currentVersionId, material, finish, size, quantity: 1,
+      quoteId: q.quoteId, amountMinor: q.totalMinor, currency: q.currency,
+      capabilityVersion: q.capabilityVersion, provider: "sandbox", destination,
+      designGrantId: matchingApproval.approval.id, nowMs: Date.now(),
+    })) return;
+    setConfirmedTerms((previous) => ({ ...previous, [terms]: attempt }));
     setActiveAuth(res.authorization);
-    setAuthNotice(`Order confirmed (${res.authorization.authorizationId.slice(0, 14)}…). Ready to place within 15 min.`);
+    setAuthNotice({
+      authorizationId: res.authorization.authorizationId,
+      message: `Order confirmed (${res.authorization.authorizationId.slice(0, 14)}…). Ready to place within 15 min.`,
+    });
   }
 
   async function revokeAuth() {
     if (!stub || !validBoundAuth || authorizing) return;
     if (typeof revokeOrderConfirmation !== "function") return;
+    const authorizationId = validBoundAuth.authorizationId;
+    if (pendingRevocations.current.has(authorizationId)) return;
+    pendingRevocations.current.add(authorizationId);
     setError("");
+    const attempt = ++authAttempt.current;
     try {
-      await revokeOrderConfirmation(stub.id, validBoundAuth.authorizationId);
-      setRevokedAuthId(validBoundAuth.authorizationId);
+      await revokeOrderConfirmation(stub.id, authorizationId);
+      orderFlow.resetAttempt?.(authorizationId);
+      if (!authMounted.current) return;
+      setRevokedAuthIds((ids) => new Set(ids).add(authorizationId));
+      setRevokedTerms((previous) => ({
+        ...previous,
+        [terms]: { quote: quoteTerms, attempt: Math.max(previous[terms]?.attempt ?? 0, attempt) },
+      }));
+      if (authAttempt.current !== attempt || Date.now() >= expiresAt) return;
       setActiveAuth(null);
-      orderFlow.resetAttempt?.();
-      setAuthNotice("Order confirmation revoked. No order will be placed until you confirm again.");
+      setAuthNotice({ revokedBinding: terms });
     } catch {
+      if (!authMounted.current || authAttempt.current !== attempt || Date.now() >= expiresAt) return;
       setError("We couldn't revoke that confirmation right now. Try again in a moment.");
+    } finally {
+      pendingRevocations.current.delete(authorizationId);
     }
   }
 
@@ -419,7 +501,10 @@ export default function CheckoutClient({ id }: { id: string }) {
       return;
     }
 
+    const attempt = ++authAttempt.current;
+    const isCurrent = () => authMounted.current && authAttempt.current === attempt && Date.now() < expiresAt;
     const runWithStanding = (resolvedApprovals: ApprovalInfo[] | null, resolvedAuths: ServerOrderAuthView[] | null) => {
+      if (!isCurrent()) return;
       if (!canAuthorizeSandbox && !physical) {
         // Live-mode direct digital delivery proceeds without a sandbox fulfillment authorization.
         setPaid(true);
@@ -440,7 +525,7 @@ export default function CheckoutClient({ id }: { id: string }) {
       const latestApr = aprList[0] ?? null;
       const latestAuth = resolvedAuths?.[0] ?? null;
 
-      if (revokedAuthId && !validBoundAuth) {
+      if (requiresReconfirmation(activeMatch)) {
         setError("Your order confirmation was revoked. Confirm the updated terms again or review in studio before placing.");
         return;
       }
@@ -462,10 +547,10 @@ export default function CheckoutClient({ id }: { id: string }) {
       }
 
       if (activeMatch && destination) {
-        if (validBoundAuth) setPaid(true);
         flow("add_payment_info", { payment_type: "card", capability: "sandbox" });
         placeOrder(orderDraft, onPlaced, {
           requireAuthorization: true,
+          isCurrent,
           stubId: stub.id,
           approvalId: activeMatch.approval.id,
           expectedVersionId: stub.currentVersionId,
@@ -479,7 +564,6 @@ export default function CheckoutClient({ id }: { id: string }) {
           capabilityVersion: q.capabilityVersion,
           existing: validBoundAuth,
           onAuthorized: (auth) => {
-            setRevokedAuthId(null);
             setActiveAuth(auth);
             setPaid(true);
           },
@@ -648,6 +732,7 @@ export default function CheckoutClient({ id }: { id: string }) {
                 <TearLink
                   type="button"
                   onClick={() => {
+                    authAttempt.current++;
                     const refreshed = nowMs();
                     flow("quote_refresh", { context: "checkout" });
                     setQuoteAt(refreshed);

@@ -8,6 +8,7 @@ import "./analytics-hooks.mjs";
 registerHooks({
   resolve(spec, ctx, next) {
     if (spec === "server-only") return { url: "data:text/javascript,export{}", shortCircuit: true };
+    if (spec === "next/server") return next("next/server.js", ctx);
     if (spec.endsWith(".module.css")) return { url: "data:text/javascript,export default new Proxy({}, {get: (_, key) => key})", shortCircuit: true };
     return next(spec, ctx);
   },
@@ -55,20 +56,23 @@ test("filters malformed versions before the cap and selection", () => {
   assert.equal(currentVersion(projected).art.seed, 74);
 });
 
-test("uses the projected selected ID even when truncation collides", () => {
+test("keeps a selected artwork and its parent when IDs collide after truncation", () => {
   const stub = makeStub(74);
   const prefix = "x".repeat(128);
   stub.versions[0].id = `${prefix}-other`;
   stub.versions[74].id = `${prefix}-selected`;
+  stub.versions[74].parentId = stub.versions[0].id;
   stub.currentVersionId = stub.versions[74].id;
   const projected = publicStub(stub);
   assert.equal(projected.currentVersionId, prefix);
   assert.equal(currentVersion(projected).art.seed, 74);
+  assert.equal(currentVersion(projected).parentId, projected.versions[0].id);
+  assert.notEqual(projected.versions[0].id, prefix);
   assert.equal(projected.versions.length, 50);
   assert.deepEqual(publicStub(projected), projected);
 });
 
-test("keeps legacy empty history and missing selection fallback", () => {
+test("keeps legacy empty history and points a stale selection to the first usable design", () => {
   const empty = makeStub();
   empty.versions = [];
   empty.currentVersionId = "legacy";
@@ -77,7 +81,7 @@ test("keeps legacy empty history and missing selection fallback", () => {
   const missing = makeStub();
   missing.currentVersionId = "missing";
   const projected = publicStub(missing);
-  assert.equal(projected.currentVersionId, "missing");
+  assert.equal(projected.currentVersionId, projected.versions[0].id);
   assert.equal(currentVersion(projected).art.seed, 0);
 });
 
@@ -146,6 +150,7 @@ test("private or unsupported art metadata on the selected 51st version stays out
     const { art } = currentVersion(projected);
     assert.equal(art.seed, 50);
     assert.equal(art.kind, "procedural");
+    assert.equal(art.src, undefined);
     assert.equal(art.provenance, "simulated");
     assert.deepEqual(publicStub(projected), projected);
   }
@@ -525,6 +530,126 @@ function uploadedArtwork() {
   const name = `${"cd".repeat(32)}.png`;
   const path = `/api/files/${name}`;
   return { id: "asset-1", version: 1, assetHash: "hash", name: "upload", mime: "image/png", width: 100, height: 100, bytes: 100, hasTransparency: false, src: path, origin: "user_provided", usagePermission: { granted: true, ownerDeclaredRights: true, scope: "personal_stub", recordedAt: "2026-01-01", generativeRefAllowed: false }, lowPrintRes: false, status: "active", createdAt: "2026-01-01" };
+}
+
+for (const [label, art, usableSeed] of [
+  ["unsupported artwork", { kind: "retired" }, true],
+  ["procedural artwork", { kind: "procedural" }, true],
+  ["explicitly unavailable image", { unavailable: true }, false],
+  ["legacy live artwork", { kind: "procedural", provenance: "live" }, false],
+  ["legacy photo artwork", { kind: "procedural", vibe: "photo" }, false],
+]) {
+  test(`${label} beyond the cap does not publish its stale image file`, async (t) => {
+    const { openDatabase, SqliteStorage } = await import("../src/server/sqlite.ts");
+    const db = openDatabase(":memory:");
+    t.after(() => db.close());
+    const storage = new SqliteStorage(db);
+    const stub = makeStub(50);
+    const { src } = uploadedArtwork();
+    const name = src.split("/").at(-1);
+    const selected = stub.versions[50];
+    Object.assign(selected.art, art, { src });
+
+    const written = publicStub(stub);
+    const token = await storage.upsertShare("owner", written, "share-token", 1);
+    const read = publicStub(await storage.getShare(token));
+    assert.equal(await storage.canReadFile(name, null), false);
+    for (const projected of [written, read]) {
+      assert.equal(currentVersion(projected).id, usableSeed ? selected.id : stub.versions[0].id);
+      assert.ok(projected.versions.every((version) => version.art.src !== src));
+    }
+    assert.deepEqual(read, written);
+
+    await storage.upsertShare("owner", stub, token, 2);
+    assert.equal(await storage.canReadFile(name, null), false);
+    if (!usableSeed) {
+      const releasedStub = { ...stub, versions: [selected] };
+      await storage.upsertShare("owner", releasedStub, token, 3);
+      assert.equal(await storage.canReadFile(name, null), false);
+      const only = publicStub(releasedStub);
+      assert.equal(currentVersion(only).art.unavailable, true);
+      assert.equal(currentVersion(only).art.src, undefined);
+      assert.deepEqual(publicStub(only), only);
+      assert.match(await renderShare(only), /Art unavailable/);
+    }
+  });
+}
+
+for (const status of ["removed", "active"]) {
+  test(`shares the selected 51st version with the 21st upload's crop after 20 ${status} uploads`, async (t) => {
+    const { applyOwnAsset } = await import("../src/customer/studio/assets/assets.ts");
+    const { openDatabase, SqliteStorage } = await import("../src/server/sqlite.ts");
+    const { readStub } = await import("../src/server/validate.ts");
+    const db = openDatabase(":memory:");
+    t.after(() => db.close());
+    const storage = new SqliteStorage(db);
+    const base = makeStub();
+    const portrait = { ...uploadedArtwork(), width: 100, height: 300 };
+    base.versions.length = 50;
+    base.ownAssets = Array.from({ length: 20 }, (_, index) => ({
+      ...portrait,
+      id: `earlier-${index}`,
+      src: status === "removed" && index === 0 ? portrait.src : `/api/files/${String(index).padStart(64, "0")}.png`,
+      status,
+    }));
+    const crop = { mode: "contain", x: 32, y: 73, zoom: 125 };
+    const stub = applyOwnAsset(base, portrait, "artwork", { crop });
+    const written = publicStub(readStub(stub, 1));
+    const token = await storage.upsertShare("owner", written, "share-token", 1);
+    const read = publicStub(await storage.getShare(token));
+    assert.deepEqual(read, written);
+    for (const projected of [written, read]) {
+      assert.equal(projected.versions.length, 50);
+      assert.equal(currentVersion(projected).id, stub.currentVersionId);
+      assert.deepEqual(projected.personal.assetOverlay?.crop, crop);
+      assert.deepEqual(projected.ownAssets?.map((asset) => asset.id), [
+        ...(status === "active" ? base.ownAssets.slice(0, 19).map((asset) => asset.id) : []),
+        portrait.id,
+      ]);
+    }
+    const html = await renderShare(read);
+    assert.ok(html.includes(`src="${portrait.src}" style="object-fit:contain;object-position:32% 73%;transform:scale(1.25)"`));
+  });
+}
+
+test("a placement beyond the cap cannot publish an inactive or mismatched upload", () => {
+  const stub = makeStub();
+  const asset = uploadedArtwork();
+  const earlier = Array.from({ length: 20 }, (_, index) => ({
+    ...asset, id: `old-${index}`, src: "/brand/wordmark.svg", status: "removed",
+  }));
+  stub.personal.assetOverlay = {
+    assetId: asset.id, assetVersion: asset.version, assetHash: asset.assetHash, role: "artwork",
+    xPct: 50, yPct: 50, scalePct: 100, crop: { mode: "contain", x: 50, y: 50, zoom: 100 },
+  };
+  Object.assign(stub.versions[0].art, { src: asset.src, assetId: asset.id, assetVersion: asset.version });
+  for (const patch of [
+    { status: "removed" }, { status: "revoked" }, { version: 2 }, { assetHash: "other" }, { src: "/brand/wordmark.svg" },
+  ]) {
+    stub.ownAssets = [...earlier, { ...asset, ...patch }];
+    const written = publicStub(stub);
+    assert.equal(written.personal.assetOverlay, undefined);
+    assert.equal(written.ownAssets, undefined);
+    assert.deepEqual(publicStub(written), written);
+  }
+});
+
+for (const role of ["background", "overlay"]) {
+  test(`shares a placed ${role} whose upload falls beyond the asset cap`, async () => {
+    const { applyOwnAsset } = await import("../src/customer/studio/assets/assets.ts");
+    const base = makeStub();
+    const asset = uploadedArtwork();
+    base.ownAssets = Array.from({ length: 20 }, (_, index) => ({
+      ...asset, id: `old-${index}`, status: "removed",
+    }));
+    const stub = applyOwnAsset(base, asset, role);
+    const written = publicStub(stub);
+    const read = publicStub(written);
+    assert.deepEqual(read, written);
+    assert.deepEqual(read.ownAssets?.map(({ id }) => id), [asset.id]);
+    assert.deepEqual(read.personal.assetOverlay, stub.personal.assetOverlay);
+    assert.ok((await renderShare(read)).includes(`data-own-asset="${asset.id}" data-own-role="${role}"`));
+  });
 }
 
 for (const action of ["removeOwnAsset", "revokeOwnAsset"]) {

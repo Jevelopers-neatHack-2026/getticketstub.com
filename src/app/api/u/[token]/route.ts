@@ -1,7 +1,7 @@
 import { getRequestContext, requireCapability } from "@/server/context";
 import { json, notFound, route } from "@/server/http";
 import { getStorage, requireStorage } from "@/server/index";
-import { publicStub } from "@/server/project";
+import { publicWallStub } from "@/server/project";
 import { parseToken } from "@/server/validate";
 
 export const GET = route(async (req: Request, ctx: { params: Promise<{ token: string }> }) => {
@@ -11,5 +11,5 @@ export const GET = route(async (req: Request, ctx: { params: Promise<{ token: st
   const stubs = await getStorage().getPublicWall(parseToken(token));
   if (!stubs) throw notFound();
   // The public wall shows what is pinned to it; drafts that were never torn stay private.
-  return json({ stubs: stubs.filter((s) => s.torn === true).map(publicStub) });
+  return json({ stubs: stubs.filter((s) => s.torn === true).map(publicWallStub) });
 });

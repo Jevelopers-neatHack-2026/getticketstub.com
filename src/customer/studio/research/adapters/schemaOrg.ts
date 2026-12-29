@@ -106,6 +106,10 @@ export const CURRENCY_SYMBOL: Record<string, string> = {
 export const cleanStr = (v: unknown): string | undefined =>
   typeof v === "string" && v.trim() ? decodeHtmlEntities(v) : undefined;
 
+export function readAddressCountry(value: unknown): string | undefined {
+  return cleanStr(value && typeof value === "object" ? (value as Json).name : value);
+}
+
 export const firstItem = (v: unknown): unknown => (Array.isArray(v) ? v[0] : v);
 
 export function shortDate(iso: string): string {
@@ -237,42 +241,51 @@ function formatMoneyAmount(amount: number, currency: string): string {
 
 export function extractOfferSummary(node: Json): { label: string; value: string; soldOut: boolean } | undefined {
   const raw = node.offers;
-  const list = (Array.isArray(raw) ? raw : raw ? [raw] : []).filter((o): o is Json => !!o && typeof o === "object");
+  const offers = Array.isArray(raw) ? raw : raw ? [raw] : [];
+  const list = offers.filter((o): o is Json => !!o && typeof o === "object" && !Array.isArray(o));
   if (list.length === 0) return undefined;
 
   const prices: number[] = [];
-  let currency = "USD";
+  const currencies = new Set<string>();
+  let missingCurrency = false;
   let soldOutCount = 0;
-  let totalWithAvail = 0;
   let limited = false;
   let preOrder = false;
 
   for (const o of list) {
-    if (typeof o.priceCurrency === "string" && o.priceCurrency.trim()) {
-      currency = o.priceCurrency.trim().toUpperCase();
-    }
+    const currency = typeof o.priceCurrency === "string" ? o.priceCurrency.trim().toUpperCase() : "";
+    let hasPrice = false;
     for (const field of [o.price, o.lowPrice, o.highPrice]) {
       const n = typeof field === "number" ? field : typeof field === "string" && field.trim() !== "" ? Number(field) : Number.NaN;
-      if (Number.isFinite(n) && n >= 0) prices.push(n);
+      if (Number.isFinite(n) && n >= 0) {
+        prices.push(n);
+        hasPrice = true;
+      }
+    }
+    if (hasPrice) {
+      if (/^[A-Z]{3}$/.test(currency)) currencies.add(currency);
+      else missingCurrency = true;
     }
     if (typeof o.availability === "string") {
-      totalWithAvail++;
-      const avail = o.availability.replace(/^https?:\/\/schema\.org\//, "");
-      if (/SoldOut|OutOfStock/i.test(avail)) soldOutCount++;
-      else if (/LimitedAvailability/i.test(avail)) limited = true;
-      else if (/PreOrder/i.test(avail)) preOrder = true;
+      const avail = o.availability.trim().replace(/^https?:\/\/schema\.org\//i, "");
+      if (/^(?:SoldOut|OutOfStock)$/i.test(avail)) soldOutCount++;
+      else if (/^LimitedAvailability$/i.test(avail)) limited = true;
+      else if (/^PreOrder$/i.test(avail)) preOrder = true;
     }
   }
 
-  const allSoldOut = totalWithAvail > 0 && soldOutCount === totalWithAvail;
+  const allSoldOut = soldOutCount === offers.length;
   let priceText = "";
   if (prices.length > 0) {
     const min = Math.min(...prices);
     const max = Math.max(...prices);
     if (max === 0) priceText = "Free";
-    else if (min === 0) priceText = `Free–${formatMoneyAmount(max, currency)}`;
-    else if (min === max) priceText = formatMoneyAmount(min, currency);
-    else priceText = `${formatMoneyAmount(min, currency)}–${formatMoneyAmount(max, currency)}`;
+    else if (!missingCurrency && currencies.size === 1) {
+      const currency = [...currencies][0];
+      if (min === 0) priceText = `Free–${formatMoneyAmount(max, currency)}`;
+      else if (min === max) priceText = formatMoneyAmount(min, currency);
+      else priceText = `${formatMoneyAmount(min, currency)}–${formatMoneyAmount(max, currency)}`;
+    }
   }
 
   const suffix = allSoldOut ? "Sold out" : preOrder ? "Pre-sale" : limited ? "Limited" : "";
@@ -281,10 +294,26 @@ export function extractOfferSummary(node: Json): { label: string; value: string;
   return { label: combined, value: combined, soldOut: allSoldOut };
 }
 
-function extractTimeHHMM(value: unknown): string | undefined {
+function extractTimeHHMM(value: unknown, timeZone?: string): string | undefined {
   if (typeof value !== "string") return undefined;
-  const m = /T([01]\d|2[0-3]):([0-5]\d)/.exec(value.trim());
-  return m ? `${m[1]}:${m[2]}` : undefined;
+  const raw = value.trim();
+  const m = /^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):([0-5]\d)(?::[0-5]\d(?:\.\d+)?)?(Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?$/.exec(raw);
+  if (!m || !localCalendarDate(raw)) return undefined;
+  const offset = m[3];
+  if (timeZone && offset && UTC_SUFFIX_RE.test(offset)) {
+    const normalized = `${raw.slice(0, -offset.length)}Z`;
+    try {
+      const parts = new Intl.DateTimeFormat("en-GB", {
+        timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+      }).formatToParts(new Date(normalized));
+      const hour = parts.find((part) => part.type === "hour")?.value;
+      const minute = parts.find((part) => part.type === "minute")?.value;
+      if (hour && minute) return `${hour}:${minute}`;
+    } catch {
+      // Match localCalendarDate's fallback when the time zone is invalid.
+    }
+  }
+  return `${m[1]}:${m[2]}`;
 }
 
 function extractImages(node: Json, sourceName: string): ReviewAsset[] | undefined {
@@ -367,9 +396,7 @@ export function mapSchemaOrgEvent(node: Json, opts: SchemaOrgMapOptions): EventD
         : undefined;
     if (rawCity && rawCity.toLowerCase() !== "online") city = rawCity;
     region = addrObj ? cleanStr(addrObj.addressRegion) : undefined;
-    country = addrObj
-      ? cleanStr(typeof addrObj.addressCountry === "object" && addrObj.addressCountry ? (addrObj.addressCountry as Json).name : addrObj.addressCountry)
-      : undefined;
+    country = readAddressCountry(addrObj?.addressCountry);
   }
 
   const schemaTypes = schemaTypesOf(node);
@@ -400,7 +427,7 @@ export function mapSchemaOrgEvent(node: Json, opts: SchemaOrgMapOptions): EventD
   }
 
   if (opts.extractDoors) {
-    const doors = extractTimeHHMM(node.doorTime) ?? extractTimeHHMM(node.startDate);
+    const doors = extractTimeHHMM(node.doorTime, opts.timeZone) ?? extractTimeHHMM(node.startDate, opts.timeZone);
     if (doors) facts.push(makeFact("doors", `Doors ${doors}`, doors));
   }
 

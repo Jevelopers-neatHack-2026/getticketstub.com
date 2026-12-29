@@ -1,7 +1,11 @@
 import "server-only";
+import { clampPlacement } from "@/customer/studio/assets/assets";
+import { publicFactDefaults } from "@/customer/studio/facts/public";
 import { validateTypographySettings } from "@/customer/studio/stub/fonts";
+import { isValidStubSizeSpec, presetSizeSpec, validateCustomSize } from "@/customer/studio/stub/sizes";
+import { publicVersionHistory, uniquePublicVersions } from "@/customer/studio/versions/public-history";
 import { artUnavailable, SERVER_FILE_REF_RE } from "@/customer/studio/versions/retention";
-import { EDITIONS, type DesignVersion, type EventData, type Fact, type OwnAssetRecord, type Provenance, type Stub } from "@/customer/studio/types";
+import { EDITIONS, type ArtLayer, type DesignVersion, type EventData, type Fact, type OwnAssetPlacement, type OwnAssetRecord, type Provenance, type Stub } from "@/customer/studio/types";
 import { BRAND_IMAGES } from "./brand-images";
 
 // Public projections. A share link or a public wall is readable by anyone holding the URL, so what they
@@ -22,9 +26,8 @@ function fact(f: Fact): Fact {
     value: String(f.value ?? "").slice(0, 500),
     source: String(f.source ?? "").slice(0, 200),
     ...(str(f.sourceUrl) ? { sourceUrl: str(f.sourceUrl) } : {}),
-    confidence: num(f.confidence) ?? 0,
+    ...publicFactDefaults(f),
     ...(Array.isArray(f.alternatives) ? { alternatives: strs(f.alternatives, 10) } : {}),
-    provenance: f.provenance,
     ...(f.kept ? { kept: true } : {}),
   };
 }
@@ -74,7 +77,7 @@ function event(e: EventData): EventData {
 const ART_PROVENANCES: readonly Provenance[] = ["live", "sandbox", "simulated", "estimated", "pending", "customer"];
 
 function publicArtSource(a: DesignVersion["art"]) {
-  // Art is a stored file, a bundled image or a procedural seed. Never an inline data URL.
+  // Public artwork can use a stored file, a bundled image or a credential-free HTTPS URL.
   const { src } = a;
   if (typeof src !== "string") return undefined;
   if (src.startsWith("/")) {
@@ -94,15 +97,16 @@ function versionId(id: unknown): string {
   return typeof id === "string" ? id : String(num(id) ?? "");
 }
 
-function version(v: DesignVersion): DesignVersion {
+function version(v: DesignVersion, forWall: boolean): DesignVersion {
   const a = v.art;
-  const src = publicArtSource(a);
+  const unavailable = artUnavailable(a);
+  const src = a.kind === "image" && !unavailable ? publicArtSource(a) : undefined;
   const projected: DesignVersion = {
-    id: versionId(v.id).slice(0, 128) || "legacy",
-    ...(typeof v.parentId === "string" ? { parentId: v.parentId.slice(0, 128) } : {}),
-    edition: EDITIONS.includes(v.edition) ? v.edition : "researched",
+    id: versionId(v.id) || "legacy",
+    ...(typeof v.parentId === "string" ? { parentId: v.parentId } : {}),
+    edition: EDITIONS.includes(v.edition) || (forWall && typeof v.edition === "string") ? v.edition : "researched",
     art: {
-      kind: src && a.kind === "image" ? "image" : "procedural",
+      kind: src ? "image" : "procedural",
       ...(src ? { src } : {}),
       seed: num(a.seed) ?? 0,
       ...(str(a.vibe, 120) ? { vibe: str(a.vibe, 120) } : {}),
@@ -113,12 +117,12 @@ function version(v: DesignVersion): DesignVersion {
     createdAt: str(v.createdAt, 40) ?? "",
   };
   // Removing a source can turn live or photo art into a released version on the next read.
-  if (artUnavailable(a) || artUnavailable(projected.art)) projected.art.unavailable = true;
+  if (unavailable || artUnavailable(projected.art)) projected.art.unavailable = true;
   return projected;
 }
 
 function publicOwnAsset(a: OwnAssetRecord): OwnAssetRecord | null {
-  if (a.status !== "active") return null;
+  if (a?.status !== "active") return null;
   const src = typeof a.src === "string" && /^(\/api\/files\/|\/brand\/)/.test(a.src) ? a.src : undefined;
   if (!src) return null;
   return {
@@ -150,8 +154,56 @@ function assetPath(src: unknown) {
   return typeof src === "string" ? src.split(/[?#]/, 1)[0] : undefined;
 }
 
+const PUBLIC_ASSET_LIMIT = 20;
+
+function publicAssetPlacement(assets: OwnAssetRecord[], placement: OwnAssetPlacement | undefined, art: ArtLayer | undefined) {
+  const placedIndex = placement && (placement.role === "artwork" || placement.role === "background" || placement.role === "overlay")
+    ? assets.findIndex((a) => {
+        if (a?.status !== "active" || a.id !== placement.assetId || (placement.assetHash && a.assetHash !== placement.assetHash)) return false;
+        const version = num(a.version) ?? 1;
+        if (version !== (num(placement.assetVersion) ?? 1)) return false;
+        return placement.role !== "artwork" || (art?.kind === "image" && !!art.src
+          && assetPath(art.src) === assetPath(a.src) && (!art.assetId || art.assetId === str(a.id, 128))
+          && (art.assetVersion === undefined || art.assetVersion === version));
+      })
+    : -1;
+  const placedAsset = placedIndex >= 0 ? publicOwnAsset(assets[placedIndex]) : null;
+  const ownAssets = assets.slice(0, PUBLIC_ASSET_LIMIT).map(publicOwnAsset)
+    .filter((asset, index): asset is OwnAssetRecord => asset !== null
+      && (!placedAsset || asset.id !== placedAsset.id || index === placedIndex));
+  // The placement may refer to an upload beyond the public metadata budget.
+  if (placedAsset && placedIndex >= PUBLIC_ASSET_LIMIT) ownAssets.splice(PUBLIC_ASSET_LIMIT - 1, 1, placedAsset);
+  const overlay = placement && placedAsset ? clampPlacement({
+    ...placement,
+    assetId: placedAsset.id,
+    assetVersion: placedAsset.version,
+    assetHash: placedAsset.assetHash,
+  }) : undefined;
+  return { ownAssets, overlay };
+}
+
+function publicSize(size: unknown) {
+  if (!isValidStubSizeSpec(size)) return undefined;
+  const { widthIn, heightIn, orientation, perforation } = size;
+  if (size.kind === "preset" && size.presetId) {
+    const preset = presetSizeSpec(size.presetId, orientation, perforation);
+    if (preset.widthIn === widthIn && preset.heightIn === heightIn) return preset;
+  }
+  const custom = validateCustomSize({ width: widthIn, height: heightIn, unit: "in", orientation, perforation });
+  return custom.ok ? custom.spec : undefined;
+}
+
 /** The part of a stub a link holder may see. No friends, note, photos or claim set. */
 export function publicStub(s: Stub): Stub {
+  return projectStub(s, false);
+}
+
+/** Keep the selected edition visible to the wall's validation. */
+export function publicWallStub(s: Stub): Stub {
+  return projectStub(s, true);
+}
+
+function projectStub(s: Stub, forWall: boolean): Stub {
   const p = s.personal;
   const requestedId = versionId(s.currentVersionId);
   const source = Array.isArray(s.versions) ? s.versions : [];
@@ -171,37 +223,39 @@ export function publicStub(s: Stub): Stub {
           && a.version === assetVersion && assetPath(a.src) === path);
     })
     // Keep the original ID and seed presence until selection, before defaults and truncation.
-    .map((v) => ({ id: v.id, hasSeed: num(v.art.seed) !== undefined, projected: version(v) }));
+    .map((v) => ({ id: v.id, hasSeed: num(v.art.seed) !== undefined, projected: version(v, forWall) }));
   const available = records.filter((v) => !v.projected.art.unavailable);
   const withArt = available.filter((v) => v.projected.art.kind === "image" || v.hasSeed);
   const usableVersions = withArt.filter((v) => versionId(v.id) !== "");
   // Only match across ID types when the source has no exact ID, even among unusable records.
   const hasExactId = requestedId !== "" && source.some((v) => v?.id === s.currentVersionId);
   const matching = hasExactId
-    ? usableVersions.find((v) => v.id === s.currentVersionId) ?? usableVersions[0]
+    ? usableVersions.find((v) => v.id === s.currentVersionId)
     : usableVersions.find((v) => versionId(v.id) === requestedId);
-  // Preserve fallback if truncation would make a missing ID match a retained version.
-  const selected = matching ?? (usableVersions.slice(0, 50).some((v) => v.projected.id === requestedId) ? usableVersions[0] : undefined);
-  const projectedId = selected?.projected.id ?? requestedId;
-  // A truncated ID must not make an earlier version shadow the selected artwork.
-  const candidates = selected ? usableVersions.filter((v) => v === selected || v.projected.id !== projectedId) : usableVersions;
+  const selected = matching ?? usableVersions[0];
+  // Keep the selected original ID when a numeric and a string ID normalize to the same value.
+  const candidates = uniquePublicVersions(usableVersions
+    .filter((v) => v === selected || v.projected.id !== selected?.projected.id)
+    .map((v) => v.projected))
+    .filter((v) => !forWall || v === selected?.projected || EDITIONS.includes(v.edition));
   const retained = candidates.slice(0, 50);
-  if (selected && !retained.includes(selected)) retained.splice(49, 1, selected);
-  const baseVersions = retained.map((v) => v.projected);
-  let currentVersionId = projectedId;
+  if (selected && !retained.includes(selected.projected)) retained.splice(49, 1, selected.projected);
+  let selectedId = selected?.projected.id ?? requestedId;
   // Prefer real artwork without an ID, then a seed-zero preview, then an unavailable marker.
-  if (!baseVersions.length) {
+  if (!retained.length) {
     const legacy = withArt.find((v) => v.projected.art.kind === "image")
       ?? withArt[0] ?? available[0] ?? records[0];
     if (legacy) {
-      currentVersionId = legacy.projected.id;
-      baseVersions.push(legacy.projected);
+      selectedId = legacy.projected.id;
+      retained.push(legacy.projected);
     }
   }
-  const stubStub = { versions: baseVersions, currentVersionId, personal: { stubSize: p?.stubSize } } as Pick<Stub, "versions" | "currentVersionId" | "personal">;
-  const validTypo = p?.typography !== undefined ? validateTypographySettings(p.typography, stubStub) : null;
-  const ownAssets = assets.slice(0, 20).map(publicOwnAsset).filter((x): x is OwnAssetRecord => x !== null);
-  const overlay = p?.assetOverlay && ownAssets.some((a) => a.id === p.assetOverlay?.assetId) ? p.assetOverlay : undefined;
+  const { versions: baseVersions, currentVersionId } = publicVersionHistory(retained, selectedId);
+  const stubSize = publicSize(p?.stubSize);
+  const stubStub = { versions: baseVersions, currentVersionId, personal: { stubSize } } as Pick<Stub, "versions" | "currentVersionId" | "personal">;
+  const validTypo = p?.typography !== undefined ? validateTypographySettings(p.typography, stubStub, { clampSizes: true }) : null;
+  const art = baseVersions.find((v) => v.id === currentVersionId)?.art;
+  const { ownAssets, overlay } = publicAssetPlacement(assets, p?.assetOverlay, art);
   return {
     id: s.id,
     createdAt: String(s.createdAt ?? "").slice(0, 40),
@@ -215,6 +269,7 @@ export function publicStub(s: Stub): Stub {
       hiddenFields: strs(p?.hiddenFields, 50),
       friends: [],
       ...(str(p?.guestName, 120) ? { guestName: str(p?.guestName, 120) } : {}),
+      ...(stubSize ? { stubSize } : {}),
       ...(validTypo && validTypo.ok ? { typography: validTypo.typography } : {}),
       ...(overlay ? { assetOverlay: overlay } : {}),
     },

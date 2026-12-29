@@ -641,6 +641,91 @@ test("preflight rejects unknown specs, invalid bleed/safe-area/DPI, unsupported 
   assert.equal(slot0.backTrimBoxIn.yIn, slot0.trimBoxIn.yIn);
 });
 
+for (const { orientation, sheet, flipAxis, mirrorCoordinate } of [
+  { orientation: "portrait", sheet: { widthIn: 12, heightIn: 18 }, flipAxis: "long-edge", mirrorCoordinate: "x" },
+  { orientation: "portrait", sheet: { widthIn: 12, heightIn: 18 }, flipAxis: "short-edge", mirrorCoordinate: "y" },
+  { orientation: "landscape", sheet: { widthIn: 18, heightIn: 12 }, flipAxis: "long-edge", mirrorCoordinate: "y" },
+  { orientation: "landscape", sheet: { widthIn: 18, heightIn: 12 }, flipAxis: "short-edge", mirrorCoordinate: "x" },
+]) {
+  for (const duplexRequested of [true, false]) {
+    test(`${orientation} ${flipAxis} ${duplexRequested ? "duplex" : "simplex"} preserves every ticket and slot`, () => {
+      const vendor = syntheticVerifiedVendor({
+        sheet,
+        margins: { topIn: 0.25, rightIn: 0.25, bottomIn: 0.25, leftIn: 0.25 },
+        duplex: { supported: true, registrationToleranceIn: 0.0625, flipAxis },
+      });
+      const items = [
+        syntheticTicket({ rowId: "row_a", stubId: "stub_a", quantity: 11, duplexRequested,
+          personalization: { attendeeName: "Alex", seat: "A1" } }),
+        syntheticTicket({ rowId: "row_b", stubId: "stub_b", quantity: 8, duplexRequested,
+          personalization: { attendeeName: "Sam", seat: "B2" } }),
+      ];
+      const input = { vendor, items, finish: "matte", deliveryMode: "shared", sharedAddress: ADDR_SF };
+      const preflight = uncut.runUncutSheetPreflight(input);
+      const plan = uncut.imposeUncutSheetOrder({ ...input, orderId: "ord_mirror_19" });
+      assert.equal(preflight.ok, true, JSON.stringify(preflight.issues));
+      assert.equal(plan.ok, true, JSON.stringify(plan.errors));
+      assert.equal(plan.totalTickets, 19);
+      assert.equal(plan.occupiedSlots, 19);
+      assert.equal(plan.sheetCount, 2);
+      assert.equal(preflight.checkedGroups, plan.groups.length);
+      assert.equal(preflight.checkedSheets, plan.sheetCount);
+      assert.equal(preflight.checkedTickets, plan.totalTickets);
+      assert.ok(plan.sheets[1].occupiedSlots > 0);
+      assert.ok(plan.sheets[1].unusedSlots > 0);
+      assert.equal(plan.unusedSlots, plan.sheets.reduce((sum, s) => sum + s.unusedSlots, 0));
+
+      const expectedTickets = items.flatMap((item) =>
+        Array.from({ length: item.quantity }, (_, index) => ({
+          rowId: item.rowId,
+          stubId: item.stubId,
+          artworkHash: item.artworkHash,
+          copyIndex: index + 1,
+          quantityOfItem: item.quantity,
+          personalization: item.personalization,
+          duplexRequested,
+        })),
+      );
+      let placed = 0;
+      let unused = 0;
+      let offCenter = 0;
+      for (const imposedSheet of plan.sheets) {
+        assert.equal(imposedSheet.duplexEnabled, duplexRequested);
+        assert.equal(imposedSheet.duplexFlipAxis, duplexRequested ? flipAxis : null);
+        for (const slot of imposedSheet.slots) {
+          if (slot.status === "unused") {
+            unused += 1;
+            assert.equal(slot.ticket, null);
+            assert.equal(slot.backTrimBoxIn, null);
+            continue;
+          }
+          assert.equal(slot.status, "occupied");
+          assert.deepEqual(slot.ticket, expectedTickets[placed]);
+          placed += 1;
+          if (!duplexRequested) {
+            assert.equal(slot.backTrimBoxIn, null);
+            continue;
+          }
+          const front = slot.trimBoxIn;
+          const expectedBack = {
+            xIn: mirrorCoordinate === "x" ? sheet.widthIn - front.xIn - front.widthIn : front.xIn,
+            yIn: mirrorCoordinate === "y" ? sheet.heightIn - front.yIn - front.heightIn : front.yIn,
+            widthIn: front.widthIn,
+            heightIn: front.heightIn,
+          };
+          assert.deepEqual(slot.backTrimBoxIn, expectedBack);
+          if (mirrorCoordinate === "x" ? expectedBack.xIn !== front.xIn : expectedBack.yIn !== front.yIn) {
+            offCenter += 1;
+          }
+        }
+      }
+      assert.equal(placed, expectedTickets.length);
+      assert.equal(unused, plan.unusedSlots);
+      if (duplexRequested) assert.ok(offCenter > 1, "exercise multiple off-center mirrored positions");
+    });
+  }
+}
+
 test("like-for-like savings comparator verifies true all-in savings and rejects missing, stale, mismatched, incomplete, or more-expensive quotes", () => {
   const { cutQuote, uncutQuote } = syntheticQuotes();
 
