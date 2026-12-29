@@ -23,6 +23,12 @@ const fixture = () => [
 ];
 const key = (s, v) => `${s.id}:${v.id}`;
 const released = (stubs) => stubs.flatMap((s) => s.versions.filter((v) => v.art.unavailable).map((v) => key(s, v)));
+const expectedAfterRelease = (input, keys) => input.map((s) => ({
+  ...s,
+  versions: s.versions.map((v) => keys.includes(key(s, v))
+    ? { ...v, art: { ...v.art, kind: "procedural", src: undefined, unavailable: true } }
+    : v),
+}));
 
 beforeEach(() => retention.forgetArtifactRefs());
 
@@ -38,12 +44,14 @@ test("releaseOldest incrementally releases the exact oldest images and preserves
   const input = fixture();
   const first = retention.releaseOldest(input, 1);
   assert.deepEqual(released(first), ["beta:shared"]);
+  assert.deepEqual(first, expectedAfterRelease(input, ["beta:shared"]));
   assert.equal(first[0].versions.find((v) => v.id === "shared").art.src, inline("shared"));
   assert.equal(first[1].versions.find((v) => v.id === "shared").art.unavailable, true);
   assert.equal(first[0].versions.find((v) => v.id === "a-selected").art.src, inline("a-selected"));
   assert.equal(first[0].versions.find((v) => v.id === "a-file").art.src, "/art/a.png");
   const second = retention.releaseOldest(first, 1);
   assert.deepEqual(released(second), ["alpha:shared", "beta:shared"]);
+  assert.deepEqual(second, expectedAfterRelease(input, ["alpha:shared", "beta:shared"]));
   assert.equal(second[0].versions.find((v) => v.id === "shared").art.unavailable, true);
   assert.equal(second[1].versions.find((v) => v.id === "shared").art.unavailable, true);
   assert.equal(second[1].versions.find((v) => v.id === "b-selected").art.src, inline("b-selected"));
@@ -58,12 +66,7 @@ test("frozen inputs stay unchanged; oversized counts release every candidate whi
   const result = retention.releaseOldest(input, 99);
   assert.deepEqual(released(result), ["alpha:shared", "beta:shared", "beta:b-old"]);
   assert.deepEqual(input, before);
-  for (const s of result) for (const v of s.versions) {
-    const orig = before.find((x) => x.id === s.id).versions.find((x) => x.id === v.id);
-    assert.equal(v.createdAt, orig.createdAt);
-    assert.equal(v.parentId, orig.parentId);
-    assert.equal(v.art.seed, orig.art.seed);
-  }
+  assert.deepEqual(result, expectedAfterRelease(before, ["alpha:shared", "beta:shared", "beta:b-old"]));
 });
 
 test("zero count returns the original wall unchanged", () => {
