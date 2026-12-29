@@ -24,6 +24,7 @@ registerHooks({
   },
 });
 const make = await import("../src/customer/start/make.ts");
+const batchPaste = await import("../src/customer/start/batch-paste.ts");
 const { failureCopy } = await import("../src/customer/studio/research/client.ts");
 
 function panel(initialSummary, findExisting = () => undefined) {
@@ -45,7 +46,7 @@ function panel(initialSummary, findExisting = () => undefined) {
     "@/customer/desk/Desk": { PaperButton: "button", Stamp: "button", TearLink: "button" },
     "@/customer/flows/events": { count: (n) => n, errorCode: () => "failed", flow() {} },
     "@/customer/studio/research/client": { failureCopy, researchEvent: async ({ url }) => { calls.push(url); const n = (attempts.get(url) ?? 0) + 1; attempts.set(url, n); if (url.endsWith('/fail') && n === 1) throw new Error('private diagnostic'); return { title: url }; } },
-    "./make": mockMake, "./StudioStart.module.css": { default: {} },
+    "./make": mockMake, "./batch-paste": batchPaste, "./StudioStart.module.css": { default: {} },
   };
   vm.runInNewContext(code, { exports, require: (name) => { if (!(name in modules)) throw Error(name); return modules[name]; }, Math });
   const render = () => { cursor = 0; tree = exports.BatchIntake({ entry: "home", titleId: "title", initialSummary, onExitBatch() {} }); return tree; };
@@ -56,6 +57,12 @@ function panel(initialSummary, findExisting = () => undefined) {
   render();
   return { render, nodes, text, button, calls, flush };
 }
+
+test("batch harness renders the intake with clipboard ownership enabled", () => {
+  const p = panel(null);
+  assert.ok(p.button("Paste"));
+  assert.ok(p.button("Check links"));
+});
 
 test("mixed outcomes, retry and correction keep Add and progress in sync", async () => {
   const p = panel(make.parseBatchPaste("bad input\nhttps://example.com/ok\nhttps://example.com/fail\nalso invalid", () => undefined));

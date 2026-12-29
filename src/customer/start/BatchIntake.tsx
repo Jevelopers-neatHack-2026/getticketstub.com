@@ -4,6 +4,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { PaperButton, Stamp, TearLink } from "@/customer/desk/Desk";
 import { count, errorCode, flow } from "@/customer/flows/events";
 import { failureCopy, researchEvent } from "@/customer/studio/research/client";
+import { createBatchPasteOwnership } from "./batch-paste";
 import {
   BATCH_LINK_LIMIT,
   existingStubForUrl,
@@ -74,6 +75,10 @@ export function BatchIntake(props: {
   const activeRef = useRef(true);
   const runningRef = useRef(false);
   const duplicateNoticeRef = useRef("");
+  const pasteOwnershipRef = useRef<ReturnType<typeof createBatchPasteOwnership> | null>(null);
+  if (pasteOwnershipRef.current == null) {
+    pasteOwnershipRef.current = createBatchPasteOwnership();
+  }
 
   const [rawText, setRawText] = useState(props.initialRawText ?? "");
   const [summary, setSummary] = useState<BatchSummary | null>(props.initialSummary);
@@ -94,6 +99,7 @@ export function BatchIntake(props: {
     activeRef.current = true;
     return () => {
       activeRef.current = false;
+      pasteOwnershipRef.current?.invalidate();
     };
   }, []);
 
@@ -136,8 +142,11 @@ export function BatchIntake(props: {
   };
 
   const pasteIntoTextarea = async () => {
+    const ownership = pasteOwnershipRef.current!;
+    const requestId = ownership.begin();
     try {
       const text = await navigator.clipboard.readText();
+      if (!ownership.isActive(requestId)) return;
       if (!text.trim()) {
         flow("intake_paste", { entry, via: "button", result: "empty" });
         setAnnounceText("Your clipboard is empty. Copy your event links first.");
@@ -147,6 +156,7 @@ export function BatchIntake(props: {
       flow("intake_paste", { entry, via: "button", result: "success" });
       parseAndShow(text, "button");
     } catch {
+      if (!ownership.isActive(requestId)) return;
       flow("intake_paste", { entry, via: "button", result: "denied" });
       setAnnounceText("Your browser won't let us read the clipboard. Paste directly into the box.");
       textareaRef.current?.focus();
@@ -370,6 +380,7 @@ export function BatchIntake(props: {
             className={s.ticketWrap}
             onSubmit={(e) => {
               e.preventDefault();
+              pasteOwnershipRef.current?.invalidate();
               parseAndShow(rawText, "manual");
             }}
           >
@@ -390,8 +401,12 @@ export function BatchIntake(props: {
                   placeholder={"ticketmaster.com/event/1\nticketmaster.com/event/2"}
                   value={rawText}
                   aria-describedby={announceText ? noteId : undefined}
-                  onChange={(e) => setRawText(e.target.value)}
+                  onChange={(e) => {
+                    pasteOwnershipRef.current?.invalidate();
+                    setRawText(e.target.value);
+                  }}
                   onPaste={(e) => {
+                    pasteOwnershipRef.current?.invalidate();
                     const pasted = e.clipboardData.getData("text");
                     if (isMultiLinePaste(pasted) && !rawText.trim()) {
                       e.preventDefault();
@@ -418,10 +433,10 @@ export function BatchIntake(props: {
           </p>
 
           <div className={s.batchActions}>
-            <Stamp type="button" onClick={() => parseAndShow(rawText, "manual")}>
+            <Stamp type="button" onClick={() => { pasteOwnershipRef.current?.invalidate(); parseAndShow(rawText, "manual"); }}>
               Check links
             </Stamp>
-            <TearLink type="button" className={s.modeLink} onClick={onExitBatch}>
+            <TearLink type="button" className={s.modeLink} onClick={() => { pasteOwnershipRef.current?.invalidate(); onExitBatch(); }}>
               Back to single link
             </TearLink>
           </div>
@@ -629,7 +644,9 @@ export function BatchIntake(props: {
                 <PaperButton
                   type="button"
                   onClick={() => {
+                    pasteOwnershipRef.current?.invalidate();
                     setSummary(null);
+                    setRawText("");
                     setBatchDone(false);
                     setEditingId(null);
                     setAnnounceText("Paste a new list of links, one per line.");
@@ -637,7 +654,7 @@ export function BatchIntake(props: {
                 >
                   Paste new list
                 </PaperButton>
-                <TearLink type="button" className={s.modeLink} onClick={onExitBatch}>
+                <TearLink type="button" className={s.modeLink} onClick={() => { pasteOwnershipRef.current?.invalidate(); onExitBatch(); }}>
                   Back to single link
                 </TearLink>
               </>
