@@ -2,7 +2,7 @@ import type { EventData, EventType, Fact, ReviewAsset } from "../../types";
 import { analyzeJsonLdEvents, decodeHtmlEntities, type JsonLdAnalysis } from "../jsonLd";
 import { guessDateRangeFromText, isValidTimeZone, localCalendarDate } from "../dates";
 import { cleanEventName } from "../names";
-import { resolveEventTimeZone } from "./timezones";
+import { normalizeEventCountry, resolveEventTimeZone } from "./timezones";
 
 export type Json = Record<string, unknown>;
 
@@ -200,10 +200,21 @@ export function extractNodeLocation(node: Json): {
 
 /** Resolves a schema.org Event node's venue timezone using the same location extraction as `mapTailSchemaEvent`. */
 export function resolveTailNodeTimeZone(node: Json, fallback?: string, reliableOnly = false): string | undefined {
-  const { country, region, city } = extractNodeLocation(node);
-  return reliableOnly
-    ? resolveEventTimeZone({ country, region, city }) ?? fallback
-    : resolveTailTimeZone({ country, region, city, fallback });
+  return locationTimeZone(extractNodeLocation(node), fallback, reliableOnly);
+}
+
+function locationTimeZone(
+  { country, region, city }: ReturnType<typeof extractNodeLocation>,
+  fallback?: string,
+  reliableOnly = false,
+) {
+  if (!reliableOnly) return resolveTailTimeZone({ country, region, city, fallback });
+  // On The Stage also supports these country-qualified cities without a state.
+  const locality = city?.trim().toUpperCase();
+  if (!region && normalizeEventCountry(country) === "AU" && (locality === "PERTH" || locality === "ADELAIDE")) {
+    return TAIL_TIMEZONES[locality];
+  }
+  return resolveEventTimeZone({ country, region, city }) ?? fallback;
 }
 
 export function mapTailSchemaEvent(
@@ -223,11 +234,10 @@ export function mapTailSchemaEvent(
   if (title && opts.stripTitleSuffixRe) title = title.replace(opts.stripTitleSuffixRe, "").trim();
   if (!title) return undefined;
 
-  const { online, venue, city, region, country } = extractNodeLocation(node);
+  const location = extractNodeLocation(node);
+  const { online, venue, city, country } = location;
 
-  const timeZone = opts.reliableTimeZoneOnly
-    ? resolveEventTimeZone({ country, region, city }) ?? opts.defaultTimeZone
-    : resolveTailTimeZone({ country, region, city, fallback: opts.defaultTimeZone });
+  const timeZone = locationTimeZone(location, opts.defaultTimeZone, opts.reliableTimeZoneOnly);
   const dateISO = localCalendarDate(node.startDate, timeZone, opts);
   const endISO = localCalendarDate(node.endDate, timeZone, opts);
   const schemaTypes = (Array.isArray(node["@type"]) ? node["@type"] : [node["@type"]])

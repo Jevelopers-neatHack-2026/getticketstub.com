@@ -168,16 +168,34 @@ interface Start {
   id?: string;
 }
 
-function inheritedTitle({ node, id }: Start, named: Start[]) {
-  if (showTitle(node)) return node.name;
-  let source: Json | undefined;
-  for (const { node: candidate, id: other } of named) {
+function compatibleTitle(a: Json, b: Json) {
+  const left = showTitle(a);
+  const right = showTitle(b);
+  return !left || !right || left === right;
+}
+
+// Compare donors with the original record, then require them to agree with
+// each other. A sparse performance cannot connect two unrelated productions.
+function performanceDetails({ node, id }: Start, donors: Iterable<Start>) {
+  let source = node;
+  let sourceId = id;
+  let venue: Json | undefined;
+  let conflictingVenues = false;
+  for (const { node: candidate, id: other } of donors) {
     if (id && other && id !== other) continue;
-    if (!compatibleVenue(node, candidate)) continue;
-    if (source && showTitle(source) !== showTitle(candidate)) return node.name;
-    source = candidate;
+    if (!compatibleTitle(node, candidate) || !compatibleVenue(node, candidate)) continue;
+    if ((sourceId && other && sourceId !== other) || !compatibleTitle(source, candidate)) return { ...node };
+    sourceId ??= other;
+    if (!showTitle(source) && showTitle(candidate)) source = candidate;
+    if (!candidate.location || extractNodeLocation(candidate).online) continue;
+    if (venue && !compatibleVenue(venue, candidate)) conflictingVenues = true;
+    else venue = { location: completeLocation(candidate, venue) };
   }
-  return source?.name ?? node.name;
+  return {
+    ...node,
+    name: source.name,
+    location: conflictingVenues || extractNodeLocation(node).online ? node.location : completeLocation(node, venue),
+  };
 }
 
 function showSchedule(html: string, link: OnTheStageShowLink) {
@@ -205,10 +223,7 @@ function showSchedule(html: string, link: OnTheStageShowLink) {
     const id = showId(node, link.canonicalUrl);
     if (id && id !== link.canonicalId) return false;
     return [...anchors].some((anchor) =>
-      compatibleVenue(node, anchor) && (
-        normalized(node.name) === normalized(anchor.name)
-        || ((!showTitle(node) || !showTitle(anchor)) && node.location && anchor.location)
-      ),
+      compatibleVenue(node, anchor) && compatibleTitle(node, anchor),
     );
   });
 
@@ -218,42 +233,39 @@ function showSchedule(html: string, link: OnTheStageShowLink) {
     const children = scheduledChildren(node);
     if (!children.length) starts.push({ node, timeZone, id });
     for (const child of children) {
-      const parent = compatibleVenue(node, child) ? node : undefined;
+      const childId = showId(child, link.canonicalUrl);
+      const sameShow = !childId || !id || childId === id;
+      const parent = sameShow && compatibleVenue(node, child) ? node : undefined;
       expand({
         ...child,
-        name: node.name ?? child.name,
+        name: sameShow && showTitle(node) ? node.name : child.name ?? node.name,
         location: completeLocation(child, parent),
         image: child.image ?? parent?.image,
         organizer: child.organizer ?? parent?.organizer,
         description: child.description ?? parent?.description,
         "@type": child["@type"] ?? node["@type"],
         eventAttendanceMode: child.eventAttendanceMode ?? parent?.eventAttendanceMode,
-      }, id, parent ? timeZone : undefined);
+      }, childId ?? id, parent ? timeZone : undefined);
     }
   }
   shows.forEach((show) => expand(show, showId(show, link.canonicalUrl)));
 
-  // Only share a venue when the schedule gives a consistent answer.
-  let shared: Json | undefined;
-  for (const { node } of starts) {
-    if (!node.location || extractNodeLocation(node).online) continue;
-    if (shared && !compatibleVenue(node, shared)) {
-      shared = undefined;
-      break;
-    }
-    shared = { location: completeLocation(node, shared) };
+  // Repeated dates for the same show and location provide the same evidence.
+  const donors = new Map<string, Start>();
+  for (const entry of starts) {
+    const { node, id } = entry;
+    donors.set(JSON.stringify([id, showTitle(node), node.location, node.eventAttendanceMode]), entry);
   }
-  const named = starts.filter(({ node }) => showTitle(node));
+
   const distinct = new Map<string, (Performance & { priority: number; id?: string })[]>();
   for (const entry of starts) {
     const { node: start, timeZone: ownZone, id } = entry;
-    const fallback = extractNodeLocation(start).online ? undefined : shared;
-    const node = { ...start, name: inheritedTitle(entry, named), location: completeLocation(start, fallback) };
+    const node = performanceDetails(entry, donors.values());
     const timeZone = resolveTailNodeTimeZone(node, ownZone, true);
     const date = localCalendarDate(start.startDate, timeZone, { convertOffsets: true });
     if (!date || typeof start.startDate !== "string") continue;
     const timestamp = start.startDate.trim();
-    const key = JSON.stringify([performanceStartKey(timestamp, timeZone), normalized(node.name)]);
+    const key = JSON.stringify([performanceStartKey(timestamp, timeZone), showTitle(node)]);
     const group = distinct.get(key) ?? [];
     const prior = group.find((other) =>
       (!id || !other.id || id === other.id) && compatibleVenue(other.node, node),

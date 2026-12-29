@@ -340,3 +340,65 @@ test("distinct show links remain ambiguous even with identical titles and venues
   }));
   assert.equal(outcome(shows).kind, "not_event");
 });
+
+test("a sparse evening sibling inherits the canonical matinee's Chicago date", () => {
+  const matinee = event("2026-11-13T19:00-06:00", "Matinee", { location: place, url: link.canonicalUrl });
+  const evening = event("2026-11-14T02:00Z", "Evening Show");
+  for (const date of [undefined, "2026-11-13"]) {
+    for (const shows of [[matinee, evening], [evening, matinee]]) {
+      const result = outcome(shows, date);
+      assert.equal(result.kind, "not_event");
+      assert.deepEqual(result.message.match(/2026-11-\d\d/g), ["2026-11-13"]);
+    }
+  }
+});
+
+test("generic labels describe one instant while different production titles stay distinct", () => {
+  const details = { url: link.canonicalUrl, location: place };
+  const local = event("2026-11-13T19:00-06:00", "Evening", details);
+  const utc = event("2026-11-14T01:00Z", "Performance", details);
+  for (const date of [undefined, "2026-11-13"]) {
+    assert.equal(outcome([local, utc], date).kind, "ok");
+    assert.equal(outcome([{ ...local, name: "Hamlet" }, { ...utc, name: "Hadestown" }], date).kind, "not_event");
+  }
+});
+
+test("a conflicting show link or title cannot supply a venue or change the date", () => {
+  const selected = event("2026-11-13T00:30+01:00", "Hadestown", { url: "/show/two/hadestown" });
+  for (const [name, url] of [["Hamlet", "/show/one/hamlet"], ["Hadestown", "/show/one/hadestown"], ["Hamlet", undefined]]) {
+    const other = event("2026-11-10", name, { location: place, url });
+    for (const shows of [[other, selected], [selected, other]]) {
+      const result = outcome(shows, "2026-11-13");
+      assert.equal(result.kind, "ok");
+      assert.equal(result.event.dateISO, "2026-11-13");
+      assert.ok(!result.event.venue);
+      assert.equal(outcome(shows, "2026-11-12").kind, "not_event");
+    }
+  }
+});
+
+test("nested show links distinguish organizations even with a common container", () => {
+  const subEvent = ["one", "two"].map((org) => event("2026-11-13T19:00", "Hadestown", {
+    location: place, url: "/show/" + org + "/hadestown",
+  }));
+  for (const url of [undefined, subEvent[0].url]) {
+    const show = { "@type": "TheaterEvent", name: "Hadestown", url, subEvent };
+    assert.equal(outcome(show).kind, "not_event");
+    assert.equal(outcome(show, "2026-11-13").kind, "not_event");
+  }
+});
+
+test("Australian city and country alone resolve Perth and Adelaide dates and facts", () => {
+  for (const [addressLocality, time] of [["Perth", "01:30"], ["Adelaide", "04:00"]]) {
+    const location = { name: "Theatre", address: { addressCountry: "AU", addressLocality } };
+    const utc = event("2026-11-13T17:30Z", "Hadestown", { location });
+    const wall = { ...utc, startDate: "2026-11-14T" + time };
+    assert.equal(outcome([utc, wall]).kind, "ok");
+    for (const date of [undefined, "2026-11-14"]) {
+      const result = outcome(utc, date);
+      assert.equal(result.event.dateISO, "2026-11-14");
+      assert.equal(result.event.facts.find(({ id }) => id === "date").value, "2026-11-14");
+    }
+    assert.equal(outcome(utc, "2026-11-13").kind, "not_event");
+  }
+});
