@@ -536,6 +536,46 @@ test("fragment-only siblings must match the explicit production even when it is 
   assert.equal(outcome([show, sibling]).event.title, "Hadestown");
 });
 
+test("nested fragment performance labels keep both same-day starts", () => {
+  const show = event(undefined, "Hadestown", {
+    url: link.canonicalUrl, location: place,
+    subEvent: [
+      event("2026-11-14T14:00", "Matinee", { "@id": "#matinee" }),
+      event("2026-11-14T19:00", "Saturday Closing", { "@id": "#closing" }),
+    ],
+  });
+  for (const date of [undefined, "2026-11-14"]) {
+    const result = outcome(show, date);
+    assert.equal(result.kind, "not_event");
+    assert.match(result.message, /multiple performances/);
+  }
+});
+
+test("Australian city dates resolve without a country only for compatible regions", () => {
+  for (const [city, time, code, state] of [
+    ["Perth", "01:30", "WA", "Western Australia"],
+    ["Adelaide", "04:00", "SA", "South Australia"],
+  ]) {
+    for (const region of [undefined, code, state]) {
+      const location = { address: { addressLocality: city, addressRegion: region } };
+      const utc = event("2026-11-13T17:30Z", "Hadestown", { location });
+      const wall = { ...utc, startDate: `2026-11-14T${time}` };
+      for (const data of [utc, [utc, wall], [wall, utc]]) {
+        assert.equal(outcome(data, "2026-11-14").event.dateISO, "2026-11-14");
+        assert.equal(outcome(data, "2026-11-13").kind, "not_event");
+      }
+    }
+    for (const address of [
+      { addressLocality: city, addressCountry: "US" },
+      { addressLocality: city, addressCountry: "unknown" },
+      { addressLocality: city, addressRegion: "NY" },
+    ]) {
+      const result = outcome(event("2026-11-13T17:30Z", "Hadestown", { location: { address } }));
+      assert.equal(result.event.dateISO, "2026-11-13");
+    }
+  }
+});
+
 test("an equivalent start supplies a missing performance label in either order", () => {
   const unnamed = event("2026-11-13T19:00", undefined, { name: undefined, location: place });
   const named = event("2026-11-14T01:00Z", "Evening", { location: place });

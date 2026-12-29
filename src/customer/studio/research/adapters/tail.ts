@@ -209,12 +209,14 @@ function locationTimeZone(
   reliableOnly = false,
 ) {
   if (!reliableOnly) return resolveTailTimeZone({ country, region, city, fallback });
-  if (region) region = normalizeEventRegion(region, country);
-  if (normalizeEventCountry(country) === "AU") {
-    // On The Stage also supports these country-qualified cities without a state.
-    const locality = city?.trim().toUpperCase();
-    if (!region && (locality === "PERTH" || locality === "ADELAIDE")) return TAIL_TIMEZONES[locality];
+  const locality = city?.trim().toUpperCase();
+  const australianRegion = region && normalizeEventRegion(region, "AU");
+  if ((!country || normalizeEventCountry(country) === "AU") &&
+      ((locality === "PERTH" && (!region || australianRegion === "WA")) ||
+       (locality === "ADELAIDE" && (!region || australianRegion === "SA")))) {
+    return TAIL_TIMEZONES[locality];
   }
+  if (region) region = normalizeEventRegion(region, country);
   return resolveEventTimeZone({ country, region, city }) ?? fallback;
 }
 

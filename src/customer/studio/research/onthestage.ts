@@ -148,7 +148,7 @@ function completeLocation(node: Json, fallback?: Json) {
 
 function showTitle(node: Json) {
   const name = normalized(node.name);
-  return /^(?:(?:morning|afternoon|evening|matinée|matinee)(?: show| performance)?|performance)$/.test(name)
+  return /^(?:(?:(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday) )?(?:morning|afternoon|evening|matinée|matinee|opening|closing)(?: (?:night|show|performance))?|performance)$/.test(name)
     ? "" : name;
 }
 
