@@ -9,7 +9,7 @@ import { createManualEvent, failureCopy } from "@/customer/studio/research/clien
 import styles from "./ManualEvent.module.css";
 
 /** The same fallback for the landing desk, /make and direct /new links. */
-export function ManualEvent({ fallback, onDone, onCancel }: { fallback: ManualFallback; onDone: (event: EventData) => void; onCancel: () => void }) {
+export function ManualEvent({ fallback, guidance: manualGuidance, onDone, onCancel }: { fallback: ManualFallback; guidance?: string; onDone: (event: EventData) => void; onCancel: () => void }) {
   const id = useId();
   const heading = useRef<HTMLHeadingElement>(null);
   const active = useRef(true);
@@ -26,7 +26,7 @@ export function ManualEvent({ fallback, onDone, onCancel }: { fallback: ManualFa
     <section className={styles.paper} aria-labelledby={`${id}-heading`}>
       <p className="desk-label">Make it from your memory</p>
       <h2 id={`${id}-heading`} ref={heading} tabIndex={-1}>Your night. Your details.</h2>
-      <p>We couldn’t find all the event details. You can still make a stub by entering them here.</p>
+      <p>{manualGuidance ?? "We couldn’t find all the event details. You can still make a stub by entering them here."}</p>
       {fallback.provider === "kkday" && <p>Enter the event or visit date for your experience.</p>}
       <a className={styles.link} href={fallback.url} target="_blank" rel="noopener noreferrer">Open event in your browser <span className="visually-hidden">(new tab)</span></a>
       <p className={styles.note}>Details you enter are marked “Entered by you”.</p>

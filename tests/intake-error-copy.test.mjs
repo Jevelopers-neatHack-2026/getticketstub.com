@@ -164,3 +164,44 @@ test("rendered batch shows safe failed-row copy, successful row, and retry contr
   assert.ok(!html.includes("SECRET_FIXTURE_DIAGNOSTIC"));
   assert.ok(!html.includes("internal.example"));
 });
+
+
+test("performance ambiguity reaches the browser as trusted selection guidance", async () => {
+  respond({ error: { code: "multiple_performances", message: diagnostic }, fallback: { kind: "manual_event", url: "https://www.onthestage.com/show/theatre/show", title: "Show" } }, 422);
+  await assert.rejects(researchEvent({ url: "https://www.onthestage.com/show/theatre/show" }), error => {
+    assert.equal(error.code, "multiple_performances");
+    assert.match(error.message, /multiple performances/i);
+    assert.equal(error.fallback?.kind, "manual_event");
+    assert.equal(error.fallback?.title, "Show");
+    assert.match(failureCopy(error, localCopy), /enter.*manually/i);
+    assert.ok(!error.message.includes("SECRET_FIXTURE_DIAGNOSTIC"));
+    return true;
+  });
+});
+
+
+test("manual entry displays the performance guidance", async () => {
+  const React = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const source = ts.transpileModule(readFileSync(new URL("../src/customer/start/ManualEvent.tsx", import.meta.url), "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const nodeRequire = createRequire(import.meta.url);
+  const requireMock = name => {
+    if (name === "react" || name === "react/jsx-runtime" || name === "react-dom") return nodeRequire(name);
+    if (name === "@/customer/desk/Desk") return { PaperButton: "button", Stamp: "button" };
+    if (name === "@/customer/studio/research/manual") return { MANUAL_LIMITS: { title: 200, venue: 200, city: 200 } };
+    if (name === "@/customer/studio/research/client") return { failureCopy, createManualEvent };
+    if (name.endsWith(".css")) return { default: {} };
+    throw new Error(`Unexpected import ${name}`);
+  };
+  const mod = { exports: {} };
+  new Function("exports", "require", "module", source)(mod.exports, requireMock, mod);
+  const markup = renderToStaticMarkup(React.createElement(mod.exports.ManualEvent, {
+    fallback: { kind: "manual_event", url: "https://www.onthestage.com/show/theatre/show", title: "Show" },
+    guidance: "This show has multiple performances. Enter the details manually for the performance you attended.",
+    onDone() {}, onCancel() {},
+  }));
+  assert.match(markup, /multiple performances/);
+  assert.match(markup, /Event date/);
+});

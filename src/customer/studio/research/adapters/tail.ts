@@ -8,7 +8,7 @@ export type Json = Record<string, unknown>;
 
 export type TailExtractOutcome =
   | { kind: "ok"; event: EventData; dateConfidence?: number }
-  | { kind: "not_event"; message: string }
+  | { kind: "not_event"; message: string; code?: "multiple_performances" }
   | { kind: "private_manual"; message: string }
   | undefined;
 

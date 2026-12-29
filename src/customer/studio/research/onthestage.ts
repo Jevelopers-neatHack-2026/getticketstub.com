@@ -148,7 +148,7 @@ function completeLocation(node: Json, fallback?: Json) {
 function isPerformanceLabel(name: string, hasClock: boolean) {
   const label = name.replace(/^(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+/, "");
   return label === "performance" || ((hasClock || label !== name) && label === "show")
-    || /^(?:morning|afternoon|evening|matin[ée]e|opening|closing)(?:\s+(?:night|show|performance|matin[ée]e))?$/.test(label);
+    || /^(?:morning|afternoon|evening|matin[ée]e|opening|closing|preview)(?:\s+(?:night|show|performance|matin[ée]e))?$/.test(label);
 }
 
 function productionTitle(node: Json) {
@@ -412,7 +412,7 @@ export function onTheStageEvent(html: string, link: OnTheStageShowLink): TailExt
       const event = mapTailSchemaEvent(matching[0].node, options);
       if (event) return { kind: "ok", event };
     }
-    if (perfs.length > 1) return { kind: "not_event", message: performanceChoiceMessage(perfs) };
+    if (perfs.length > 1) return { kind: "not_event", code: "multiple_performances", message: performanceChoiceMessage(perfs) };
     if (analysis.kind === "multi_event" || (perfs.length && !matching.length)) {
       return { kind: "not_event", message: ONTHESTAGE_NOT_EVENT_MESSAGE };
     }

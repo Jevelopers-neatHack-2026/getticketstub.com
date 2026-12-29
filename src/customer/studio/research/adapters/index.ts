@@ -44,7 +44,7 @@ import { parseTicketmelonUrl, ticketmelonEvent } from "../ticketmelon";
 
 export type AdapterExtractResult =
   | { kind: "ok"; event: EventData; dateConfidence?: number }
-  | { kind: "not_event"; message: string }
+  | { kind: "not_event"; message: string; code?: "multiple_performances" }
   | { kind: "private_manual"; message: string }
   | { kind: "not_found"; message?: string }
   | { kind: "access_restricted"; message?: string; suggestedTitle?: string }

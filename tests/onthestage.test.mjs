@@ -50,6 +50,7 @@ delete process.env.TICKETMASTER_API_KEY;
 const { parseOnTheStageUrl } = await import("../src/customer/studio/research/onthestage.ts");
 const { parseBatchPaste } = await import("../src/customer/start/make.ts");
 const { POST } = await import("../src/app/api/research/route.ts");
+const { researchEvent, failureCopy } = await import("../src/customer/studio/research/client.ts");
 const { INTAKE_LIMITS, setTransport } = await import("../src/server/intake-url.ts");
 
 const fixture = (name) => readFileSync(new URL(`../fixtures/research/onthestage/${name}`, import.meta.url), "utf8");
@@ -112,6 +113,9 @@ test("asks to choose a performance on multi-performance shows and extracts the s
   const promptRes = await POST(request("https://www.onthestage.tickets/show/civic-theatre/hadestown-teen-edition"));
   assert.equal(promptRes.status, 422);
   const promptBody = await promptRes.json();
+  assert.equal(promptBody.error.code, "multiple_performances");
+  assert.equal(promptBody.fallback.kind, "manual_event");
+  assert.match(promptBody.fallback.url, /onthestage/);
   assert.match(promptBody.error.message, /multiple performances/i);
   assert.match(promptBody.error.message, /2026-11-12/);
   assert.match(promptBody.error.message, /2026-11-14/);
@@ -280,4 +284,21 @@ test("normalizes trailing-dot On The Stage FQDNs so non-event roots are refused 
     assert.equal((await res.json()).error.code, "unsupported_url", trailingDotNonEvent);
     assert.deepEqual(pageCalls, []);
   }
+});
+
+
+test("same-day ambiguity reaches the browser with manual entry guidance", async () => {
+  const url = "https://www.onthestage.com/show/civic-theatre/hadestown?date=2026-11-13";
+  const schedule = { "@type": "TheaterEvent", name: "Hadestown", url: url.split("?")[0], subEvent: [
+    { "@type": "TheaterEvent", "@id": "#matinee", name: "Matinee", startDate: "2026-11-13T14:00" },
+    { "@type": "TheaterEvent", "@id": "#preview", name: "Preview Performance", startDate: "2026-11-13T19:30" },
+  ] };
+  setTransport(async () => new Response(`<script type="application/ld+json">${JSON.stringify(schedule)}</script>`, { status: 200 }));
+  globalThis.fetch = async (_path, init) => POST(new Request("http://localhost/api/research", init));
+  await assert.rejects(researchEvent({ url }), error => {
+    assert.equal(error.code, "multiple_performances");
+    assert.match(failureCopy(error, "fallback"), /multiple performances.*manually/i);
+    assert.equal(error.fallback?.kind, "manual_event");
+    return true;
+  });
 });

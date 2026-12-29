@@ -84,6 +84,7 @@ export function StudioStart({ fill = false }: { fill?: boolean } = {}) {
   const completed = useRef(false);
   const printed = useRef(false);
   const [manual, setManual] = useState<ManualFallback | undefined>();
+  const [manualGuidance, setManualGuidance] = useState<string | undefined>();
   const [choices, setChoices] = useState<EventChoice[]>([]);
   const [batchMode, setBatchMode] = useState<{ summary: BatchSummary | null; rawText: string } | null>(null);
   const [mailMode, setMailMode] = useState(false);
@@ -302,7 +303,7 @@ export function StudioStart({ fill = false }: { fill?: boolean } = {}) {
     >
       <div className={s.frame}>
         {manual ? (
-          <ManualEvent fallback={manual}
+          <ManualEvent fallback={manual} guidance={manualGuidance}
             onDone={(event) => begin({ input: { event }, stubId: freshId() })}
             onCancel={() => { setManual(undefined); requestAnimationFrame(() => inputRef.current?.focus()); }} />
         ) : phase === "recovery" && unsaved && job ? (
@@ -348,7 +349,7 @@ export function StudioStart({ fill = false }: { fill?: boolean } = {}) {
                   setPhase("idle");
                   setJob(null);
                   const fallback = readManualFallback((err as { fallback?: unknown } | null)?.fallback);
-                  if (fallback) { setChoices([]); setManual(fallback); setMessage(null); return; }
+                  if (fallback) { setChoices([]); setManualGuidance((err as { code?: unknown } | null)?.code === "multiple_performances" ? msg : undefined); setManual(fallback); setMessage(null); return; }
                   const picked = (err as { choices?: unknown } | null)?.choices;
                   if (Array.isArray(picked) && picked.length > 0) {
                     setChoices(picked as EventChoice[]);

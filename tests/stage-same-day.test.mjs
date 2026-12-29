@@ -802,3 +802,21 @@ test("completing London with Canada discards the inferred UK timezone", () => {
     assert.equal(outcome(data, "2026-11-14").kind, "not_event");
   }
 });
+
+
+test("preview performance labels retain same-day children without admitting other productions", () => {
+  for (const label of ["Preview Performance", "Friday Preview", "Hadestown - Preview Performance (7:30 PM)"]) {
+    const show = event(undefined, "Hadestown", { url: link.canonicalUrl, location: place, subEvent: [
+      event("2026-11-13T14:00", "Matinee", { "@id": "#matinee" }),
+      event("2026-11-13T19:30", label, { "@id": "#preview" }),
+      event("2026-11-13T20:00", "Hamlet - Preview Performance", { "@id": "#other" }),
+    ] });
+    for (const date of [undefined, "2026-11-13"]) {
+      const result = outcome(show, date);
+      assert.equal(result.code, "multiple_performances");
+      assert.match(result.message, /multiple performances/);
+    }
+    show.subEvent.splice(1, 1);
+    assert.equal(outcome(show, "2026-11-13").kind, "ok");
+  }
+});
