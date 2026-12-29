@@ -294,19 +294,26 @@ test('isWaitingRoomHost blocks known Queue-it/waiting-room hosts without banning
 
 test('StubHub NA / viagogo and StubHub International are disjoint, short-circuit pre-fetch, and exclude .com.au', async () => {
   const naCases = [
-    ['https://www.stubhub.com/our-night-tickets/event/42/?secret=value', 'our night tickets'],
-    ['https://www.stubhub.ca/jazz-fest-tickets/event/100', 'jazz fest tickets'],
-    ['https://www.viagogo.com/Concert-Tickets/Rock-and-Pop/Indie-Band-Tickets/E-123456?utm=1', 'Indie Band Tickets'],
-    ['https://www.viagogo.co.uk/Sports-Tickets/Football/Arsenal-Tickets/E-999', 'Arsenal Tickets'],
+    ['https://www.stubhub.com/our-night-tickets/event/42/?secret=value', 'our night tickets', 'StubHub'],
+    ['https://www.stubhub.ca/jazz-fest-tickets/event/100', 'jazz fest tickets', 'StubHub'],
+    ['https://stubhub.com/viagogo-tickets/E-42', 'viagogo tickets', 'StubHub'],
+    ['https://www.viagogo.com/Concert-Tickets/Rock-and-Pop/Indie-Band-Tickets/E-123456?utm=1', 'Indie Band Tickets', 'viagogo'],
+    ['https://www.viagogo.co.uk/Sports-Tickets/Football/Arsenal-Tickets/E-999', 'Arsenal Tickets', 'viagogo'],
+    ['https://VIAGOGO.COM./our-night/event/42', 'our night', 'viagogo'],
   ];
-  for (const [url, title] of naCases) {
+  for (const [url, title, label] of naCases) {
     const res = await POST(request({ url }));
     assert.equal(res.status, 422, url);
     const body = await res.json();
     assert.equal(body.error.code, 'access_restricted', url);
+    assert.equal(body.error.message, `${label} doesn't let us read this page automatically. Enter the event details to make your stub.`, url);
     assert.equal(body.fallback.provider, 'stubhub_na', url);
     assert.equal(body.fallback.title, title, url);
     assert.ok(!body.fallback.url.includes('secret') && !body.fallback.url.includes('utm'));
+  }
+
+  for (const host of ['support.viagogo.com', 'viagogo.com.example', 'viagogo.ca', 'stubhub.com.au']) {
+    assert.equal(providerForUrl(new URL(`https://${host}/show/E-123`)), undefined, host);
   }
 
   const intlHosts = [
@@ -319,6 +326,7 @@ test('StubHub NA / viagogo and StubHub International are disjoint, short-circuit
     assert.equal(res.status, 422, host);
     const body = await res.json();
     assert.equal(body.error.code, 'access_restricted', host);
+    assert.match(body.error.message, /^StubHub International /, host);
     assert.equal(body.fallback.provider, 'stubhub_intl', host);
     assert.equal(body.fallback.title, 'city derby tickets', host);
   }

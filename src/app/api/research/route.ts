@@ -537,7 +537,7 @@ async function restricted(
     opts.customMessage ??
     (fallback.provider === "unknown" && opts.adapter?.fallbackMessage
       ? opts.adapter.fallbackMessage
-      : restrictedMessageFor(fallback.provider));
+      : restrictedMessageFor(fallback));
   return errorJson(422, "access_restricted", message, {
     fallback,
     ...(opts.tmMeta ? { ticketmaster: opts.tmMeta } : {}),
