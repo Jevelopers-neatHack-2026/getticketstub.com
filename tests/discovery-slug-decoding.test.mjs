@@ -54,3 +54,8 @@ test("ordinary FrontGate storefronts retain their keyword and clean URL", () => 
     assert.equal(parsed?.url, "https://summer-fest.frontgatetickets.com/?keep=yes");
   }
 });
+
+test("Universe parsing keeps non-tracking query parameters and fragments", () => {
+  const parsed = parseTicketmasterUrl("https://universe.com/events/show-tickets-ABCD1?keep=one&keep=two&utm_source=ad#details");
+  assert.equal(parsed?.url, "https://www.universe.com/events/show-tickets-ABCD1?keep=one&keep=two#details");
+});

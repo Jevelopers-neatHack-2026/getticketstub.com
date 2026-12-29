@@ -209,11 +209,8 @@ export function parseTicketmasterUrlResult(input: URL | string): TicketmasterUrl
     const m = path.match(UNIVERSE_EVENT_PATH);
     // Do not let a recognized raw event path fall through after decoding changes its shape.
     if (!m) return UNIVERSE_EVENT_PATH.test(u.pathname) ? MALFORMED_EVENT_SLUG : undefined;
-    // The listing is identified by the path. Use that public URL for both evidence and manual entry.
-    const clean = new URL(u);
+    const clean = stripTrackingParams(u);
     clean.hostname = "www.universe.com";
-    clean.search = "";
-    clean.hash = "";
     const rawSlug = m[1] ?? "";
     const code = m[2];
     const id = code && looksLikeId(code) ? code : undefined;
@@ -628,6 +625,12 @@ export async function lookupTicketmaster(
   try {
     // Universe listing codes identify public listings, even when too short to be Discovery ids.
     const submittedCode = isUniverse ? universeListingCode(link.url) : undefined;
+    const sourceUrl = isUniverse ? (() => {
+      const listing = new URL(link.url);
+      listing.search = "";
+      listing.hash = "";
+      return listing.toString();
+    })() : link.url;
     const listingCompatible = (ev: DiscoveryEvent) => {
       if (!isUniverse) return true;
       const candidateCode = universeListingCode(ev?.url);
@@ -635,7 +638,7 @@ export async function lookupTicketmaster(
     };
     const done = (ev: DiscoveryEvent, raw: RawResult, matchedBy: "id" | "keyword", confidence: number, eventPointer = ""): TmLookupOk | undefined => {
       // Discovery supplies the facts, but the submitted Universe listing is the public citation.
-      const m = mapDiscoveryEvent(ev, { sourceUrl: link.url, preferSourceUrl: isUniverse, confidence, factSource: link.factSource });
+      const m = mapDiscoveryEvent(ev, { sourceUrl, preferSourceUrl: isUniverse, confidence, factSource: link.factSource });
       if (!m) return undefined;
       return {
         status: "ok",
