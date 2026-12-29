@@ -101,6 +101,8 @@ for (const qualifier of [
   "Season Ticket and Pass Holders Only",
   "Season Pass or Ticket Holders Only",
   "Season Ticket or Pass Holders Only",
+  "Season Pass & Ticket Holders Only",
+  "Season Ticket & Season Pass Holders Only",
 ]) {
   test(`TicketWeb keeps the single performance date for New Year Matinee – ${qualifier}`, async (t) => {
     const event = await research(t, "https://www.ticketweb.com/event/new-year-matinee/123457", `
@@ -111,5 +113,21 @@ for (const qualifier of [
     assert.equal(event.dateISO, "2026-01-01");
     assert.equal(event.facts.find((fact) => fact.id === "date")?.kept, true);
     assert.deepEqual(requiredBlockers(newStub(event)), []);
+  });
+}
+
+for (const title of [
+  "Lantern Hall 2026 Season Pass Renewal – Season Pass Holders Only",
+  "Lantern Hall Season Tickets – Season Pass & Ticket Holders Only",
+  "Season Pass Holders Only – Lantern Hall Season Pass Renewal",
+]) {
+  test(`TicketWeb leaves the product date pending for ${title}`, async (t) => {
+    const event = await research(t, "https://www.ticketweb.com/event/season-renewal/123460", `
+      <script type="application/ld+json">
+        {"@type":"Event","name":"${title}","startDate":"2026-01-01","location":"Lantern Hall"}
+      </script>`);
+    assert.equal(event.dateISO, undefined);
+    assert.equal(event.facts.find((fact) => fact.id === "date")?.provenance, "pending");
+    assert.deepEqual(requiredBlockers(newStub(event)).map((q) => q.factId), ["date"]);
   });
 }
