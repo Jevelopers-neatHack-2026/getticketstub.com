@@ -139,6 +139,21 @@ test("equal timestamps keep history order, exclude current art and prefer curren
   assert.equal(choices[1].version, newestPreferred);
 });
 
+test("legacy remix labels share the same numbering as explicit Remix names", () => {
+  const upload = make("upload", "photo", "classic", "photo", null);
+  const legacy = {
+    ...make("legacy", "photo", "classic", null, upload.id),
+    art: { kind: "procedural", seed: 2, vibe: "photo", provenance: "simulated" },
+  };
+  const alternate = { ...legacy, id: "alternate", edition: "minimal", parentId: legacy.id };
+  const choices = history.earlierArtChoices(stub([
+    upload, legacy, alternate, make("literal", "Remix 2"), make("named", "Remix"), make("current", "current"),
+  ]));
+  assert.deepEqual(choices.map(({ version, label }) => [version.id, label]), [
+    ["named", "Remix"], ["literal", "Remix 2"], ["legacy", "Remix 3"], ["upload", "Your photo"],
+  ]);
+});
+
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier.endsWith(".css")) return { url: "data:text/javascript,export default {}", shortCircuit: true };

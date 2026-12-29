@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +12,7 @@ registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === "server-only") return { url: "data:text/javascript,export{}", shortCircuit: true };
     if (specifier === "next/server") return nextResolve("next/server.js", context);
+    if (specifier === "next/link" || specifier === "next/navigation") return nextResolve(`${specifier}.js`, context);
     if (specifier.endsWith(".css")) return { url: "data:text/javascript,export default {}", shortCircuit: true };
     const candidates = specifier.startsWith("@/")
       ? [new URL(`../src/${specifier.slice(2)}`, import.meta.url)]
@@ -21,7 +22,7 @@ registerHooks({
     for (const base of candidates) {
       for (const ext of ["", ".ts", ".tsx", ".mjs", "/index.ts"]) {
         const u = new URL(`${base.href}${ext}`);
-        if (existsSync(fileURLToPath(u))) return { url: u.href, shortCircuit: true };
+        if (statSync(fileURLToPath(u), { throwIfNoEntry: false })?.isFile()) return { url: u.href, shortCircuit: true };
       }
     }
     return nextResolve(specifier, context);
@@ -255,6 +256,8 @@ test("VersionsPanel SSR renders unavailable art honestly and preserves version s
       stub: s,
       onChange: () => {},
       layout: "side",
+      resolutions: {},
+      retryArtifacts: () => {},
     }),
   );
   assert.match(html, /Selected for print/);
@@ -262,4 +265,265 @@ test("VersionsPanel SSR renders unavailable art honestly and preserves version s
   assert.match(html, /Design versions, newest first/);
   assert.match(html, /Generated art, image not kept on this device \(sample shown\)/);
   assert.match(html, /Art unavailable/);
+});
+
+test("a recovered candidate cannot replace the current inline image with a sample", async () => {
+  const { previewEdition, setEdition } = await import("../src/customer/studio/editor/ops.ts");
+  const src = dataUrlFor(PNG_1X1);
+  const full = makeStub("recovered", src, src);
+  full.versions[0].art.seed = full.versions[1].art.seed;
+  const input = retention.releaseOldest([full], 1)[0];
+  const snapshot = structuredClone(input);
+  const resolutions = await retention.resolveStubVersionArtifacts(input, {
+    fetchImpl: async () => new Response(PNG_1X1, { headers: { "content-type": "image/png" } }),
+  });
+  assert.equal(resolutions["recovered-v0"].src, src);
+  assert.equal(input.versions[0].art.unavailable, true);
+  for (const switchStyle of [previewEdition, setEdition]) {
+    const next = switchStyle(input, "researched", resolutions);
+    const selected = next.versions.find((v) => v.id === next.currentVersionId);
+    assert.equal(selected.edition, "researched");
+    assert.deepEqual(selected.art, full.versions[1].art);
+    assert.deepEqual(next.versions.slice(0, 2), snapshot.versions);
+  }
+  assert.deepEqual(input, snapshot);
+});
+
+test("version IDs stay tied to saved art through verification and revalidation", () => {
+  const src = `/api/files/${shaOf(PNG_1X1)}.png`;
+  const stub = makeStub("stable", src, src);
+  const [parent, selected] = stub.versions.map(versions.versionHash);
+  const verified = Object.fromEntries(stub.versions.map(({ id }) => [
+    id, { stubId: stub.id, versionId: id, status: "resolved", src: dataUrlFor(PNG_1X1) },
+  ]));
+  for (const resolutions of [{}, verified, {}]) {
+    const html = renderToStaticMarkup(React.createElement(VersionsPanel, {
+      stub, resolutions, layout: "side", onChange() {}, retryArtifacts() {},
+    }));
+    assert.equal(html.split(`#${selected}`).length - 1, 2);
+    assert.ok(html.includes(`Made from #${parent}`));
+    assert.ok(html.includes(`Select version ${parent}`));
+    assert.ok(html.includes(`Compare version ${selected}`));
+    assert.equal(html.includes("Art unavailable"), resolutions !== verified);
+  }
+});
+
+// Mount the hook and inspect the panel's React elements without rendering the desk controls.
+async function mountHistory(t, stub = makeStub("history", `/api/files/${shaOf(PNG_1X1)}.png`, dataUrlFor(PNG_2X2)), pageSize) {
+  const { createRoot } = await import("react-dom/client");
+  const { useArtifactResolutions } = await import("../src/customer/studio/versions/useArtifactResolutions.ts");
+  const { refreshAccount } = await import("../src/customer/account/useAccount.ts");
+  const { api } = await import("../src/customer/account/api.ts");
+  const requests = [];
+  let accountId = "a";
+  t.mock.method(api, "me", async () => ({ id: accountId }));
+  t.mock.method(globalThis, "fetch", (url, { signal }) => new Promise((resolve) => {
+    requests.push({ signal, succeed: () => resolve(new Response(PNG_1X1, { headers: { "content-type": "image/png" } })),
+      refuse: () => resolve(new Response(null, { status: 403 })) });
+  }));
+  await refreshAccount();
+  globalThis.window = Object.assign(new EventTarget(), { HTMLIFrameElement: class {} });
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const root = createRoot({ nodeType: 1, tagName: "DIV", addEventListener() {}, ownerDocument: new EventTarget() });
+  t.after(async () => {
+    await React.act(async () => root.unmount());
+    delete globalThis.window;
+    delete globalThis.IS_REACT_ACT_ENVIRONMENT;
+  });
+  function elements(node) {
+    if (Array.isArray(node)) return node.flatMap(elements);
+    return React.isValidElement(node) ? [node.props, ...elements(node.props.children)] : [];
+  }
+  const history = { requests, switchTo: (id) => React.act(async () => { accountId = id; await refreshAccount(); }) };
+  function Probe() {
+    const [current, onChange] = React.useState(stub);
+    const lookup = useArtifactResolutions(current);
+    const props = elements(VersionsPanel({ stub: current, onChange, layout: "side", pageSize, ...lookup }));
+    history.summary = props.find((p) => p["data-version-page-summary"]);
+    history.jump = props.find((p) => p.children === "Jump to selected")?.onClick;
+    history.select = props.find((p) => p["aria-label"]?.startsWith("Select version "))?.onClick;
+    history.message = props.find((p) => p["data-announce"] === "change").children;
+    history.setStub = onChange;
+    history.retry = lookup.retryArtifacts;
+    history.resolutions = lookup.resolutions;
+    history.result = lookup.resolutions["history-v0"];
+    return null;
+  }
+  await React.act(async () => root.render(React.createElement(Probe)));
+  return history;
+}
+
+test("history growth retains verified art and resolves only new or changed versions", async (t) => {
+  const src = `/api/files/${shaOf(PNG_1X1)}.png`;
+  const stub = makeStub("history", src, dataUrlFor(PNG_2X2));
+  const h = await mountHistory(t, stub);
+  await React.act(async () => h.requests[0].succeed());
+  assert.equal(h.result.status, "resolved");
+  const added = { ...stub.versions[0], id: "new-version" };
+  await React.act(async () => h.setStub({ ...stub, versions: [...stub.versions, added] }));
+  assert.equal(h.result.status, "resolved");
+  assert.equal(h.requests.length, 2);
+  await React.act(async () => h.requests[1].refuse());
+  assert.equal(h.result.status, "resolved");
+  assert.equal(h.resolutions[added.id].status, "forbidden");
+  const changed = { ...stub.versions[0], art: { ...stub.versions[0].art, seed: 99 } };
+  await React.act(async () => h.setStub({ ...stub, versions: [changed, stub.versions[1], added] }));
+  assert.equal(h.result, undefined);
+  assert.equal(h.resolutions[added.id].status, "forbidden");
+  assert.equal(h.requests.length, 3);
+  await React.act(async () => h.requests[2].succeed());
+  await React.act(async () => h.retry());
+  assert.equal(h.result, undefined);
+  assert.equal(h.requests.length, 5);
+});
+
+test("signed-in account changes cancel pending verification and discard completed artwork", async (t) => {
+  const h = await mountHistory(t);
+  await h.switchTo("b");
+  assert.equal(h.requests[0].signal.aborted, true);
+  assert.equal(h.requests.length, 2);
+  await React.act(async () => h.requests[0].succeed());
+  assert.equal(h.result, undefined);
+  await React.act(async () => h.requests[1].succeed());
+  assert.equal(h.result.status, "resolved");
+  await h.switchTo("c");
+  assert.equal(h.result, undefined);
+  assert.equal(h.requests.length, 3);
+  await React.act(async () => h.requests[2].refuse());
+  assert.equal(h.result.status, "forbidden");
+});
+
+test("returning to an account waits for fresh verification before showing or reusing artwork", async (t) => {
+  const { setEdition } = await import("../src/customer/studio/editor/ops.ts");
+  const src = `/api/files/${shaOf(PNG_1X1)}.png`;
+  const stub = makeStub("history", src, src);
+  stub.versions[0].art.seed = stub.versions[1].art.seed;
+  const h = await mountHistory(t, stub);
+  const selected = () => setEdition(stub, "researched", h.resolutions).currentVersionId;
+  const [firstCandidate, firstCurrent] = h.requests;
+  await React.act(async () => { firstCandidate.succeed(); firstCurrent.succeed(); });
+  assert.equal(h.result.status, "resolved");
+  assert.equal(selected(), "history-v0");
+
+  await h.switchTo("b");
+  await h.switchTo("a");
+  assert.equal(h.requests.length, 6);
+  const [, , lateCandidate, lateCurrent, freshCandidate, freshCurrent] = h.requests;
+  assert.equal(lateCandidate.signal.aborted, true);
+  assert.equal(lateCurrent.signal.aborted, true);
+  assert.equal(h.result, undefined);
+  assert.notEqual(selected(), "history-v0");
+  await React.act(async () => { lateCandidate.succeed(); lateCurrent.succeed(); });
+  assert.equal(h.result, undefined);
+  await React.act(async () => { freshCandidate.refuse(); freshCurrent.refuse(); });
+  assert.equal(h.result.status, "forbidden");
+  assert.notEqual(selected(), "history-v0");
+});
+
+test("reopening phone Versions rechecks guest artwork before display and edition reuse", async (t) => {
+  const { JSDOM } = await import("jsdom");
+  const { createRoot } = await import("react-dom/client");
+  const { AppRouterContext } = await import("next/dist/shared/lib/app-router-context.shared-runtime.js");
+  const { Editor } = await import("../src/customer/studio/editor/Editor.tsx");
+  const { getStub, WALL_STORAGE_KEY } = await import("../src/customer/studio/store.ts");
+  const { currentVersion } = await import("../src/customer/studio/types.ts");
+  const { refreshAccount } = await import("../src/customer/account/useAccount.ts");
+  const { api } = await import("../src/customer/account/api.ts");
+  t.mock.method(api, "me", async () => null);
+  await refreshAccount();
+
+  const dom = new JSDOM('<div id="content"><div id="root"></div></div>', {
+    url: "https://example.com", pretendToBeVisual: true,
+  });
+  const { window } = dom;
+  const { document, localStorage } = window;
+  window.matchMedia = () => Object.assign(new window.EventTarget(), { matches: false });
+  const globals = {
+    window, document, localStorage, Event: window.Event, Element: window.Element,
+    HTMLElement: window.HTMLElement, SVGElement: window.SVGElement, HTMLAreaElement: window.HTMLAreaElement,
+    HTMLButtonElement: window.HTMLButtonElement,
+    CSS: { escape: String }, ResizeObserver: class { observe() {} disconnect() {} },
+    requestAnimationFrame: window.requestAnimationFrame.bind(window),
+    cancelAnimationFrame: window.cancelAnimationFrame.bind(window), IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const originals = Object.getOwnPropertyDescriptors(globalThis);
+  Object.assign(globalThis, globals);
+  const root = createRoot(document.getElementById("root"));
+  t.after(async () => {
+    await React.act(async () => root.unmount());
+    dom.window.close();
+    for (const key of Object.keys(globals)) {
+      if (originals[key]) Object.defineProperty(globalThis, key, originals[key]);
+      else delete globalThis[key];
+    }
+  });
+
+  const inline = dataUrlFor(PNG_1X1);
+  const ref = `/api/files/${shaOf(PNG_1X1)}.png`;
+  const stub = makeStub("phone-history", ref, inline);
+  stub.versions[0].art.seed = stub.versions[1].art.seed;
+  localStorage.setItem(WALL_STORAGE_KEY, JSON.stringify([stub]));
+
+  const requests = [];
+  t.mock.method(globalThis, "fetch", (url) => {
+    assert.equal(url, ref);
+    return new Promise((resolve) => requests.push(resolve));
+  });
+  await React.act(async () => root.render(React.createElement(AppRouterContext.Provider, {
+    value: { push() {}, prefetch() {} },
+  }, React.createElement(Editor, { id: stub.id }))));
+  const openButton = [...document.querySelectorAll("button")].find((button) => button.textContent.trim().startsWith("Versions"));
+  const dialog = () => document.querySelector('[role="dialog"]');
+  const status = (value) => dialog().querySelector(`[data-artifact-status="${value}"]`);
+  const click = (button) => React.act(async () => button.click());
+
+  await click(openButton);
+  const firstOpening = requests.length;
+  await React.act(async () => requests.at(-1)(new Response(PNG_1X1, { headers: { "content-type": "image/png" } })));
+  assert.ok(status("resolved"));
+  await click(dialog().querySelector('[aria-label="Close Versions"]'));
+  assert.equal(dialog(), null);
+  assert.equal(requests.length, firstOpening);
+
+  await click(openButton);
+  assert.equal(requests.length, firstOpening + 1, "opening Versions again must verify the server image again");
+  assert.equal(status("resolved"), null);
+  await React.act(async () => requests.at(-1)(new Response(null, { status: 404 })));
+  assert.ok(status("missing")?.hasAttribute("data-sample"));
+  await click(dialog().querySelector('[aria-label="Close Versions"]'));
+  await click(document.querySelector('[aria-label="Researched style"]'));
+  const selected = currentVersion(getStub(stub.id));
+  assert.equal(selected.edition, "researched");
+  assert.notEqual(selected.id, stub.versions[0].id);
+  assert.equal(selected.art.src, inline);
+});
+
+test("selecting during verification announces the latest artwork result", async (t) => {
+  const h = await mountHistory(t);
+  await React.act(async () => h.select());
+  assert.match(h.message, /checking|verifying/i);
+  assert.doesNotMatch(h.message, /not kept/);
+  await React.act(async () => h.requests[0].succeed());
+  assert.match(h.message, /^Selected #/);
+  assert.doesNotMatch(h.message, /sample|checking|verifying/i);
+  await h.switchTo("b");
+  await React.act(async () => h.requests[1].refuse());
+  assert.match(h.message, /refused.*sample/);
+});
+
+test("jumping during artwork verification announces the saved ID and focuses the page summary once", async (t) => {
+  const stub = makeStub("history", `/api/files/${shaOf(PNG_1X1)}.png`, dataUrlFor(PNG_2X2));
+  stub.currentVersionId = stub.versions[0].id;
+  const hash = versions.versionHash(stub.versions[0]);
+  const h = await mountHistory(t, stub, 1);
+  const focus = t.mock.fn();
+  assert.equal(h.summary.tabIndex, -1);
+  h.summary.ref.current = { focus };
+  await React.act(async () => h.jump());
+  assert.equal(focus.mock.callCount(), 1);
+  assert.equal(h.message, `Jumped to page 2, showing selected version #${hash}.`);
+  await React.act(async () => h.requests[0].succeed());
+  assert.equal(h.result.status, "resolved");
+  assert.equal(focus.mock.callCount(), 1);
+  assert.equal(h.message, `Jumped to page 2, showing selected version #${hash}.`);
 });
