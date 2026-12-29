@@ -5,7 +5,7 @@ import { factKey, resolveFact, uniqueFacts } from "./identity";
 import type { Correction, Fact, ReviewAsset, Stub } from "../types";
 
 /** Anything that carries a correction history. Facts on the printing receipt have none yet. */
-export type History = Pick<Stub, "corrections" | "dateCorrectionIds" | "auditOnlyDateIds" | "peerOnlyNonDateIds"> & Partial<Pick<Stub, "event">>;
+export type History = Pick<Stub, "corrections" | "dateCorrectionIds" | "auditOnlyDateIds" | "peerOnlyNonDateIds" | "performanceCorrectionIds"> & Partial<Pick<Stub, "event">>;
 
 export type FactGroup = "source" | "corrected" | "unsure" | "missing";
 
@@ -42,7 +42,7 @@ export function entries(stub: History, factId?: string): Correction[] {
     : !c.clientEntityKey && c.factId === factId));
 }
 
-/** The event comes from the winner. Save its date history before sorting the combined audit by device time. */
+/** The event comes from the winner. Save its edit order before sorting the combined audit by device time. */
 export function mergeCorrectionHistory(winner: Stub, peer: Stub): Stub {
   if (!peer.corrections?.length) return winner;
   const own = winner.corrections ?? [];
@@ -55,6 +55,9 @@ export function mergeCorrectionHistory(winner: Stub, peer: Stub): Stub {
     ? [...own, ...extra].sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0)
     : extra;
   const merged = { ...winner, corrections };
+  if (corrections.some(c => c.factId === "date" || c.factId === "venue")) {
+    merged.performanceCorrectionIds = performanceHistory(winner).map(c => c.id);
+  }
   const peerNonDateIds = extra.filter(c => c.factId !== "date").map(c => c.id);
   if (peerNonDateIds.length) {
     merged.peerOnlyNonDateIds = [...(winner.peerOnlyNonDateIds ?? []), ...peerNonDateIds];
@@ -77,6 +80,19 @@ function dateReplayIds(stub: History): string[] {
   const known = new Set([...saved, ...stub.auditOnlyDateIds]);
   const appended = audit.filter(c => c.factId === "date" && !known.has(c.id));
   return [...saved, ...appended.map(c => c.id)];
+}
+
+/** Rebuild the winning date and venue history, including edits appended since the last merge. */
+function performanceHistory(stub: History): Correction[] {
+  const dateIds = new Set(dateReplayIds(stub));
+  const peerIds = new Set(stub.peerOnlyNonDateIds);
+  const eligible = entries(stub).filter(c => c.factId === "date" ? dateIds.has(c.id) : c.factId === "venue" && !peerIds.has(c.id));
+  const saved = stub.performanceCorrectionIds;
+  if (!Array.isArray(saved)) return eligible;
+
+  const byId = new Map(eligible.map(c => [c.id, c]));
+  const known = new Set(saved);
+  return [...saved.flatMap(id => byId.get(id) ?? []), ...eligible.filter(c => !known.has(c.id))];
 }
 
 function matchesAnswer(state: Correction["original"], answer: Correction): boolean {
@@ -146,9 +162,13 @@ function ambiguousConfirmation(answer: Correction, competing: Correction[], fork
   });
 }
 
-/** Peer-only entries remain visible in entries(), but cannot decide or undo a date. */
+/** Peer-only entries remain visible in entries(). Date and venue answers use the winning event's history. */
 function eventEntries(stub: History, factId?: string): Correction[] {
   const history = entries(stub, factId);
+  if (factId && history[0]?.factId === "venue") {
+    const target = new Set(history);
+    return performanceHistory(stub).filter(c => target.has(c));
+  }
   if (factId && history[0]?.factId !== "date") return history;
   let replay = entries(stub);
   if (Array.isArray(stub.dateCorrectionIds)) {
@@ -271,7 +291,8 @@ function questionFor(f: Fact | undefined, id: string, event: Stub["event"]): Que
 function performanceConflict(stub: Stub) {
   const event = stub.event;
   const { dateISO, venue } = event;
-  const cards = resolveFact(event.facts, "date")?.performances;
+  const dateFact = resolveFact(event.facts, "date");
+  const cards = dateFact?.performances;
   if (!cards || !dateISO || !isIsoDate(dateISO) || !venue) return;
   const dates = new Set<string>();
   const venues = new Set<string>();
@@ -291,12 +312,17 @@ function performanceConflict(stub: Stub) {
     // A venue answer made after an explicit date choice confirms an otherwise
     // unknown pairing. An older answer cannot confirm a new or restored date.
     const venueFact = resolveFact(event.facts, "venue");
-    const dateFact = resolveFact(event.facts, "date");
-    const answer = venueFact && activeCorrection(stub, factKey(venueFact));
-    const dateAnswer = dateFact && activeCorrection(stub, factKey(dateFact));
-    const history = stub.corrections ?? [];
-    const lastDateEntry = dateFact ? entries(stub, factKey(dateFact)).at(-1) : undefined;
-    if (unknownVenue && dateAnswer?.corrected.value === dateISO && answer?.corrected.value === venue && lastDateEntry && history.indexOf(answer) > history.indexOf(lastDateEntry)) return;
+    if (unknownVenue && dateFact && venueFact) {
+      const dateKey = factKey(dateFact);
+      const dateAnswer = activeCorrection(stub, dateKey);
+      const answer = activeCorrection(stub, factKey(venueFact));
+      if (dateAnswer?.corrected.value === dateISO && answer?.corrected.value === venue) {
+        const dateEntries = new Set(eventEntries(stub, dateKey));
+        const history = performanceHistory(stub);
+        const lastDate = history.findLastIndex(c => dateEntries.has(c));
+        if (lastDate >= 0 && history.indexOf(answer) > lastDate) return;
+      }
+    }
     return { date: [...dates].sort(), venue: [...venues] };
   }
 }

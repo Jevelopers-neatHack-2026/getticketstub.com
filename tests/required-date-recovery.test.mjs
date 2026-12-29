@@ -190,6 +190,79 @@ test("stale date history cannot prevent undo from restoring a missing date", () 
 const { mergePeerStub } = await import("../src/customer/studio/wall-merge.ts");
 const { keepCrossTabSelection } = await import("../src/customer/studio/versions/versions.ts");
 
+function performanceStub() {
+  const stub = makeStub();
+  stub.event.dateISO = "2026-01-30";
+  stub.event.venue = "Hall A";
+  stub.event.facts = uniqueFacts([
+    { id: "date", value: stub.event.dateISO, label: "30 Jan", source: "page", confidence: 1, provenance: "live", performances: [
+      { dateISO: "2026-01-24" },
+      { dateISO: "2026-01-30", venue: "Hall A" },
+      { dateISO: "2026-02-01", venue: "Hall B" },
+    ] },
+    { id: "venue", value: "Hall A", label: "Hall A", source: "page", confidence: 1, provenance: "live" },
+  ]);
+  return { stub, keys: stub.event.facts.map(factKey) };
+}
+
+for (const [path, merge] of [
+  ["wall sync", (winner, peer) => mergePeerStub({ ...winner, updatedAt: 500 }, { ...peer, updatedAt: 400 })],
+  ["cross-tab selection", (winner, peer) => keepCrossTabSelection(winner, { stubId: winner.id, remoteStub: peer })],
+]) {
+  const savedMerge = (winner, peer) => normalizeStubFacts(JSON.parse(JSON.stringify(merge(winner, peer))));
+
+  test(`${path} cannot use the losing date's venue confirmation for the winning date`, () => {
+    const { stub, keys } = performanceStub();
+    const [date, venue] = keys;
+    const winner = applyCorrection(stub, { factId: date, value: "2026-01-24", now: new Date(100) });
+    const peerDate = applyCorrection(stub, { factId: date, value: "2026-01-30", now: new Date(200) });
+    const peer = applyCorrection(peerDate, { factId: venue, value: "Hall A", now: new Date(300) });
+    const saved = savedMerge(winner, peer);
+    assert.equal(saved.event.dateISO, "2026-01-24");
+    assert.equal(saved.event.venue, "Hall A");
+    assert.deepEqual(saved.corrections.map(c => c.id), [...winner.corrections, ...peer.corrections].map(c => c.id));
+    assert.deepEqual(requiredBlockers(saved).map(questionKey), keys);
+    const priorFormat = { ...saved };
+    delete priorFormat.performanceCorrectionIds;
+    assert.deepEqual(requiredBlockers(priorFormat).map(questionKey), keys);
+
+    const confirmed = applyCorrection(saved, { factId: venue, value: "Hall A", now: new Date(50) });
+    assert.deepEqual(requiredBlockers(confirmed), []);
+    assert.deepEqual(requiredBlockers(undoCorrection(confirmed, venue)).map(questionKey), keys);
+  });
+
+  test(`${path} preserves the winning venue confirmation after a later peer date and venue undo`, () => {
+    const { stub, keys: [date, venue] } = performanceStub();
+    const chosen = applyCorrection(stub, { factId: date, value: "2026-01-24", now: new Date(100) });
+    const winner = applyCorrection(chosen, { factId: venue, value: "Hall A", now: new Date(200) });
+    const peerDate = applyCorrection(winner, { factId: date, value: "2026-02-01", now: new Date(300) });
+    const peer = undoCorrection(peerDate, venue, new Date(400));
+    const saved = savedMerge(winner, peer);
+    assert.deepEqual(requiredBlockers(saved), []);
+    const priorFormat = { ...saved };
+    delete priorFormat.performanceCorrectionIds;
+    assert.deepEqual(requiredBlockers(priorFormat), []);
+    assert.deepEqual(requiredBlockers(undoCorrection(saved, venue)).map(questionKey), [date, venue]);
+  });
+
+  test(`${path} uses edit order for venue confirmation and date undo after clock rollback`, () => {
+    const { stub, keys: [date, venue] } = performanceStub();
+    const chosen = applyCorrection(stub, { factId: date, value: "2026-01-24", id: "chosen", now: new Date(300) });
+    const winner = applyCorrection(chosen, { factId: venue, value: "Hall A", id: "confirmed", now: new Date(200) });
+    const peer = applyCorrection(stub, { factId: date, value: "2026-02-01", id: "peer-date", now: new Date(150) });
+    const saved = savedMerge(winner, peer);
+    assert.deepEqual(saved.corrections.map(c => c.id), ["peer-date", "confirmed", "chosen"]);
+    assert.deepEqual(requiredBlockers(saved), []);
+
+    const otherDate = applyCorrection(saved, { factId: date, value: "2026-02-01", id: "other-date", now: new Date(100) });
+    const restored = undoCorrection(otherDate, date, new Date(50));
+    const nextPeer = applyCorrection(peer, { factId: date, value: "2026-01-30", id: "next-peer-date", now: new Date(350) });
+    const remerged = savedMerge(restored, nextPeer);
+    assert.equal(remerged.event.dateISO, "2026-01-24");
+    assert.deepEqual(requiredBlockers(remerged).map(questionKey), [date, venue]);
+  });
+}
+
 function offlineDates() {
   const s = makeStub();
   delete s.event.dateISO;

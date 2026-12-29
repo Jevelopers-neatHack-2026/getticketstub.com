@@ -267,8 +267,10 @@ export interface Stub {
   dateCorrectionIds?: string[];
   /** Date audit entries excluded from the winning event when its replay order was saved. */
   auditOnlyDateIds?: string[];
-  /** Non-date entries added from losing peers, excluded when inferring forks in date history. */
+  /** Non-date entries added from losing peers, excluded from venue replay and date fork detection. */
   peerOnlyNonDateIds?: string[];
+  /** Winning date and venue entries in edit order as of the last merge. */
+  performanceCorrectionIds?: string[];
   /** Epoch ms of the last change. Set on every upsert; the newer one wins when a device and an account merge. */
   updatedAt?: number;
 }
