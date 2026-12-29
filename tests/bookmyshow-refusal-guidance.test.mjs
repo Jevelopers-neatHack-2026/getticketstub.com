@@ -96,6 +96,20 @@ test("malformed submitted URL keeps the generic unsupported response", async () 
   });
 });
 
+for (const [name, url] of [
+  ["credentials", "https://user:pass@in.bookmyshow.com/movies/mumbai/dune"],
+  ["nonstandard port", "https://in.bookmyshow.com:8080/movies/mumbai/dune"],
+]) {
+  test(`BookMyShow movie URL with ${name} keeps the generic unsupported response`, async () => {
+    refuse();
+    await assert.rejects(researchEvent({ url }), error => {
+      assert.equal(error.code, "unsupported_url");
+      assert.equal(error.message, genericMessage);
+      return true;
+    });
+  });
+}
+
 test("timeout keeps the network error and does not show response text", async () => {
   globalThis.fetch = async () => { throw new Error(serverMessage); };
   await assert.rejects(researchEvent({ url: "https://in.bookmyshow.com/movies/mumbai/dune/ET123" }), error => {

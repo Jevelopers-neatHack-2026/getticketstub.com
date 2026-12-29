@@ -225,7 +225,12 @@ export async function researchEvent(input: { url?: string; query?: string }): Pr
       if (codeOf(error) === "unsupported_url") {
         try {
           const submitted = new URL(url);
-          if (submitted.protocol === "http:" || submitted.protocol === "https:") {
+          if (
+            (submitted.protocol === "http:" || submitted.protocol === "https:") &&
+            !submitted.username &&
+            !submitted.password &&
+            (!submitted.port || submitted.port === "80" || submitted.port === "443")
+          ) {
             const guidance = restrictedNonEventRefusal(submitted);
             if (guidance) {
               throw Object.assign(new Error(guidance), { code: "unsupported_url", [localRecoveryGuidance]: true });
