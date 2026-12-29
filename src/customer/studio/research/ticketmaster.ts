@@ -126,6 +126,10 @@ export function isFrontGateStorefront(link: TicketmasterUrl): boolean {
   return link.platform === "frontgate" && link.host !== "frontgatetickets.com" && link.host !== "www.frontgatetickets.com";
 }
 
+export function isFrontGateStorefrontLandingPage(link: TicketmasterUrl): boolean {
+  return isFrontGateStorefront(link) && !/^\/events?\/[^/]+\/?$/i.test(new URL(link.url).pathname);
+}
+
 export function isFrontGateServiceHost(hostname: string): boolean {
   const h = hostname.toLowerCase().replace(/\.$/, "");
   if (!/^[a-z0-9-]+\.frontgatetickets\.com$/.test(h)) return false;

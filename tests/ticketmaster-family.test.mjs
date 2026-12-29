@@ -337,6 +337,28 @@ test("FrontGate Discovery miss uses the storefront title, not a dated event from
   assert.deepEqual(calls, [["/discovery/v2/events.json", "frontgate"], storefront]);
 });
 
+test("FrontGate direct event Discovery miss keeps its dated JSON-LD fallback", async () => {
+  process.env.TICKETMASTER_API_KEY = "test-tm-key";
+  const calls = [];
+  globalThis.fetch = async (url) => {
+    calls.push(new URL(url).pathname);
+    return Response.json({ _embedded: { events: [] } });
+  };
+  setTransport(async (url) => {
+    calls.push(url.pathname);
+    return new Response(`<script type="application/ld+json">
+      {"@context":"https://schema.org","@type":"Event","name":"Opening Night","startDate":"2027-06-12",
+       "location":{"@type":"Place","name":"Festival Grounds","address":{"addressLocality":"Austin","addressRegion":"TX"}}}
+    </script>`);
+  });
+  const res = await POST(request("https://festival.frontgatetickets.com/events/opening-night"));
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.title, "Opening Night");
+  assert.equal(body.dateISO, "2027-06-12");
+  assert.deepEqual(calls, ["/discovery/v2/events.json", "/events/opening-night"]);
+});
+
 test("TicketWeb keeps generic JSON-LD parsing with boilerplate cleanup and telemetry schemas allow new Ticketmaster-family sources", async () => {
   setTransport(async () => new Response(ticketWebHtml, { status: 200 }));
   const res = await POST(request("https://www.ticketweb.com/event/midnight-echo-tickets/123456?utm_source=tw"));
