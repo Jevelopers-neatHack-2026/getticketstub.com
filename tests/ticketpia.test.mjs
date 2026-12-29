@@ -356,3 +356,78 @@ test("reads venue and city facts from lowercase card classes without location mi
   assert.equal(event.facts.find((f) => f.id === "venue")?.value, "Central Hall");
   assert.equal(event.facts.find((f) => f.id === "city")?.value, "Tokyo");
 });
+
+const postalLocation = (venue, locality = "") => `
+  <div itemprop="location" itemscope itemtype="https://schema.org/Place">
+    <span itemprop="name">${venue}</span>
+    <div itemprop="address" itemscope itemtype="https://schema.org/PostalAddress">
+      ${locality}<meta itemprop="addressCountry" content="JP">
+    </div>
+  </div>`;
+const postalPerformance = (date, markup) => `
+  <li itemscope itemtype="https://schema.org/Event">
+    <time itemprop="startDate" datetime="${date}"></time>
+    ${markup}
+  </li>`;
+
+async function researchPostalBundle(...performances) {
+  const html = `<title>冬のコンサート | チケットぴあ</title><ul>${performances.join("")}</ul>`;
+  setTransport(async () => new Response(html));
+  const res = await POST(request("https://t.pia.jp/pia/event/event.do?eventBundleCd=b9999999"));
+  assert.equal(res.status, 200);
+  return res.json();
+}
+
+test("uses the selected named venue's PostalAddress locality before the region label", async () => {
+  const event = await researchPostalBundle(postalPerformance("2027-01-29T16:30:00Z", `
+    ${postalLocation(" ", '<meta itemprop="addressLocality" content="Lyon">')}
+    ${postalLocation("Central Hall", '<span itemprop="addressLocality"> 八王子市 </span>')}
+    <span class="ticketSalesCard-2024__region">東京都</span>`));
+  assert.equal(event.title, "冬のコンサート");
+  assert.equal(event.dateISO, "2027-01-30");
+  assert.equal(event.venue, "Central Hall");
+  assert.equal(event.city, "八王子市");
+  const cityFact = event.facts.find((fact) => fact.id === "city");
+  assert.equal(cityFact?.value, "八王子市");
+  assert.equal(cityFact?.source, "Ticket Pia");
+});
+
+test("reads a meta locality when the structured venue matches the card's venue label", async () => {
+  const event = await researchPostalBundle(postalPerformance("2027-01-30", `
+    <span class="ticketSalesCard-2024__place">Central Hall</span>
+    ${postalLocation("Ticket Pia Office", '<meta itemprop="addressLocality" content="東京">')}
+    ${postalLocation("Central Hall", '<meta itemprop="addressLocality" content="八王子市">')}`));
+  assert.equal(event.venue, "Central Hall");
+  assert.equal(event.city, "八王子市");
+  assert.equal(event.facts.find((fact) => fact.id === "city")?.value, "八王子市");
+});
+
+test("withholds a single city when dated venues have conflicting address localities", async () => {
+  const region = '<span class="ticketSalesCard-2024__region">東京都</span>';
+  const event = await researchPostalBundle(
+    postalPerformance("2027-01-30", postalLocation("Central Hall", '<meta itemprop="addressLocality" content="八王子市">') + region),
+    postalPerformance("2027-01-24", postalLocation("River Hall", '<span itemprop="addressLocality">立川市</span>') + region),
+  );
+  assert.equal(event.title, "冬のコンサート");
+  assert.equal(event.dateISO, "2027-01-30");
+  assert.equal(event.venue, "Central Hall");
+  assert.equal(event.city, undefined);
+  assert.equal(event.facts.find((fact) => fact.id === "city"), undefined);
+  const dateFact = event.facts.find((fact) => fact.id === "date");
+  assert.deepEqual(dateFact?.alternatives, ["2027-01-24", "2027-01-30"]);
+  assert.deepEqual(dateFact?.performances, [
+    { dateISO: "2027-01-30", venue: "Central Hall" },
+    { dateISO: "2027-01-24", venue: "River Hall" },
+  ]);
+  assert.deepEqual(event.facts.find((fact) => fact.id === "venue")?.alternatives, ["Central Hall", "River Hall"]);
+});
+
+test("leaves city empty when the card venue has no locality or region", async () => {
+  const event = await researchPostalBundle(postalPerformance("2027-01-30", `
+    <span class="ticketSalesCard-2024__place">Central Hall</span>
+    ${postalLocation("Ticket Pia Office", '<meta itemprop="addressLocality" content="東京">')}
+    ${postalLocation("Central Hall")}`));
+  assert.equal(event.venue, "Central Hall");
+  assert.equal(event.city, undefined);
+  assert.equal(event.facts.find((fact) => fact.id === "city"), undefined);
+});
