@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { lookupTicketmaster, parseTicketmasterUrl, mapDiscoveryEvent } from "../src/customer/studio/research/ticketmaster.ts";
 import { buildEventIntelligencePackage } from "../src/customer/studio/research/ticketmasterPackage.ts";
 
@@ -56,5 +57,38 @@ test("lookup carries confidence for identical dated and undated keyword hits and
     assert.equal(byKey(pkg, "event_name").confidence, expected);
     assert.equal(byKey(pkg, "price_range").confidence, Math.min(expected, 0.8));
     assert.equal(lookup.event.facts.find((fact) => fact.id === "date").confidence, expected);
+  }
+});
+
+
+test("lookup evidence resolves against the hashed Discovery response for each lookup stage", async () => {
+  const listing = "https://www.universe.com/events/harbour-lights-tickets-ABCD1";
+  const selected = { ...event, url: listing };
+  const other = { ...event, name: "Harbour Lights Other", url: listing.replace("ABCD1", "OTHER1") };
+  for (const stage of ["direct", "id-search", "keyword", "ranked-keyword"]) {
+    const link = stage === "ranked-keyword"
+      ? { host: "www.ticketmaster.com", platform: "ticketmaster", url: "https://www.ticketmaster.com/harbour-lights-tickets/artist", keyword: "harbour lights" }
+      : { host: "www.universe.com", platform: "universe", url: listing, ...(stage === "keyword" ? { keyword: "harbour lights" } : { id: "sample123" }) };
+    const first = stage === "ranked-keyword" ? { ...other, name: "Harbour", _embedded: {} } : other;
+    const document = stage === "direct" ? selected : { _embedded: { events: [first, selected] } };
+    const raw = JSON.stringify(document, null, 2);
+    const lookup = await lookupTicketmaster(link, { apiKey: "fixture", fetchImpl: async (url) => {
+      if (stage === "id-search" && new URL(url).pathname.endsWith("sample123.json")) return new Response("{}", { status: 404 });
+      return new Response(raw, { status: 200 });
+    } });
+    assert.equal(lookup.status, "ok", stage);
+    assert.equal(lookup.rawText, raw, stage);
+    const pkg = buildEventIntelligencePackage(lookup);
+    assert.equal(pkg.source_identity[0].content_hash, `sha256:${createHash("sha256").update(raw).digest("hex")}`, stage);
+    for (const fact of pkg.facts.filter((item) => item.status === "verified")) {
+      const ref = fact.provenance[0].evidence_ref;
+      assert.ok(ref.split("#")[1].startsWith(stage === "direct" ? "/" : "/_embedded/events/1/"), `${stage}: ${fact.key}`);
+      const source = resolve(JSON.parse(lookup.rawText), ref);
+      assert.notEqual(source, undefined, `${stage}: ${fact.key}`);
+      if (fact.key === "supporting_acts") assert.deepEqual(source.map((a) => a.name).filter(Boolean).slice(1), fact.value);
+      else if (fact.key === "venue_location") assert.deepEqual({ latitude: Number(source.latitude), longitude: Number(source.longitude) }, fact.value);
+      else if (fact.key === "price_range") assert.deepEqual(JSON.parse(JSON.stringify(fact.value)), source);
+      else assert.equal(source, fact.value, `${stage}: ${fact.key}`);
+    }
   }
 });

@@ -519,14 +519,18 @@ export function manualFallback(url: URL, suggestedTitle?: string): ManualFallbac
     slug = url.pathname.match(/^\/events\/([^/]+?)\/?$/)?.[1] ?? "";
   }
   if (provider === "universe") {
-    slug = url.pathname.match(/^\/events\/([^/]+?)(?:-tickets-[A-Za-z0-9]{4,12})?\/?$/i)?.[1] ?? "";
+    try {
+      slug = decodeURIComponent(url.pathname).match(/^\/events\/([^/]+?)(?:-tickets-[A-Za-z0-9]{4,12})?\/?$/i)?.[1] ?? "";
+    } catch { slug = ""; }
   }
   if (provider === "frontgate") {
     const pathSlug = url.pathname.match(/^\/events?\/([^/]+?)\/?$/i)?.[1];
     const sub = clean.hostname.toLowerCase().endsWith(".frontgatetickets.com") ? clean.hostname.split(".")[0] : "";
     slug = pathSlug ?? (sub && sub !== "www" ? sub : "");
   }
-  try { slug = decodeURIComponent(slug); } catch { slug = ""; }
+  if (provider !== "universe") {
+    try { slug = decodeURIComponent(slug); } catch { slug = ""; }
+  }
   const fromSlug = slug.replace(/[-_]+/g, " ").replace(/[\x00-\x1f\x7f]/g, "").slice(0, 200).trim();
   const safeSuggested = suggestedTitle ? suggestedTitle.replace(/[\x00-\x1f\x7f]/g, "").slice(0, 200).trim() : "";
   const title = safeSuggested || fromSlug;
