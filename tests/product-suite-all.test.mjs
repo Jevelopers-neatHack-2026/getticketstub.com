@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { runAllProductSuites } from "../scripts/lib/product-suite-all.mjs";
+import { summarizeCheckResult } from "../scripts/lib/check-result.mjs";
 
 const source = { gitSha: "a".repeat(40), gitDirty: false, node: process.version };
 const receiptName = (suite, milliseconds = "000") => `${suite}-2026-10-13T00-00-00-${milliseconds}Z.json`;
@@ -57,6 +58,13 @@ test("all preserves the declared order, uses isolated receipt directories and jo
   }
   assert.deepEqual(JSON.parse(readFileSync(run.report.file)).requiredSuites, ["first", "middle", "last"]);
   assert.match(run.report.scope, /integration journey and release acceptance are separate/);
+});
+
+test("the intake name filter ignores only TAP skips caused by the filter", () => {
+  const filtered = "ok 1 - unselected boundary # SKIP test name does not match pattern\n# skipped 1\n# tests 2\n# pass 1\n";
+  assert.equal(summarizeCheckResult(0, filtered, { ignoreNamePatternSkips: true }).skipped, 0);
+  const actualSkip = "ok 1 - unavailable required check # SKIP fixture unavailable\n# skipped 1\n# tests 1\n# pass 0\n";
+  assert.equal(summarizeCheckResult(0, actualSkip, { ignoreNamePatternSkips: true }).skipped, 1);
 });
 
 for (const [name, mutation, fault] of [
@@ -228,7 +236,8 @@ for (const [suite, files] of [
         if (file === "tests/intake-boundaries.test.mjs") {
           fixture.push("import { test } from 'node:test';");
           fixture.push("test('parseIntakeUrl fixture', () => {});");
-          fixture.push("test('socket transport fixture', () => { throw Error('not a mocked boundary'); });");
+          fixture.push("test('readCapped stops at the byte cap', () => {});");
+          fixture.push("test('the pinned transport connects only to the address it validated', () => {});");
         } else if (file.startsWith("tests/")) {
           fixture.push("import { test } from 'node:test'; test('fixture', () => {});");
         } else {
@@ -247,9 +256,12 @@ for (const [suite, files] of [
       assert.deepEqual(checks.map((step) => step.name), files);
       assert.deepEqual(checks.map((step) => step.exitCode), [failure ? 7 : 0, 0]);
       assert.deepEqual(checks.map((step) => step.passed), [1, 1]);
+      assert.deepEqual(checks.map((step) => step.skipped), [0, 0]);
+      if (suite === "intake") assert.ok(checks[0].command.includes("--test-reporter=tap") && checks[0].command.includes("--test-name-pattern"));
     });
   }
 }
+
 
 test("the actual CLI dispatches all required leaves and retains missing-fixture failures", (t) => {
   const config = cliWorkspace(t);

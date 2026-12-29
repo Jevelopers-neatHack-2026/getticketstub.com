@@ -209,14 +209,14 @@ function runNode(nodeArgs, env) {
 function testFile(file, pattern) {
   const flags = ["--test-reporter=tap"];
   if (pattern) flags.push(`--test-name-pattern=${pattern}`);
-  return script(file, [], {}, flags);
+  return script(file, [], {}, flags, { ignoreNamePatternSkips: Boolean(pattern) });
 }
 
 /** Runs one of the repo's own check scripts and folds its ok/FAIL/SKIP lines into the evidence. */
-async function script(file, fileArgs = [], envExtra = {}, flags = []) {
+async function script(file, fileArgs = [], envExtra = {}, flags = [], resultOptions = {}) {
   const { code, out } = await runNode([...flags, join(root, file), ...fileArgs], childEnv(envExtra));
   process.stdout.write(out);
-  const result = summarizeCheckResult(code, out);
+  const result = summarizeCheckResult(code, out, resultOptions);
   const command = ["node", ...flags.map((flag) => JSON.stringify(flag)), file, ...fileArgs].join(" ");
   steps.push({ name: file, command, ...result });
   if (code !== 0) console.error(`FAIL ${file}: child exited ${code}`);
