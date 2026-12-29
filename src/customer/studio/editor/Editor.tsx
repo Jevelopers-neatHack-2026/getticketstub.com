@@ -17,7 +17,7 @@ import { Breadcrumbs } from "@/customer/nav/Breadcrumbs";
 import { LeavesMark } from "@/customer/pages/ui";
 import { HandleIcon } from "@/customer/nav/icons";
 import { PathTrack } from "@/customer/wayfinding/PathTrack";
-import { PaperButton, PaperSheet, Stamp, Tag, Tags, Tool, Tools } from "@/customer/desk/Desk";
+import { PaperButton, PaperSheet, SheetNoticeContext, Stamp, Tag, Tags, Tool, Tools } from "@/customer/desk/Desk";
 import { AskIcon, FlipIcon, FriendsIcon, PreviewIcon, RemixIcon } from "@/customer/desk/icons";
 import { toggleProjectFact, editChanges, formatDate, hiddenLabel, setEdition, setHidden, stepEdition, type Selectable } from "./ops";
 import { flow } from "@/customer/flows/events";
@@ -722,7 +722,7 @@ function EditorLoaded({ id }: { id: string }) {
   };
 
   const overlays = (
-    <>
+    <SheetNoticeContext.Provider value={<EditSaveNotice show={saveUnavailable} sticky />}>
       <ChipPopover stub={stub} factId={chipFact} onChange={update} onToggleFact={toggleFact} onClose={() => setChipFact(null)} />
       <StyleGrid open={sheet === "styles"} onClose={() => setSheet(null)} stub={stub} onPick={(ed) => dealTo(ed, "grid")} />
       <RemixSheet open={sheet === "remix"} onClose={() => setSheet(null)} stub={stub} onChange={update} onDescribe={() => ask()} onReviewFacts={() => openSheet("facts")} generation={generation} />
@@ -777,7 +777,7 @@ function EditorLoaded({ id }: { id: string }) {
           }}
         />
       )}
-    </>
+    </SheetNoticeContext.Provider>
   );
 
   /* ---------------- Desktop ---------------- */
@@ -970,7 +970,7 @@ function EditorLoaded({ id }: { id: string }) {
   /* ---------------- Phone ---------------- */
   return (
     <div className={`${styles.root} desk-surface`}>
-      <EditSaveNotice show={saveUnavailable} />
+      <EditSaveNotice show={saveUnavailable} sticky />
       <main className={styles.phone}>
         <header ref={phoneHeader} className={styles.topBar}>
           <Breadcrumbs className={styles.crumbs} />
