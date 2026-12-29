@@ -50,7 +50,7 @@ test('restricted links lead through the client to customer-entered events offlin
     }
     const { POST } = await import('../src/app/api/research/route.ts');
     ({ setTransport } = await import('../src/server/intake-url.ts'));
-    const { researchEvent, createManualEvent } = await import('../src/customer/studio/research/client.ts');
+    const { researchEvent, createManualEvent, failureCopy } = await import('../src/customer/studio/research/client.ts');
     let outbound = 0;
     let localCalls = 0;
     setTransport(async () => { outbound++; throw new Error('Unexpected page transport'); });
@@ -69,7 +69,9 @@ test('restricted links lead through the client to customer-entered events offlin
     const cases = [
       ['https://www.zeffy.com/fr-CA/ticketing/123e4567-e89b-12d3-a456-426614174000', 'zeffy', 'Zeffy', ''],
       ['https://seatgeek.ca/our-night-tickets/toronto-2026-10-15-8-pm/concert/987654', 'seatgeek', 'SeatGeek', 'our night'],
-      ['https://www.viagogo.com/Concert-Tickets/Rock-and-Pop/Indie-Band-Tickets/E-123456', 'stubhub_na', 'StubHub', 'Indie Band Tickets'],
+      ['https://www.viagogo.com/Concert-Tickets/Rock-and-Pop/Indie-Band-Tickets/E-123456', 'stubhub_na', 'viagogo', 'Indie Band Tickets'],
+      ['https://viagogo.co.uk/Summer-Show/E-123', 'stubhub_na', 'viagogo', 'Summer Show'],
+      ['https://www.stubhub.ca/our-night/event/42', 'stubhub_na', 'StubHub', 'our night'],
       ['https://www.stubhub.be/fr/concert-nuit/billets/456', 'stubhub_intl', 'StubHub International', 'concert nuit'],
       ['https://billetto.dk/e/farm-halloween-tickets-1977196', 'billetto', 'Billetto', 'farm halloween'],
     ];
@@ -82,7 +84,10 @@ test('restricted links lead through the client to customer-entered events offlin
         failure = error;
       }
       assert.equal(failure.code, 'access_restricted', provider);
-      assert.equal(failure.message, `${label} doesn't let us read this page automatically. Enter the event details to make your stub.`);
+      const expectedCopy = `${label} doesn't let us read this page automatically. Enter the event details to make your stub.`;
+      assert.equal(failure.message, expectedCopy, url);
+      failure.message = 'Untrusted message';
+      assert.equal(failureCopy(failure, 'Fallback'), expectedCopy, url);
       assert.deepEqual(failure.fallback, { kind: 'manual_event', provider, url, title });
       const details = { title: 'Customer corrected title', dateISO: '2028-06-15', venue: 'The Hall', city: '' };
       const event = await createManualEvent(details, failure.fallback.url);
