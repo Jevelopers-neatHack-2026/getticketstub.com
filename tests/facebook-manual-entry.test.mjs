@@ -101,6 +101,18 @@ test('demo mode retains demo-only behavior without transport', async () => {
   assert.equal(calls, 0);
 });
 
+test('support matrix states Facebook mode limits and does not claim fb.me refusal', () => {
+  const matrix = readFileSync(new URL('../docs/support-matrix.md', import.meta.url), 'utf8');
+  const status = matrix.match(/^Facebook status:.*$/m)?.[0] ?? '';
+  const facebookRow = matrix.match(/^\| `facebook\.com\/events\/\{numeric-id\}`.*$/m)?.[0] ?? '';
+  assert.match(status, /in live mode/);
+  assert.match(status, /demo mode.*`demo_only`/);
+  assert.match(facebookRow, /demo mode returns `demo_only`/);
+  assert.match(facebookRow, /unlisted and lookalike hosts are not classified/);
+  assert.match(facebookRow, /does not prove `fb\.me` is refused or fetched without transport/);
+  assert.doesNotMatch(facebookRow, /`fb\.me` refusal/);
+});
+
 test('manual submission keeps customer provenance and does not fetch Facebook', async () => {
   const res = await POST(request({url:'https://www.facebook.com/events/12345?track=secret', manual}));
   assert.equal(res.status, 200);
