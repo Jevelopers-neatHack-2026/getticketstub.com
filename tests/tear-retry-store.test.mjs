@@ -81,3 +81,61 @@ for (const change of ["edit", "delete"]) test(`tear dialog keeps draft when retr
   assert.deepEqual(paths, []);
   assert.deepEqual(events, [{ name: "tear_save_failed", method: "keyboard", reason: "storage" }, { name: "tear_save_failed", method: "keyboard", reason: "conflict" }]);
 });
+
+for (const change of ["edit", "delete", "recreate", "none"]) test(`styling after failed tear handles intervening ${change}`, async t => {
+  const { JSDOM } = await import("jsdom");
+  const React = await import("react");
+  const runtime = await import("react/jsx-runtime");
+  const { createRoot } = await import("react-dom/client");
+  const { readFileSync } = await import("node:fs");
+  const vm = await import("node:vm");
+  const ts = await import("typescript");
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: "https://example.test" });
+  const old = Object.fromEntries(["window", "document", "navigator", "IS_REACT_ACT_ENVIRONMENT"].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  for (const [key, value] of Object.entries({ window: dom.window, document: dom.window.document, navigator: dom.window.navigator, IS_REACT_ACT_ENVIRONMENT: true })) Object.defineProperty(globalThis, key, { value, writable: true, configurable: true });
+  const root = createRoot(dom.window.document.getElementById("root"));
+  t.after(async () => { await React.act(() => root.unmount()); for (const [key, descriptor] of Object.entries(old)) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key]; } dom.window.close(); });
+  storage.data.clear(); storage.blocked = false;
+  assert.equal(store.upsertStub(stub()), true);
+  const initial = store.getStub("one"), revision = store.readStubRevision("one");
+  const source = readFileSync(new URL("../src/customer/studio/editor/Editor.tsx", import.meta.url), "utf8");
+  const update = source.slice(source.indexOf("const update = useCallback("), source.indexOf("\n\n  const toggleFact"));
+  const save = source.slice(source.indexOf('            const result = saveConflict.current ?'), source.indexOf('\n          }}', source.indexOf('            const result = saveConflict.current ?')));
+  assert.ok(update.includes("setStub(s)") && save.includes("return result"));
+  const noticeSource = readFileSync(new URL("../src/customer/studio/editor/EditSaveNotice.tsx", import.meta.url), "utf8");
+  const noticeExports = {};
+  vm.runInNewContext(ts.transpileModule(noticeSource, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true } }).outputText, { exports: noticeExports, require: name => ({ react: React, "react/jsx-runtime": runtime, "./EditSaveNotice.module.css": { default: {} } })[name] ?? {} });
+  const code = ts.transpileModule(`export function Fixture() {
+    const [stub, setStub] = useState(initial), [saveUnavailable, setSaveUnavailable] = useState(false), [conflictVisible, setConflictVisible] = useState(false), [stage, setStage] = useState(true);
+    const stubRef = useRef(stub), revisionRef = useRef(0), storedRevision = useRef(revision), saveConflict = useRef(false), guardStyling = useRef(false), dealMethod = useRef(null), visitId = 'visit';
+    ${update}
+    const tear = (tornStub) => { ${save} };
+    return <><button onClick={() => tear({...stub, torn:true})}>Tear</button><button onClick={() => setStage(false)}>Back to styling</button>{!stage && <button onClick={() => update({...stub, material:'print'})}>Edit</button>}<output>{stub.material}:{String(saveUnavailable)}:{String(conflictVisible)}</output><EditSaveNotice show={saveUnavailable} conflict={conflictVisible}/></>;
+  }`, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText;
+  const exports = {};
+  vm.runInNewContext(code, { exports, require: name => ({ react: React, 'react/jsx-runtime': runtime })[name] ?? {}, ...React, ...noticeExports, initial, revision, ...store, editChanges: () => [], getAccountState: () => ({ status: 'out' }) });
+  await React.act(() => root.render(React.createElement(exports.Fixture)));
+  const click = async text => React.act(() => [...dom.window.document.querySelectorAll('button')].find(b => b.textContent === text).click());
+  storage.blocked = true;
+  await click('Tear');
+  storage.blocked = false;
+  if (change === 'edit') assert.equal(store.upsertStub({ ...store.getStub('one'), finish: 'foil' }), true);
+  if (change === 'delete' || change === 'recreate') assert.equal(store.removeStub('one'), true);
+  if (change === 'recreate') assert.equal(store.upsertStub(stub()), true);
+  const before = store.readStoredStub('one');
+  await click('Back to styling');
+  await click('Edit');
+  if (change === 'none') {
+    assert.equal(store.getStub('one').material, 'print');
+    assert.equal(dom.window.document.querySelector('output').textContent, 'print:false:false');
+    await click('Edit');
+    assert.equal(dom.window.document.querySelector('output').textContent, 'print:false:false');
+  } else {
+    assert.deepEqual(store.readStoredStub('one'), before);
+    assert.equal(dom.window.document.querySelector('output').textContent, 'print:true:true');
+    assert.match(dom.window.document.querySelector('[role=status]').textContent, /changed or was deleted elsewhere/);
+    await click('Edit');
+    await click('Tear');
+    assert.deepEqual(store.readStoredStub('one'), before);
+  }
+});

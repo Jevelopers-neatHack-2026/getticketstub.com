@@ -190,6 +190,8 @@ function EditorLoaded({ id }: { id: string }) {
   });
   const storedRevision = useRef(initialRevision);
   const saveConflict = useRef(false);
+  const [conflictVisible, setConflictVisible] = useState(false);
+  const guardStyling = useRef(false);
   /** Counts committed edits: the "source revision" an art operation records when it is dispatched. */
   const revisionRef = useRef(0);
   /** Unique per editor mount so revision-scoped idempotency keys never collide across revisits. */
@@ -200,7 +202,17 @@ function EditorLoaded({ id }: { id: string }) {
     revisionRef.current++;
     setStub(s);
     // persist: false is the generation controller refusing to write into a wall it cannot read
-    const stored = opts?.persist === false || saveConflict.current ? false : upsertStub(s);
+    let stored = false;
+    if (opts?.persist !== false && !saveConflict.current) {
+      if (guardStyling.current) {
+        const result = saveStubIfRevision(s, storedRevision.current);
+        stored = result === "ok";
+        if (result === "conflict") {
+          saveConflict.current = true;
+          setConflictVisible(true);
+        }
+      } else stored = upsertStub(s);
+    }
     if (stored) storedRevision.current = readStubRevision(s.id);
     if (opts?.persist !== false) setSaveUnavailable(!stored);
     // One event per committed change, named by what changed (never the values); a deal says how it was dealt.
@@ -719,7 +731,7 @@ function EditorLoaded({ id }: { id: string }) {
   };
 
   const overlays = (
-    <SheetNoticeContext.Provider value={<EditSaveNotice show={saveUnavailable} sticky />}>
+    <SheetNoticeContext.Provider value={<EditSaveNotice show={saveUnavailable} conflict={conflictVisible} sticky />}>
       <ChipPopover stub={stub} factId={chipFact} onChange={update} onToggleFact={toggleFact} onClose={() => setChipFact(null)} />
       <StyleGrid open={sheet === "styles"} onClose={() => setSheet(null)} stub={stub} onPick={(ed) => dealTo(ed, "grid")} />
       <RemixSheet open={sheet === "remix"} onClose={() => setSheet(null)} stub={stub} onChange={update} onDescribe={() => ask()} onReviewFacts={() => openSheet("facts")} generation={generation} />
@@ -769,8 +781,12 @@ function EditorLoaded({ id }: { id: string }) {
           stub={stub}
           saveUnavailable={saveUnavailable}
           onSave={(tornStub) => {
-            const result = saveStubIfRevision(tornStub, storedRevision.current);
-            if (result === "conflict") saveConflict.current = true;
+            const result = saveConflict.current ? "conflict" : saveStubIfRevision(tornStub, storedRevision.current);
+            if (result !== "ok") guardStyling.current = true;
+            if (result === "conflict") {
+              saveConflict.current = true;
+              setConflictVisible(true);
+            }
             setSaveUnavailable(result !== "ok");
             return result;
           }}
@@ -787,7 +803,7 @@ function EditorLoaded({ id }: { id: string }) {
   if (desktop) {
     return (
       <div className={`${styles.root} ${styles.desktopRoot} desk-surface`}>
-        <EditSaveNotice show={saveUnavailable} sticky />
+        <EditSaveNotice show={saveUnavailable} conflict={conflictVisible} sticky />
         <div className={styles.desk}>
           <header className={styles.deskHeader}>
             <Breadcrumbs className={styles.crumbs} />
@@ -975,7 +991,7 @@ function EditorLoaded({ id }: { id: string }) {
     <div className={`${styles.root} desk-surface`}>
       <main className={styles.phone}>
         <div ref={phoneHeader} className={styles.phoneSticky}>
-          <EditSaveNotice show={saveUnavailable} />
+          <EditSaveNotice show={saveUnavailable} conflict={conflictVisible} />
           <header className={styles.topBar}>
           <Breadcrumbs className={styles.crumbs} />
           <h1 className={styles.title}>{ev.title}</h1>

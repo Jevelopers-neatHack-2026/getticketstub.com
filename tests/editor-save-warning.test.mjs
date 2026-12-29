@@ -10,7 +10,7 @@ const notice = readFileSync(new URL("../src/customer/studio/editor/EditSaveNotic
 test("ordinary refused writes keep one accessible warning until a successful save", () => {
   assert.match(editor, /const \[saveUnavailable, setSaveUnavailable\] = useState\(false\)/);
   assert.match(editor, /if \(opts\?\.persist !== false\) setSaveUnavailable\(!stored\)/);
-  assert.match(editor, /<EditSaveNotice show=\{saveUnavailable\} sticky \/>/);
+  assert.match(editor, /<EditSaveNotice show=\{saveUnavailable\} conflict=\{conflictVisible\} sticky \/>/);
   assert.match(notice, /role="status"/);
   assert.match(notice, /aria-live="polite"/);
   assert.match(notice, /couldn&apos;t be saved on this device/i);
@@ -18,7 +18,7 @@ test("ordinary refused writes keep one accessible warning until a successful sav
 
 test("refused writes, continued unavailable edits, recovery, new stubs and generation refusal are distinct", () => {
   assert.match(editor, /persist: false is the generation controller refusing to write/);
-  assert.match(editor, /const stored = opts\?\.persist === false \|\| saveConflict\.current \? false : upsertStub\(s\)/);
+  assert.match(editor, /if \(opts\?\.persist !== false && !saveConflict\.current\)/);
   assert.match(editor, /if \(opts\?\.persist !== false\) setSaveUnavailable\(!stored\)/);
   assert.match(editor, /<EditorLoaded key=\{id\} id=\{id\} \/>/);
 });

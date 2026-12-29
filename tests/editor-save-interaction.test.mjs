@@ -54,7 +54,8 @@ for (const layout of ["phone", "desktop"]) test(`${layout} refused sheet edits a
   const fixture = load(`export function Fixture() {
     const [saveUnavailable, setSaveUnavailable] = useState(false);
     const [stub, setStub] = useState({id: 'one'});
-    const stubRef = useRef(stub), revisionRef = useRef(0), storedRevision = useRef(null), saveConflict = useRef(false), dealMethod = useRef(null), visitId = 'visit';
+    const stubRef = useRef(stub), revisionRef = useRef(0), storedRevision = useRef(null), saveConflict = useRef(false), guardStyling = useRef(false), dealMethod = useRef(null), visitId = 'visit';
+    const setConflictVisible = () => {};
     ${callback}
     return <><EditSaveNotice show={saveUnavailable} sticky={layout === 'phone'} />
       <SheetNoticeContext.Provider value={<EditSaveNotice show={saveUnavailable} sticky />}>
@@ -81,8 +82,8 @@ for (const layout of ["phone", "desktop"]) test(`${layout} refused sheet edits a
 });
 
 test("phone and sheet notices use sticky positioning within the editor and dialog", () => {
-  assert.match(editor, /<div ref=\{phoneHeader\} className=\{styles\.phoneSticky\}>\s*<EditSaveNotice show=\{saveUnavailable\} \/>\s*<header/);
-  assert.match(editor, /<SheetNoticeContext\.Provider value=\{<EditSaveNotice show=\{saveUnavailable\} sticky \/>\}>/);
+  assert.match(editor, /<div ref=\{phoneHeader\} className=\{styles\.phoneSticky\}>\s*<EditSaveNotice show=\{saveUnavailable\} conflict=\{conflictVisible\} \/>\s*<header/);
+  assert.match(editor, /<SheetNoticeContext\.Provider value=\{<EditSaveNotice show=\{saveUnavailable\} conflict=\{conflictVisible\} sticky \/>\}>/);
   assert.match(css, /\.sticky\s*\{[^}]*position:\s*sticky;[^}]*top:\s*0;[^}]*z-index:\s*20/s);
   const desk = read("src/customer/desk/Desk.tsx");
   assert.match(desk, /aria-modal="true"[\s\S]*?\{notice\}[\s\S]*?\{children\}/);
@@ -148,7 +149,8 @@ test("after a tear conflict further styling stays in the draft", async t => {
   const fixture = load(`export function Fixture() {
     const [saveUnavailable, setSaveUnavailable] = useState(false);
     const [stub, setStub] = useState({id: 'one', title: 'before'});
-    const stubRef = useRef(stub), revisionRef = useRef(0), storedRevision = useRef('old'), saveConflict = useRef(true), dealMethod = useRef(null), visitId = 'visit';
+    const stubRef = useRef(stub), revisionRef = useRef(0), storedRevision = useRef('old'), saveConflict = useRef(true), guardStyling = useRef(true), dealMethod = useRef(null), visitId = 'visit';
+    const setConflictVisible = () => {};
     ${editor.slice(start, end)}
     return <button onClick={() => update({id:'one', title:'draft'})}>{stub.title}:{String(saveUnavailable)}</button>;
   }`, { react: React, "react/jsx-runtime": runtime }, { ...React, upsertStub: () => { writes++; return true; }, readStubRevision: () => "new", editChanges: () => [], getAccountState: () => ({ status: "out" }) });
