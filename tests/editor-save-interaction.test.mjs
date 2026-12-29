@@ -87,3 +87,47 @@ test("phone and sheet notices use sticky positioning within the editor and dialo
   const desk = read("src/customer/desk/Desk.tsx");
   assert.match(desk, /aria-modal="true"[\s\S]*?\{notice\}[\s\S]*?\{children\}/);
 });
+
+for (const initiallyUnavailable of [true, false]) test(`tear dialog handles a refused save with prior warning ${initiallyUnavailable}`, async t => {
+  assert.match(editor, /<TearStage\s+stub=\{stub\}\s+saveUnavailable=\{saveUnavailable\}\s+onSave=\{\(tornStub\) => \{\s+const stored = upsertStub\(tornStub\);\s+setSaveUnavailable\(!stored\);\s+return stored;/);
+  const dom = new JSDOM('<!doctype html><div id="content"></div>', { url: 'https://example.test' });
+  const previous = { window: globalThis.window, document: globalThis.document, navigator: globalThis.navigator, IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT };
+  for (const [key, value] of Object.entries({ window: dom.window, document: dom.window.document, navigator: dom.window.navigator, IS_REACT_ACT_ENVIRONMENT: true })) Object.defineProperty(globalThis, key, { value, writable: true, configurable: true });
+  const root = createRoot(dom.window.document.getElementById('content'));
+  t.after(async () => { await React.act(() => root.unmount()); for (const [key, value] of Object.entries(previous)) Object.defineProperty(globalThis, key, { value, writable: true, configurable: true }); dom.window.close(); });
+  const common = { react: React, 'react/jsx-runtime': runtime };
+  const { EditSaveNotice } = load(read('src/customer/studio/editor/EditSaveNotice.tsx'), { ...common, './EditSaveNotice.module.css': { default: {} } });
+  const paths = [], announcements = [], saves = [];
+  let allow = false;
+  const { TearStage } = load(read('src/customer/studio/editor/TearFlow.tsx'), {
+    ...common, 'next/navigation': { useRouter: () => ({ prefetch() {}, push: path => paths.push(path) }) },
+    '@/customer/studio/stub/TearGesture': { TearGesture: ({ onTorn }) => React.createElement('button', { onClick: () => onTorn('keyboard') }, 'Tear') },
+    '@/customer/flows/events': { flow() {} }, '@/customer/wayfinding/PathTrack': { PathTrack: () => null },
+    '@/customer/desk/Desk': { PaperButton: ({ children, ...props }) => React.createElement('button', props, children) },
+    '@/customer/a11y/announce': { announce: text => announcements.push(text) }, '@/customer/a11y/focus': { useDialogFocus() {} },
+    './EditSaveNotice': { EditSaveNotice }, './TearFlow.module.css': { default: {} },
+  }, { window: dom.window, setTimeout, clearTimeout });
+  function Fixture() {
+    const [warning, setWarning] = React.useState(initiallyUnavailable);
+    return React.createElement(TearStage, { stub: { id: 'one', title: 'unsaved' }, saveUnavailable: warning, onCancel() {}, onSave: stub => { saves.push(stub); setWarning(!allow); return allow; } });
+  }
+  await React.act(() => root.render(React.createElement(Fixture)));
+  const dialog = dom.window.document.querySelector('[role=dialog]');
+  assert.equal(dialog.querySelector('[role=status]').textContent.includes("couldn't be saved"), initiallyUnavailable);
+  await React.act(() => [...dialog.querySelectorAll('button')].find(b => b.textContent === 'Tear').click());
+  assert.deepEqual(paths, []);
+  assert.deepEqual(announcements, []);
+  assert.equal(saves[0].torn, true);
+  assert.match(dialog.querySelector('[role=status]').textContent, /couldn't be saved/);
+  const retry = [...dialog.querySelectorAll('button')].find(b => b.textContent === 'Try saving again');
+  assert.ok(retry);
+  await React.act(() => retry.click());
+  assert.equal(saves.length, 2);
+  assert.deepEqual(paths, []);
+  allow = true;
+  await React.act(() => retry.click());
+  assert.equal(saves.length, 3);
+  assert.equal(dialog.querySelector('[role=status]').textContent, '');
+  assert.deepEqual(paths, ['/wall?pinned=one']);
+  assert.deepEqual(announcements, ['Torn off. Pinning it to your wall.']);
+});

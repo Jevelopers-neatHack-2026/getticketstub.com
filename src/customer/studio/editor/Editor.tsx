@@ -581,16 +581,6 @@ function EditorLoaded({ id }: { id: string }) {
 
   const shareToken = useMemo(() => (stub ? encodeStub(stub) : ""), [stub]);
 
-  const onTorn = () => {
-    // TearStage saves the tear and reports it; this is the editor's fallback hand-off only
-    if (!stub) return;
-    update({ ...stub, torn: true });
-    play("pin");
-    haptic([30, 30, 60]);
-    setTearing(false);
-    setSheet("finish");
-  };
-
   if (status === "missing" || !stub) {
     return (
       <main className={`${styles.missing} desk-surface`}>
@@ -770,7 +760,12 @@ function EditorLoaded({ id }: { id: string }) {
       {tearing && (
         <TearStage
           stub={stub}
-          onTorn={onTorn}
+          saveUnavailable={saveUnavailable}
+          onSave={(tornStub) => {
+            const stored = upsertStub(tornStub);
+            setSaveUnavailable(!stored);
+            return stored;
+          }}
           onCancel={() => {
             flow("tear_cancel");
             setTearing(false);
@@ -783,8 +778,8 @@ function EditorLoaded({ id }: { id: string }) {
   /* ---------------- Desktop ---------------- */
   if (desktop) {
     return (
-      <div className={`${styles.root} desk-surface`}>
-        <EditSaveNotice show={saveUnavailable} />
+      <div className={`${styles.root} ${styles.desktopRoot} desk-surface`}>
+        <EditSaveNotice show={saveUnavailable} sticky />
         <div className={styles.desk}>
           <header className={styles.deskHeader}>
             <Breadcrumbs className={styles.crumbs} />
