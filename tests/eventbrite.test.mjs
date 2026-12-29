@@ -86,8 +86,13 @@ afterEach(() => {
 });
 
 test("recognizes Eventbrite country domains and canonicalizes to eventbrite.com/e/{id}", () => {
+  const expectedTlds = [
+    "com", "co.uk", "ie", "ca", "com.au", "co.nz", "de", "at", "ch", "fr", "be", "nl", "es",
+    "pt", "it", "dk", "se", "fi", "com.br", "com.ar", "com.mx", "cl", "com.co", "com.pe", "hk", "sg",
+  ];
   assert.equal(EVENTBRITE_TLDS.length, 26);
-  for (const tld of ["com", "co.uk", "de", "com.br", "ca", "com.au", "jp" /* invalid below */]) {
+  assert.deepEqual([...EVENTBRITE_TLDS].sort(), [...expectedTlds].sort());
+  for (const tld of [...expectedTlds, "jp" /* invalid below */]) {
     if (tld === "jp") {
       assert.equal(parseEventbriteUrl(`https://www.eventbrite.${tld}/e/show-2003529099470`), undefined);
       continue;
