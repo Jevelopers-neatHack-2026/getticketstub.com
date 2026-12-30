@@ -3,8 +3,9 @@ import Link from "next/link";
 import { analyticsConfigFromEnv } from "@/customer/analytics/config";
 import { ConsentChoicesButton } from "@/customer/analytics/ConsentChoicesButton";
 import { CONTACT, LegalPage } from "@/customer/pages/Legal";
+import { canonical } from "../site";
 
-export const metadata: Metadata = { title: "Privacy · TicketStub", description: "What TicketStub keeps, where it lives, and how to delete it." };
+export const metadata: Metadata = { title: "Privacy · TicketStub", description: "What TicketStub keeps, where it lives, and how to delete it.", alternates: canonical("/privacy") };
 
 export default function PrivacyPage() {
   // The choices button only where analytics is configured: elsewhere there is no card to open.

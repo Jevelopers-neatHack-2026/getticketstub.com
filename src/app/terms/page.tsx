@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
 import { CONTACT, LegalPage } from "@/customer/pages/Legal";
+import { canonical } from "../site";
 
-export const metadata: Metadata = { title: "Terms · TicketStub", description: "Plain terms for the TicketStub sandbox demo." };
+export const metadata: Metadata = { title: "Terms · TicketStub", description: "Plain terms for the TicketStub sandbox demo.", alternates: canonical("/terms") };
 
 export default function TermsPage() {
   return (
