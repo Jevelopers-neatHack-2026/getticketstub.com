@@ -156,6 +156,14 @@ test("the browser journey expects an attempted story handoff", () => {
   assert.match(assertion, /result: "attempted"/);
 });
 
+test("journey documentation separates historical results from the current expectation", () => {
+  const doc = readFileSync(new URL("../docs/operations/analytics-journey-validation.md", import.meta.url), "utf8");
+  const historical = doc.split("\n").find(line => line.startsWith("| Memory page (owner) |"));
+  assert.match(historical, /story_export\(download, generated\)/);
+  assert.doesNotMatch(historical, /story_export\(download, attempted\)/);
+  assert.match(doc, /Current story export expectation:[\s\S]*?story_export\(download, attempted\)[\s\S]*?unverified until a browser run/);
+});
+
 test("downloadBlob removes its temporary anchor and revokes the object URL", async t => {
   const { downloadBlob } = await import("../src/customer/pages/storyImage.ts");
   const created = [];
