@@ -38,6 +38,13 @@ export function Tray({ stub, onChange, onTear, compact, onOpen, onReviewFacts }:
   const blockers = requiredBlockers(stub);
   const blockedNote = blockerMessage(blockers);
   const blockedByFacts = blockers.length > 0;
+  const referencedAssetIds = new Set([
+    stub.personal.assetOverlay?.assetId,
+    stub.versions.find((version) => version.id === stub.currentVersionId)?.art?.assetId,
+  ].filter((assetId): assetId is string => Boolean(assetId)));
+  const reviewedAssets = [...referencedAssetIds].sort().map((assetId) =>
+    stub.ownAssets?.find((asset) => asset.id === assetId) ?? null,
+  );
   const reviewedKey = JSON.stringify([
     stub.id,
     stub.currentVersionId,
@@ -46,6 +53,7 @@ export function Tray({ stub, onChange, onTear, compact, onOpen, onReviewFacts }:
     stub.personal,
     stub.material,
     stub.finish,
+    reviewedAssets,
   ]);
   const currentReviewedKey = useRef(reviewedKey);
   const currentBlockedByFacts = useRef(blockedByFacts);

@@ -102,6 +102,32 @@ test("checkout relevant material, finish, event, and personalization edits inval
   }
 });
 
+test("changes to a referenced own asset record invalidate the handoff", () => {
+  const referencedStub = () => {
+    const stub = makeStub();
+    const asset = {
+      id: "asset-a", version: 1, assetHash: "hash-a", name: "Artwork", mime: "image/png",
+      width: 1200, height: 1200, bytes: 1000, hasTransparency: false, src: "data:image/png;base64,AA==",
+      origin: "user_provided", usagePermission: { granted: true, ownerDeclaredRights: true, scope: "personal_stub", recordedAt: "now", generativeRefAllowed: false },
+      lowPrintRes: false, status: "active", createdAt: "now",
+    };
+    stub.personal.assetOverlay = { assetId: asset.id, assetVersion: 1, assetHash: "hash-a", role: "overlay", xPct: 50, yPct: 50, scalePct: 100, crop: { mode: "contain", x: 0, y: 0, zoom: 1 } };
+    stub.ownAssets = [asset];
+    return stub;
+  };
+  const changes = [
+    stub => ({ ...stub, ownAssets: [{ ...stub.ownAssets[0], status: "revoked" }] }),
+    stub => ({ ...stub, ownAssets: [{ ...stub.ownAssets[0], status: "removed" }] }),
+    stub => ({ ...stub, ownAssets: [] }),
+    stub => ({ ...stub, ownAssets: [{ ...stub.ownAssets[0], usagePermission: { ...stub.ownAssets[0].usagePermission, granted: false } }] }),
+  ];
+  for (const change of changes) {
+    const env = setup(); const stub = referencedStub();
+    env.render(stub); act(() => env.button().click()); env.render(change(stub)); env.advance(200);
+    assert.equal(env.pushes.length, 0); env.unmount();
+  }
+});
+
 test("a newly missing required field cancels handoff and preserves Review facts", () => {
   const env = setup(); act(() => env.button().click()); env.render(makeStub("stub-a", "v1", true));
   assert.equal(env.button().disabled, true);
