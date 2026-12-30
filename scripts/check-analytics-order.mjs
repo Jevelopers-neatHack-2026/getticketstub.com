@@ -16,6 +16,8 @@
 //     seeded private value appears in the dataLayer.
 //  5. A remembered "Allow" on a hard load of /studio/<demo>: page_view first, then studio_open, both stamped.
 //  6. Staff pages: a hard load of /admin with a remembered "Allow" requests no tag and creates no dataLayer.
+//  7. Public page -> /admin in-app -> Back: nothing is sent for /admin, the returned page is counted once and no Web
+//     Vital is repeated. A withdrawal in another tab while this one is on /admin still stops the loaded tag.
 // Exits nonzero on any failure, a missing Chrome or a missing build.
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -205,6 +207,45 @@ try {
   const pageErrors = [...page.consoleErrors];
   await page.goto(`${base}/admin`, { settle: 1500 });
   check("staff pages: no tag request and no dataLayer", tagRequests.length === beforeAdmin && (await page.eval("window.dataLayer === undefined")), `${tagRequests.length - beforeAdmin} tag requests`);
+
+  await page.eval(`history.pushState(null, "", "/account")`);
+  await sleep(1500);
+  const left = (await events()).filter((e) => e.name === "page_view").map((e) => e.p.route_template);
+  check("staff pages: leaving for a public page starts the tag and counts it once", tagRequests.length === beforeAdmin + 1 && JSON.stringify(left) === JSON.stringify(["/account"]), JSON.stringify(left));
+
+  // Staff page reached in-app. pushState, because a navigation to a disabled /admin (404) could be a full load;
+  // Next's usePathname follows it.
+  await page.goto(`${base}/account`, { settle: 2500 });
+  const toAdmin = () => page.eval(`history.pushState(null, "", "/admin")`);
+  const names = (list) => list.map((e) => `${e.name}${e.p.metric_name ? `:${e.p.metric_name}` : ""}@${e.p.route_template}`);
+  const landed = await events();
+  check("in-app /admin: landing measured", landed.filter((e) => e.name === "page_view").length === 1 && landed.some((e) => e.p.metric_name === "TTFB"), names(landed).join(", "));
+  await toAdmin();
+  await sleep(1000);
+  check("in-app /admin: nothing sent for it", !(await events()).some((e) => e.p.route_template.startsWith("/admin")) && !(await events()).slice(landed.length).some((e) => e.name === "page_view"), names(await events()).join(", "));
+  await page.eval("history.back()");
+  check("in-app /admin: back on /account", await at("/account"));
+  await sleep(1500);
+  const visit = await events();
+  const returned = visit.slice(landed.length);
+  check("in-app /admin: the returned page is counted once", returned.filter((e) => e.name === "page_view").length === 1 && returned.find((e) => e.name === "page_view").p.route_template === "/account", names(returned).join(", "));
+  const once = visit.filter((e) => ["TTFB", "FCP"].includes(e.p.metric_name)).map((e) => e.p.metric_name);
+  check("in-app /admin: TTFB and FCP are not sent again", new Set(once).size === once.length && once.includes("TTFB"), names(visit).join(", "));
+
+  await toAdmin();
+  await sleep(500);
+  const state = () => page.eval(`({ disabled: window["ga-disable-G-TEST000000"] === true, denied: (window.dataLayer || []).some((a) => a[0] === "consent" && a[1] === "update" && a[2].analytics_storage === "denied") })`);
+  const before = await state();
+  check("in-app /admin: the tag is on before the withdrawal", !before.disabled && !before.denied, JSON.stringify(before));
+  const other = await browser.newPage({ width: 1280, height: 900 });
+  await other.goto(`${base}/privacy`, { settle: 1200 });
+  const press = (find) => other.eval(`(() => { const b = [...document.querySelectorAll("button")].find((b) => ${find}); if (!b) return false; b.click(); return true; })()`);
+  check("other tab: open the choices", await press(`(b.getAttribute("aria-label") || "").startsWith("Analytics choices")`));
+  await sleep(300);
+  check("other tab: Turn off analytics", await press(`b.textContent.trim() === "Turn off analytics"`));
+  await sleep(800);
+  const after = await state();
+  check("in-app /admin: a withdrawal in another tab stops the tag here", after.disabled && after.denied, JSON.stringify(after));
   check("no page errors", pageErrors.length === 0, pageErrors.join(" | "));
 } catch (e) {
   check("run", false, e.stack);

@@ -352,6 +352,58 @@ function runLateGtag(b, id = "G-TEST000000") {
   return hits;
 }
 
+describe("staff pages after a public page", () => {
+  test("nothing is sent for them, and the page returned to is counted once", async () => {
+    const b = fakeBrowser();
+    unsubscribe = boot(b);
+    consent.setConsent("granted");
+    b.scripts[0].onload();
+    await flush();
+    runtime.recordPageView("/account");
+    const before = layer(b.window).length;
+    runtime.recordPageView("/admin/users/SEEDTOKEN7f3a");
+    track("tear_start");
+    runtime.trackInternal("web_vital", { metric_name: "LCP", metric_value: 100, navigation_type: "navigate" });
+    assert.equal(layer(b.window).length, before);
+    runtime.recordPageView("/account");
+    assert.deepEqual(events(b.window).slice(-1).map((e) => [e[1], e[2].route_template]), [["page_view", "/account"]]);
+    assert.equal(events(b.window).filter((e) => e[2].route_template === "/account").length, 2);
+    assertNoSeeds(b);
+  });
+
+  test("a withdrawal on one stops the loaded tag; allowing again sends nothing until a public page", async () => {
+    const b = fakeBrowser();
+    unsubscribe = boot(b);
+    consent.setConsent("granted");
+    b.scripts[0].onload();
+    await flush();
+    runtime.recordPageView("/admin");
+    const count = events(b.window).length;
+    consent.setConsent("denied");
+    assert.equal(b.window["ga-disable-G-TEST000000"], true);
+    assert.deepEqual(layer(b.window).at(-1), ["consent", "update", { analytics_storage: "denied" }]);
+    consent.setConsent("granted");
+    assert.equal(events(b.window).length, count);
+    runtime.recordPageView("/wall");
+    assert.deepEqual(events(b.window).slice(count).map((e) => [e[1], e[2].route_template]), [["page_view", "/wall"]]);
+  });
+
+  test("a first Allow on one loads the tag only at the next public page", async () => {
+    const b = fakeBrowser();
+    unsubscribe = boot(b);
+    runtime.recordPageView("/admin");
+    consent.setConsent("granted");
+    track("tear_start");
+    assert.equal(b.scripts.length, 0);
+    assert.equal(b.window.dataLayer, undefined);
+    runtime.recordPageView("/wall");
+    assert.equal(b.scripts.length, 1);
+    b.scripts[0].onload();
+    await flush();
+    assert.deepEqual(events(b.window).map((e) => [e[1], e[2].route_template]), [["page_view", "/wall"]]);
+  });
+});
+
 describe("blocked or slow tag", () => {
   test("control: the late-execution model does collect when the tag is enabled and granted", async () => {
     const b = fakeBrowser();

@@ -105,7 +105,9 @@ What the container must hold:
 ignores it. The `dataLayer` keeps values between pushes, so every event push sets every catalog parameter, with
 `undefined` for those that do not apply, and an event with `items` clears the previous `items` first.
 
-Staff pages (`/admin`) are not measured: opened directly, they load no tag and show no analytics card.
+Staff pages (`/admin`) are not measured: opened directly, they load no tag and show no analytics card. Reached in-app
+from a public page, they send no page view or event and never start the tag, but the consent listener and the
+Analytics button stay, so turning analytics off (there or in another tab) still stops a tag that is already loaded.
 
 ## Consent
 
