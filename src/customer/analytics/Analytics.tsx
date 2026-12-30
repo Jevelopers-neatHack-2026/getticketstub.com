@@ -4,7 +4,7 @@
 // reports Web Vitals and route timing. With no configuration it renders nothing and sends nothing.
 import { usePathname, useSearchParams } from "next/navigation";
 import { useReportWebVitals } from "next/web-vitals";
-import { Suspense, useLayoutEffect } from "react";
+import { Suspense, useLayoutEffect, type ReactNode } from "react";
 import { isAnalyticsConfig, type AnalyticsConfig } from "./config";
 import { readConsent, subscribeConsent } from "./consent";
 import { ConsentControls } from "./ConsentControls";
@@ -60,16 +60,24 @@ function Runtime({ config }: { config: AnalyticsConfig }) {
   return null;
 }
 
+/**
+ * Staff pages are not measured: opened directly, they never load the tag or ask for a choice. The pathname is read
+ * here, not in Analytics, because re-rendering Vitals on a navigation subscribes it again and repeats its reports.
+ */
+function PublicPages({ children }: { children: ReactNode }) {
+  return /^\/admin(\/|$)/.test(usePathname() ?? "") ? null : children;
+}
+
 export function Analytics({ config }: { config: AnalyticsConfig | null }) {
   if (!isAnalyticsConfig(config)) return null;
   return (
-    <>
+    <PublicPages>
       <Runtime config={config} />
       <Suspense fallback={null}>
         <PageViews />
       </Suspense>
       <Vitals />
       <ConsentControls />
-    </>
+    </PublicPages>
   );
 }

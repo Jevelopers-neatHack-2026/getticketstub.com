@@ -1,7 +1,7 @@
 // Analytics ordering and page context in a real headless Chrome, against the production build.
 //   npm run build && node scripts/check-analytics-order.mjs
 // Starts `next start` on a free loopback port with a synthetic preview configuration (G-TEST000000, never a real
-// property) and a throwaway database, answers the gtag.js request with an empty stub, and reads window.dataLayer.
+// property) and a throwaway database, answers the gtm.js request with an empty stub, and reads window.dataLayer.
 // Nothing can reach Google: Chrome resolves loopback only (scripts/lib/cdp.mjs) and the tag request is fulfilled
 // locally. Checks, after consent:
 //  1. SPA navigations /make -> /organizer, /make -> /wall, /make -> /studio/<demo>: the destination's page_view comes
@@ -15,6 +15,7 @@
 //  4. Throughout the run, every event carries the route_template of the latest page_view before it, and no
 //     seeded private value appears in the dataLayer.
 //  5. A remembered "Allow" on a hard load of /studio/<demo>: page_view first, then studio_open, both stamped.
+//  6. Staff pages: a hard load of /admin with a remembered "Allow" requests no tag and creates no dataLayer.
 // Exits nonzero on any failure, a missing Chrome or a missing build.
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -85,13 +86,13 @@ try {
       requestId: m.params.requestId,
       responseCode: 200,
       responseHeaders: [{ name: "content-type", value: "text/javascript" }],
-      body: Buffer.from("/* offline stub of gtag.js */").toString("base64"),
+      body: Buffer.from("/* offline stub of gtm.js */").toString("base64"),
     });
   });
   await page.send("Fetch.enable", { patterns: [{ urlPattern: "*googletagmanager.com*" }, { urlPattern: "*google-analytics.com*" }] });
 
-  const layer = async () => JSON.parse(await page.eval("JSON.stringify((window.dataLayer || []).map((a) => Array.from(a)))"));
-  const events = async () => (await layer()).filter((a) => a[0] === "event").map((a) => ({ name: a[1], p: a[2] }));
+  const layer = async () => JSON.parse(await page.eval("JSON.stringify((window.dataLayer || []).map((a) => Object.prototype.toString.call(a) === '[object Arguments]' ? Array.from(a) : a))"));
+  const events = async () => (await layer()).filter((a) => a.event && a.event !== "gtm.js").map(({ event, ...p }) => ({ name: event, p }));
   const clickLink = (href) =>
     page.eval(`(() => { const a = [...document.querySelectorAll("a")].find((a) => a.getAttribute("href") === ${JSON.stringify(href)}); if (!a) return false; a.click(); return true; })()`);
   const clickButton = (text) =>
@@ -107,7 +108,7 @@ try {
   check("no tag request before consent", tagRequests.length === 0, tagRequests.join(","));
   check("consent: Allow analytics", await clickButton("Allow analytics"));
   await sleep(800);
-  check("exactly one tag request after consent", tagRequests.length === 1, tagRequests.join(","));
+  check("exactly one tag request after consent", tagRequests.length === 1 && tagRequests[0].endsWith("/gtm.js?id=GTM-MZ34PVPW"), tagRequests.join(","));
 
   /** Navigate from /make with `go`, then check the destination's page_view precedes its mount event. */
   async function spa(label, go, path, template, mountEvent) {
@@ -199,7 +200,12 @@ try {
   const order = hard.map((e) => `${e.name}@${e.p.route_template}`).join(", ");
   check("remembered grant: page_view first", hard[0]?.name === "page_view" && hard[0].p.route_template === "/studio/:id", order);
   check("remembered grant: studio_open once, after it, stamped /studio/:id", hard.filter((e) => e.name === "studio_open").length === 1 && hard.findIndex((e) => e.name === "studio_open") > 0 && hard.every((e) => e.p.route_template === "/studio/:id"), order);
-  check("no page errors", page.consoleErrors.length === 0, page.consoleErrors.join(" | "));
+  const beforeAdmin = tagRequests.length;
+  // /admin answers 404 when it is not enabled, which the browser logs as an error: count only the pages above.
+  const pageErrors = [...page.consoleErrors];
+  await page.goto(`${base}/admin`, { settle: 1500 });
+  check("staff pages: no tag request and no dataLayer", tagRequests.length === beforeAdmin && (await page.eval("window.dataLayer === undefined")), `${tagRequests.length - beforeAdmin} tag requests`);
+  check("no page errors", pageErrors.length === 0, pageErrors.join(" | "));
 } catch (e) {
   check("run", false, e.stack);
 } finally {
