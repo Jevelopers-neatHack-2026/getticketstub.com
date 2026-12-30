@@ -103,6 +103,11 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
   const last = useRef(0);
   const idle = useRef(0);
   const panning = useRef(false);
+  // Keep resize history when the caller supplies a new callback on a panel render.
+  const widthRef = useRef(inchesWide);
+  useEffect(() => {
+    widthRef.current = inchesWide;
+  });
   const cancelRef = useRef(onCancelGesture);
   useEffect(() => {
     cancelRef.current = onCancelGesture;
@@ -437,16 +442,22 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
       if (!fig) return;
       const { x, y, s } = cam.current;
       const fr = fig.getBoundingClientRect();
+      // A hidden or not-yet-laid-out edition can briefly report zero width. Keep the last
+      // usable calibration until the figure has real bounds; zero would collapse the ruler scale.
+      if (!(fr.width > 0) || !Number.isFinite(fr.width)) return;
       const br = body.getBoundingClientRect();
       const next = {
-        inch: fr.width / s / (inchesWide(fig.dataset.edition ?? "") || 2),
+        inch: fr.width / s / (widthRef.current(fig.dataset.edition ?? "") || 2),
         ox: (fr.left - br.left - x) / s,
         oy: (fr.top - br.top - y) / s,
         fw: fr.width / s,
         fh: fr.height / s,
       };
       const p = met.current;
-      if ((Object.keys(next) as (keyof Metrics)[]).every((k) => Math.abs(p[k] - next[k]) < 0.5)) return;
+      // Keep positional noise from triggering paints, but never hide a real inch-scale change:
+      // even a small custom-width change must recalibrate the grid and cursor readout.
+      if (Math.abs(p.ox - next.ox) < 0.5 && Math.abs(p.oy - next.oy) < 0.5 &&
+          Math.abs(p.fw - next.fw) < 0.5 && Math.abs(p.fh - next.fh) < 0.5 && p.inch === next.inch) return;
       met.current = next;
       paint();
     };
@@ -482,7 +493,7 @@ export function useCamera({ enabled, matRef, areaRef, layoutKey, inchesWide, num
       cancelAnimationFrame(r);
       ro.disconnect();
     };
-  }, [enabled, matRef, areaRef, layoutKey, inchesWide, paint]);
+  }, [enabled, matRef, areaRef, layoutKey, paint]);
 
   // Stop the loop on unmount.
   useEffect(() => {

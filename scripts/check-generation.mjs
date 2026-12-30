@@ -39,7 +39,7 @@ const stub = {
   id: "s1",
   createdAt: "2026-10-01T00:00:00.000Z",
   updatedAt: 1,
-  event: { type: "concert", title: "Synthetic Night", facts: [fact("venue", "Venue", "Hall A"), fact("date", "Date", "2026-11-01"), fact("seat", "Seat", "Row 4", false)] },
+  event: { type: "concert", title: "Synthetic Night", dateISO: "2026-11-01", facts: [fact("venue", "Venue", "Hall A"), fact("date", "Date", "2026-11-01"), fact("seat", "Seat", "Row 4", false)] },
   versions: [{ id: "v0", edition: "researched", art: { kind: "procedural", seed: 1, provenance: "simulated" }, createdAt: "2026-10-01T00:00:00.000Z" }],
   currentVersionId: "v0",
   personal: { titleFont: 0, titleColor: "", foilTitle: false, hiddenFields: [], friends: [] },
