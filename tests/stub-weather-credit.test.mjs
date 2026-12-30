@@ -438,7 +438,7 @@ test("reconfirmed weather keeps its credit when peer clocks reorder the confirma
   assert.deepEqual(credits(again), [1, 1]);
   const renamed = applyCorrection(initial, { factId: "title", value: "Peer title", now: new Date("2026-01-04") });
   const reordered = mergePeerStub({ ...again, updatedAt: 3 }, { ...renamed, updatedAt: 2 });
-  assert.deepEqual(reordered.corrections.filter(c => c.kind === "confirm").map(c => c.id), ["again", "first"]);
+  assert.deepEqual(reordered.corrections.filter(c => c.kind === "confirm").map(c => c.id), ["first", "again"]);
   assert.deepEqual(credits(reordered), [1, 1]);
   assert.deepEqual(credits(confirm(reordered, "third", "2026-01-05")), [1, 1]);
   const undoneAgain = undoCorrection(reordered, "weather", new Date("2026-01-06"));

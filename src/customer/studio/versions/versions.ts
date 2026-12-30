@@ -7,6 +7,7 @@ import type { ArtLayer, Correction, DesignVersion, Stub, VersionContext } from "
 import { historyArt, isUpload } from "./history-art";
 export { historyArt } from "./history-art";
 import { artUnavailable, retainArt, type ResolvedArtifactRef } from "./retention";
+import { mergeCorrections } from "../facts/correction-history";
 import { sameStubSize, stubSizeLabel } from "../stub/sizes";
 
 /** A short, stable id for a version: a hash of what makes it what it is. Inline image data is hashed by its length and ends. */
@@ -508,16 +509,8 @@ function mergeImmutableHistory(primary: Stub, secondary: Stub): Stub {
   const withVersions = extraVersions.length > 0 ? { ...primary, versions: [...primary.versions, ...extraVersions] } : primary;
   const withRetainedArt = retainArt(withVersions, secondary);
 
-  const secondaryCorrections = secondary.corrections ?? [];
-  if (secondaryCorrections.length === 0) return withRetainedArt;
-  const primaryCorrections = withRetainedArt.corrections ?? [];
-  const seenCorrectionIds = new Set(primaryCorrections.map((c) => c.id));
-  const extraCorrections = secondaryCorrections.filter((c) => !seenCorrectionIds.has(c.id));
-  if (extraCorrections.length === 0) return withRetainedArt;
-  const mergedCorrections = [...primaryCorrections, ...extraCorrections].sort((a, b) =>
-    a.at < b.at ? -1 : a.at > b.at ? 1 : 0,
-  );
-  return { ...withRetainedArt, corrections: mergedCorrections };
+  const corrections = mergeCorrections(withRetainedArt, secondary);
+  return corrections === withRetainedArt.corrections ? withRetainedArt : { ...withRetainedArt, corrections };
 }
 
 /**

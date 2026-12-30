@@ -99,23 +99,33 @@ async function inlineUrl(srcUrl: string): Promise<string | null> {
 /** The art as a data URL, so nothing is fetched or tainted while drawing. Cross-origin art that doesn't allow CORS can't be exported. */
 async function inlineArt(stub: Stub): Promise<Stub> {
   let next = stub;
+  const inlinedBySource = new Map<string, Promise<string | null>>();
+  const inline = (src: string) => {
+    let result = inlinedBySource.get(src);
+    if (!result) {
+      result = inlineUrl(src);
+      inlinedBySource.set(src, result);
+    }
+    return result;
+  };
   const version = currentVersion(stub);
   const art = version?.art;
   if (art && art.kind === "image" && art.src) {
-    const inlined = await inlineUrl(art.src);
+    const inlined = await inline(art.src);
     if (inlined) {
       next = { ...next, versions: next.versions.map((v) => (v.id === version.id ? { ...v, art: { ...v.art, src: inlined } } : v)) };
     }
   }
-  if (next.ownAssets?.length) {
-    const updatedAssets = await Promise.all(
-      next.ownAssets.map(async (asset) => {
-        if (asset.status !== "active" || !asset.src) return asset;
-        const inlined = await inlineUrl(asset.src);
-        return inlined ? { ...asset, src: inlined } : asset;
-      }),
-    );
-    next = { ...next, ownAssets: updatedAssets };
+  const placementAssetId = stub.personal.assetOverlay?.assetId;
+  const placementAssetIndex = placementAssetId ? stub.ownAssets?.findIndex((asset) => asset.id === placementAssetId) : -1;
+  const placementAsset = placementAssetIndex !== undefined && placementAssetIndex >= 0 ? stub.ownAssets?.[placementAssetIndex] : undefined;
+  if (placementAsset && placementAssetIndex !== undefined && placementAssetIndex >= 0 && placementAsset.status === "active" && placementAsset.src) {
+    const inlined = await inline(placementAsset.src);
+    if (inlined) {
+      const ownAssets = [...(next.ownAssets ?? [])];
+      ownAssets[placementAssetIndex] = { ...placementAsset, src: inlined };
+      next = { ...next, ownAssets };
+    }
   }
   return next;
 }
