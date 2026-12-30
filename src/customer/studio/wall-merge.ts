@@ -1,7 +1,8 @@
 // Product peer-edit merge policy (GT-02): converges concurrent edits across tabs and devices without
 // dropping immutable version history, correction audit entries, or local device photos.
 // Different incarnations of the same stub ID (explicit recreate/restore after deletion) never merge history.
-import type { Correction, DesignVersion, Stub } from "./types";
+import type { DesignVersion, Stub } from "./types";
+import { mergeCorrections } from "./facts/correction-history";
 import { reconcileVersions } from "./generation/reconcile";
 import { retainArt } from "./versions/retention";
 
@@ -16,14 +17,6 @@ export interface MergePeerStubOptions {
   keepMinePhotos?: boolean;
 }
 
-function mergeCorrections(primary: Correction[] | undefined, secondary: Correction[] | undefined): Correction[] | undefined {
-  if (!secondary?.length) return primary;
-  if (!primary?.length) return secondary;
-  const seen = new Set(primary.map((c) => c.id));
-  const extra = secondary.filter((c) => !seen.has(c.id));
-  if (extra.length === 0) return primary;
-  return [...primary, ...extra].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
-}
 
 function mergeVersions(winner: Stub, loser: Stub): DesignVersion[] | null {
   const rec = reconcileVersions(winner.versions, loser.versions);
@@ -59,7 +52,7 @@ export function mergePeerStub(mine: Stub, peer: Stub, opts?: MergePeerStubOption
   const withVersions = versions === winner.versions ? winner : { ...winner, versions };
   let merged = retainArt(withVersions, loser);
 
-  const corrections = mergeCorrections(merged.corrections, loser.corrections);
+  const corrections = mergeCorrections(merged, loser);
   if (corrections !== merged.corrections) {
     merged = { ...merged, corrections };
   }

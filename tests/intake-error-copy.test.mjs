@@ -29,6 +29,7 @@ registerHooks({
 });
 
 const { createManualEvent, failureCopy, planAgent, remixArtNoted, researchEvent } = await import("../src/customer/studio/research/client.ts");
+const batchPaste = await import("../src/customer/start/batch-paste.ts");
 const diagnostic = "https://internal.example/private\nprovider stack: SECRET_FIXTURE_DIAGNOSTIC";
 const localCopy = "We couldn't read that link.";
 
@@ -143,6 +144,7 @@ test("rendered batch shows safe failed-row copy, successful row, and retry contr
     if (name === "@/customer/desk/Desk") return { PaperButton: button, Stamp: button, TearLink: button };
     if (name === "@/customer/flows/events") return { count: value => value, errorCode: () => "unknown", flow() {} };
     if (name === "@/customer/studio/research/client") return { failureCopy, researchEvent: async () => { throw new Error(diagnostic); } };
+    if (name === "./batch-paste") return batchPaste;
     if (name === "./make") return { BATCH_LINK_LIMIT: 10, existingStubForUrl: () => null, isMultiLinePaste: () => false, keepStubResult: () => ({}), parseBatchPaste: () => ({}), removeBatchRow: () => ({}), updateBatchRowText: () => ({}), withBatchRows: (_summary, rows) => ({ rows }) };
     if (name.endsWith(".css")) return { default: new Proxy({}, { get: (_target, key) => String(key) }) };
     throw new Error(`Unexpected import ${name}`);

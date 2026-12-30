@@ -552,12 +552,16 @@ function EditorLoaded({ id }: { id: string }) {
   };
 
   // Desktop: the camera owns the mat. It reads the stub's real size off the screen so the grid and rulers are in inches.
+  const selectedSize = stub?.personal.stubSize;
+  const legacyEdition = stub ? currentVersion(stub).edition : null;
+  const printWidth = selectedSize?.widthIn ?? inchesWide(legacyEdition ?? "");
+  const printHeight = selectedSize?.heightIn ?? (legacyEdition ? INCHES[legacyEdition][1] : 0);
   const camera = useCamera({
     enabled: desktop,
     matRef,
     areaRef,
-    layoutKey: `${stub?.currentVersionId}|${stub?.material}`,
-    inchesWide,
+    layoutKey: `${stub?.currentVersionId}|${stub?.material}|${printWidth}x${printHeight}`,
+    inchesWide: (measuredEdition) => selectedSize?.widthIn ?? inchesWide(measuredEdition),
     numClass: styles.num,
     onCancelGesture: cancelGesture,
   });

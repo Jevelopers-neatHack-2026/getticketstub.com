@@ -1,3 +1,4 @@
+import { CorrectionHistory, readableConfidence } from "@/customer/studio/facts/correction-history";
 import { readableGenerationHistory } from "@/customer/studio/generation/readable-history";
 import type { Stub } from "@/customer/studio/types";
 import { accountOf, getRequestContext, requireCapability } from "@/server/context";
@@ -84,9 +85,28 @@ function assertSyncStubValid(stub: Stub): Stub {
     if (!Array.isArray(stub.corrections) || stub.corrections.length > MAX_CORRECTIONS_PER_STUB) {
       throw new HttpError(400, "bad_request", "A stub correction history is not valid.");
     }
+    const history = new CorrectionHistory(stub.event.facts);
     for (const c of stub.corrections) {
-      if (!isObject(c) || typeof c.id !== "string" || c.id.length < 1 || typeof c.factId !== "string" || typeof c.at !== "string") {
+      if (
+        !isObject(c) || typeof c.id !== "string" || c.id.length < 1 || typeof c.factId !== "string" || typeof c.at !== "string" ||
+        (c.kind !== "correct" && c.kind !== "confirm" && c.kind !== "undo") || c.by !== "you" ||
+        (c.clientEntityKey !== undefined && (typeof c.clientEntityKey !== "string" || c.clientEntityKey.length === 0)) ||
+        (c.reason !== undefined && typeof c.reason !== "string") ||
+        (c.unresolvedIdentity !== undefined && c.unresolvedIdentity !== true) ||
+        (c.deferredUndo !== undefined && (c.deferredUndo !== true || c.kind !== "undo" || !c.unresolvedIdentity)) ||
+        (c.undoes !== undefined && (c.kind !== "undo" || typeof c.undoes !== "string")) ||
+        (c.kind === "undo" && (typeof c.undoes !== "string" || c.undoes.length === 0)) ||
+        !isObject(c.original) || typeof c.original.value !== "string" || typeof c.original.label !== "string" ||
+        typeof c.original.source !== "string" ||
+        !["live", "sandbox", "simulated", "estimated", "pending", "customer"].includes(c.original.provenance as string) ||
+        !readableConfidence(c.original.confidence) ||
+        (c.original.kept !== undefined && typeof c.original.kept !== "boolean") ||
+        !isObject(c.corrected) || typeof c.corrected.value !== "string" || typeof c.corrected.label !== "string"
+      ) {
         throw new HttpError(400, "bad_request", "A stub correction entry is not valid.");
+      }
+      if (!history.accept(c)) {
+        throw new HttpError(400, "bad_request", "A stub undo reference is not valid.");
       }
     }
   }
