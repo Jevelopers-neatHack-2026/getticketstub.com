@@ -71,7 +71,7 @@ const { createRoot } = await import("react-dom/client");
 const { DesignControlsPanel } = await import("../src/customer/studio/creative/DesignControlsPanel.tsx");
 const { PALE_HOURS, newStub } = await import("../src/customer/studio/fixtures.ts");
 
-function mounted(raw, { denied = false, versionId } = {}) {
+function mounted(raw, { denied = false, versionId, onDone, onApplied } = {}) {
   const dom = new JSDOM('<div id="root"></div>', { url: "https://example.test" });
   const originals = Object.getOwnPropertyDescriptors(globalThis);
   Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true });
@@ -85,7 +85,7 @@ function mounted(raw, { denied = false, versionId } = {}) {
   const generation = { subscribe: () => () => {}, version: () => 0, get: () => null };
   return {
     dom, container, root, stub, key,
-    render: () => React.act(async () => root.render(React.createElement(DesignControlsPanel, { stub, resolutions: {}, generation, onChange() {} }))),
+    render: () => React.act(async () => root.render(React.createElement(DesignControlsPanel, { stub, resolutions: {}, generation, onChange() {}, onDone, onApplied }))),
     click: (label) => React.act(async () => [...container.querySelectorAll("button")].find((button) => button.textContent.trim() === label)?.click()),
     close: async () => { await React.act(async () => root.unmount()); dom.window.close(); for (const name of ["window", "document", "IS_REACT_ACT_ENVIRONMENT"]) { if (originals[name]) Object.defineProperty(globalThis, name, originals[name]); else delete globalThis[name]; } },
   };
@@ -212,4 +212,59 @@ test("failed edits warn until a later save succeeds", async (t) => {
   await React.act(async () => toggle.click());
   assert.doesNotMatch(ui.container.textContent, /could not be saved/i);
   assert.ok(storage.getItem(ui.key));
+});
+
+test("reset clears current edits even when storage is denied", async (t) => {
+  const ui = mounted(undefined, { denied: true });
+  t.after(() => ui.close());
+  await ui.render();
+  const toggle = ui.container.querySelector('[data-control-id] input[type="checkbox"]:not([disabled])');
+  const original = toggle.checked;
+  await React.act(async () => toggle.click());
+  assert.notEqual(toggle.checked, original);
+  await ui.click("Reset draft");
+  assert.equal(toggle.checked, original);
+  assert.match(ui.container.textContent, /could not be removed/i);
+  assert.ok([...ui.container.querySelectorAll("button")].some((b) => b.textContent.trim() === "Retry removing saved draft"));
+});
+
+test("successful apply completes and passes the removal warning to its caller", async (t) => {
+  let warning;
+  let applied;
+  let done = 0;
+  const ui = mounted(undefined, { denied: true, onDone: (message) => { done++; warning = message; }, onApplied: (message) => { applied = message; } });
+  t.after(() => ui.close());
+  await ui.render();
+  const toggle = ui.container.querySelector('[data-control-id] input[type="checkbox"]:not([disabled])');
+  await React.act(async () => toggle.click());
+  assert.equal([...ui.container.querySelectorAll("button")].find((b) => b.textContent.trim() === "Apply design changes").disabled, false);
+  await ui.click("Apply design changes");
+  await React.act(async () => {
+    for (let i = 0; i < 100 && !done; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  });
+  assert.equal(done, 1, ui.container.textContent);
+  assert.match(warning, /could not be removed/i);
+  assert.match(applied, /could not be removed/i);
+  assert.match(ui.container.textContent, /could not be removed/i);
+});
+
+test("failed stale draft removal keeps it available and editing blocked until retry", async (t) => {
+  const raw = saved("older-design", { selections: { old: "choice" }, answers: {} });
+  const ui = mounted(raw);
+  t.after(() => ui.close());
+  const storage = ui.dom.window.sessionStorage;
+  let fail = true;
+  Object.defineProperty(ui.dom.window, "sessionStorage", { configurable: true, value: {
+    getItem: storage.getItem.bind(storage), setItem: storage.setItem.bind(storage),
+    removeItem(key) { if (fail) throw new Error("denied"); storage.removeItem(key); },
+  } });
+  await ui.render();
+  await ui.click("Discard stale draft");
+  assert.equal(storage.getItem(ui.key), raw);
+  assert.match(ui.container.querySelector('[data-testid="design-controls-stale-notice"]').textContent, /old/);
+  assert.ok([...ui.container.querySelectorAll("button")].find((b) => b.textContent.trim() === "Apply design changes").disabled);
+  fail = false;
+  await ui.click("Retry removing saved draft");
+  assert.equal(storage.getItem(ui.key), null);
+  assert.equal(ui.container.querySelector('[data-testid="design-controls-stale-notice"]'), null);
 });

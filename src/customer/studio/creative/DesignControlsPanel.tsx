@@ -39,10 +39,11 @@ interface Props {
   /** Optional external DesignControlSchema wrapper (verified against the inner schema & hash). */
   envelopeOverride?: unknown;
   onApplied?: (summary: string) => void;
-  onDone?: () => void;
+  onDone?: (warning?: string) => void;
 }
 
 const storageKeyFor = (stubId: string) => `ticketstub.design-controls.draft.v1.${stubId}`;
+const removalWarning = "The saved draft could not be removed. It may reappear; reopen design controls and reset it when storage is available.";
 
 function sessionStorageOrNull(): Storage | null {
   try {
@@ -290,7 +291,7 @@ export function DesignControlsPanel({
     setStorageRemovalFailed(!saved && state === null);
     setStorageIssue(saved ? null : state
       ? "Draft changes could not be saved in this browser session. Keep this panel open or try editing again."
-      : "The saved draft could not be removed. Try resetting it again.");
+      : removalWarning);
     return saved;
   };
 
@@ -327,7 +328,8 @@ export function DesignControlsPanel({
   };
 
   const resetDraft = () => {
-    if (!persistDraft(null)) return;
+    const removed = persistDraft(null);
+    if (!removed && (recoveryRequired || staleNotice)) return;
     setDraftState(null);
     setApplyError(null);
     setDraftReadIssue(null);
@@ -391,9 +393,10 @@ export function DesignControlsPanel({
       const removed = persistDraft(null);
       setDraftState(null);
       setStatusMessage(outcome.summary);
-      announce(outcome.summary);
-      onApplied?.(outcome.summary);
-      if (removed) onDone?.();
+      const message = removed ? outcome.summary : `${outcome.summary} ${removalWarning}`;
+      announce(message);
+      onApplied?.(message);
+      onDone?.(removed ? undefined : removalWarning);
     } finally {
       setApplying(false);
     }
