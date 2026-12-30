@@ -291,7 +291,7 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
     } catch {
       if (stillCurrent()) say("We couldn't start the story image download. Try again, or take a screenshot of the preview.");
     } finally {
-      flow("story_export", { action: "download", result });
+      if (stillCurrent()) flow("story_export", { action: "download", result });
       if (storyAttempt.current === attempt) setBusy(false);
     }
   }

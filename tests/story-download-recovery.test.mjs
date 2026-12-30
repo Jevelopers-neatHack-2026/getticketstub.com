@@ -126,7 +126,7 @@ test("a render finishing after the memory changes cannot start a download", asyn
   await flush();
   assert.equal(downloads, 0);
   assert.doesNotMatch(document.body.textContent, /story image download is starting|Story saved/);
-  assert.deepEqual(exports().map(([, fields]) => fields.result), ["failed"]);
+  assert.deepEqual(exports(), []);
 });
 
 test("a render finishing after unmount cannot hand off or update the page", async t => {
@@ -137,7 +137,16 @@ test("a render finishing after unmount cannot hand off or update the page", asyn
   await act(async () => m.root.unmount());
   await act(async () => finish(new Blob(["png"], { type: "image/png" })));
   assert.equal(downloads, 0);
-  assert.deepEqual(exports().map(([, fields]) => fields.result), ["failed"]);
+  assert.deepEqual(exports(), []);
+});
+
+test("a render rejecting after the memory changes reports no outcome", async t => {
+  let reject;
+  const m = await mount(t, () => new Promise((_, fail) => { reject = fail; }));
+  await act(async () => m.button().click());
+  await act(async () => m.root.render(createElement(MemoryPage, { token: "different", gift: false })));
+  await act(async () => reject(new Error("render failed")));
+  assert.deepEqual(exports(), []);
 });
 
 test("the browser journey expects an attempted story handoff", () => {
