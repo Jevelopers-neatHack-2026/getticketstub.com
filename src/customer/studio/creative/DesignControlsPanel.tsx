@@ -26,6 +26,7 @@ import {
   type ValidatedControlSchema,
 } from "./controls";
 import type { Control, ControlValue } from "./contracts";
+import { readStoredDraft, writeStoredDraft, type StoredDraftState } from "./storedDraft";
 import styles from "./DesignControlsPanel.module.css";
 
 interface Props {
@@ -38,45 +39,24 @@ interface Props {
   /** Optional external DesignControlSchema wrapper (verified against the inner schema & hash). */
   envelopeOverride?: unknown;
   onApplied?: (summary: string) => void;
-  onDone?: () => void;
-}
-
-interface StoredDraftState {
-  versionId: string;
-  draft: ControlDraft;
-  baselineJson?: string;
+  onDone?: (warning?: string) => void;
 }
 
 const storageKeyFor = (stubId: string) => `ticketstub.design-controls.draft.v1.${stubId}`;
+const removalWarning = "The saved draft could not be removed. It may reappear; reopen design controls and reset it when storage is available.";
 
-function readStoredDraft(stubId: string): StoredDraftState | null {
+function sessionStorageOrNull(): Storage | null {
   try {
-    const raw = window.sessionStorage.getItem(storageKeyFor(stubId));
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as unknown;
-    if (
-      parsed &&
-      typeof parsed === "object" &&
-      typeof (parsed as StoredDraftState).versionId === "string" &&
-      (parsed as StoredDraftState).draft &&
-      typeof (parsed as StoredDraftState).draft.selections === "object" &&
-      typeof (parsed as StoredDraftState).draft.answers === "object"
-    ) {
-      return parsed as StoredDraftState;
-    }
-    return null;
+    return window.sessionStorage;
   } catch {
     return null;
   }
 }
 
-function writeStoredDraft(stubId: string, state: StoredDraftState | null): void {
-  try {
-    if (!state) window.sessionStorage.removeItem(storageKeyFor(stubId));
-    else window.sessionStorage.setItem(storageKeyFor(stubId), JSON.stringify(state));
-  } catch {
-    /* sessionStorage unavailable */
-  }
+function draftReadMessage(kind: "invalid" | "unavailable"): string {
+  return kind === "invalid"
+    ? "The saved design draft was damaged or had an unsupported format. Reset it to continue with the current stub settings."
+    : "Saved design drafts could not be read. Retry before editing to protect any saved draft.";
 }
 
 export type DesignControlsApplyOutcome =
@@ -229,10 +209,21 @@ export function DesignControlsPanel({
   );
   const defaultDraftJson = useMemo(() => canonicalJson(defaultDraft), [defaultDraft]);
 
-  const [draftState, setDraftState] = useState<StoredDraftState | null>(() => {
-    if (typeof window === "undefined") return null;
-    return readStoredDraft(stub.id);
-  });
+  const [initialDraftRead] = useState(() =>
+    typeof window === "undefined"
+      ? { kind: "empty" as const }
+      : readStoredDraft(sessionStorageOrNull(), storageKeyFor(stub.id)),
+  );
+  const [draftState, setDraftState] = useState<StoredDraftState | null>(
+    initialDraftRead.kind === "valid" ? initialDraftRead.state ?? null : null,
+  );
+  const [draftReadIssue, setDraftReadIssue] = useState<"invalid" | "unavailable" | null>(
+    initialDraftRead.kind === "invalid" || initialDraftRead.kind === "unavailable" ? initialDraftRead.kind : null,
+  );
+
+  const [storageIssue, setStorageIssue] = useState<string | null>(null);
+  const [storageRemovalFailed, setStorageRemovalFailed] = useState(false);
+  const recoveryRequired = draftReadIssue !== null;
 
   const hasUncommittedOnOtherVersion =
     !!draftState &&
@@ -293,6 +284,15 @@ export function DesignControlsPanel({
     );
   }
 
+  const persistDraft = (state: StoredDraftState | null) => {
+    const saved = writeStoredDraft(sessionStorageOrNull(), storageKeyFor(stub.id), state);
+    setStorageRemovalFailed(!saved && state === null);
+    setStorageIssue(saved ? null : state
+      ? "Draft changes could not be saved in this browser session. Keep this panel open or try editing again."
+      : removalWarning);
+    return saved;
+  };
+
   const updateSelection = (controlId: string, value: ControlValue) => {
     setApplyError(null);
     setStatusMessage(null);
@@ -306,7 +306,7 @@ export function DesignControlsPanel({
       baselineJson: defaultDraftJson,
     };
     setDraftState(nextState);
-    writeStoredDraft(stub.id, nextState);
+    persistDraft(nextState);
   };
 
   const updateAnswer = (questionId: string, value: string) => {
@@ -322,14 +322,24 @@ export function DesignControlsPanel({
       baselineJson: defaultDraftJson,
     };
     setDraftState(nextState);
-    writeStoredDraft(stub.id, nextState);
+    persistDraft(nextState);
+  };
+
+  const retryDraftRead = () => {
+    const result = readStoredDraft(sessionStorageOrNull(), storageKeyFor(stub.id));
+    setDraftReadIssue(result.kind === "invalid" || result.kind === "unavailable" ? result.kind : null);
+    if (result.kind === "valid") setDraftState(result.state);
+    if (result.kind === "empty") setDraftState(null);
   };
 
   const resetDraft = () => {
+    if (draftReadIssue === "unavailable") return;
+    const removed = persistDraft(null);
+    if (!removed && (recoveryRequired || staleNotice)) return;
     setDraftState(null);
     setApplyError(null);
+    setDraftReadIssue(null);
     setStatusMessage("Draft reset to current stub settings.");
-    writeStoredDraft(stub.id, null);
   };
 
   const preserveArtworkDraft = (committedStub: Stub) => {
@@ -355,11 +365,11 @@ export function DesignControlsPanel({
       baselineJson: canonicalJson(nextDefault),
     };
     setDraftState(preservedState);
-    writeStoredDraft(stub.id, preservedState);
+    persistDraft(preservedState);
   };
 
   const handleApply = async () => {
-    if (busy || staleNotice) return;
+    if (busy || staleNotice || recoveryRequired) return;
     setApplying(true);
     setApplyError(null);
     setStatusMessage(null);
@@ -386,19 +396,20 @@ export function DesignControlsPanel({
         return;
       }
       play("success", { emphasis: "subtle" });
-      writeStoredDraft(stub.id, null);
+      const removed = persistDraft(null);
       setDraftState(null);
       setStatusMessage(outcome.summary);
-      announce(outcome.summary);
-      onApplied?.(outcome.summary);
-      onDone?.();
+      const message = removed ? outcome.summary : `${outcome.summary} ${removalWarning}`;
+      announce(message);
+      onApplied?.(message);
+      onDone?.(removed ? undefined : removalWarning);
     } finally {
       setApplying(false);
     }
   };
 
   const handleRegenerate = async () => {
-    if (!generation || busy || blockers.length > 0) return;
+    if (!generation || busy || blockers.length > 0 || staleNotice || recoveryRequired) return;
     setApplyError(null);
     const vibeSel = activeDraft.selections.art_vibe;
     const vibe = typeof vibeSel === "string" && vibeSel ? vibeSel : remixVibe(curVersion.art.vibe);
@@ -418,13 +429,13 @@ export function DesignControlsPanel({
 
   const activeQuestions = activeFollowUpQuestions(validSchema, activeDraft);
   const fieldErrors = draftCheck && !draftCheck.ok ? draftCheck.fieldErrors : {};
-  const canApply = !!draftCheck?.ok && !busy && !staleNotice;
+  const canApply = !!draftCheck?.ok && !busy && !staleNotice && !recoveryRequired;
 
   const renderControl = (c: Control) => {
     const cid = `${baseId}-${c.id}`;
     const value = activeDraft.selections[c.id] ?? c.default_value;
     const err = fieldErrors[c.id];
-    const disabled = c.locked || busy;
+    const disabled = c.locked || busy || !!staleNotice || recoveryRequired;
 
     return (
       <div key={c.id} className={styles.control} data-control-id={c.id} data-locked={c.locked ? "true" : "false"}>
@@ -570,9 +581,33 @@ export function DesignControlsPanel({
         </span>
       </div>
 
+      {draftReadIssue ? (
+        <div className={`${styles.banner} ${styles.bannerError}`} role="alert" data-testid="design-controls-draft-recovery">
+          <span>{draftReadMessage(draftReadIssue)}</span>
+          {draftReadIssue === "unavailable" ? (
+            <PaperButton type="button" onClick={retryDraftRead}>Retry reading saved draft</PaperButton>
+          ) : (
+            <div>
+              <PaperButton type="button" onClick={resetDraft}>
+                Reset saved draft
+              </PaperButton>
+            </div>
+          )}
+        </div>
+      ) : null}
+
+      {storageIssue ? (
+        <div className={`${styles.banner} ${styles.bannerError}`} role="alert">
+          <span>{storageIssue}</span>
+          {storageRemovalFailed ? <PaperButton type="button" onClick={resetDraft}>Retry removing saved draft</PaperButton> : null}
+        </div>
+      ) : null}
+
       {staleNotice ? (
         <div className={`${styles.banner} ${styles.bannerError}`} role="alert" data-testid="design-controls-stale-notice">
           <span>{staleNotice}</span>
+          <div>Saved selections<pre>{JSON.stringify(draftState?.draft.selections, null, 2)}</pre></div>
+          <div>Saved answers<pre>{JSON.stringify(draftState?.draft.answers, null, 2)}</pre></div>
           <div>
             <PaperButton type="button" onClick={resetDraft}>
               Discard stale draft
@@ -598,7 +633,7 @@ export function DesignControlsPanel({
             <select
               id={qid}
               className={styles.select}
-              disabled={q.locked || busy}
+              disabled={q.locked || busy || !!staleNotice || recoveryRequired}
               value={ans}
               onChange={(e) => updateAnswer(q.id, e.target.value)}
             >
@@ -672,13 +707,13 @@ export function DesignControlsPanel({
         {generation ? (
           <PaperButton
             type="button"
-            disabled={busy || blockers.length > 0}
+            disabled={busy || blockers.length > 0 || !!staleNotice || recoveryRequired}
             onClick={() => void handleRegenerate()}
           >
             {genBusy ? "Regenerating…" : "Regenerate art"}
           </PaperButton>
         ) : null}
-        <TearLink type="button" disabled={!isDirty || busy} onClick={resetDraft}>
+        <TearLink type="button" disabled={!isDirty || busy || recoveryRequired} onClick={resetDraft}>
           Reset draft
         </TearLink>
       </div>

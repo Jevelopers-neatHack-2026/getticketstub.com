@@ -145,6 +145,7 @@ function EditorLoaded({ id }: { id: string }) {
   const [flipped, setFlipped] = useState(false);
   const [chipFact, setChipFact] = useState<string | null>(null);
   const [sheet, setSheet] = useState<SheetName>(null);
+  const [draftRemovalWarning, setDraftRemovalWarning] = useState<string | null>(null);
   const [tearing, setTearing] = useState(false);
   const [hint, setHint] = useState(() => !!stub && !hintSeen());
   const [dealing, setDealing] = useState<Dealing | null>(null);
@@ -724,6 +725,7 @@ function EditorLoaded({ id }: { id: string }) {
 
   const overlays = (
     <SheetNoticeContext.Provider value={<EditSaveNotice show={saveUnavailable} conflict={conflictVisible} sticky />}>
+      {draftRemovalWarning && <div role="alert">{draftRemovalWarning} <button type="button" onClick={() => setDraftRemovalWarning(null)}>Dismiss</button></div>}
       <ChipPopover stub={stub} factId={chipFact} onChange={update} onToggleFact={toggleFact} onClose={() => setChipFact(null)} />
       <StyleGrid resolutions={resolutions} open={sheet === "styles"} onClose={() => setSheet(null)} stub={stub} onPick={(ed) => dealTo(ed, "grid")} />
       <RemixSheet open={sheet === "remix"} onClose={() => setSheet(null)} stub={stub} resolutions={resolutions} onChange={update} onDescribe={() => ask()} onReviewFacts={() => openSheet("facts")} generation={generation} />
@@ -765,7 +767,7 @@ function EditorLoaded({ id }: { id: string }) {
       </PaperSheet>
       <PaperSheet title="Design controls" open={sheet === "controls"} onClose={() => setSheet(null)}>
         <div className={styles.reviewSheet}>
-          <DesignControlsPanel resolutions={resolutions} stub={stub} onChange={update} generation={generation} onDone={() => setSheet(null)} />
+          <DesignControlsPanel resolutions={resolutions} stub={stub} onChange={update} generation={generation} onDone={(warning) => { setDraftRemovalWarning(warning ?? null); setSheet(null); }} />
         </div>
       </PaperSheet>
       <FinishSheet stub={stub} open={sheet === "finish"} onClose={() => setSheet(null)} />
