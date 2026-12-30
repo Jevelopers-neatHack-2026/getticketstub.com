@@ -108,6 +108,20 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
   const [status, setStatus] = useState<{ text: string; ok?: boolean; reopenFor?: string; photo?: { token: string; id: string; incarnation: number } }>({ text: "" });
   const [stampKey, setStampKey] = useState(0);
   const [busy, setBusy] = useState(false);
+  const storyAttempt = useRef(0);
+  const storyMemory = useRef<{ token: string; id: string | undefined }>({ token, id: decoded?.id });
+  useLayoutEffect(() => () => { storyAttempt.current += 1; }, []);
+  useLayoutEffect(() => {
+    const next = { token, id: decoded?.id };
+    const changed = storyMemory.current.token !== next.token || storyMemory.current.id !== next.id;
+    storyMemory.current = next;
+    if (changed && busy) {
+      // A render for another memory must not leave its old export message or disabled button behind.
+      storyAttempt.current += 1;
+      setBusy(false);
+      setStatus({ text: "" });
+    }
+  }, [token, decoded?.id, busy]);
   const [confirmStop, setConfirmStop] = useState(false);
   const [stopped, setStopped] = useState(false);
 
@@ -260,19 +274,26 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
   }
 
   async function downloadStory() {
+    const attempt = ++storyAttempt.current;
+    const memory = { token, id: stub.id };
+    const stillCurrent = () => storyAttempt.current === attempt && storyMemory.current.token === memory.token && storyMemory.current.id === memory.id;
+    let result: "attempted" | "failed" = "failed";
     setBusy(true);
     say("Building your story image…");
-    const blob = await renderStoryPng(stub);
-    setBusy(false);
-    // the image was made and a download started; whether the file was kept is the browser's business
-    flow("story_export", { action: "download", result: blob ? "generated" : "failed" });
-    if (!blob) {
-      say("We couldn't build the image. Try again, or take a screenshot of the preview.");
-      return;
+    try {
+      const blob = await renderStoryPng(stub);
+      if (!stillCurrent()) return;
+      if (!blob) throw new Error("Story image render returned no image");
+      const slug = e.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "stub";
+      if (!downloadBlob(blob, `ticketstub-${slug}-story.png`)) throw new Error("Story image download was not handed off");
+      result = "attempted";
+      if (stillCurrent()) say("We requested your story image download. If your download does not start, try again or take a screenshot of the preview.", true);
+    } catch {
+      if (stillCurrent()) say("We couldn't start the story image download. Try again, or take a screenshot of the preview.");
+    } finally {
+      if (stillCurrent()) flow("story_export", { action: "download", result });
+      if (storyAttempt.current === attempt) setBusy(false);
     }
-    const slug = e.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "stub";
-    downloadBlob(blob, `ticketstub-${slug}-story.png`);
-    say("Story saved", true);
   }
 
   function tearOpen() {
