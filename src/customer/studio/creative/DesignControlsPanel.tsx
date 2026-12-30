@@ -56,7 +56,7 @@ function sessionStorageOrNull(): Storage | null {
 function draftReadMessage(kind: "invalid" | "unavailable"): string {
   return kind === "invalid"
     ? "The saved design draft was damaged or had an unsupported format. Reset it to continue with the current stub settings."
-    : "Saved design drafts are unavailable in this browser session. Changes may not be saved.";
+    : "Saved design drafts could not be read. Retry before editing to protect any saved draft.";
 }
 
 export type DesignControlsApplyOutcome =
@@ -217,15 +217,13 @@ export function DesignControlsPanel({
   const [draftState, setDraftState] = useState<StoredDraftState | null>(
     initialDraftRead.kind === "valid" ? initialDraftRead.state ?? null : null,
   );
-  const [draftReadIssue, setDraftReadIssue] = useState(
-    initialDraftRead.kind === "invalid" || initialDraftRead.kind === "unavailable"
-      ? draftReadMessage(initialDraftRead.kind)
-      : null,
+  const [draftReadIssue, setDraftReadIssue] = useState<"invalid" | "unavailable" | null>(
+    initialDraftRead.kind === "invalid" || initialDraftRead.kind === "unavailable" ? initialDraftRead.kind : null,
   );
 
   const [storageIssue, setStorageIssue] = useState<string | null>(null);
   const [storageRemovalFailed, setStorageRemovalFailed] = useState(false);
-  const recoveryRequired = initialDraftRead.kind === "invalid" && !!draftReadIssue;
+  const recoveryRequired = draftReadIssue !== null;
 
   const hasUncommittedOnOtherVersion =
     !!draftState &&
@@ -327,7 +325,15 @@ export function DesignControlsPanel({
     persistDraft(nextState);
   };
 
+  const retryDraftRead = () => {
+    const result = readStoredDraft(sessionStorageOrNull(), storageKeyFor(stub.id));
+    setDraftReadIssue(result.kind === "invalid" || result.kind === "unavailable" ? result.kind : null);
+    if (result.kind === "valid") setDraftState(result.state);
+    if (result.kind === "empty") setDraftState(null);
+  };
+
   const resetDraft = () => {
+    if (draftReadIssue === "unavailable") return;
     const removed = persistDraft(null);
     if (!removed && (recoveryRequired || staleNotice)) return;
     setDraftState(null);
@@ -577,14 +583,16 @@ export function DesignControlsPanel({
 
       {draftReadIssue ? (
         <div className={`${styles.banner} ${styles.bannerError}`} role="alert" data-testid="design-controls-draft-recovery">
-          <span>{draftReadIssue}</span>
-          {initialDraftRead.kind === "invalid" ? (
+          <span>{draftReadMessage(draftReadIssue)}</span>
+          {draftReadIssue === "unavailable" ? (
+            <PaperButton type="button" onClick={retryDraftRead}>Retry reading saved draft</PaperButton>
+          ) : (
             <div>
               <PaperButton type="button" onClick={resetDraft}>
                 Reset saved draft
               </PaperButton>
             </div>
-          ) : null}
+          )}
         </div>
       ) : null}
 
@@ -705,7 +713,7 @@ export function DesignControlsPanel({
             {genBusy ? "Regenerating…" : "Regenerate art"}
           </PaperButton>
         ) : null}
-        <TearLink type="button" disabled={!isDirty || busy} onClick={resetDraft}>
+        <TearLink type="button" disabled={!isDirty || busy || recoveryRequired} onClick={resetDraft}>
           Reset draft
         </TearLink>
       </div>

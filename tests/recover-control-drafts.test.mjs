@@ -104,7 +104,7 @@ test("mounted panel explains malformed saved data and reset removes it", async (
   assert.equal(ui.container.querySelector('[data-testid="design-controls-draft-recovery"]'), null);
 });
 
-test("mounted panel reports unavailable session storage without losing access to controls", async (t) => {
+test("mounted panel reports unavailable session storage and offers a retry", async (t) => {
   const ui = mounted(undefined, { denied: true });
   t.after(() => ui.close());
   await ui.render();
@@ -215,8 +215,12 @@ test("failed edits warn until a later save succeeds", async (t) => {
 });
 
 test("reset clears current edits even when storage is denied", async (t) => {
-  const ui = mounted(undefined, { denied: true });
+  const ui = mounted();
   t.after(() => ui.close());
+  const storage = ui.dom.window.sessionStorage;
+  Object.defineProperty(ui.dom.window, "sessionStorage", { configurable: true, value: {
+    getItem: storage.getItem.bind(storage), setItem() { throw new Error("denied"); }, removeItem() { throw new Error("denied"); },
+  } });
   await ui.render();
   const toggle = ui.container.querySelector('[data-control-id] input[type="checkbox"]:not([disabled])');
   const original = toggle.checked;
@@ -232,8 +236,12 @@ test("successful apply completes and passes the removal warning to its caller", 
   let warning;
   let applied;
   let done = 0;
-  const ui = mounted(undefined, { denied: true, onDone: (message) => { done++; warning = message; }, onApplied: (message) => { applied = message; } });
+  const ui = mounted(undefined, { onDone: (message) => { done++; warning = message; }, onApplied: (message) => { applied = message; } });
   t.after(() => ui.close());
+  const storage = ui.dom.window.sessionStorage;
+  Object.defineProperty(ui.dom.window, "sessionStorage", { configurable: true, value: {
+    getItem: storage.getItem.bind(storage), setItem() { throw new Error("denied"); }, removeItem() { throw new Error("denied"); },
+  } });
   await ui.render();
   const toggle = ui.container.querySelector('[data-control-id] input[type="checkbox"]:not([disabled])');
   await React.act(async () => toggle.click());
@@ -267,4 +275,60 @@ test("failed stale draft removal keeps it available and editing blocked until re
   await ui.click("Retry removing saved draft");
   assert.equal(storage.getItem(ui.key), null);
   assert.equal(ui.container.querySelector('[data-testid="design-controls-stale-notice"]'), null);
+});
+
+
+test("unread drafts are protected until a successful retry checks their contents", async () => {
+  for (const raw of [saved("older-design", { selections: { old: "keep" }, answers: {} }), "{", null]) {
+    const ui = mounted(raw === null ? undefined : raw);
+    const storage = ui.dom.window.sessionStorage;
+    let denied = true;
+    let writes = 0;
+    Object.defineProperty(ui.dom.window, "sessionStorage", { configurable: true, value: {
+      getItem(key) { if (denied) throw new Error("temporarily denied"); return storage.getItem(key); },
+      setItem(key, value) { writes++; storage.setItem(key, value); },
+      removeItem(key) { writes++; storage.removeItem(key); },
+    } });
+    try {
+      await ui.render();
+      const controls = [...ui.container.querySelectorAll("[data-control-id] select, [data-control-id] input")];
+      assert.ok(controls.length && controls.every((c) => c.disabled || c.closest("fieldset:disabled")));
+      assert.ok([...ui.container.querySelectorAll("button")].find((b) => b.textContent.trim() === "Apply design changes").disabled);
+      await ui.click("Retry reading saved draft");
+      assert.ok(ui.container.querySelector('[data-testid="design-controls-draft-recovery"]'));
+      assert.equal(writes, 0);
+      denied = false;
+      await ui.click("Retry reading saved draft");
+      assert.equal(storage.getItem(ui.key), raw);
+      assert.equal(writes, 0);
+      if (raw === null) {
+        assert.ok(ui.container.querySelector('[data-control-id] input[type="checkbox"]:not([disabled])'));
+      } else if (raw === "{") {
+        assert.match(ui.container.textContent, /damaged/i);
+        assert.ok([...ui.container.querySelectorAll("button")].some((b) => b.textContent.trim() === "Reset saved draft"));
+      } else {
+        assert.match(ui.container.querySelector('[data-testid="design-controls-stale-notice"]').textContent, /keep/);
+      }
+    } finally { await ui.close(); }
+  }
+});
+
+
+test("retry restores a same-version saved draft before edits are enabled", async (t) => {
+  const ui = mounted();
+  t.after(() => ui.close());
+  const storage = ui.dom.window.sessionStorage;
+  const raw = saved(ui.stub.currentVersionId, { selections: { layout: "unlisted-option" }, answers: {} });
+  storage.setItem(ui.key, raw);
+  let denied = true;
+  Object.defineProperty(ui.dom.window, "sessionStorage", { configurable: true, value: {
+    getItem(key) { if (denied) throw new Error("denied"); return storage.getItem(key); },
+    setItem: storage.setItem.bind(storage), removeItem: storage.removeItem.bind(storage),
+  } });
+  await ui.render();
+  denied = false;
+  await ui.click("Retry reading saved draft");
+  assert.equal(storage.getItem(ui.key), raw);
+  assert.equal(ui.container.querySelector('[data-testid="design-controls-draft-recovery"]'), null);
+  assert.match(ui.container.textContent, /Draft edits pending/);
 });
