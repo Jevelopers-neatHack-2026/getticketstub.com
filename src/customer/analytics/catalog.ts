@@ -5,7 +5,7 @@
 // name or a parameter's meaning changes (adding events or enum values does not).
 import { MESSAGE_CODES } from "@/customer/feedback-messages/messages";
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export type ParamSpec =
   | { kind: "enum"; values: readonly string[] }
@@ -160,7 +160,7 @@ export const EVENTS = {
   public_wall_select: ev("share", { rank: int(100) }),
   gift_unwrap: ev("share", {}),
   /** A download click starts an export; it is not proof a file was saved. */
-  story_export: ev("share", { action: oneOf("download"), result: oneOf("generated", "failed") }),
+  story_export: ev("share", { action: oneOf("download"), result: oneOf("attempted", "failed") }),
   /** The stub itself as a PNG (front or back). `result` is the image being made; `method` is how it was handed over, never proof it was kept. */
   stub_download: ev("share", {
     side: oneOf("front", "back"),

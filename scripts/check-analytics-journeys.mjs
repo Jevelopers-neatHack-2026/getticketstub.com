@@ -15,7 +15,7 @@
 //             agent (suggestion, typed question), tear started/backed out, then torn -> exactly one tear_complete -> wall
 //   search    one settled search per query (typed key by key), zero results, result selection, reopened stub
 //   sharing   wall lamp open (pointer), encoded share landing (visitor), invalid and public-wall landings, gift unwrap,
-//             server share snapshot, owner landing, native share success and cancel, story download started
+//             server share snapshot, owner landing, native share success and cancel, story download handoff attempted
 //   claims    friends add/mode/invite copy/set to cart, set claim (missing name, sign-in choice, sandbox link, claimed),
 //             missing guest claim link
 //   commerce  checkout begin/options/add to cart, sandbox pay with no email (local) and with email (server receipt),
@@ -562,7 +562,7 @@ async function runViewport(vp) {
     from = await mark();
     check(T("memory: Story image"), await clickText("button", "Story image"));
     ev = await waitEvents(from, (e) => named(e, "story_export").length > 0, 8000);
-    check(T("memory: story export is the image generated and a download started (downloads are denied in this run)"), same(named(ev, "story_export").map((e) => pick(e.p, ["action", "result"])), [{ action: "download", result: "generated" }]), fmt(ev));
+    check(T("memory: story export is a download handoff attempted (downloads are denied in this run)"), same(named(ev, "story_export").map((e) => pick(e.p, ["action", "result"])), [{ action: "download", result: "attempted" }]), fmt(ev));
   }
 
   /* ================= friends and claims ================= */

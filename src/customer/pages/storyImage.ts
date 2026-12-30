@@ -149,15 +149,54 @@ export async function renderStoryPng(stub: Stub): Promise<Blob | null> {
   });
 }
 
-export function downloadBlob(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 2000);
+// A true result means click() returned, not that the browser allowed the download.
+export function downloadBlob(blob: Blob, filename: string): boolean {
+  let url: string | null = null;
+  let anchor: HTMLAnchorElement | null = null;
+  let handedOff = false;
+  try {
+    url = URL.createObjectURL(blob);
+    anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    handedOff = true;
+  } catch {
+    handedOff = false;
+  } finally {
+    try {
+      anchor?.remove();
+    } catch {
+      // Anchor cleanup must not mask whether the click returned.
+    }
+    if (url) {
+      if (handedOff) {
+        try {
+          setTimeout(() => {
+            try {
+              URL.revokeObjectURL(url!);
+            } catch {
+              // Cleanup failure does not change an attempted browser handoff.
+            }
+          }, 2000);
+        } catch {
+          try {
+            URL.revokeObjectURL(url);
+          } catch {
+            // Cleanup failure does not change an attempted browser handoff.
+          }
+        }
+      } else {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // Cleanup failure does not mask the handoff failure.
+        }
+      }
+    }
+  }
+  return handedOff;
 }
 
 /** Downscale a photo before it goes into local storage (keeps the wall under the quota). */
