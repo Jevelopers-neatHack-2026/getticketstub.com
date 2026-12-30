@@ -45,6 +45,8 @@ Legend. **Owner** is the module that owns the behaviour, not a person. **Access*
 | `/admin`, `/admin/[...path]` | `app/admin` (host) + local `admin-fixture/1` | staff | the host fixture is rendered; team-dashboard package is not imported | everyone else: a real 404. See "Admin mount interface and current fixture". |
 | `/_not-found` (any unknown path) | `app/not-found.tsx` | public | | warm copy; Make, Wall, Help |
 
+Search files, not pages: `app/robots.ts` and `app/sitemap.ts` serve robots.txt and sitemap.xml. The sitemap lists only `PUBLIC_PATHS` in `app/site.ts`, and each of those pages declares its own canonical address.
+
 ### Redirects
 
 | From | To | How | Why |
