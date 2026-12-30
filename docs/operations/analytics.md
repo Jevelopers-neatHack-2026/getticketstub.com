@@ -33,7 +33,7 @@ All code is in `src/customer/analytics/`. Product code needs one import.
 | Module | Role |
 | --- | --- |
 | `track.ts` | Public API: `track(name, params)`, `trackOnce(key, name, params)`, `toMajorUnits(minor)`. Never throws, never awaits, no-op on the server |
-| `catalog.ts` | The single, versioned event catalog (`SCHEMA_VERSION = 1`): every event, its parameters as closed enums / bounded integers / money / booleans, runtime-stamped truth values, forbidden and reserved names. `src/customer/flows/events.ts` types its `flow()` helper from it |
+| `catalog.ts` | The single, versioned event catalog (`SCHEMA_VERSION = 2`): every event, its parameters as closed enums / bounded integers / money / booleans, runtime-stamped truth values, forbidden and reserved names. `src/customer/flows/events.ts` types its `flow()` helper from it |
 | `validate.ts` | Runtime enforcement of the catalog. A bad event is dropped whole (never trimmed or coerced) |
 | `routes.ts` | Route templates, page titles, `page_location` and `page_referrer` sanitization, campaign allowlist |
 | `consent.ts` | The visitor's choice (`unset`/`granted`/`denied`) in `localStorage` (`ticketstub.analytics-consent.v1`), cross-tab sync, `openConsentPreferences()` |
@@ -183,7 +183,7 @@ Added by the runtime (callers cannot set them; `validate.ts` rejects them):
 
 | Field | Value |
 | --- | --- |
-| `schema_version` | `1` |
+| `schema_version` | `2` |
 | `deployment_env` | `production` \| `preview` |
 | `runtime_mode` | `demo` \| `live` (AI runtime only) |
 | `route_template` | the current page's template |
@@ -547,6 +547,7 @@ validation below, in the preview property.
   card, the reopen tag and the script disappear on the next page load; `track()` becomes a no-op; customer flows
   are unaffected. Stored consent records are harmless and reused if analytics returns. To remove collected data
   use GA's data deletion requests.
+- Schema version 2 records `story_export.result=attempted` for a browser handoff; version 1 used `generated`. Filter reports by version when comparing these results.
 - **Schema changes:** adding events or enum values keeps `schema_version`; renaming or changing meaning bumps it
   and the dictionary above, and reports should filter on `schema_version` across the change.
 

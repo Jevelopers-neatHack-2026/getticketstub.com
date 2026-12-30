@@ -110,6 +110,7 @@ export default function MemoryPage({ token, gift, giftTo, giftToken, wrap = true
   const [busy, setBusy] = useState(false);
   const storyAttempt = useRef(0);
   const storyMemory = useRef<{ token: string; id: string | undefined }>({ token, id: decoded?.id });
+  useLayoutEffect(() => () => { storyAttempt.current += 1; }, []);
   useLayoutEffect(() => {
     const next = { token, id: decoded?.id };
     const changed = storyMemory.current.token !== next.token || storyMemory.current.id !== next.id;

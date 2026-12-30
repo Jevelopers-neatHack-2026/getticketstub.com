@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { registerHooks } from "node:module";
+import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 import "./analytics-hooks.mjs";
 
@@ -88,6 +89,8 @@ test("a failed render can be retried and each attempt has one outcome", async t 
 
 test("the analytics catalog accepts attempted handoffs without claiming generated", async () => {
   const { validateEvent } = await import("../src/customer/analytics/validate.ts");
+  const { SCHEMA_VERSION } = await import("../src/customer/analytics/catalog.ts");
+  assert.equal(SCHEMA_VERSION, 2);
   assert.equal(validateEvent("story_export", { action: "download", result: "attempted" }).ok, true);
   assert.equal(validateEvent("story_export", { action: "download", result: "generated" }).ok, false);
 });
@@ -124,6 +127,24 @@ test("a render finishing after the memory changes cannot start a download", asyn
   assert.equal(downloads, 0);
   assert.doesNotMatch(document.body.textContent, /story image download is starting|Story saved/);
   assert.deepEqual(exports().map(([, fields]) => fields.result), ["failed"]);
+});
+
+test("a render finishing after unmount cannot hand off or update the page", async t => {
+  let finish;
+  let downloads = 0;
+  const m = await mount(t, () => new Promise(resolve => { finish = resolve; }), () => { downloads++; return true; });
+  await act(async () => m.button().click());
+  await act(async () => m.root.unmount());
+  await act(async () => finish(new Blob(["png"], { type: "image/png" })));
+  assert.equal(downloads, 0);
+  assert.deepEqual(exports().map(([, fields]) => fields.result), ["failed"]);
+});
+
+test("the browser journey expects an attempted story handoff", () => {
+  const source = readFileSync(new URL("../scripts/check-analytics-journeys.mjs", import.meta.url), "utf8");
+  const assertion = source.split("\n").find(line => line.includes('check(T("memory: story export'));
+  assert.match(assertion, /handoff attempted/);
+  assert.match(assertion, /result: "attempted"/);
 });
 
 test("downloadBlob removes its temporary anchor and revokes the object URL", async t => {

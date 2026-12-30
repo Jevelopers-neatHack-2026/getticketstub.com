@@ -5,7 +5,7 @@
 // name or a parameter's meaning changes (adding events or enum values does not).
 import { MESSAGE_CODES } from "@/customer/feedback-messages/messages";
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export type ParamSpec =
   | { kind: "enum"; values: readonly string[] }
