@@ -32,7 +32,7 @@ account eligibility and hosted verification remain distinct. No provider charge 
 | `TICKETSTUB_DB`, `TICKETSTUB_FILES` | Application storage | Durable sessions/ownership/quotas and images | No, private paths | Persistent deployments |
 | `TICKETSTUB_OPS_ENVIRONMENT` | Application / isolation gate and telemetry | `production`, `preview`, `test`, `development`; creative maps Preview to Finance `test` | No | Enabled canonical host; Preview/Production differ |
 | Existing full source revision (`GIT_SHA` etc.; build `TICKETSTUB_BUILD_COMMIT`) | `deployedCommit` / health and creative manifest | Reproduced application SHA; reuses established metadata | No | Enabled canonical host |
-| `TICKETSTUB_ANALYTICS_ENV`, `TICKETSTUB_GA_MEASUREMENT_ID`, `TICKETSTUB_GA_DEBUG` | Application browser analytics | Existing public Preview overrides | No | Restore manually after each authorized publication |
+| `TICKETSTUB_ANALYTICS_ENV`, `TICKETSTUB_GA_MEASUREMENT_ID`, `TICKETSTUB_GA_DEBUG` | Application browser analytics (the GTM container id is in the code, not a setting) | Existing public Preview overrides | No | Restore manually after each authorized publication |
 
 Existing Research/agent, Neatlogs, mail, backup and fulfillment settings retain their ownership and rotation.
 Never place credential values in grouped configuration, an authority registry, a manifest, an issue or a diagnostic.

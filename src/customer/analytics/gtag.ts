@@ -1,11 +1,12 @@
-// The GA4 adapter. Nothing here runs until the runtime has consent: no script, no dataLayer, no
-// cookie. After consent it injects gtag.js once, configures it for manual, sanitized page views with
-// Google signals and ad features off, and sends only what the runtime hands it. The config and every hit
-// the runtime sends carry an explicit sanitized page_location/page_referrer/page_title, so those hits never
-// fall back to document.location, document.referrer or document.title (which can hold share tokens, typed
-// input or stub titles). Hits gtag.js builds by itself are not covered: enhanced measurement must stay off
+// The GA4 adapter, through Google Tag Manager. Nothing here runs until the runtime has consent: no script, no
+// dataLayer, no cookie. After consent it injects gtm.js once and pushes only what the runtime hands it. The
+// container's Google tag is set to manual page views with Google signals and ad features off. The page pushed
+// before gtm.js and every event carry an explicit sanitized page_location/page_referrer/page_title, so those hits
+// never fall back to document.location, document.referrer or document.title (which can hold share tokens, typed
+// input or stub titles). Hits the Google tag builds by itself are not covered: enhanced measurement must stay off
 // in the GA stream. If the script is blocked or times out, the tag is disabled for the rest of the page.
-import type { AnalyticsConfig } from "./config";
+import { EVENTS, INTERNAL_EVENTS, type EventSpec } from "./catalog";
+import { GTM_CONTAINER_ID, type AnalyticsConfig } from "./config";
 import type { SafeParams } from "./validate";
 
 export interface PageContext {
@@ -40,7 +41,19 @@ export function toGaParams(name: string, params: SafeParams): Record<string, unk
   return { ...rest, items: [item] };
 }
 
-export const GTAG_ORIGIN = "https://www.googletagmanager.com";
+/**
+ * Every parameter the container reads, all undefined. GTM keeps dataLayer values between pushes, so each event
+ * starts from this or it would inherit the previous event's parameters.
+ */
+export const EMPTY_PARAMS: Readonly<Record<string, undefined>> = Object.fromEntries(
+  [
+    ...Object.values<EventSpec>({ ...EVENTS, ...INTERNAL_EVENTS }).flatMap((spec) => [...Object.keys(spec.params), ...Object.keys(spec.fixed ?? {})]),
+    "items", "schema_version", "deployment_env", "runtime_mode", "route_template",
+    "page_location", "page_referrer", "page_title", "debug_mode",
+  ].map((key) => [key, undefined]),
+);
+
+export const GTM_ORIGIN = "https://www.googletagmanager.com";
 export const LOAD_TIMEOUT_MS = 10_000;
 
 type GtagWindow = Window & { dataLayer?: unknown[]; [disable: `ga-disable-${string}`]: boolean | undefined };
@@ -78,11 +91,17 @@ export function createGtagTransport(config: AnalyticsConfig, win: Window = windo
   /** The script failed or timed out: the tag stays disabled for the rest of this page, even if it runs late. */
   let dead = false;
 
-  // gtag.js reads the Arguments object, not an array, from the dataLayer.
+  // Consent and set commands: Google reads the Arguments object, not an array, from the dataLayer.
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   function gtag(..._args: unknown[]) {
     // eslint-disable-next-line prefer-rest-params
     (w.dataLayer ??= []).push(arguments);
+  }
+
+  const debugMode = config.debug ? true : undefined;
+
+  function push(entry: Record<string, unknown>) {
+    (w.dataLayer ??= []).push(entry);
   }
 
   function setPage(page: PageContext) {
@@ -115,15 +134,9 @@ export function createGtagTransport(config: AnalyticsConfig, win: Window = windo
       });
       gtag("set", "ads_data_redaction", true);
       gtag("set", "url_passthrough", false);
-      gtag("js", new Date());
-      gtag("config", config.measurementId, {
-        send_page_view: false,
-        allow_google_signals: false,
-        allow_ad_personalization_signals: false,
-        cookie_flags: "SameSite=Lax;Secure",
-        ...page,
-        ...(config.debug ? { debug_mode: true } : {}),
-      });
+      // Read by the container's Google tag, which must have the sanitized page before it starts.
+      push({ ...page, cookie_flags: "SameSite=Lax;Secure", debug_mode: debugMode });
+      push({ "gtm.start": Date.now(), event: "gtm.js" });
       loading = new Promise<void>((resolve, reject) => {
         const script = doc.createElement("script");
         let settled = false;
@@ -147,8 +160,8 @@ export function createGtagTransport(config: AnalyticsConfig, win: Window = windo
           } else resolve();
         }
         script.async = true;
-        script.src = `${GTAG_ORIGIN}/gtag/js?id=${encodeURIComponent(config.measurementId)}`;
-        script.dataset.analytics = "ga4";
+        script.src = `${GTM_ORIGIN}/gtm.js?id=${GTM_CONTAINER_ID}`;
+        script.dataset.analytics = "gtm";
         script.onload = () => finish();
         script.onerror = () => finish(new Error("blocked"));
         doc.head.appendChild(script);
@@ -161,7 +174,10 @@ export function createGtagTransport(config: AnalyticsConfig, win: Window = windo
       // builds itself, but it is NOT a guarantee: enhanced measurement (history page views, scrolls,
       // outbound clicks) can read the real URL and must stay off in the GA stream settings.
       if (name === "page_view") setPage({ page_location: String(params.page_location), page_referrer: String(params.page_referrer), page_title: String(params.page_title) });
-      gtag("event", name, toGaParams(name, params));
+      const shaped = toGaParams(name, params);
+      // GTM merges arrays, so a field of the previous item would survive in the new one: clear them first.
+      if (shaped.items) push({ items: undefined });
+      push({ ...EMPTY_PARAMS, ...shaped, debug_mode: debugMode, event: name });
     },
     pause() {
       disable();

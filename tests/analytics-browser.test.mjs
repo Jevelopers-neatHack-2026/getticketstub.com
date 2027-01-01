@@ -74,11 +74,16 @@ const runtime = await import("../src/customer/analytics/runtime.ts");
 const consent = await import("../src/customer/analytics/consent.ts");
 consentModule = consent;
 const gtag = await import("../src/customer/analytics/gtag.ts");
+const { EVENTS, INTERNAL_EVENTS } = await import("../src/customer/analytics/catalog.ts");
 const { track } = await import("../src/customer/analytics/track.ts");
 
-/** dataLayer entries as plain arrays (gtag pushes Arguments objects). */
-const layer = (w) => (w.dataLayer ?? []).map((a) => Array.from(a));
-const events = (w) => layer(w).filter((a) => a[0] === "event");
+/** dataLayer entries: gtag commands (Arguments objects) as plain arrays, GTM pushes as they are. */
+const layer = (w) => (w.dataLayer ?? []).map((a) => (Object.prototype.toString.call(a) === "[object Arguments]" ? Array.from(a) : a));
+const isEvent = (a) => typeof a.event === "string" && a.event !== "gtm.js";
+/** Event pushes as [ "event", name, params ]. */
+const events = (w) => layer(w).filter(isEvent).map(({ event, ...params }) => ["event", event, params]);
+/** The push the container's Google tag reads its settings from. */
+const pagePush = (w) => layer(w).find((a) => "cookie_flags" in a);
 
 /** What the Analytics component does on mount: configure, read the choice, follow it. */
 function boot(b, config = CONFIG) {
@@ -122,14 +127,14 @@ describe("before consent", () => {
 });
 
 describe("accept", () => {
-  test("injects gtag.js once, configured for manual sanitized page views with ads off", async () => {
+  test("injects gtm.js once, after consent defaults with ads off and the sanitized page", async () => {
     const b = fakeBrowser();
     unsubscribe = boot(b);
     track("intake_submit", { entry: "home", input_source: "link", result: "accepted" }); // before consent: gone
     consent.setConsent("granted");
     assert.equal(b.scripts.length, 1);
     const [script] = b.scripts;
-    assert.equal(script.src, "https://www.googletagmanager.com/gtag/js?id=G-TEST000000");
+    assert.equal(script.src, "https://www.googletagmanager.com/gtm.js?id=GTM-MZ34PVPW");
     assert.equal(script.async, true);
 
     const l = layer(b.window);
@@ -138,15 +143,19 @@ describe("accept", () => {
     assert.equal(consentDefault.ad_storage, "denied");
     assert.equal(consentDefault.ad_user_data, "denied");
     assert.equal(consentDefault.ad_personalization, "denied");
-    const config = l.find((a) => a[0] === "config");
-    assert.equal(config[1], "G-TEST000000");
-    assert.equal(config[2].send_page_view, false);
-    assert.equal(config[2].allow_google_signals, false);
-    assert.equal(config[2].allow_ad_personalization_signals, false);
-    assert.equal(config[2].page_location, "https://getticketstub.example/s/:token");
-    assert.equal(config[2].page_referrer, "https://mail.example.com/");
-    assert.equal(config[2].page_title, "Share page");
-    assert.equal(config[2].debug_mode, undefined);
+    assert.deepEqual(pagePush(b.window), {
+      page_location: "https://getticketstub.example/s/:token",
+      page_referrer: "https://mail.example.com/",
+      page_title: "Share page",
+      cookie_flags: "SameSite=Lax;Secure",
+      debug_mode: undefined,
+    });
+    // GTM reads the queue in order: consent, then the page, then the start event.
+    const start = l.findIndex((a) => a.event === "gtm.js");
+    assert.equal(typeof l[start]["gtm.start"], "number");
+    assert.equal(l.findIndex((a) => a[0] === "consent"), 0);
+    assert.ok(l.findIndex((a) => "cookie_flags" in a) < start);
+    assert.ok(!l.some((a) => a[0] === "config" || a[0] === "js"), "the container configures GA, not the page");
     assert.deepEqual(events(b.window), []); // nothing until the tag has loaded
 
     script.onload();
@@ -174,7 +183,45 @@ describe("accept", () => {
     const b = fakeBrowser();
     unsubscribe = boot(b, { ...CONFIG, debug: true });
     consent.setConsent("granted");
-    assert.equal(layer(b.window).find((a) => a[0] === "config")[2].debug_mode, true);
+    assert.equal(pagePush(b.window).debug_mode, true);
+    b.scripts[0].onload();
+    await flush();
+    assert.equal(events(b.window)[0][2].debug_mode, true);
+  });
+
+  test("an event never inherits parameters or items from the one before it", async () => {
+    const b = fakeBrowser();
+    unsubscribe = boot(b);
+    consent.setConsent("granted");
+    b.scripts[0].onload();
+    await flush();
+    const from = b.window.dataLayer.length;
+    track("add_to_cart", { currency: "USD", value: 49, item_id: "print_matte_classic", quantity: 2, context: "checkout" });
+    track("begin_checkout", { currency: "USD", value: 49, item_id: "print_matte_classic", item_count: 1, context: "cart" });
+    track("tear_start");
+    // What GTM's data layer holds at each event: objects and arrays merge, everything else (undefined too) replaces.
+    const merge = (into, value) => {
+      for (const [k, v] of Object.entries(value)) {
+        if (Array.isArray(v)) merge((into[k] = Array.isArray(into[k]) ? into[k] : []), v);
+        else if (v && typeof v === "object") merge((into[k] = into[k] && typeof into[k] === "object" ? into[k] : {}), v);
+        else into[k] = v;
+      }
+      return into;
+    };
+    const model = {};
+    const seen = [];
+    for (const entry of b.window.dataLayer.slice(from)) {
+      merge(model, entry);
+      if (entry.event) seen.push(structuredClone(model));
+    }
+    assert.deepEqual(seen.map((s) => s.event), ["add_to_cart", "begin_checkout", "tear_start"]);
+    assert.equal(seen[0].items[0].quantity, 2);
+    assert.deepEqual(seen[1].items, [{ item_id: "print_matte_classic", item_category: "print", item_variant: "matte_classic" }]);
+    assert.equal(seen[1].item_count, 1);
+    for (const key of ["currency", "value", "context", "capability", "item_count", "items"]) assert.equal(seen[2][key], undefined, key);
+    // Every key the catalog can send is present on every event push.
+    const keys = Object.values({ ...EVENTS, ...INTERNAL_EVENTS }).flatMap((spec) => Object.keys(spec.params));
+    for (const [, name, params] of events(b.window)) for (const key of [...keys, "items", "debug_mode"]) assert.ok(key in params, `${name} sets ${key}`);
   });
 
   test("the choice survives a reload: the next page load starts the tag without asking", async () => {
@@ -195,7 +242,7 @@ describe("accept", () => {
     assert.equal(b.window.dataLayer, undefined);
     runtime.recordPageView(b.window.location.pathname, b.window.location.search);
     assert.equal(b.scripts.length, 1);
-    const cfg = layer(b.window).find((a) => a[0] === "config")[2];
+    const cfg = pagePush(b.window);
     assert.equal(cfg.page_location, "https://getticketstub.example/s/:token");
     assert.equal(cfg.page_title, "Share page");
     assert.equal(cfg.page_referrer, "https://mail.example.com/");
@@ -228,7 +275,7 @@ describe("reject and withdraw", () => {
     consent.setConsent("granted");
     b.scripts[0].onload();
     await flush();
-    // what gtag.js would have written
+    // what the Google tag would have written
     b.cookies.jar.set("_ga", "GA1.1.123.456");
     b.cookies.jar.set("_ga_TEST000000", "GS1.1.789");
     b.cookies.jar.set("ticketstub_keep", "1");
@@ -287,7 +334,7 @@ describe("reject and withdraw", () => {
 });
 
 /**
- * What gtag.js does when it finally executes: replay the dataLayer, honour ga-disable-<id> and the latest
+ * What the container does when it finally executes: replay the dataLayer, honour ga-disable-<id> and the latest
  * analytics_storage consent, and only then set the _ga cookie and send hits. Returns the hits it sent.
  */
 function runLateGtag(b, id = "G-TEST000000") {
@@ -297,13 +344,65 @@ function runLateGtag(b, id = "G-TEST000000") {
     if (a[0] === "consent" && a[2]?.analytics_storage) storage = a[2].analytics_storage;
     const collecting = storage === "granted" && b.window[`ga-disable-${id}`] !== true;
     if (!collecting) continue;
-    if (a[0] === "config" || a[0] === "event") {
+    if (isEvent(a)) {
       b.cookies.jar.set("_ga", "GA1.1.late.1");
-      hits.push(a[0] === "event" ? a[1] : "config");
+      hits.push(a.event);
     }
   }
   return hits;
 }
+
+describe("staff pages after a public page", () => {
+  test("nothing is sent for them, and the page returned to is counted once", async () => {
+    const b = fakeBrowser();
+    unsubscribe = boot(b);
+    consent.setConsent("granted");
+    b.scripts[0].onload();
+    await flush();
+    runtime.recordPageView("/account");
+    const before = layer(b.window).length;
+    runtime.recordPageView("/admin/users/SEEDTOKEN7f3a");
+    track("tear_start");
+    runtime.trackInternal("web_vital", { metric_name: "LCP", metric_value: 100, navigation_type: "navigate" });
+    assert.equal(layer(b.window).length, before);
+    runtime.recordPageView("/account");
+    assert.deepEqual(events(b.window).slice(-1).map((e) => [e[1], e[2].route_template]), [["page_view", "/account"]]);
+    assert.equal(events(b.window).filter((e) => e[2].route_template === "/account").length, 2);
+    assertNoSeeds(b);
+  });
+
+  test("a withdrawal on one stops the loaded tag; allowing again sends nothing until a public page", async () => {
+    const b = fakeBrowser();
+    unsubscribe = boot(b);
+    consent.setConsent("granted");
+    b.scripts[0].onload();
+    await flush();
+    runtime.recordPageView("/admin");
+    const count = events(b.window).length;
+    consent.setConsent("denied");
+    assert.equal(b.window["ga-disable-G-TEST000000"], true);
+    assert.deepEqual(layer(b.window).at(-1), ["consent", "update", { analytics_storage: "denied" }]);
+    consent.setConsent("granted");
+    assert.equal(events(b.window).length, count);
+    runtime.recordPageView("/wall");
+    assert.deepEqual(events(b.window).slice(count).map((e) => [e[1], e[2].route_template]), [["page_view", "/wall"]]);
+  });
+
+  test("a first Allow on one loads the tag only at the next public page", async () => {
+    const b = fakeBrowser();
+    unsubscribe = boot(b);
+    runtime.recordPageView("/admin");
+    consent.setConsent("granted");
+    track("tear_start");
+    assert.equal(b.scripts.length, 0);
+    assert.equal(b.window.dataLayer, undefined);
+    runtime.recordPageView("/wall");
+    assert.equal(b.scripts.length, 1);
+    b.scripts[0].onload();
+    await flush();
+    assert.deepEqual(events(b.window).map((e) => [e[1], e[2].route_template]), [["page_view", "/wall"]]);
+  });
+});
 
 describe("blocked or slow tag", () => {
   test("control: the late-execution model does collect when the tag is enabled and granted", async () => {

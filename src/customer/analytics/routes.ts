@@ -53,6 +53,9 @@ export const ROUTES: readonly Route[] = [
 export const UNKNOWN_TEMPLATE = "/unknown";
 export const API_TEMPLATE = "/api";
 
+/** Staff pages are not measured: nothing is loaded or sent for them. */
+export const isStaffPath = (pathname: string): boolean => /^\/admin(\/|$)/.test(pathname);
+
 export interface SafePage {
   template: string;
   title: string;

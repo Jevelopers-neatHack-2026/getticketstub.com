@@ -6,6 +6,7 @@ export type DeploymentEnv = "production" | "preview";
 export type RuntimeMode = "demo" | "live";
 
 export interface AnalyticsConfig {
+  /** This host's GA4 stream: the id to disable and whose cookies to clear on withdrawal. The container routes by hostname. */
   measurementId: string;
   /** Which deployment this is; sent on every event so preview traffic can never pass for production. */
   environment: DeploymentEnv;
@@ -14,6 +15,12 @@ export interface AnalyticsConfig {
   /** Send GA's debug_mode so events show in DebugView (designated test property only). */
   debug: boolean;
 }
+
+/**
+ * The Google Tag Manager container, the same one on every host. It picks the GA4 property by hostname (Preview
+ * has its own) and sends nothing from a hostname it does not list. Public by design, like the measurement id.
+ */
+export const GTM_CONTAINER_ID = "GTM-MZ34PVPW";
 
 const MEASUREMENT_ID = /^G-[A-Z0-9]{4,16}$/;
 

@@ -135,6 +135,8 @@ layout reads them per request, so enabling, switching property or disabling need
 they are ordinary environment variables, not `NEXT_PUBLIC_` names, and the measurement id is not a secret.
 Even when configured, nothing loads in a browser until the visitor accepts the analytics card.
 
+- GA4 is reached through one Google Tag Manager container, whose id is in the code. It picks the property by hostname
+  and sends nothing from other hosts ([container](analytics.md#google-tag-manager-container)).
 - Preview must use its own GA4 test property (or, deliberately, its own stream), never the production id.
 - `TICKETSTUB_GA_DEBUG=1` marks events for DebugView; use it only with the test property.
 - `TICKETSTUB_ANALYTICS_DISABLED=1` is the rollback switch; it overrides everything else.
