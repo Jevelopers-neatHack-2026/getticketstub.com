@@ -18,7 +18,7 @@ the run rather than hanging CI.
 ## What it isolates
 
 - **No Google traffic.** The app is configured with the synthetic preview id `G-TEST000000`, never a real property.
-  Chrome resolves loopback only (`scripts/lib/cdp.mjs`). The `gtag.js` request is answered locally with an empty
+  Chrome resolves loopback only (`scripts/lib/cdp.mjs`). The `gtm.js` request is answered locally with an empty
   script, or failed with `BlockedByClient` to play an ad blocker. Every request that leaves loopback is recorded, and
   the run fails if anything other than that one tag request appears.
 - **No providers, no mail.** `TICKETSTUB_RUNTIME_MODE=demo`, so research, art and agent use fixtures, and a pasted
@@ -28,7 +28,7 @@ the run rather than hanging CI.
   uses a throwaway profile, and each viewport starts with cleared site storage. Downloads are denied.
 - **Synthetic private values.** Every typed name, email, gift note, organizer name, CSV header and cell, CSV and photo
   file name, share token, query and pasted link starts with `zq`. One case-insensitive sweep of the entire dataLayer
-  (events, `config`, `set`, `consent`) and of every outbound request URL and body must find none.
+  (events, page, `set`, `consent`) and of every outbound request URL and body must find none.
 
 ## What it checks (281 checks: 140 at the phone size, 141 at desktop)
 
@@ -70,7 +70,7 @@ comfortable to reach or legible. Root's phone checks of the deployed site cover 
 
 | Journey | Driven through | Asserted |
 |---|---|---|
-| Consent | the choice card, the Analytics tag | No tag request and no events before a choice. "No thanks" holds across an in-app navigation and a reload. Reopen → Allow: exactly one tag request (synthetic id) and one sanitized `page_view` (`/make`, query dropped). "Turn off analytics": `consent update analytics_storage=denied`, `ga-disable-<id>` set, then nothing more in the dataLayer (in-app navigation and a search). After a reload: no tag request, no events. |
+| Consent | the choice card, the Analytics tag | No tag request and no events before a choice. "No thanks" holds across an in-app navigation and a reload. Reopen → Allow: exactly one tag request (the GTM container) and one sanitized `page_view` (`/make`, query dropped). "Turn off analytics": `consent update analytics_storage=denied`, `ga-disable-<id>` set, then nothing more in the dataLayer (in-app navigation and a search). After a reload: no tag request, no events. |
 | Blocked tag | Allow with the tag failed | The tag fails closed (disabled, zero events). A full demo creation still reaches the studio, nothing is sent, and there are no page errors. |
 | Intake and creation | Make my stub (empty, a private link), the Pale Hours demo tag, Flip | `intake_invalid(empty)`. A link: `intake_submit(link, accepted)` → `creation_start` → `research_complete(error, demo_only)` → `creation_error`, no completion, back on `/make`. The demo: `intake_submit(make, demo, accepted)` → `creation_start` → `reveal_complete` → `creation_complete(created, storage ok)` → `page_view /studio/:id` → `studio_open(ready)`, each exactly once and in that order, with no `research_complete` for a handed-in demo. `studio_flip(button)` once. |
 | Studio edits (visible controls) | the style dots (phone) or the styles rail (desktop), ArrowRight (desktop), the stock and finish pickers | `studio_edit(edition=minimal, method dots|rail, stored)`, desktop `studio_edit(edition, keyboard)`, `studio_edit(material=framed, stored)`, `studio_edit(finish=matte, stored)`: exactly one each, named by what changed. |
@@ -118,7 +118,7 @@ comfortable to reach or legible. Root's phone checks of the deployed site cover 
 
 - **Real Google.** No request reaches Google. DebugView/Realtime ingestion, GA admin settings, enhanced measurement
   and the deployed hosts are verified by hand (see `analytics-live-validation.md`).
-- **Script races with the real tag.** The stub `gtag.js` is empty, so timing between the real tag's network sends
+- **Script races with the real tag.** The stub `gtm.js` is empty, so timing between the real tag's network sends
   and navigation is not exercised.
 - **A real signed-in account.** Magic-link confirmation (`sign_in_return(signed_in)`), account sync, organizer guest
   links published to an account (`organizer_publish(server)`), guest claims (`/claim/g/` with a valid token), the

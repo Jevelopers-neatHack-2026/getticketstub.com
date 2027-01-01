@@ -2,7 +2,7 @@
 //   npm run build && node scripts/check-analytics-journeys.mjs
 // Starts `next start` on a free loopback port with a synthetic preview configuration (G-TEST000000, never a real
 // property), sandbox mail and a throwaway database and files folder. Chrome resolves loopback only (scripts/lib/cdp.mjs);
-// the gtag.js request is answered locally with an empty stub (or failed, to play an ad blocker), so nothing reaches
+// the gtm.js request is answered locally with an empty stub (or failed, to play an ad blocker), so nothing reaches
 // Google and no paid provider is called (demo runtime). Events are read from window.dataLayer, which is exactly what the
 // GA tag would read. Every journey runs twice, at a phone (390 x 844, touch emulation) and a desktop (1280 x 900) size,
 // through the rendered UI: controls get real pointer clicks only when visible and uncovered (any programmatic fallback
@@ -52,6 +52,9 @@ const freePort = () =>
   });
 
 const MEASUREMENT_ID = "G-TEST000000";
+const TAG_URL = "https://www.googletagmanager.com/gtm.js?id=GTM-MZ34PVPW";
+/** Event pushes in the dataLayer as { name, p }. */
+const toEvents = (entries) => entries.filter((a) => a.event && a.event !== "gtm.js").map(({ event, ...p }) => ({ name: event, p }));
 /** Private values typed, uploaded or put in addresses. All start with "zq" so one case-insensitive sweep finds any leak. */
 const SEED = {
   token: "ZQTOKEN7f3a9c",
@@ -177,7 +180,7 @@ async function runViewport(vp) {
         requestId: m.params.requestId,
         responseCode: 200,
         responseHeaders: [{ name: "content-type", value: "text/javascript" }],
-        body: Buffer.from("/* offline stub of gtag.js */").toString("base64"),
+        body: Buffer.from("/* offline stub of gtm.js */").toString("base64"),
       });
   });
   await page.send("Fetch.enable", { patterns: [{ urlPattern: "*googletagmanager.com*" }, { urlPattern: "*google-analytics.com*" }, { urlPattern: "*doubleclick.net*" }] });
@@ -186,12 +189,12 @@ async function runViewport(vp) {
   const archive = []; // dataLayer entries from documents we navigated away from
   const raw = async () => {
     try {
-      return JSON.parse(await page.eval("JSON.stringify((window.dataLayer || []).map((a) => Array.from(a)))"));
+      return JSON.parse(await page.eval("JSON.stringify((window.dataLayer || []).map((a) => Object.prototype.toString.call(a) === '[object Arguments]' ? Array.from(a) : a))"));
     } catch {
       return [];
     }
   };
-  const events = async () => (await raw()).filter((a) => a[0] === "event").map((a) => ({ name: a[1], p: a[2] ?? {} }));
+  const events = async () => toEvents(await raw());
   const allEntries = async () => [...archive, ...(await raw())];
   async function hard(path, settle = 1200) {
     archive.push(...(await raw()));
@@ -322,7 +325,7 @@ async function runViewport(vp) {
   check(T("consent: reopen the choices from the Analytics tag"), await clickSel('button[aria-label^="Analytics choices"]'));
   check(T("consent: Allow after a denial"), await page.waitFor(`[...document.querySelectorAll("button")].some((b) => b.textContent.trim() === "Allow analytics")`) && (await allow()));
   let ev = await waitEvents(0, (e) => named(e, "page_view").length > 0);
-  check(T("consent: one tag request after Allow, for the synthetic id only"), tagRequests.length === 1 && tagRequests[0].includes(`id=${MEASUREMENT_ID}`), tagRequests.join(","));
+  check(T("consent: one tag request after Allow, for the container only"), tagRequests.length === 1 && tagRequests[0] === TAG_URL, tagRequests.join(","));
   check(T("consent: the current page is viewed once, sanitized (/make, no query)"), named(ev, "page_view").length === 1 && ev[0].p.page_location === `${base}/make`, fmt(ev));
   // withdrawal
   check(T("withdraw: reopen and Turn off analytics"), (await clickSel('button[aria-label^="Analytics choices"]')) && (await page.waitFor(`[...document.querySelectorAll("button")].some((b) => b.textContent.trim() === "Turn off analytics")`)) && (await clickText("button", "Turn off analytics")));
@@ -813,10 +816,10 @@ async function runViewport(vp) {
   /* ================= the whole run, at this size ================= */
 
   const entries = await allEntries();
-  const all = entries.filter((a) => a[0] === "event").map((a) => ({ name: a[1], p: a[2] ?? {} }));
-  check(T("privacy: no seeded value anywhere in the dataLayer (events, config, set, consent)"), !LEAK.test(JSON.stringify(entries)), (JSON.stringify(entries).match(/.{60}zq.{60}/i) ?? [""])[0]);
+  const all = toEvents(entries);
+  check(T("privacy: no seeded value anywhere in the dataLayer (events, page, set, consent)"), !LEAK.test(JSON.stringify(entries)), (JSON.stringify(entries).match(/.{60}zq.{60}/i) ?? [""])[0]);
   check(T("privacy: no query string or raw token in any page_location or page_referrer"), all.every((e) => !/[?#]/.test(String(e.p.page_location ?? "")) && !/[?#]/.test(String(e.p.page_referrer ?? ""))), "");
-  const leaving = outbound.filter((o) => !/^https:\/\/www\.googletagmanager\.com\/gtag\/js\?id=G-TEST000000$/.test(o.url));
+  const leaving = outbound.filter((o) => o.url !== TAG_URL);
   check(T("network: nothing left loopback except the (stubbed or blocked) tag request"), leaving.length === 0, leaving.map((o) => o.url).join(", "));
   check(T("network: no seeded value in any request that left loopback"), !outbound.some((o) => LEAK.test(o.url) || LEAK.test(o.body)));
   check(T("truth: no purchase, refund, login or sign_up"), !all.some((e) => ["purchase", "refund", "login", "sign_up"].includes(e.name)), fmt(all.filter((e) => ["purchase", "refund", "login", "sign_up"].includes(e.name))));
@@ -825,11 +828,11 @@ async function runViewport(vp) {
   let current = null;
   const wrong = [];
   for (const a of entries) {
-    if (a[0] === "config") current = null; // a new document's tag configuration
-    if (a[0] !== "event") continue;
-    const p = a[2] ?? {};
-    if (a[1] === "page_view") current = p.route_template;
-    else if (current !== null && p.route_template !== current) wrong.push(`${a[1]}@${p.route_template} (page ${current})`);
+    if (a.event === "gtm.js") current = null; // a new document's container start
+    const [e] = toEvents([a]);
+    if (!e) continue;
+    if (e.name === "page_view") current = e.p.route_template;
+    else if (current !== null && e.p.route_template !== current) wrong.push(`${e.name}@${e.p.route_template} (page ${current})`);
   }
   check(T("order: every event carries the template of the latest page_view before it"), wrong.length === 0, wrong.join("; "));
   check(T("no page errors"), page.consoleErrors.length === 0, page.consoleErrors.join(" | "));

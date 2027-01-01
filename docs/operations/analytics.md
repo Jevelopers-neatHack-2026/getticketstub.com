@@ -38,14 +38,14 @@ All code is in `src/customer/analytics/`. Product code needs one import.
 | `routes.ts` | Route templates, page titles, `page_location` and `page_referrer` sanitization, campaign allowlist |
 | `consent.ts` | The visitor's choice (`unset`/`granted`/`denied`) in `localStorage` (`ticketstub.analytics-consent.v1`), cross-tab sync, `openConsentPreferences()` |
 | `runtime.ts` | One per page: gates on configuration + consent + tag state, de-duplicates page views, attaches the sanitized page and deployment labels, buffers only post-consent events while the tag loads |
-| `gtag.ts` | GA4 adapter: injects `gtag.js` only after consent, configures manual page views with signals/ads off, shapes ecommerce `items`, pauses and clears cookies on withdrawal |
+| `gtag.ts` | GA4 adapter: injects Google Tag Manager (`gtm.js`) only after consent, pushes the sanitized page and each event to the `dataLayer`, shapes ecommerce `items`, pauses and clears cookies on withdrawal |
 | `timing.ts` | Route timing (start from `src/instrumentation-client.ts`'s `onRouterTransitionStart`, end after the new route paints) and Web Vitals mapping |
-| `config.ts` | Reads the server's settings per request; validates them again on the client |
+| `config.ts` | Holds the GTM container id (`GTM_CONTAINER_ID`). Reads the server's settings per request; validates them again on the client |
 | `Analytics.tsx`, `ConsentControls.tsx` | Mounted once by `src/app/layout.tsx`: runtime setup, page-view observer, Web Vitals, consent card and reopen control |
 
 ```text
 layout.tsx (server, per request) ──config props──▶ <Analytics> (client)
-   product code ── track() ──▶ validate ──▶ runtime ──(configured + granted + tag ready)──▶ gtag.ts ──▶ gtag.js ──▶ GA4
+   product code ── track() ──▶ validate ──▶ runtime ──(configured + granted + tag ready)──▶ gtag.ts ──▶ dataLayer ──▶ GTM ──▶ GA4
                                               ▲
                      usePathname/useSearchParams ── recordPageView()   useReportWebVitals / route timing ── trackInternal()
 ```
@@ -59,7 +59,7 @@ needs a restart, not a rebuild. Nothing uses a `NEXT_PUBLIC_` name and nothing i
 | Variable | Values | Meaning |
 | --- | --- | --- |
 | `TICKETSTUB_ANALYTICS_ENV` | `production` \| `preview` | Required. Sent as `deployment_env` on every event. Any other value disables analytics |
-| `TICKETSTUB_GA_MEASUREMENT_ID` | `G-` + 4–16 uppercase letters/digits | Required. The web stream's measurement id. Public page configuration, not a secret. Malformed ⇒ disabled |
+| `TICKETSTUB_GA_MEASUREMENT_ID` | `G-` + 4–16 uppercase letters/digits | Required. The web stream's measurement id. Public page configuration, not a secret. Malformed ⇒ disabled. It names the stream to disable on withdrawal; the container chooses where hits go, by hostname, so the two must agree ([container](#google-tag-manager-container)) |
 | `TICKETSTUB_GA_DEBUG` | `1` | Adds GA `debug_mode` so events appear in DebugView. Preview property (`G-M2ELMGCNKW`) only |
 | `TICKETSTUB_ANALYTICS_DISABLED` | `1` | Kill switch: overrides everything above |
 | `TICKETSTUB_RUNTIME_MODE` | existing | Sent as `runtime_mode` (`demo`/`live`). `live` means live AI providers, never live commerce |
@@ -67,7 +67,7 @@ needs a restart, not a rebuild. Nothing uses a `NEXT_PUBLIC_` name and nothing i
 Rules:
 
 - **Missing or malformed configuration means no analytics**: no consent card, no script, `track()` is a no-op.
-  This is the default for local development and CI. The ids are not hardcoded; the two hosts get them from
+  This is the default for local development and CI. The measurement ids are not hardcoded; the two hosts get them from
   their own environment settings ([analytics-rollout.md](analytics-rollout.md#host-configuration)). Publishing on
   the current host copies production settings into Preview, so Preview's must be restored after every publish.
 - Automated tests (`NODE_ENV=test`) never collect, whatever is set.
@@ -78,8 +78,36 @@ Rules:
 - Server collection credentials (for example a Measurement Protocol API secret) are **not used** and must never
   be added under a client-visible name. There is no server-side GA collection in this change.
 - No Content-Security-Policy is configured today (`next.config.ts`). If one is added, analytics needs
-  `script-src https://www.googletagmanager.com` and `connect-src https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com`;
+  `script-src https://www.googletagmanager.com`, `img-src https://www.googletagmanager.com https://*.google-analytics.com`
+  and `connect-src https://www.googletagmanager.com https://*.google-analytics.com https://*.google.com`;
   without them the tag is blocked, which the app tolerates (see [Failure isolation](#failure-isolation)).
+
+## Google Tag Manager container
+
+One web container, `GTM-MZ34PVPW` (account CompleteTech LLC), serves both hosts. Its id is the constant
+`GTM_CONTAINER_ID` in `config.ts`, not a host setting, so a publish cannot lose or change it. There is no snippet in
+the layout and **no `<noscript>` iframe**: the visitor's choice is read in JavaScript, and an iframe would bypass it.
+
+What the container must hold:
+
+- **Property by hostname.** `getticketstub.com` → `G-RVV7ZNF463`; `gvk66o79l1.preview.c38.airoapp.ai` → `G-M2ELMGCNKW`;
+  any other hostname, localhost included, sends nothing. Moving a host to another property needs a container change
+  as well as `TICKETSTUB_GA_MEASUREMENT_ID`.
+- **One Google tag**, on initialization: `send_page_view=false`, Google signals and ad personalization off, and
+  `page_location`, `page_referrer`, `page_title`, `cookie_flags` and `debug_mode` read from the `dataLayer`.
+- **One event tag** for the events in `catalog.ts` (the public events plus `page_view`, `web_vital` and
+  `route_timing`), keeping the name and reading every catalog parameter, `items` and the fields under
+  [What every event carries](#what-every-event-carries).
+- Both tags require `analytics_storage` consent. No click, link, form, scroll or history trigger, and no page URL
+  variable: raw addresses hold share tokens and names.
+
+**Adding an event or parameter to `catalog.ts` also needs the container updated and published first**; until then GTM
+ignores it. The `dataLayer` keeps values between pushes, so every event push sets every catalog parameter, with
+`undefined` for those that do not apply, and an event with `items` clears the previous `items` first.
+
+Staff pages (`/admin`) are not measured: opened directly, they load no tag and show no analytics card. Reached in-app
+from a public page, they send no page view or event and never start the tag, but the consent listener and the
+Analytics button stay, so turning analytics off (there or in another tab) still stops a tag that is already loaded.
 
 ## Consent
 
@@ -88,7 +116,7 @@ Basic consent mode: optional analytics loads and sends **only after the visitor 
 - **First visit (configured deployments only):** a small non-modal card, bottom right (a full-width sheet on
   phones), asks once. "Allow analytics" and "No thanks" are equal-weight buttons. It does not take focus or
   block the page; it stays until answered.
-- **Before an answer, and after "No thanks":** no `gtag.js`, no `dataLayer`, no cookie, no request. Events and
+- **Before an answer, and after "No thanks":** no `gtm.js`, no `dataLayer`, no cookie, no request. Events and
   page views are dropped, not stored: **there is no backlog and nothing is replayed** after a later "Allow".
 - **On "Allow":** the tag is injected once (as soon as a page has been recorded) and the page the visitor is on
   at that moment gets one page view.
@@ -109,7 +137,7 @@ Basic consent mode: optional analytics loads and sends **only after the visitor 
   load without consent. The script cannot be unloaded from the current page; it is not loaded on the next one.
 - **Advertising is denied by default and never offered:** `ad_storage`, `ad_user_data` and `ad_personalization`
   are `denied`, `ads_data_redaction` is on, `url_passthrough` is off, Google signals and ad personalization are
-  disabled in the tag config. There is no ad product, remarketing, session replay or heatmap.
+  disabled in the container's Google tag. There is no ad product, remarketing, session replay or heatmap.
 - **Server operational diagnostics are separate:** they never read this choice and are never used to get around
   it. They carry no personal identifiers and follow their own collection and retention policy in
   [observability.md](observability.md). Nothing from the server is sent to Google.
@@ -123,7 +151,7 @@ button is not rendered. The wording is plain-language and makes no legal guarant
 
 ## Page views and URL sanitization
 
-`gtag('config', id, { send_page_view: false, ... })` disables automatic page views. The layout's observer
+The container's Google tag has `send_page_view=false`, which disables automatic page views. The layout's observer
 (`usePathname` + `useSearchParams`, inside `Suspense`) records **one page view per accepted App Router
 navigation**. It records the page in a layout effect, which React runs before any passive effect of the same
 commit, so the new route's mount events (`organizer_step`, `wall_view`, `studio_open`, …) follow its `page_view`
@@ -151,7 +179,7 @@ and `/new?url=` / `?q=` carry what someone typed; none of that can reach a provi
 | `/`, `/make`, `/search`, `/new`, `/wall`, `/cart`, `/organizer`, `/organizer/claim`, `/account`, `/signin/confirm`, `/help`, `/map`, `/privacy`, `/terms`, `/parts` | the path itself | fixed name |
 | `/studio/<id>`, `/checkout/<id>`, `/wallet/<id>`, `/friends/<id>`, `/gift/<id>`, `/cart/unclaimed/<id>` | `/studio/:id` etc. | fixed name |
 | `/s/<token>`, `/u/<token>`, `/claim/g/<token>`, `/claim/<set>` | `/s/:token`, `/u/:token`, `/claim/g/:token`, `/claim/:set` | "Share page", "Public wall", "Gift claim", "Claim" |
-| `/admin`, `/admin/...` | `/admin`, `/admin/*` | "Admin" |
+| `/admin`, `/admin/...` | `/admin`, `/admin/*` | "Admin" (not measured) |
 | `/api/...` | `/api` | "API" |
 | anything else (extra segments, unknown routes, malformed paths) | `/unknown` | "Page" |
 
@@ -164,14 +192,14 @@ and `/new?url=` / `?q=` carry what someone typed; none of that can reach a provi
   (`https://mail.example.com/`, never its path, query or credentials); non-http referrers are dropped. On SPA
   navigations it is the previous page's template URL.
 - `page_title` comes from the fixed table, never `document.title` (which can contain a stub's event title).
-- These three fields are set on the tag config, updated with `gtag('set', ...)` at every page view, and added
+- These three fields are pushed before `gtm.js` for the Google tag, updated with `gtag('set', ...)` at every page view, and added
   to **every event the app sends**, so those hits never fall back to `document.location`, `document.referrer` or
-  `document.title`. The tag is not configured until the first page has been recorded, so no tag config and no
+  `document.title`. The container is not loaded until the first page has been recorded, so no tag setting and no
   app hit goes out with empty page fields. With a remembered "Allow", `<Analytics>` applies the settings and the
   stored choice in a layout effect, which React runs before any page's (passive) mount effects; post-consent events those effects send before the
   first page is recorded (`studio_open`, `wall_view`, `intake_submit`, …) are held (at most 25), then stamped with
   that first page's sanitized fields and released after its `page_view`. Events from before consent are never held.
-- **This does not protect hits `gtag.js` builds by itself.** Enhanced measurement (history-based page views,
+- **This does not protect hits the Google tag builds by itself.** Enhanced measurement (history-based page views,
   scrolls, outbound clicks, site search, downloads) reads the real URL; preview traffic before the stream was
   corrected showed raw history page views. Enhanced measurement must stay off in the GA stream settings, and
   the `gtag('set')` call is defence in depth only, not a guarantee.
@@ -353,7 +381,7 @@ Runtime-only events (not available to `track()`):
 `track()` and every runtime entry point catch everything; a throwing transport, a blocked script, missing
 storage or SSR never reaches a customer action. With no configuration nothing is mounted.
 
-**Fail closed when the tag cannot load.** If `gtag.js` errors, is blocked, or has not loaded within 10 s, the
+**Fail closed when the tag cannot load.** If `gtm.js` errors, is blocked, or has not loaded within 10 s, the
 load is treated as failed for the rest of the page:
 
 - the buffer is dropped and nothing tracked afterwards is queued or sent;
@@ -361,7 +389,7 @@ load is treated as failed for the rest of the page:
   `gtag('consent','update',{analytics_storage:'denied'})` is pushed, GA cookies are cleared, and the script
   element's load/error handlers are removed and the element detached;
 - if the slow script still executes later, it finds the tag disabled and analytics storage denied, so it sends
-  no hit and sets no cookie (`gtag.js` checks both when it runs);
+  no hit and sets no cookie (the Google tag checks both when it runs);
 - a withdrawal in this failed state shuts it down again, and a later "Allow" in the same page does not
   re-enable the tag or load a second script. The next page load starts fresh.
 
@@ -379,7 +407,7 @@ is in [`evidence/analytics-2026-10-11/`](evidence/analytics-2026-10-11/) ([index
 | Measurement id (`TICKETSTUB_GA_MEASUREMENT_ID`) | `G-RVV7ZNF463` with `TICKETSTUB_ANALYTICS_ENV=production` | `G-M2ELMGCNKW` with `TICKETSTUB_ANALYTICS_ENV=preview` |
 | Stream URL | `https://getticketstub.com` | `https://gvk66o79l1.preview.c38.airoapp.ai` (a label only; GA does not restrict collection by it) |
 | Time zone / currency | America/New_York, USD | same |
-| Tag | Manual installation of this app's own tag | same |
+| Tag | GTM container `GTM-MZ34PVPW`, loaded by this app after consent ([container](#google-tag-manager-container)) | same |
 
 - **Do not reuse the tag already on the live domain** (`G-YBRK8129PK` / `GT-M3L6XD84`, shared with other
   properties). It is not connected to these properties and must not be connected, replaced or overwritten.
@@ -462,7 +490,7 @@ Offline (CI, no network):
 npm test                                   # 282 unit tests after integrating main ae9a77a
 node --test tests/analytics.test.mjs tests/analytics-browser.test.mjs
 npm run lint && npm run typecheck && npm run build
-node scripts/check-analytics-order.mjs     # 43 checks, after the build
+node scripts/check-analytics-order.mjs     # 44 checks, after the build
 node scripts/check-analytics-journeys.mjs  # 281 checks (140 phone, 141 desktop), after the build
 ```
 
@@ -479,7 +507,7 @@ npm run build && node scripts/check-analytics-order.mjs
 ```
 
 It starts `next start` on a loopback port with a synthetic preview id (`G-TEST000000`) and a throwaway database,
-answers the `gtag.js` request with an empty local stub (Chrome resolves loopback only, so nothing reaches Google)
+answers the `gtm.js` request with an empty local stub (Chrome resolves loopback only, so nothing reaches Google)
 and reads `window.dataLayer`. It fails unless, after consent, SPA navigations `/make` → `/organizer`, `/wall` and
 `/studio/<demo>` each record the destination's `page_view` first and then its mount event (`organizer_step`,
 `wall_view`, `studio_open`) exactly once with the destination's template; the navigating click (`nav_select`)
@@ -510,9 +538,9 @@ offline.
 TICKETSTUB_ANALYTICS_ENV=preview TICKETSTUB_GA_MEASUREMENT_ID=G-TEST000000 npm run dev
 ```
 
-Check: nothing is requested before "Allow"; after it exactly one (blocked) `gtag/js?id=G-TEST000000` request;
-`window.dataLayer` holds `consent default` (ads denied) and `config` with `send_page_view:false` and template
-page fields (open a share link and `/new?url=...`); the app keeps working with the script blocked. "No thanks"
+Check: nothing is requested before "Allow"; after it exactly one (blocked) `gtm.js?id=GTM-MZ34PVPW` request;
+`window.dataLayer` holds `consent default` (ads denied), then a push with template
+page fields, then `gtm.js` (open a share link and `/new?url=...`); the app keeps working with the script blocked. "No thanks"
 in a fresh profile: no request, no `dataLayer`, across reloads. Withdraw: `window['ga-disable-G-TEST000000']`
 is `true` and `_ga*` cookies are gone. Inspecting real `collect` payloads (`dl`, `dr`, `dt`) belongs to the live
 validation below, in the preview property.

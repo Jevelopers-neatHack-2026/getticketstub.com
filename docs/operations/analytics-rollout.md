@@ -57,14 +57,19 @@ overrides below after publication.
 | `TICKETSTUB_OPS_TELEMETRY` | `log` | `log` |
 | `TICKETSTUB_OPS_ENVIRONMENT` | `preview` | `production` |
 
+The GTM container id is the same on both hosts and lives in the code, not in these settings
+([container](analytics.md#google-tag-manager-container)). It must be published before the release that loads it.
+
 The old tag on the domain (`G-YBRK8129PK` / `GT-M3L6XD84`) is not used; no request to it was observed from either
 host. Changing these settings needs a restart, not a rebuild ([analytics.md](analytics.md#configuration-and-environments)).
 
 ## After every publish: restore and verify Preview
 
 **Publishing copies all production settings into Preview, overwriting Preview's own values.** Without a restore,
-Preview runs with the production id and `TICKETSTUB_ANALYTICS_ENV=production` and sends test traffic to the
-production property. After **every** publish:
+Preview runs with the production id and `TICKETSTUB_ANALYTICS_ENV=production`. Before the GTM container this sent test
+traffic to the production property. The container now picks the property by hostname, but the restore is still
+required: until it is done, Preview events are labelled `production` and a withdrawal disables the wrong stream id.
+After **every** publish:
 
 1. In the hosting dashboard, open Preview's settings. Change only the four public Preview overrides:
    `TICKETSTUB_ANALYTICS_ENV=preview`, `TICKETSTUB_GA_MEASUREMENT_ID=G-M2ELMGCNKW`, `TICKETSTUB_GA_DEBUG=1`,
@@ -93,7 +98,8 @@ In a fresh browser profile with the network panel open, after every publish or s
 without client ids, session ids, IP addresses, prompts, share tokens or real stubs.
 
 1. First visit, "No thanks" with reload, and after withdrawal with reload: **0** requests to Google hosts.
-2. After "Allow analytics": `gtag/js` and `collect` requests carry only the host's id, its `deployment_env` and, on
+2. After "Allow analytics": one `gtm.js?id=GTM-MZ34PVPW` request, no `ccm/collect` or ad request, and the `gtag/js`
+   request GTM makes itself. That and every `collect` request carry only the host's id, its `deployment_env` and, on
    Preview only, debug mode; consent state `gcs=G101`.
 3. URLs with synthetic private query values and token routes: decoded request URLs and bodies contain only route
    templates (`/make`, `/studio/:id`, `/s/:token`).

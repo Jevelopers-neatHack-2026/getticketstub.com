@@ -4,10 +4,11 @@
 // reports Web Vitals and route timing. With no configuration it renders nothing and sends nothing.
 import { usePathname, useSearchParams } from "next/navigation";
 import { useReportWebVitals } from "next/web-vitals";
-import { Suspense, useLayoutEffect } from "react";
+import { Suspense, useLayoutEffect, useState, type ReactNode } from "react";
 import { isAnalyticsConfig, type AnalyticsConfig } from "./config";
 import { readConsent, subscribeConsent } from "./consent";
 import { ConsentControls } from "./ConsentControls";
+import { isStaffPath } from "./routes";
 import { configureAnalytics, recordPageView, setRejectHandler, trackInternal, updateConsent } from "./runtime";
 import { takeRouteTiming, vitalParams } from "./timing";
 
@@ -60,16 +61,29 @@ function Runtime({ config }: { config: AnalyticsConfig }) {
   return null;
 }
 
+/**
+ * Staff pages are not measured: opened directly, they never load the tag or ask for a choice. Once a public page has
+ * been shown, everything stays mounted, on staff pages too: the tag may be loaded, so a withdrawal (here or in another
+ * tab) must still reach it, and remounting Vitals would repeat its reports. The runtime sends nothing for staff pages.
+ * The pathname is read here, not in Analytics, because re-rendering Vitals on a navigation also repeats its reports.
+ */
+function PublicLanding({ children }: { children: ReactNode }) {
+  const isPublic = !isStaffPath(usePathname() ?? "");
+  const [started, setStarted] = useState(isPublic);
+  if (isPublic && !started) setStarted(true);
+  return started || isPublic ? children : null;
+}
+
 export function Analytics({ config }: { config: AnalyticsConfig | null }) {
   if (!isAnalyticsConfig(config)) return null;
   return (
-    <>
+    <PublicLanding>
       <Runtime config={config} />
       <Suspense fallback={null}>
         <PageViews />
       </Suspense>
       <Vitals />
       <ConsentControls />
-    </>
+    </PublicLanding>
   );
 }

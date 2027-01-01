@@ -43,7 +43,7 @@ export default function PrivacyPage() {
           body: (
             <>
               <p>
-                Where analytics is switched on, we ask first. Until you choose &ldquo;Allow analytics&rdquo;, Google Analytics is not loaded, no analytics cookie is set and nothing is sent. If you say no, it stays that way.
+                Where analytics is switched on, we ask first. Until you choose &ldquo;Allow analytics&rdquo;, Google Analytics is not loaded (nor is Google Tag Manager, which loads it), no analytics cookie is set and nothing is sent. If you say no, it stays that way.
               </p>
               <p>
                 If you allow it, Google Analytics counts which kinds of pages and steps get used and how fast pages load: for example &ldquo;a share page was opened&rdquo; or &ldquo;a stub was torn&rdquo;. We send the kind of page, not its address, so your share links, stubs, names, notes, photos, searches and anything you type are left out. Google receives this along with what any browser sends a website, such as its address on the internet and browser type. Nothing is used for ads.

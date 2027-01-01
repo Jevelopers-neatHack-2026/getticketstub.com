@@ -7,10 +7,10 @@ import { SCHEMA_VERSION, type EventName, type EventParams, type InternalEventNam
 import type { AnalyticsConfig } from "./config";
 import type { ConsentState } from "./consent";
 import { clearGaCookies, createGtagTransport, type PageContext, type Transport } from "./gtag";
-import { sanitizeLocation, sanitizePath, sanitizeReferrer } from "./routes";
+import { isStaffPath, sanitizeLocation, sanitizePath, sanitizeReferrer } from "./routes";
 import { validateEvent, validateInternalEvent, type SafeParams, type Validation } from "./validate";
 
-/** waiting: consent given but no page recorded yet, so the tag is not configured until it can be given a sanitized page. */
+/** waiting: consent given but no public page recorded yet, so the tag is not configured until it can be given a sanitized page. */
 type Phase = "idle" | "waiting" | "loading" | "ready" | "failed";
 
 interface Page {
@@ -22,6 +22,8 @@ interface Page {
   /** origin + template, without campaign tags: the next page's referrer. */
   base: string;
   referrer: string;
+  /** A staff page: recorded, so the next page is a new view, but nothing is loaded or sent for it. */
+  staff: boolean;
 }
 
 export interface ConfigureOptions {
@@ -82,6 +84,7 @@ function deliver(name: string, params: SafeParams) {
     if (phase === "waiting" && pending.length < MAX_PENDING) pending.push({ name, params });
     return;
   }
+  if (page.staff) return;
   const full = stamp(params);
   if (phase === "loading") {
     if (pending.length < MAX_PENDING) pending.push({ name, params: full });
@@ -124,7 +127,8 @@ function startLoad() {
   if (!config || !transport) return;
   // Never configure the tag without a sanitized page: empty page fields would let gtag.js fall back to
   // document.location (raw share tokens, typed URLs). Wait for recordPageView instead.
-  if (!page) {
+  // A staff page does not load the tag either: the next public page does.
+  if (!page || page.staff) {
     phase = "waiting";
     return;
   }
@@ -277,9 +281,10 @@ export function recordPageView(pathname: string, search = ""): boolean {
       location: landing ? sanitizeLocation(origin, pathname, search, { landing: true }) : base,
       base,
       referrer: landing ? sanitizeReferrer(landingReferrer, origin) : (page?.base ?? ""),
+      staff: isStaffPath(pathname),
     };
     pageSent = false;
-    if (phase === "waiting") {
+    if (phase === "waiting" && !page.staff) {
       // The first sanitized page is known: configure the tag with it, measure it, then release what was
       // held for it, stamped with this page (the page those events happened on).
       const early = pending;

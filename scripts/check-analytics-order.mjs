@@ -1,7 +1,7 @@
 // Analytics ordering and page context in a real headless Chrome, against the production build.
 //   npm run build && node scripts/check-analytics-order.mjs
 // Starts `next start` on a free loopback port with a synthetic preview configuration (G-TEST000000, never a real
-// property) and a throwaway database, answers the gtag.js request with an empty stub, and reads window.dataLayer.
+// property) and a throwaway database, answers the gtm.js request with an empty stub, and reads window.dataLayer.
 // Nothing can reach Google: Chrome resolves loopback only (scripts/lib/cdp.mjs) and the tag request is fulfilled
 // locally. Checks, after consent:
 //  1. SPA navigations /make -> /organizer, /make -> /wall, /make -> /studio/<demo>: the destination's page_view comes
@@ -15,6 +15,9 @@
 //  4. Throughout the run, every event carries the route_template of the latest page_view before it, and no
 //     seeded private value appears in the dataLayer.
 //  5. A remembered "Allow" on a hard load of /studio/<demo>: page_view first, then studio_open, both stamped.
+//  6. Staff pages: a hard load of /admin with a remembered "Allow" requests no tag and creates no dataLayer.
+//  7. Public page -> /admin in-app -> Back: nothing is sent for /admin, the returned page is counted once and no Web
+//     Vital is repeated. A withdrawal in another tab while this one is on /admin still stops the loaded tag.
 // Exits nonzero on any failure, a missing Chrome or a missing build.
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -85,13 +88,13 @@ try {
       requestId: m.params.requestId,
       responseCode: 200,
       responseHeaders: [{ name: "content-type", value: "text/javascript" }],
-      body: Buffer.from("/* offline stub of gtag.js */").toString("base64"),
+      body: Buffer.from("/* offline stub of gtm.js */").toString("base64"),
     });
   });
   await page.send("Fetch.enable", { patterns: [{ urlPattern: "*googletagmanager.com*" }, { urlPattern: "*google-analytics.com*" }] });
 
-  const layer = async () => JSON.parse(await page.eval("JSON.stringify((window.dataLayer || []).map((a) => Array.from(a)))"));
-  const events = async () => (await layer()).filter((a) => a[0] === "event").map((a) => ({ name: a[1], p: a[2] }));
+  const layer = async () => JSON.parse(await page.eval("JSON.stringify((window.dataLayer || []).map((a) => Object.prototype.toString.call(a) === '[object Arguments]' ? Array.from(a) : a))"));
+  const events = async () => (await layer()).filter((a) => a.event && a.event !== "gtm.js").map(({ event, ...p }) => ({ name: event, p }));
   const clickLink = (href) =>
     page.eval(`(() => { const a = [...document.querySelectorAll("a")].find((a) => a.getAttribute("href") === ${JSON.stringify(href)}); if (!a) return false; a.click(); return true; })()`);
   const clickButton = (text) =>
@@ -107,7 +110,7 @@ try {
   check("no tag request before consent", tagRequests.length === 0, tagRequests.join(","));
   check("consent: Allow analytics", await clickButton("Allow analytics"));
   await sleep(800);
-  check("exactly one tag request after consent", tagRequests.length === 1, tagRequests.join(","));
+  check("exactly one tag request after consent", tagRequests.length === 1 && tagRequests[0].endsWith("/gtm.js?id=GTM-MZ34PVPW"), tagRequests.join(","));
 
   /** Navigate from /make with `go`, then check the destination's page_view precedes its mount event. */
   async function spa(label, go, path, template, mountEvent) {
@@ -199,7 +202,51 @@ try {
   const order = hard.map((e) => `${e.name}@${e.p.route_template}`).join(", ");
   check("remembered grant: page_view first", hard[0]?.name === "page_view" && hard[0].p.route_template === "/studio/:id", order);
   check("remembered grant: studio_open once, after it, stamped /studio/:id", hard.filter((e) => e.name === "studio_open").length === 1 && hard.findIndex((e) => e.name === "studio_open") > 0 && hard.every((e) => e.p.route_template === "/studio/:id"), order);
-  check("no page errors", page.consoleErrors.length === 0, page.consoleErrors.join(" | "));
+  const beforeAdmin = tagRequests.length;
+  // /admin answers 404 when it is not enabled, which the browser logs as an error: count only the pages above.
+  const pageErrors = [...page.consoleErrors];
+  await page.goto(`${base}/admin`, { settle: 1500 });
+  check("staff pages: no tag request and no dataLayer", tagRequests.length === beforeAdmin && (await page.eval("window.dataLayer === undefined")), `${tagRequests.length - beforeAdmin} tag requests`);
+
+  await page.eval(`history.pushState(null, "", "/account")`);
+  await sleep(1500);
+  const left = (await events()).filter((e) => e.name === "page_view").map((e) => e.p.route_template);
+  check("staff pages: leaving for a public page starts the tag and counts it once", tagRequests.length === beforeAdmin + 1 && JSON.stringify(left) === JSON.stringify(["/account"]), JSON.stringify(left));
+
+  // Staff page reached in-app. pushState, because a navigation to a disabled /admin (404) could be a full load;
+  // Next's usePathname follows it.
+  await page.goto(`${base}/account`, { settle: 2500 });
+  const toAdmin = () => page.eval(`history.pushState(null, "", "/admin")`);
+  const names = (list) => list.map((e) => `${e.name}${e.p.metric_name ? `:${e.p.metric_name}` : ""}@${e.p.route_template}`);
+  const landed = await events();
+  check("in-app /admin: landing measured", landed.filter((e) => e.name === "page_view").length === 1 && landed.some((e) => e.p.metric_name === "TTFB"), names(landed).join(", "));
+  await toAdmin();
+  await sleep(1000);
+  check("in-app /admin: nothing sent for it", !(await events()).some((e) => e.p.route_template.startsWith("/admin")) && !(await events()).slice(landed.length).some((e) => e.name === "page_view"), names(await events()).join(", "));
+  await page.eval("history.back()");
+  check("in-app /admin: back on /account", await at("/account"));
+  await sleep(1500);
+  const visit = await events();
+  const returned = visit.slice(landed.length);
+  check("in-app /admin: the returned page is counted once", returned.filter((e) => e.name === "page_view").length === 1 && returned.find((e) => e.name === "page_view").p.route_template === "/account", names(returned).join(", "));
+  const once = visit.filter((e) => ["TTFB", "FCP"].includes(e.p.metric_name)).map((e) => e.p.metric_name);
+  check("in-app /admin: TTFB and FCP are not sent again", new Set(once).size === once.length && once.includes("TTFB"), names(visit).join(", "));
+
+  await toAdmin();
+  await sleep(500);
+  const state = () => page.eval(`({ disabled: window["ga-disable-G-TEST000000"] === true, denied: (window.dataLayer || []).some((a) => a[0] === "consent" && a[1] === "update" && a[2].analytics_storage === "denied") })`);
+  const before = await state();
+  check("in-app /admin: the tag is on before the withdrawal", !before.disabled && !before.denied, JSON.stringify(before));
+  const other = await browser.newPage({ width: 1280, height: 900 });
+  await other.goto(`${base}/privacy`, { settle: 1200 });
+  const press = (find) => other.eval(`(() => { const b = [...document.querySelectorAll("button")].find((b) => ${find}); if (!b) return false; b.click(); return true; })()`);
+  check("other tab: open the choices", await press(`(b.getAttribute("aria-label") || "").startsWith("Analytics choices")`));
+  await sleep(300);
+  check("other tab: Turn off analytics", await press(`b.textContent.trim() === "Turn off analytics"`));
+  await sleep(800);
+  const after = await state();
+  check("in-app /admin: a withdrawal in another tab stops the tag here", after.disabled && after.denied, JSON.stringify(after));
+  check("no page errors", pageErrors.length === 0, pageErrors.join(" | "));
 } catch (e) {
   check("run", false, e.stack);
 } finally {
